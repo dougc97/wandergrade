@@ -218,7 +218,9 @@ def main():
     if args.refresh:
         refresh(curs)
     today = datetime.date.today()
-    month = args.month or ((today.month - 1 + 2) % 12 + 1)   # the digest's own default
+    # Two months out: the middle of the digest's window (send + 1 to + 3,
+    # picks.gather_window), whose every month --month N checks the same way.
+    month = args.month or ((today.month - 1 + 2) % 12 + 1)
     total = sum(run_one(month, cur) for cur in curs)
     if len(curs) > 1:
         print("all editions: %d mismatches" % total)

@@ -2,29 +2,38 @@
 """The digest's home-currency editions, rendered offline from frozen inputs
 (scripts/digest_snapshot.py; nothing leaves this machine):
 
-  1. The USD email's 12 months hash to scripts/digest_golden/usd_sha256.json,
-     and the USD edition built the per-currency way (gather + build_variant)
-     is the same text. Against the code the Dec 2026 redesign started from
+  1. The USD email's 12 window issues (keyed by the window's first month:
+     "2" is the Jan 1 issue, February to April) hash to
+     scripts/digest_golden/usd_sha256.json, and the USD edition built the
+     per-currency way (gather_window + build_variant) is the same text.
+     Against the code the Dec 2026 redesign started from
      (digest_snapshot.BASE, run on this tree's data), every edition's
-     payload, every month, is equal field for field but for
-     digest_snapshot.ADDED_FIELDS, and its subject and hidden preheader are
-     the same text: the redesign changes wording and layout, not which
-     countries, grades, links or numbers go out. Every pick's cover and
+     single-month payload (picks.gather / picks.build, which the window
+     leaves as they were), every month, is equal field for field but for
+     digest_snapshot.ADDED_FIELDS: the redesign changes wording and layout,
+     not which countries, grades, links or numbers go out. A one-month
+     window's subject (the duplicate-send key) is the base's, byte for
+     byte, and its hidden preheader is the base's in the window's wording
+     (scripts/test_digest_window.py has the window's own selection). Every pick's cover and
      credit are the ones digest_snapshot.fake_rule_cover works out under the
      fakes (the cover rule, picks.cover_for; activities.json `photo` is an
      optional override), and with every cover lookup failing each email is
      its covered self less the covers and the credits block, nothing in
      their place. The cost line's band is checked against JavaScript's own
      toFixed under jsc (2c).
-  2. Each of the ten editions, every month: its own subject, wording, footer,
-     banknote, no home country in its picks, balanced markup, and FX measured
-     in its own currency; the 2026-11 wording, each piece naming the month;
-     the Dec 2026 first screen (one brand line, one paragraph, the top card).
+  2. Each of the ten editions, every window start: its own subject, wording,
+     footer, banknote, no home country in its picks, balanced markup, and FX
+     measured in its own currency; the window's wording (Doug, 2026-11-03:
+     each card in its best month of three, "Best in Feb", the "Feb-Apr"
+     subject, the budget buttons, the Any time button, the middle month's
+     quote); the Dec 2026 first screen (one brand line, one paragraph, the
+     top card).
   3. pricelevel.real_fx_pct's home-side guard (high inflation at home that
      can't be dated: no direction), with the US unaffected.
   6. Every email says what its payload says (scripts/digest_check.py): each
-     visible line, link, image, Overall badge and photo credit, every
-     edition and month, is the one worked out from the payload (the
+     visible line, link, image, Overall badge, chip and photo credit, every
+     edition and window start, three-month and one-month windows, is the
+     one worked out from the payload (the
      non-breaking spaces that hold a flag's gap, an icon to its letter and
      an arrow to its word included). So do payload shapes the frozen months
      don't have (four picks, one pick, no advisory source, no fare grade on
@@ -38,13 +47,15 @@
      colour on the inner one, nothing is under 12px but the hidden
      preheader, no #888 is left, no image has a side margin, every block of
      text has its own colour, font-size and line-height, and the brand line
-     is there once, first in the panel.
+     is there once, first in the panel (every edition and window start,
+     three-month and one-month windows).
   8. The Overall badge's colours are the site's (public/styles.css), the
      compact cards' small photo is the banner's photo at 220x168 (and a
      payload without one falls back to the banner), the side padding that
      gives a compact card's words their room on a 360px phone is held, and
      the facts the footer's grade key states are the scoring code's ("~"
-     on every estimated fare and on no other among them).
+     on every estimated fare and on no other among them; in a window issue
+     the weather each card's own month's).
 
     /usr/bin/python3 scripts/test_digest_variants.py [--against <rev>]
 
@@ -71,13 +82,14 @@ GOLDEN = os.path.join(HERE, "digest_golden", "usd_sha256.json")
 JSC = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc"
 
 
-def _snapshot_in_child(root, variants="USD"):
+def _snapshot_in_child(root, variants="USD", flags=()):
     """A tree's snapshot and its payloads, (snap, datas), from a fresh
     interpreter (module isolation). Both as JSON gives them back: months are
-    the strings "1" to "12"."""
+    the strings "1" to "12". `flags`: more digest_snapshot.py arguments
+    (--single, --window N)."""
     out, dout = tempfile.mktemp(suffix=".json"), tempfile.mktemp(suffix=".json")
     p = subprocess.run([sys.executable, os.path.join(HERE, "digest_snapshot.py"), "--root", root,
-                        "--out", out, "--variants", variants, "--data-out", dout],
+                        "--out", out, "--variants", variants, "--data-out", dout] + list(flags),
                        capture_output=True, text=True, timeout=55)
     if p.returncode != 0:
         raise RuntimeError(p.stdout + p.stderr)
@@ -135,15 +147,17 @@ def main():
     picks, newsletter, dv = ds.install(ROOT)
     snap, datas = ds.snapshot(ROOT, tuple(dv.PICKER_ORDER), keep_data=True)
     V = dv.VARIANTS
-    results.append(ok(snap["USD"] == usd_only["USD"],
-                      "the USD edition built per-currency (gather + build_variant) is the same text"))
+    results.append(ok(snap["USD"] == usd_only["USD"] and all("window" in datas[c][m] for c in V for m in range(1, 13)),
+                      "the USD window issue built per-currency (gather_window + build_variant) is the same text"))
 
     # What goes out is what went out before the redesign: the base's code on
-    # this tree's data builds the same payload for every edition and month
-    # (and for the USD-only entry point, picks.build), and renders the same
-    # subject (the duplicate-send key) and the same hidden preheader (the
-    # body's first line). The bodies are not compared: check() in 6 holds
-    # each to its payload instead.
+    # this tree's data builds the same single-month payload for every
+    # edition and month (and for the USD-only entry point, picks.build).
+    # The window grades each card in its best month of three instead
+    # (test_digest_window.py proves that selection, and that a one-month
+    # window picks exactly the single-month list), and leaves the
+    # single-month build as it was. The bodies are not compared: check() in
+    # 6 holds each to its payload instead.
     tmp = tempfile.mkdtemp(prefix="digest-base-")
     try:
         ds.extract_code(ROOT, base, tmp)
@@ -151,29 +165,52 @@ def main():
         old_usd, old_usd_data = _snapshot_in_child(tmp, "USD")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    new_data = _payloads(datas)
+    single_snap, single_data = _snapshot_in_child(ROOT, "all", ("--single",))
+    single_usd, single_usd_data = _snapshot_in_child(ROOT, "USD", ("--single",))
+    new_data = _payloads(single_data)
     cells = [(c, str(m)) for c in V for m in range(1, 13)]
     diffs = [(c, m, _where(new_data[c][m], old_data.get(c, {}).get(m))) for c, m in cells
              if new_data[c][m] != old_data.get(c, {}).get(m)]
     diffs += [("USD via picks.build", m, _where(d, old_usd_data["USD"].get(m)))
-              for m, d in _payloads(usd_data)["USD"].items() if d != old_usd_data["USD"].get(m)]
+              for m, d in _payloads(single_usd_data)["USD"].items() if d != old_usd_data["USD"].get(m)]
     claimed = [k for k in ds.ADDED_FIELDS
                if any(k in s_ for per in old_data.values() for d in per.values() for s_ in d["picks"] + d["gems"])]
-    results.append(ok(not diffs and not claimed and sorted(old_data) == sorted(V) and len(usd_data["USD"]) == 12
-                      and all(len(old_data[c]) == 12 for c in old_data),
-                      "%s's code builds the same payload as this tree for all %d editions x 12 months and for "
-                      "picks.build's 12 (countries, order, scores, levels, sources, prices, FX, fares, activities, "
-                      "covers, credits, dates), fields added on purpose: %s%s"
+    results.append(ok(not diffs and not claimed and sorted(old_data) == sorted(V) and len(single_usd_data["USD"]) == 12
+                      and all(len(old_data[c]) == 12 for c in old_data)
+                      and not any("window" in d for per in single_data.values() for d in per.values()),
+                      "%s's code builds the same single-month payload as this tree for all %d editions x 12 "
+                      "months and for picks.build's 12 (countries, order, scores, levels, sources, prices, FX, "
+                      "fares, activities, covers, credits, dates), fields added on purpose: %s%s"
                       % (base, len(V), ", ".join(ds.ADDED_FIELDS) or "none",
                          "" if not (diffs or claimed) else " -> %r %r" % (diffs[:3], claimed))))
+    # The subject is the duplicate-send key. A one-month window's is the
+    # base's single-month subject, byte for byte ("{Month} trips: …"), as is
+    # a payload's without a window (picks.build); its hidden preheader is the
+    # base's in the window branch's wording, the one change: "of {Month}’s
+    # picks." reads "of these picks.", and "on value, safety, weather and
+    # flights for {Month}." reads "for {Month}.". (Was: "the subject and the
+    # hidden preheader are the base's, byte for byte"; the window's own
+    # three-month subject and preheader are held to their payload in 6 and
+    # to the window branch's by test_digest_window.py --window-ref.)
+    one_snap, one_data = ds.snapshot(ROOT, tuple(dv.PICKER_ORDER), keep_data=True, window=1)
     first = lambda body: body.split("\n", 1)[0]
-    changed = [(c, m) for c, m in cells
-               if snap[c][m][0] != old_snap[c][m][0] or first(snap[c][m][1]) != first(old_snap[c][m][1])
-               or not first(snap[c][m][1]).startswith('<div style="display:none;')
-               or not first(snap[c][m][1]).endswith("</div>")]
-    changed += [("USD via picks.build", m) for m in usd_only["USD"] if usd_only["USD"][m][0] != old_usd["USD"][m][0]]
-    results.append(ok(not changed, "the subject and the hidden preheader are %s's, byte for byte, in all %d renders%s"
-                      % (base, len(cells), "" if not changed else " -> %r" % changed[:4])))
+    pre_old = re.compile(r"(?<= goes further than usual in )(\d+) of [A-Z][a-z]+’s picks\.(?=&#847;)"
+                         r"|(?<= destinations graded A\+ to F )on value, safety, weather and flights (for [A-Z][a-z]+\.)(?=&#847;)")
+    as_window = lambda line: pre_old.subn(lambda mm: mm.group(1) + " of these picks." if mm.group(1) else mm.group(2), line)
+    changed = []
+    for c, m in cells:
+        mapped, n_map = as_window(first(old_snap[c][m][1]))
+        if (one_snap[c][m][0] != old_snap[c][m][0] or n_map != 1 or first(one_snap[c][m][1]) != mapped
+                or not first(one_snap[c][m][1]).startswith('<div style="display:none;')
+                or not first(one_snap[c][m][1]).endswith("</div>")
+                or one_data[c][int(m)]["window"] != [int(m)]):
+            changed.append((c, m))
+    changed += [("USD via picks.build", m) for m in single_usd["USD"] if single_usd["USD"][m][0] != old_usd["USD"][m][0]]
+    results.append(ok(not changed, "a one-month window's subject is %s's, byte for byte, in all %d renders (and "
+                      "picks.build's in its 12), and its hidden preheader is %s's with 'of {Month}’s picks.' as "
+                      "'of these picks.' and 'on value, safety, weather and flights for {Month}.' as "
+                      "'for {Month}.', nothing else%s"
+                      % (base, len(cells), base, "" if not changed else " -> %r" % changed[:4])))
 
     # The cover rule, under the fakes: each pick's cover and credit in the
     # payload are the first of `photo` + the gallery's first six that
@@ -246,7 +283,21 @@ def main():
                       "or gem only where it isn't the edition's main source, the gap-filler where one filled "
                       "it (%s)" % by))
 
-    print("2. the ten editions x 12 months")
+    print("2. the ten editions x 12 window starts")
+    # Each start's window and its years, from the start alone (not from the
+    # code under test): the start and the two months after it, across the
+    # year end; the first month's year is its next occurrence on the frozen
+    # 2026-10-03 (render_cheapest.year_for), the next year from January on.
+    import fxtracker.render_cheapest as RCH
+    win_of = lambda m: [(m - 1 + i) % 12 + 1 for i in range(3)]
+
+    def years_of(m):
+        y, out = RCH.year_for(m, ds.TODAY), []
+        for i, x in enumerate(win_of(m)):
+            y += 1 if i and x == 1 else 0
+            out.append(y)
+        return out
+    abbr = lambda x: picks.MONTHS[x - 1][:3]
     problems = []
     for m in range(1, 13):
         subjects = [snap[c][str(m)][0] for c in V]
@@ -258,7 +309,7 @@ def main():
             d = datas[c][m]
             if "your %s " % v.noun not in subj:
                 problems.append((c, m, "subject", subj))
-            if "Grades are for %s planning" % v.traveler not in body:
+            if "Grades are for %s, each pick in the month shown;" % v.traveler not in body:
                 problems.append((c, m, "footer"))
             if body.count("<div") != body.count("</div>") or body.count("<table") != body.count("</table>"):
                 problems.append((c, m, "unbalanced markup"))
@@ -277,63 +328,95 @@ def main():
                 problems.append((c, m, "compact FX line says dollar"))
             if d.get("variant") != c or d.get("home_iso") != v.home_iso:
                 problems.append((c, m, "payload variant/home"))
-    # The USD issue links its month's /cheapest page once (US-origin, so no other edition does).
+    # The USD issue links each window month's /cheapest page once, in window
+    # order (US-origin, so no other edition does).
     for c in V:
         for m in range(1, 13):
-            n_links = snap[c][str(m)][1].count("https://wandergrade.com/cheapest/")
-            want = 'href="https://wandergrade.com/cheapest/%s"' % newsletter._MONTH_SLUGS[m - 1]
-            if n_links != (1 if c == "USD" else 0) or (c == "USD" and want not in snap[c][str(m)][1]):
-                problems.append((c, m, "cheapest link", n_links))
-    # Every edition's issue is for its month's next occurrence (render_cheapest.year_for,
-    # the /cheapest page's own year): the payload carries that year and the
-    # quote is the one for it. (Until Dec 2026 the intro printed the year,
-    # "February 2027"; the one-paragraph intro names the month alone.)
-    import fxtracker.render_cheapest as RCH
-    for c in V:
-        for m in range(1, 13):
-            y = RCH.year_for(m, ds.TODAY)
             body = snap[c][str(m)][1]
-            if datas[c][m]["year"] != y or newsletter._quote_for(y, m) not in body:
-                problems.append((c, m, "year", y))
-    results.append(ok(not problems, "subjects unique per month; wording, footer, emoji, home exclusion, year, "
-                      "markup all right (%d renders)%s" % (12 * len(V), "" if not problems else
-                                                             " -> %r" % problems[:4])))
-    # The 2026-11 wording (Doug, 2026-11-03): an issue sent on the 1st
-    # features the month two ahead, so each piece names that month instead
-    # of "this month" (which read as the month it arrived in).
+            got = re.findall(r"href='https://wandergrade\.com/cheapest/([a-z]+)'", body)
+            want = [picks.MONTHS[x - 1].lower() for x in win_of(m)] if c == "USD" else []
+            if got != want or body.count("https://wandergrade.com/cheapest/") != len(want):
+                problems.append((c, m, "cheapest links", got))
+    # Every edition's window and its years are the ones worked out from the
+    # start alone, and the closing quote is the window's middle month's (the
+    # single-month issue's featured month, so the rotation runs on unbroken:
+    # the Jan 1 Feb-Apr issue gets March's, not Dec 1's February one), never
+    # the first month's. (Until Dec 2026 the intro printed the year; the
+    # one-paragraph intro names the months alone.)
+    for c in V:
+        for m in range(1, 13):
+            body, d = snap[c][str(m)][1], datas[c][m]
+            w, ys = win_of(m), years_of(m)
+            if (d["window"] != w or d["window_years"] != ys or d["year"] != ys[0] or d["month"] != m
+                    or newsletter._quote_for(ys[1], w[1]) not in body or newsletter._quote_for(ys[0], w[0]) in body):
+                problems.append((c, m, "window, years or quote", d.get("window"), d.get("window_years")))
+    results.append(ok(not problems, "subjects unique per window; wording, footer ('each pick in the month shown'), "
+                      "emoji, home exclusion, USD's /cheapest links (each window month, in order), the window and "
+                      "its years, the middle month's quote, markup all right (%d renders)%s"
+                      % (12 * len(V), "" if not problems else " -> %r" % problems[:4])))
+    # The window's wording (Doug, 2026-11-03: "window 1-3"; the window
+    # branch's words, carried onto the redesign): the subject names the
+    # window with an ASCII hyphen ("Feb-Apr", the duplicate-send key, plain
+    # ASCII after the emoji so find_sent's needle is inside it), the hidden
+    # preheader the window (FX-strong and plain forms), each card and gem its
+    # own month in its chip and its guide link, the top card's fare basis
+    # its own month's name, the big button the site's Any time view; no "this
+    # month", "sweet spot" or "two months", and none of the window branch's
+    # old-layout pieces (👇, "standouts", the 📅 box).
     import html as _html
     worded = []
-    n_basis = 0
+    n_basis = n_later = 0
     for c, v in V.items():
         for m in range(1, 13):
             subj, body = snap[c][str(m)]
             d = datas[c][m]
-            mn = picks.MONTHS[m - 1]
+            w = win_of(m)
+            first_, last_ = picks.MONTHS[w[0] - 1], picks.MONTHS[w[-1] - 1]
             nstrong = sum(1 for s_ in d["picks"] if (s_.get("fx") or 0) >= 3)
-            pre = ("Plan ahead: after inflation, your %s goes further than usual in %d of %s’s picks."
-                   % (v.noun, nstrong, mn) if nstrong else
-                   "Plan ahead: %d destinations graded A+ to F on value, safety, weather and flights for %s."
-                   % (len(d["picks"]), mn))
+            pre = ("Plan ahead: after inflation, your %s goes further than usual in %d of these picks."
+                   % (v.noun, nstrong) if nstrong else
+                   "Plan ahead: %d destinations graded A+ to F, each in its best month from %s to %s."
+                   % (len(d["picks"]), first_, last_))
+            cards = d["picks"] + d["gems"]
             hero = d["picks"][0]
             month_fare = hero.get("fly") is not None and hero.get("fly_basis") == "month"
             n_basis += month_fare
+            n_later += sum(1 for s_ in cards if s_["month"] != w[0])
+            vo = "" if c == "USD" else "&vo=" + v.home_iso
+            needle = subj.encode("ascii", "ignore").decode("ascii").strip()
             want = [
-                subj == "\U0001f9ed %s trips: where your %s goes furthest" % (mn, v.noun),
+                subj == "\U0001f9ed %s-%s trips: where your %s goes furthest" % (abbr(w[0]), abbr(w[-1]), v.noun),
+                needle == "%s-%s trips: where your %s goes furthest" % (abbr(w[0]), abbr(w[-1]), v.noun),
                 body.startswith('<div style="display:none;') and body.count("&#847;") == 10
                 and ('overflow:hidden">%s&#847;' % _html.escape(pre)) in body,
+                all(s_["month"] in w for s_ in cards),
+                re.findall(r">Best&nbsp;in&nbsp;([A-Z][a-z]{2})</span>", body) == [abbr(s_["month"]) for s_ in cards],
+                set(re.findall(r"tab=guide&gc=([A-Z]{2})&vmn=(\d+)", body))
+                == set((s_["iso"], str(s_["month"])) for s_ in cards),
                 body.count(" vs the route’s usual)") == month_fare
-                and (not month_fare or "(%s vs the route’s usual)" % mn in body),
-                "this month" not in body.lower() and "sweet spot" not in body,
+                and (not month_fare or "(%s vs the route’s usual)" % picks.MONTHS[hero["month"] - 1] in body),
+                body.count('href="https://wandergrade.com/?vmf=1%s"' % vo) == 1 and "wandergrade.com/?vmn=" not in body,
+                "this month" not in body.lower() and "sweet spot" not in body and "two months" not in body,
+                not any(x in body for x in ("\U0001f447", "standouts", "\U0001f4c5", "best month for each")),
             ]
             if not all(want):
                 worded.append((c, m, want))
-    results.append(ok(not worded and n_basis > 0,
-                      "the 2026-11 wording in all %d renders: subject '{Month} trips: where your {noun} goes "
-                      "furthest', preheader 'Plan ahead: …' naming the month (FX-strong and plain forms), "
-                      "the hero fare '({Month} vs the route’s usual)' (%d heroes), no 'this month' or 'sweet "
-                      "spot' left%s" % (12 * len(V), n_basis, "" if not worded else " -> %r" % worded[:3])))
+    results.append(ok(not worded and n_basis > 0 and n_later > 0,
+                      "the window's wording in all %d renders: subject '{Mon}-{Mon} trips: where your {noun} goes "
+                      "furthest' (ASCII hyphen, its needle the subject less the emoji), preheader 'Plan ahead: …' "
+                      "naming the window (FX-strong and plain forms), each card's and gem's month in the window, in "
+                      "its chip and in every link to its guide (%d cards not in the window's first month), the top "
+                      "card's fare '({Month} vs the route’s usual)' in its own month (%d top cards), the big button "
+                      "on ?vmf=1; no 'this month', 'sweet spot', 'two months', 👇, 'standouts' or 📅%s"
+                      % (12 * len(V), n_later, n_basis, "" if not worded else " -> %r" % worded[:3])))
     # The Dec 2026 first screen (Doug, 2026-11-09): one brand line, then one
-    # paragraph that counts the picks and names the month, then the top card.
+    # paragraph that counts the picks and names the months, then the top card.
+    # The window's paragraph names its first and last months in the bold
+    # part, in window order and with no year ("November to January" across
+    # the year end), says once that each pick is graded in its best month
+    # (the window branch's 📅 sentence, folded in), and asks the window
+    # branch's "Going a set month?" (a one-month window reads as the
+    # single-month issue: 6 below).
     # The tagline, the long intro with "{Month}’s standouts", the 📅 box and
     # the "Top picks" heading are gone (the two checks of them went with
     # them); the banknote sentence is there exactly when a pick has the
@@ -346,18 +429,19 @@ def main():
         for m in range(1, 13):
             body = snap[c][str(m)][1]
             d = datas[c][m]
-            mn = picks.MONTHS[m - 1]
+            w = win_of(m)
             nstrong = sum(1 for s_ in d["picks"] if (s_.get("fx") or 0) >= 3)
             n_plain += not nstrong
             marks = "%s&nbsp;marks where your %s goes further than usual right now." % (v.fx_emoji, v.noun)
-            opens = ('<p style="font-size:16px;line-height:24px;color:#111;margin:0 0 16px"><b>%d top picks '
-                     'for %s</b>, graded A+ to F on money, safety, weather and flights.' % (len(d["picks"]), mn))
+            opens = ('<p style="font-size:16px;line-height:24px;color:#111;margin:0 0 16px"><b>%d top picks, '
+                     '%s to %s</b>, each graded A+ to F in its best month on money, safety, weather and flights.'
+                     % (len(d["picks"]), picks.MONTHS[w[0] - 1], picks.MONTHS[w[-1] - 1]))
             panel = body.split("\n", 2)[2].lstrip() if body.count("\n") > 1 else ""
             want = [
                 panel.startswith('<div style="font-size:20px;line-height:26px;font-weight:800;color:#111;'
                                  'text-align:center;margin:0 0 10px">\U0001f30d WanderGrade</div>\n  ' + opens),
                 (" " + marks in body) == bool(nstrong) and ("marks where " in body) == bool(nstrong),
-                " Going another month? <a href=" in body and body.count("<p") == 1,
+                " Going a set month? <a href=" in body and body.count("<p") == 1 and "Going another" not in body,
                 # ... straight above the top card
                 re.search(r"</a></p>\s*<div style=\"background:#ffffff;border:1px solid #e6e6e6", body) is not None,
                 not any(x in body for x in ("Where Should I Travel Next?", "standouts", "\U0001f4c5", "Top picks",
@@ -369,19 +453,26 @@ def main():
                 screen.append((c, m, want))
     results.append(ok(not screen and 0 < n_plain < len(cells),
                       "the first screen in all %d renders: the brand line '🌍 WanderGrade' opens the panel, then "
-                      "one paragraph '<b>N top picks for {Month}</b>, graded A+ to F on money, safety, "
-                      "weather and flights.' with the real number of picks, '{banknote} marks where your {noun} "
-                      "goes further than usual right now.' exactly when a pick has the dollar line (%d renders "
-                      "have none), 'Going another month?' and its link, then the top card; no tagline, old "
+                      "one paragraph '<b>N top picks, {First} to {Last}</b>, each graded A+ to F in its best month "
+                      "on money, safety, weather and flights.' with the real number of picks, '{banknote} marks "
+                      "where your {noun} goes further than usual right now.' exactly when a pick has the dollar "
+                      "line (%d renders have none), 'Going a set month?' and its link, then the top card; no tagline, old "
                       "intro, 📅 box, 'Top picks' heading or 'best-value'; the footer's brand line says what "
                       "WanderGrade is%s"
                       % (len(cells), n_plain, "" if not screen else " -> %r" % screen[:3])))
     # Wording samples from the spec.
     eur1 = snap["EUR"]["1"]
-    results.append(ok(eur1[0] == "\U0001f9ed January trips: where your euro goes furthest"
+    results.append(ok(eur1[0] == "\U0001f9ed Jan-Mar trips: where your euro goes furthest"
                       and re.search(r">Prices ~\d+% below German&nbsp;levels</div>", eur1[1])
-                      and "Grades are for a traveler from Germany (paying in euros) planning January travel;"
-                      in eur1[1], "EUR: spec's subject, 'below German levels', footer"))
+                      and "Grades are for a traveler from Germany (paying in euros), each pick in the month shown;"
+                      in eur1[1], "EUR: the window's subject ('Jan-Mar trips'), 'below German levels', footer"))
+    results.append(ok(snap["USD"]["2"][0] == "\U0001f9ed Feb-Apr trips: where your dollar goes furthest"
+                      and "<b>5 top picks, February to April</b>, each graded" in snap["USD"]["2"][1]
+                      and snap["USD"]["11"][0] == "\U0001f9ed Nov-Jan trips: where your dollar goes furthest"
+                      and "<b>5 top picks, November to January</b>, each graded" in snap["USD"]["11"][1]
+                      and datas["USD"][11]["window_years"] == [2026, 2026, 2027],
+                      "USD: the Jan 1 issue is 'Feb-Apr trips', '5 top picks, February to April'; a window across "
+                      "the year end reads 'Nov-Jan trips', 'November to January' (no year)"))
     cad = "".join(b for _, b in snap["CAD"].values())
     results.append(ok("\U0001f4b5&nbsp;marks where your Canadian dollar goes further than usual right now." in cad
                       and re.search(r">\U0001f4b5 Canadian dollar goes ~\d+% further than&nbsp;usual</div>", cad)
@@ -436,12 +527,12 @@ def main():
                 want = "&vo=" + v.home_iso
                 if not guide or any(not u.endswith(want) for u in guide):
                     bad_links.append((c, m, "guide link without " + want))
-                if "%s/?vmn=%d%s" % (newsletter.SITE, m, want) not in body:
-                    bad_links.append((c, m, "month link without " + want))
+                if '"%s/?vmf=1%s"' % (newsletter.SITE, want) not in body:
+                    bad_links.append((c, m, "Any time link without " + want))
                 if "%s/?vo=%s" % (newsletter.SITE, v.home_iso) not in body:
                     bad_links.append((c, m, "pick-your-month link without vo"))
-    results.append(ok(not bad_links, "non-USD editions link with vo=<home> (guides, month, Top Picks); "
-                      "USD links unchanged%s" % ("" if not bad_links else " -> %r" % bad_links[:3])))
+    results.append(ok(not bad_links, "non-USD editions link with vo=<home> (guides, the Any time button, Top "
+                      "Picks); USD links carry none%s" % ("" if not bad_links else " -> %r" % bad_links[:3])))
     sw = "Want another currency’s edition? Reply and say which"
     results.append(ok(all((sw in snap[c][str(m)][1]) == (c != "USD") for c in V for m in range(1, 13)),
                       "every non-USD footer says how to switch editions; USD's doesn't"))
@@ -633,7 +724,7 @@ def main():
                       "anything else is left alone (%d cases)%s" % (len(cases), bad or "")))
 
     print("6. every email says what its payload says (digest_check)")
-    said, n = [], {"lines": 0, "links": 0, "images": 0, "badges": 0, "credits": 0}
+    said, n = [], {"lines": 0, "links": 0, "images": 0, "badges": 0, "chips": 0, "credits": 0}
     for c, m in cells:
         subj, body = snap[c][m]
         probs = dc.check(newsletter, picks, V[c], datas[c][int(m)], subj, body)
@@ -642,20 +733,43 @@ def main():
         want = dc.expected(newsletter, picks, V[c], datas[c][int(m)])
         for k in n:
             n[k] += len(want[k])
-    results.append(ok(not said and n["credits"] == n_cov and n["badges"] == 8 * len(cells),
-                      "all %d renders: every visible line with its non-breaking spaces (%d: the intro's count "
-                      "and banknote sentence, each card's and gem's name, four letters, source and money "
-                      "lines, the grade key, the footer), every link's address, words, colour and underline "
-                      "(%d), every image's address, alt text and the guide it links to (%d: the top card's "
-                      "banner, the compact cards' small copies, the flags), every Overall badge's letter and "
-                      "its fill and letter colour as the site's stylesheet has them (%d, each right after "
-                      "its name's link and outside it, unable to wrap, the top card's the biggest) and every "
-                      "photo credit's country, photographer, file page, licence and licence link (%d, one "
-                      "for each card with a photo, in card order) are the payload's; the credits sit right "
-                      "under the quote and above the footer, which is the grade key, the grades-for line and "
-                      "the brand line; every line is a block with its own size and line height%s"
-                      % (len(cells), n["lines"], n["links"], n["images"], n["badges"], n["credits"],
-                         "" if not said else " -> %r" % said[:3])))
+    n_budget = sum(1 for c, m in cells for x in dc.expected(newsletter, picks, V[c], datas[c][int(m)])["links"]
+                   if "/cheapest/" in x[1])
+    results.append(ok(not said and n["credits"] == n_cov and n["badges"] == n["chips"] == 8 * len(cells)
+                      and n_budget == 36,
+                      "all %d window renders: every visible line with its non-breaking spaces (%d: the intro's "
+                      "count, months and banknote sentence, each card's and gem's name, badge and chip, four "
+                      "letters, source and money lines, the budget line and its row of month buttons, the "
+                      "window's grade key, the footer's 'each pick in the month shown'), every link's address, "
+                      "words, colour and underline (%d: each guide link in its card's own month, the %d budget "
+                      "buttons, the Any time button), every image's address, alt text and the guide it links to "
+                      "(%d: the top card's banner, the compact cards' small copies, the flags), every Overall "
+                      "badge's letter and its fill and letter colour as the site's stylesheet has them (%d, each "
+                      "right after its name's link and outside it, unable to wrap, the top card's the biggest), "
+                      "every chip's month (%d, right after its badge, outside the link, ringed, 12px, unable to "
+                      "wrap), each budget button a GREEN-outlined pill in the row under the budget line, and every "
+                      "photo credit's country, photographer, file page, licence and licence link (%d, one for each "
+                      "card with a photo, in card order) are the payload's; the credits sit right under the quote "
+                      "and above the footer, which is the grade key, the grades-for line and the brand line; every "
+                      "line is a block with its own size and line height%s"
+                      % (len(cells), n["lines"], n["links"], n_budget, n["images"], n["badges"], n["chips"],
+                         n["credits"], "" if not said else " -> %r" % said[:3])))
+    # ... and with a one-month window (the single month's picks, each card
+    # tagged with that month): the redesign's own intro and grade key, the
+    # window's preheader, chip, footer, budget button and Any time button.
+    said1 = [(c, m, dc.check(newsletter, picks, V[c], one_data[c][int(m)], *one_snap[c][m])[:2]) for c, m in cells
+             if dc.check(newsletter, picks, V[c], one_data[c][int(m)], *one_snap[c][m])]
+    intro1 = [(c, m) for c, m in cells
+              if ("<b>%d top picks for %s</b>, graded A+ to F on " % (len(one_data[c][int(m)]["picks"]),
+                                                                       picks.MONTHS[int(m) - 1])) not in one_snap[c][m][1]
+              or "Reading the grades:</b> the badge is the Overall grade, an equal mix of the others." not in one_snap[c][m][1]
+              or ("is %s’s usual weather." % picks.MONTHS[int(m) - 1]) not in one_snap[c][m][1]
+              or one_snap[c][m][1].count(">Best&nbsp;in&nbsp;%s</span>" % abbr(int(m))) != 8]
+    results.append(ok(not said1 and not intro1,
+                      "all %d one-month window renders say what their payload says, with the single-month "
+                      "intro ('<b>N top picks for {Month}</b>') and grade key ('{Month}’s usual weather'), and "
+                      "a chip naming that month on each of the 8 cards and gems%s"
+                      % (len(cells), "" if not (said1 or intro1) else " -> %r %r" % (said1[:2], intro1[:2]))))
     # Credits the frozen months don't have: a top card with no photo (no
     # entry, and the others keep their order), a licence with no link (plain
     # text), and a photographer's name with markup in it (printed as given,
@@ -724,12 +838,12 @@ def main():
                     r"Global Affairs Canada</span>.*?)(</div>)", lambda mm: mm.group(1) + group + mm.group(2) + "</span>" + mm.group(3),
                     bg, 1)
     intro_of = lambda bd: re.search(r"<p [^>]*>(.*?)</p>", bd, re.S).group(1)
-    results.append(ok(not (p4 or p1) and intro_of(b4).startswith("<b>4 top picks for February</b>, graded")
-                      and intro_of(b1).startswith("<b>1 top pick for February</b>, graded")
-                      and "picks for" not in b1 and b1.count("See the guide&nbsp;→") == 0
+    results.append(ok(not (p4 or p1) and intro_of(b4).startswith("<b>4 top picks, February to April</b>, each graded")
+                      and intro_of(b1).startswith("<b>1 top pick, February to April</b>, each graded")
+                      and "top picks" not in b1 and b1.count("See the guide&nbsp;→") == 0
                       and b4.count("See the guide&nbsp;→") == 3,
-                      "four picks read '4 top picks for February', one reads '1 top pick for February' (no "
-                      "plural, no compact card), and each email says what its payload says%s"
+                      "four picks read '4 top picks, February to April', one reads '1 top pick, February to "
+                      "April' (no plural, no compact card), and each email says what its payload says%s"
                       % ("" if not (p4 or p1) else " -> %r" % (p4 + p1)[:3])))
     results.append(ok(not pn and "Safety grade from" not in bn_ and " per " not in bn_ and "None" not in bn_
                       and "Safety grade from US State Dept advisories" in snap["USD"]["2"][1],
@@ -742,24 +856,33 @@ def main():
                       "the others keep theirs, and the intro and the key still speak of flights%s"
                       % ("" if not pf else " -> %r" % pf[:3])))
     results.append(ok(not pa and plane not in ba and "flights" not in intro_of(ba)
-                      and intro_of(ba).startswith("<b>5 top picks for February</b>, graded A+ to F on money, "
-                                                  "safety and weather.")
+                      and intro_of(ba).startswith("<b>5 top picks, February to April</b>, each graded A+ to F in "
+                                                  "its best month on money, safety and weather.")
                       and "usual weather.</div>" in ba and "estimated" not in ba and "the fare against" not in ba,
                       "with no fare data at all (picks leaves Flights out of every grade) no row shows ✈️, the "
-                      "intro reads 'graded A+ to F on money, safety and weather.' and the grade key ends at "
+                      "intro reads '… on money, safety and weather.' and the grade key ends at "
                       "the weather%s" % ("" if not pa else " -> %r" % pa[:3])))
     results.append(ok(not pp and dp["picks"][1]["photo_credit"] and dp["picks"][1]["name"] + ":" not in bp
                       and [x[0] for x in dc.Email(bp).credits] == [s_["name"] for i, s_ in enumerate(dp["picks"]) if i != 1]
                       and len([x for x in dc.Email(bp).images if x["kind"] == "thumb"]) == 3,
                       "a card whose payload has a credit but no photo shows neither: no entry in the credits "
                       "block, no picture%s" % ("" if not pp else " -> %r" % pp[:3])))
+    # (the flowing row's last two grades are held together: with the chip in
+    # its first line, its last grade alone took the second line at 600px)
+    mm_g = re.search(r"<div style='[^']*'>(?:(?!<div).)*?per Global Affairs Canada</span>(?:(?!<div).)*?</div>", bg)
+    row_g = mm_g.group(0) if mm_g else "\0not in the body\0"
+    loose = bg.replace(row_g, row_g.replace("&nbsp;&middot;&nbsp;", "&nbsp;&middot; "), 1)
     results.append(ok(not pg and snap["USD"]["2"][1].count(group) == 3 and bg.count(group) == 2
                       and "per Global Affairs Canada</span>&nbsp;&middot; " in bg and forced != bg
-                      and forced.count(group) == 3 and dc.check(newsletter, picks, V["USD"], dg, snap["USD"]["2"][0], forced),
+                      and forced.count(group) == 3 and dc.check(newsletter, picks, V["USD"], dg, snap["USD"]["2"][0], forced)
+                      and row_g.count("&nbsp;&middot;&nbsp;") == 1 and row_g.count("&nbsp;&middot; ") == 2
+                      and re.search(r"&nbsp;&middot;&nbsp;\u2708\ufe0f&nbsp;<b>[^<]*</b></div>$", row_g) is not None
+                      and loose != bg and dc.check(newsletter, picks, V["USD"], dg, snap["USD"]["2"][0], loose),
                       "a gem's four grades are one group that moves to the next line together, except on a "
                       "row that names another government, which flows freely (as one group it is wider than "
-                      "a 360px phone's line: three lines, the last grade alone); forcing that row into a "
-                      "group is reported%s" % ("" if not pg else " -> %r" % pg[:3])))
+                      "a 360px phone's line: three lines, the last grade alone) with its last two grades held "
+                      "together; forcing that row into a group, or letting its last grade go, is reported%s"
+                      % ("" if not pg else " -> %r" % pg[:3])))
     results.append(ok(not pe and "Flights&nbsp;<b>~B</b> <span style='color:#6b7681'>(estimated, no fare yet)</span>" in be
                       and "for the distance" not in be and "route’s usual" not in be,
                       "a top card whose fare is an estimate reads '✈️ Flights ~B (estimated, no fare yet)'%s"
@@ -794,7 +917,17 @@ def main():
     ink_x = "#000000" if ink0 == "#ffffff" else "#ffffff"
     shield = "\U0001f6e1️&nbsp;<b>%s</b>" % picks.SAFE_GRADE[d["picks"][1]["advLvl"]]
     n_picks = len(d["picks"])
-    quote_src = dc.QUOTES[(d["year"] * 12 + d["month"]) % len(dc.QUOTES)][2]
+    # The window: its months and years, the quote of its middle month (and
+    # its first month's, which must not be there), the first card in another
+    # month than the first, and the top card.
+    wd, wy = d["window"], d["window_years"]
+    quote_src = dc.QUOTES[(wy[1] * 12 + wd[1]) % len(dc.QUOTES)][2]
+    quote_mid, quote_first = (dc.QUOTES[(wy[i] * 12 + wd[i]) % len(dc.QUOTES)][0] for i in (1, 0))
+    later = next(s_ for s_ in d["picks"] + d["gems"] if s_["month"] != wd[0])
+    hero_mn = picks.MONTHS[d["picks"][0]["month"] - 1]
+    chip1 = piece(re.search(r" <span style='display:inline-block;padding:1px 7px;[^>]*>Best&nbsp;in&nbsp;[A-Z][a-z]{2}</span>", body))
+    btns = re.findall(r"<a href='https://wandergrade\.com/cheapest/[a-z]+' style='[^']*'><span><span style='[^']*'>[A-Z][a-z]+</span></span></a>", body)
+    btn = lambda i: btns[i] if i < len(btns) else "\0not in the body\0"
     faults = [
         # -- what the cards say
         ("a word added to a card", "check", body.replace("See the guide&nbsp;→", "See the guide now&nbsp;→", 1)),
@@ -844,6 +977,54 @@ def main():
         ("a guide link pointing at another country", "check",
          body.replace("gc=%s&" % d["picks"][0]["iso"], "gc=%s&" % d["picks"][1]["iso"], 1)),
         ("a green link turned blue", "check", body.replace('<span style="color:#0a7d28">', '<span style="color:#0069FF">', 1)),
+        # -- the window's chip, months and links
+        ("a chip dropped from a card", "check", body.replace(chip1, "", 1)),
+        ("a chip naming the window's first month on a card in another", "check",
+         body.replace(">Best&nbsp;in&nbsp;%s</span>" % abbr(later["month"]), ">Best&nbsp;in&nbsp;%s</span>" % abbr(wd[0]), 1)),
+        ("a chip before its badge", "check", body.replace(badge1 + chip1, chip1 + badge1, 1)),
+        ("a chip moved inside its name's link", "check",
+         body.replace("</span></span></a>" + badge1 + chip1, chip1 + "</span></span></a>" + badge1, 1)),
+        ("a chip turned into a link", "check",
+         body.replace(chip1, ' <a href="%s/?vmf=1" style="color:#0a7d28;text-decoration:none"><span><span style="color:#0a7d28">'
+                      % newsletter.SITE + chip1[1:] + "</span></span></a>", 1)),
+        ("an 11px chip", "both", body.replace("font-size:12px;font-weight:600;line-height:16px",
+                                              "font-size:11px;font-weight:600;line-height:15px", 1)),
+        ("a chip that can wrap", "check", body.replace("white-space:nowrap;vertical-align:middle", "vertical-align:middle", 1)),
+        ("a chip with no ring", "check", body.replace("padding:1px 7px;border:1px solid #0a7d28;", "padding:1px 7px;", 1)),
+        ("a card's guide link in the window's first month", "check",
+         body.replace("gc=%s&vmn=%d" % (later["iso"], later["month"]), "gc=%s&vmn=%d" % (later["iso"], wd[0]), 1)),
+        ("the top card's fare basis naming another month", "check",
+         body.replace("(%s vs the route’s usual)" % hero_mn, "(%s vs the route’s usual)" % picks.MONTHS[d["picks"][0]["month"] % 12], 1)),
+        ("the intro without 'in its best month'", "check",
+         body.replace(", each graded A+ to F in its best month on ", ", each graded A+ to F on ", 1)),
+        ("the intro naming the window's first month alone", "check",
+         body.replace("<b>%d top picks, %s to %s</b>" % (n_picks, picks.MONTHS[wd[0] - 1], picks.MONTHS[wd[-1] - 1]),
+                      "<b>%d top picks for %s</b>" % (n_picks, picks.MONTHS[wd[0] - 1]), 1)),
+        ("the intro asking 'Going another month?'", "check", body.replace(" Going a set month? ", " Going another month? ", 1)),
+        ("the hidden preheader back to 'of {Month}’s picks'", "check",
+         body.replace(" of these picks.&#847;", " of %s’s picks.&#847;" % picks.MONTHS[wd[0] - 1], 1)),
+        ("a budget button dropped", "check", body.replace(" " + btn(1), "", 1)),
+        ("the budget buttons out of order", "check", body.replace(btn(0) + " " + btn(1), btn(1) + " " + btn(0), 1)),
+        ("a budget button with a short month name", "check",
+         body.replace(btn(0), btn(0).replace(">%s<" % picks.MONTHS[wd[0] - 1], ">%s<" % abbr(wd[0])), 1)),
+        ("a budget button's outline back to the pale #cfe8d6", "check",
+         body.replace(btn(0), btn(0).replace("border:1px solid #0a7d28", "border:1px solid #cfe8d6"), 1)),
+        ("a budget button's label out of its spans", "both",
+         body.replace(btn(0), re.sub(r"<span><span style='[^']*'>([A-Z][a-z]+)</span></span>", r"\1", btn(0)), 1)),
+        ("a budget button moved above the gems", "check",
+         body.replace(" " + btn(2), "", 1).replace("Under-the-radar, high-value spots the crowds miss:</div>",
+                                                   "Under-the-radar, high-value spots the crowds miss:</div>" + btn(2), 1)),
+        ("the big button back on ?vmn=", "check",
+         body.replace('href="%s/?vmf=1"' % newsletter.SITE, 'href="%s/?vmn=%d"' % (newsletter.SITE, wd[0]), 1)),
+        ("the footer back to 'planning {Month} travel'", "check",
+         body.replace(", each pick in the month shown;", " planning %s travel;" % picks.MONTHS[wd[0] - 1], 1)),
+        ("the grade key's weather naming the window's first month", "check",
+         body.replace("is that month’s usual weather.", "is %s’s usual weather." % picks.MONTHS[wd[0] - 1], 1)),
+        ("the grade key's badge clause back to the single month's", "check",
+         body.replace("the badge is the month’s Overall, mixing the others equally.",
+                      "the badge is the Overall grade, an equal mix of the others.", 1)),
+        ("the quote of the window's first month", "check",
+         body.replace("“%s”" % _html.escape(quote_mid), "“%s”" % _html.escape(quote_first), 1)),
         # -- the gems
         ("a gem's four grades out of their group", "check",
          body.replace("<span style='display:inline-block'>", "<span>", 1)),
@@ -854,7 +1035,7 @@ def main():
         # -- the first screen and the footer
         ("the intro counting one pick too many", "check",
          body.replace("<b>%d top picks" % n_picks, "<b>%d top picks" % (n_picks + 1), 1)),
-        ("'best-value trips' back in the intro", "check", body.replace(" top picks for ", " best-value trips for ", 1)),
+        ("'best-value trips' back in the intro", "check", body.replace(" top picks, ", " best-value trips, ", 1)),
         ("the banknote sentence dropped from the intro", "check",
          body.replace(" \U0001f4b5&nbsp;marks where your dollar goes further than usual right now.", "", 1)),
         ("the intro's banknote free to end a line alone", "check", body.replace("\U0001f4b5&nbsp;marks", "\U0001f4b5 marks", 1)),
@@ -926,9 +1107,16 @@ def main():
         found = {"check": bool(dc.check(newsletter, picks, v, d, subj, mutant)), "proofing": bool(dc.proofing(mutant))}
         if not all(found[k] for k in (("check", "proofing") if by == "both" else (by,))):
             missed.append((name, found))
-    results.append(ok(not missed and not dc.check(newsletter, picks, v, d, subj, body) and not dc.proofing(body),
-                      "controls: each of %d deliberate faults is reported (%s)%s"
-                      % (len(faults), "; ".join(f[0] for f in faults), "" if not missed else " -> MISSED %r" % missed)))
+    # The subject is no part of the body: its faults on their own.
+    bad_subj = [x for x in (subj.replace("-", "\u2013"), subj.replace("Feb-Apr", "February"),
+                            subj.replace("Feb-Apr", "February-April"), subj.replace("Feb-Apr", "Feb-Mar"))
+                if x == subj or not dc.check(newsletter, picks, v, d, x, body)]
+    results.append(ok(not missed and not bad_subj and not dc.check(newsletter, picks, v, d, subj, body)
+                      and not dc.proofing(body),
+                      "controls: each of %d deliberate faults is reported (%s), and so are 4 subjects that aren't "
+                      "the window's ('Feb–Apr' with an en dash, 'February', 'February-April', 'Feb-Mar')%s"
+                      % (len(faults), "; ".join(f[0] for f in faults),
+                         "" if not (missed or bad_subj) else " -> MISSED %r %r" % (missed, bad_subj))))
     # ... and the control list itself: a fault built on a piece the body
     # doesn't have is a line here, not a crash (it used to stop the run at
     # the first changed fixture number, with sections 7 and 8 never run).
@@ -938,14 +1126,16 @@ def main():
 
     print("7. Buttondown can't restyle it (digest_check.proofing)")
     unproof = [(c, m, dc.proofing(snap[c][m][1])[:2]) for c, m in cells if dc.proofing(snap[c][m][1])]
+    unproof += [(c, m, "one-month", dc.proofing(one_snap[c][m][1])[:2]) for c, m in cells if dc.proofing(one_snap[c][m][1])]
     results.append(ok(not unproof,
-                      "all %d renders: the intro is the only <p> (and no list markup), and it and the one "
+                      "all %d window renders and %d one-month ones (the chip, the window's intro, the budget "
+                      "buttons and the footer among them): the intro is the only <p> (and no list markup), and it and the one "
                       "heading have their own margin; every link's words sit in two spans with a colour on "
                       "the inner one and text-decoration:none on the <a>; no font-size under %dpx but the "
                       "hidden preheader's; no #888; no image has a side margin; every block that shows words "
                       "has its own colour, font-size and line-height (a button's link too); the brand line is "
                       "there once, first in the panel; the markup nests%s"
-                      % (len(cells), dc.MIN_PX, "" if not unproof else " -> %r" % unproof[:3])))
+                      % (len(cells), len(cells), dc.MIN_PX, "" if not unproof else " -> %r" % unproof[:3])))
     # A control: the email as it was before the redesign fails this, in the
     # ways the delivered Nov 1 2026 issue showed (blue links, 16px small
     # print, 11px credits, #888).
@@ -1042,17 +1232,22 @@ def main():
 
     # The grade key (newsletter._grade_key). Each fact it states, held to the
     # scoring code and to every pick and gem of every frozen render.
+    # (The window issue's cards, each in its own month, and the single-month
+    # issue's, which the one-month window shows: the window's frozen picks
+    # all have the four grades, so the three-grade case is in the latter.)
     import inspect
     climate = picks._load("climate.json")
     every = [(c, int(m), s_) for c, m in cells for s_ in datas[c][int(m)]["picks"] + datas[c][int(m)]["gems"]]
+    every1 = [(c, int(m), s_) for c, m in cells for s_ in one_data[c][int(m)]["picks"] + one_data[c][int(m)]["gems"]]
     comps = lambda s_: [s_[k] for k in ("afford", "safe", "wx", "fly") if s_.get(k) is not None]
-    off = [(c, m, s_["iso"]) for c, m, s_ in every
+    off = [(c, m, s_["iso"]) for c, m, s_ in every + every1
            if picks.clamp100(sum(comps(s_)) / float(len(comps(s_)))) != s_["value"]]
     results.append(ok(len(set(picks.WEIGHTS.values())) == 1 and sorted(picks.WEIGHTS) == ["afford", "fly", "safe", "wx"]
-                      and not off and any(len(comps(s_)) == 3 for _c, _m, s_ in every),
-                      "'the badge is the Overall grade, an equal mix of the others': picks.WEIGHTS are equal, and "
-                      "every one of %d picks and gems has an Overall that is the plain mean of the grades it "
-                      "has (some have three: no weather data)%s" % (len(every), "" if not off else " -> %r" % off[:3])))
+                      and not off and any(len(comps(s_)) == 3 for _c, _m, s_ in every1),
+                      "'an equal mix of the others' ('mixing the others equally' in a window issue): picks.WEIGHTS "
+                      "are equal, and every one of %d window and %d one-month picks and gems has an Overall that "
+                      "is the plain mean of the grades it has (some one-month ones have three: no weather data)%s"
+                      % (len(every), len(every1), "" if not off else " -> %r" % off[:3])))
 
     def afford(s_):
         price = picks.clamp100(((1.3 - s_["pl"]) / 0.95) * 100)
@@ -1078,16 +1273,23 @@ def main():
                       "is named': every edition's key names its own main source (picks.ADV_SRC_SHORT of its "
                       "adv_source), and no pick or gem in any render is above Level 2%s"
                       % ("" if not (off or named) else " -> %r %r" % (off[:3], named[:3]))))
+    # "that month's usual weather" in a window issue: each card's own month,
+    # the one its chip names, which differs from the window's first on
+    # many; "{Month}'s usual weather" in a one-month one.
     wx = lambda iso, m: ((climate.get(iso) or {}).get("scores") or [None] * 12)[m - 1]
-    off = [(c, m, s_["iso"]) for c, m, s_ in every
-           if s_["wx"] != wx(s_["iso"], m) or (s_["fly"] is None) != (s_["fly_basis"] is None)
+    off = [(c, m, s_["iso"]) for c, m, s_ in every + every1
+           if s_["wx"] != wx(s_["iso"], s_["month"]) or (s_["fly"] is None) != (s_["fly_basis"] is None)
            or s_["fly_basis"] not in ("month", "distance", None)]
+    off += [(c, m, s_["iso"], "one-month") for c, m, s_ in every1 if s_["month"] != m]
+    moved = sum(1 for c, m, s_ in every if s_["month"] != m and wx(s_["iso"], s_["month"]) != wx(s_["iso"], m))
     bases = sorted(set(str(s_["fly_basis"]) for _c, _m, s_ in every))
-    results.append(ok(not off and bases == ["distance", "month"],
-                      "'{Month}’s usual weather' and 'the fare against the usual for that route or distance': "
-                      "every weather grade is climate.json's score for the issue's month, and every fare grade "
-                      "is on one of the two bases (%s)%s"
-                      % (", ".join(bases), "" if not off else " -> %r" % off[:3])))
+    results.append(ok(not off and moved > 0 and bases == ["distance", "month"],
+                      "'that month’s usual weather' (window) and '{Month}’s usual weather' (one month), and 'the "
+                      "fare against the usual for that route or distance': every weather grade is climate.json's "
+                      "score for its card's own month (%d window cards would read otherwise in the window's first "
+                      "month), and every fare grade is on one of the two bases (%s), the key naming no month for "
+                      "it since a distance-based fare is the year-round one%s"
+                      % (moved, ", ".join(bases), "" if not off else " -> %r" % off[:3])))
     # "(~ = estimated)". A route with no cached fare is counted as a typical
     # fare for its distance: picks gives it a fixed 70 on the distance basis
     # and sets fareEst. Each such card shows "~" before its Flights letter,
@@ -1114,9 +1316,14 @@ def main():
                       "'year-round, for the distance'%s"
                       % (len(est), len(every), n_usd, len(est_tops),
                          "" if not (off or marks or tops) else " -> %r %r %r" % (off[:3], marks[:3], tops[:3]))))
+    count_words = lambda key: len([w for w in re.sub(r"<[^>]+>", " ", key.replace("&nbsp;", " ")).split()
+                                   if re.search(r"[A-Za-z0-9]", w)])
     key = piece(re.search(r"<b>Reading the grades:</b>.*?</div>", snap["USD"]["2"][1]))
-    words = [w for w in re.sub(r"<[^>]+>", " ", key.replace("&nbsp;", " ")).split() if re.search(r"[A-Za-z0-9]", w)]
-    results.append(ok(40 < len(words) <= 70, "the grade key is one short paragraph (%d words in the USD edition)" % len(words)))
+    key1 = piece(re.search(r"<b>Reading the grades:</b>.*?</div>", one_snap["USD"]["2"][1]))
+    words, words1 = count_words(key), count_words(key1)
+    results.append(ok(40 < words <= 70 and 40 < words1 <= 70 and "the month’s Overall" in key and "that month’s usual weather" in key,
+                      "the grade key is one short paragraph (%d words in the USD window issue, %d with one month)"
+                      % (words, words1)))
 
     print("\n%d/%d passed" % (sum(1 for r in results if r), len(results)))
     return 0 if all(results) else 1

@@ -5,6 +5,7 @@ its payload (digest_check.py), and compared with another code tree's.
 
     /usr/bin/python3 scripts/digest_snapshot.py --root <tree> --out <file.json>
         [--variants USD|all|EUR,GBP] [--html-dir DIR] [--month N] [--data-out <file.json>]
+        [--window N | --single]
 
 <tree> is any checkout of the repo (this one, or extract_code's copy of an
 older commit's code): its fxtracker package and public/ data are what get
@@ -32,9 +33,20 @@ fixtures must not move the golden output.
 
 Writes {"USD": {"1": [subject, body], ...}, ...}. --data-out also writes the
 payloads the bodies were rendered from ({"USD": {"1": {...}, ...}, ...}:
-picks.build's for a USD-only run, picks.build_variant's otherwise), which is
-how one tree's picks, grades, links and numbers are compared with another's
-whatever either email looks like.
+picks.build_window's (picks.build's in a tree without the window) for a
+USD-only run, picks.build_variant's otherwise), which is how one tree's
+picks, grades, links and numbers are compared with another's whatever either
+email looks like.
+
+The window (Doug, 2026-11-03: "window 1-3"; first issue Jan 1 2027): a tree
+with picks.gather_window renders each month's WINDOW issue, keyed by the
+window's FIRST month, so "2" is the Jan 1 issue (February to April) and
+--month 2 renders it. --window N renders it with an N-month window instead
+(--window 1: the one month [m], which picks what a single-month build picks
+for m). --single renders the single-month issue (picks.build(month=m) /
+picks.build_variant on picks.gather(m)), the payload an older tree such as
+BASE builds, and the one the payload comparisons hold to it. A tree without
+the window (BASE, REDESIGN) always renders that one.
 
 BASE is the commit the Dec 2026 redesign started from. The tests compare this
 tree with it in two ways that don't read the body: the payloads must be equal
@@ -45,6 +57,13 @@ pieces; that machinery went with the redesign (REVIEW3, COVERS, CHEAP_LINK,
 the cost-line and weights grafts, the subject mapping), since a body nearly
 every piece of which changed can't be compared that way. What the body says
 is now checked against its own payload (digest_check.py).
+
+REDESIGN is the Dec 2026 redesign itself (dec/newsletter-polish), which the
+window was carried onto in Nov 2026: scripts/test_digest_window.py
+--wording-base holds this tree's single-month payloads, and its one-month
+window renders less the window's own pieces, to it. WINDOW_REF is the
+window branch (dec/digest-window), built on the old layout: --window-ref
+holds this tree's window payloads, subjects and hidden preheaders to it.
 """
 
 import argparse
@@ -62,6 +81,11 @@ FIX = os.path.join(HERE, "digest_golden", "fixtures")
 TODAY = datetime.date(2026, 10, 3)
 # main before the Dec 2026 redesign (the tree dec/newsletter-polish was cut from).
 BASE = "7a1491f"
+# The Dec 2026 redesign (dec/newsletter-polish), the tree the window was ported onto.
+REDESIGN = "8587315"
+# The window branch (dec/digest-window), on the old layout: its selection,
+# subject and hidden preheader are what the port keeps.
+WINDOW_REF = "59f69b7"
 # Fields this tree adds to a pick or gem that BASE's payload doesn't have, each
 # with its reason. The payload comparison (test_digest_variants 1) sets these
 # aside and nothing else, so name every one.
@@ -210,8 +234,17 @@ def install(root):
     return picks, newsletter, digest_variants
 
 
-def snapshot(root, codes=("USD",), months=range(1, 13), keep_data=False, offline_covers=False):
+def snapshot(root, codes=("USD",), months=range(1, 13), keep_data=False, offline_covers=False,
+             window=None, single=False):
+    """{code: {month: [subject, body]}} (and the payloads with keep_data).
+    A tree with the window (picks.gather_window) renders each month's window
+    issue, keyed by its first month, `window` months long (None: the tree's
+    own picks.WINDOW); `single` renders the single-month issue instead, as a
+    tree without the window does."""
     picks, newsletter, dv = install(root)
+    windowed = hasattr(picks, "gather_window") and not single
+    if window is not None and not windowed:
+        raise ValueError("--window: %s has no picks.gather_window, or --single was asked for" % root)
     if offline_covers:
         # The tree's own lookups on the frozen urlopen: each fails, as with
         # Wikipedia or Commons down, and no pick gets a cover.
@@ -222,13 +255,14 @@ def snapshot(root, codes=("USD",), months=range(1, 13), keep_data=False, offline
     datas = {}
     for m in months:
         if codes == ("USD",):
-            # The legacy entry point, exactly as a USD-only send_digest run
-            # calls it (and the only one an old tree has).
-            data = picks.build(month=m)
+            # The USD-only entry point, exactly as a USD-only send_digest run
+            # calls it: build_window for a tree with the window, else the
+            # legacy build (the only one an old tree has).
+            data = picks.build_window(m, window) if windowed else picks.build(month=m)
             out.setdefault("USD", {})[str(m)] = list(newsletter.render_digest(data))
             datas.setdefault("USD", {})[m] = data
             continue
-        shared = picks.gather(m)
+        shared = picks.gather_window(m, window) if windowed else picks.gather(m)
         for c in codes:
             data = picks.build_variant(shared, dv.VARIANTS[c])
             out.setdefault(c, {})[str(m)] = list(newsletter.render_digest(data))
@@ -260,7 +294,15 @@ def main():
     ap.add_argument("--html-dir", default=None, help="also write <CODE>-<month>.html pages")
     ap.add_argument("--data-out", default=None, metavar="FILE",
                     help="also write the payloads the bodies were rendered from")
+    ap.add_argument("--window", type=int, default=None, metavar="N",
+                    help="render the window issue with an N-month window (1-12; default: the tree's "
+                         "picks.WINDOW); --window 1 is the single-month selection")
+    ap.add_argument("--single", action="store_true",
+                    help="render the single-month issue (picks.build / picks.gather), as a tree "
+                         "without the window does")
     a = ap.parse_args()
+    if a.window is not None and a.single:
+        ap.error("--window and --single don't go together")
     root = os.path.abspath(a.root)
     if a.variants == "all":
         sys.path.insert(0, root)
@@ -269,7 +311,7 @@ def main():
     else:
         codes = tuple(c.strip().upper() for c in a.variants.split(",") if c.strip())
     months = [a.month] if a.month else range(1, 13)
-    snap, datas = snapshot(root, codes, months, keep_data=True)
+    snap, datas = snapshot(root, codes, months, keep_data=True, window=a.window, single=a.single)
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(snap, f, ensure_ascii=False, indent=0, sort_keys=True)
     if a.data_out:

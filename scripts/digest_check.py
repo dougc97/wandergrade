@@ -21,6 +21,15 @@ to hold on to. Three proofs replace it:
                 restyling it in either of the two templates the account has
                 used (the note above newsletter._link).
 
+The window (Doug, 2026-11-03: "window 1-3"; first issue Jan 1 2027): a
+payload with "window" and "window_years" (picks.build_variant on
+picks.gather_window) is a window issue, each card and gem in its own
+"month". expected() then gives each card its own month's guide link, fare
+basis and "Best in Feb" chip (after the Overall badge, a label and not a
+link), the subject "Feb-Apr trips: …", the window's preheader, intro, grade
+key, footer clause, budget buttons (USD) and big button, and the quote of
+the window's middle month. A payload without a window is its one month.
+
 A line's text is compared with its non-breaking spaces kept (NB below): they
 are what holds a flag's gap, an icon to its letter and an arrow to its last
 word, so expected() spells each one out and a plain space in its place is a
@@ -172,9 +181,14 @@ class _Reader(html.parser.HTMLParser):
         self.at.kids.append(data)
 
 
+def _is_chip(n):
+    """The window's "Best in Feb" chip: a <span> with a ring (a border) of its own."""
+    return n.tag == "span" and "border" in n.style
+
+
 class Email(object):
     """A body read back: .lines [(text, node)], .links, .images, .badges,
-    .credits, and .problems (markup that doesn't nest)."""
+    .chips, .credits, and .problems (markup that doesn't nest)."""
 
     def __init__(self, body):
         r = _Reader()
@@ -189,8 +203,11 @@ class Email(object):
                                           if n.tag in BLOCK) if t]
         self.links = [_link(a) for a in r.root.walk() if a.tag == "a"]
         self.images = [_image(i) for i in r.root.walk() if i.tag == "img"]
-        # An Overall badge: a <span> with a fill of its own.
-        self.badges = [n for n in r.root.walk() if n.tag == "span" and "background" in n.style]
+        # An Overall badge: a <span> with a fill of its own and no ring. The
+        # window's chip has a fill too, and a ring (a border).
+        self.badges = [n for n in r.root.walk() if n.tag == "span" and "background" in n.style
+                       and not _is_chip(n)]
+        self.chips = [n for n in r.root.walk() if _is_chip(n)]
         self.credits_node = next((n for t, n in self.lines if t.startswith("Photos ")), None)
         # .credit_links: each entry's (photographer's <a>, licence's <a> or None).
         self.credit_links = []
@@ -328,9 +345,17 @@ def site_grade_colours(css_path):
     return _SITE_COLOURS[css_path]
 
 
+def window_of(d):
+    """(months, years) payload `d` covers: its "window" and "window_years",
+    or its one month. Worked out here, not by newsletter.issue_window."""
+    if d.get("window"):
+        return list(d["window"]), list(d["window_years"])
+    return [d["month"]], [d["year"]]
+
+
 def expected(nl, pk, v, d):
-    """{subject, lines, links, images, badges, credits} for edition `v`'s
-    payload `d`.
+    """{subject, lines, links, images, badges, chips, credits} for edition
+    `v`'s payload `d`.
 
     lines    [(key, text)]: every line a reader sees, top to bottom. A line
              is one block's own text; the key names the piece (RULES).
@@ -338,6 +363,7 @@ def expected(nl, pk, v, d):
     images   [(kind, address, alt text, the address it links to)] in order.
     badges   [(letter, fill, letter colour)]: the Overall badge of each card
              and gem in order, in the site's colours for that letter.
+    chips    ["Best in Feb", ...]: each card's and gem's month, in order.
     credits  [(country, photographer, file page, licence, licence link)]:
              one for each card that shows a photo, in card order.
     held     [(line key, words)]: words that must sit in a span that can't
@@ -347,7 +373,10 @@ def expected(nl, pk, v, d):
              row names another government: that row is too long for a
              phone's line and flows freely."""
     usd = v.code == "USD"
-    m, mn, yr = d["month"], d["month_name"], d["year"]
+    win, years = window_of(d)
+    one = len(win) == 1
+    MONTHS = pk.MONTHS
+    first, last = MONTHS[win[0] - 1], MONTHS[win[-1] - 1]
     picks, gems = d["picks"], d["gems"]
     site = nl.SITE
     vo = "" if usd else "&vo=" + v.home_iso
@@ -356,45 +385,66 @@ def expected(nl, pk, v, d):
     # compact card or gem names its own only where it is another government's.
     main = pk.ADV_SRC_SHORT.get(v.adv_source, v.adv_source)
     by = lambda s: " per %s" % s["advBy"] if s.get("advBy") and s["advBy"] != main else ""
-    guide = lambda s: "%s/?tab=guide&gc=%s&vmn=%d%s" % (site, s["iso"], m, vo)
+    # Each card and gem is shown in its own month: its "month", else the
+    # window's first (a payload without a window: its one month).
+    month = lambda s: s.get("month") or win[0]
+    guide = lambda s: "%s/?tab=guide&gc=%s&vmn=%d%s" % (site, s["iso"], month(s), vo)
     flag = lambda s: ("flag", "https://flagcdn.com/32x24/%s.png" % s["iso"].lower(), s["iso"], None)
     colours = site_grade_colours(os.path.join(pk.PUBLIC, "styles.css"))
-    lines, links, images, badges, credits, held, grouped = [], [], [], [], [], [], []
+    lines, links, images, badges, chips, credits, held, grouped = [], [], [], [], [], [], [], []
     line = lambda key, text: lines.append((key, text))
-    # A name row: the flag, its gap (a non-breaking space), the name, the badge.
-    name = lambda s: NB + "%s %s" % (s["name"], grade(s["value"]))
-    badge = lambda s: badges.append((grade(s["value"]),) + colours[grade(s["value"])])
+    # A name row: the flag, its gap (a non-breaking space), the name, the
+    # badge, and the chip with the card's month ("Best in Feb", the month's
+    # first three letters, held together).
+    chip = lambda s: "Best" + NB + "in" + NB + MONTHS[month(s) - 1][:3]
+    name = lambda s: NB + "%s %s %s" % (s["name"], grade(s["value"]), chip(s))
+
+    def badge(s):
+        badges.append((grade(s["value"]),) + colours[grade(s["value"])])
+        chips.append(chip(s))
 
     # A fare grade is marked "~" when it is an estimate (no cached fare yet:
     # picks counts the route as typical for its distance), as on the site.
     fly = lambda s: ("~" if s.get("fareEst") else "") + grade(s["fly"])
 
-    def letters(s):
-        """A compact card's or a gem's four grades: each icon held to its letter."""
+    def letters(s, flowing=False):
+        """A compact card's or a gem's four grades: each icon held to its
+        letter. `flowing`: a gem row that names another government, whose
+        last two grades are held together (a non-breaking space after the
+        last dot), so its last grade never ends up alone on a line."""
         units = [MONEY + NB + grade(s["afford"]), SHIELD + NB + safe(s) + by(s), SUN + NB + grade(s["wx"])]
         if s.get("fly") is not None:
             units.append(PLANE + NB + fly(s))
+        if flowing:
+            return SEP.join(units[:-1]) + NB + "\u00b7" + NB + units[-1]
         return SEP.join(units)
 
     nstrong = sum(1 for s in picks if (s.get("fx") or 0) >= 3)
-    pre = ("Plan ahead: after inflation, your %s goes further than usual in %d of %s’s picks."
-           % (v.noun, nstrong, mn) if nstrong else
-           "Plan ahead: %d destinations graded A+ to F on value, safety, weather and flights for %s."
-           % (len(picks), mn))
+    # The hidden preheader names the window (the window branch's wording).
+    pre = ("Plan ahead: after inflation, your %s goes further than usual in %d of these picks."
+           % (v.noun, nstrong) if nstrong else
+           "Plan ahead: %d destinations graded A+ to F for %s." % (len(picks), first) if one else
+           "Plan ahead: %d destinations graded A+ to F, each in its best month from %s to %s."
+           % (len(picks), first, last))
     line("pre", pre + PAD * 10)
     line("brand_top", BRAND_TOP)
     # The count is the number of picks ("1 top pick", "5 top picks"); the
     # banknote sentence is there only when a pick has the dollar line, its
     # banknote held to "marks"; flights is named only when a card or gem has
-    # a fare grade (with no fare data at all no row shows one).
+    # a fare grade (with no fare data at all no row shows one). A window
+    # names its first and last months, each pick in its best month of them,
+    # and asks "Going a set month?"; one month reads as the single-month
+    # issue.
     flights = any(s.get("fly") is not None for s in picks + gems)
-    line("intro", "%d top pick%s for %s, graded A+ to F on %s.%s "
-                  "Going another month? Pick your travel month%s→"
-         % (len(picks), "" if len(picks) == 1 else "s", mn,
+    line("intro", "%d top pick%s%s, %sgraded A+ to F %son %s.%s "
+                  "%s Pick your travel month%s→"
+         % (len(picks), "" if len(picks) == 1 else "s",
+            " for %s" % first if one else ", %s to %s" % (first, last),
+            "" if one else "each ", "" if one else "in its best month ",
             "money, safety, weather and flights" if flights else "money, safety and weather",
             " %s%smarks where your %s goes further than usual right now." % (v.fx_emoji, NB, v.noun)
             if nstrong else "",
-            NB))
+            "Going another month?" if one else "Going a set month?", NB))
     links.append(("text", site if usd else "%s/?vo=%s" % (site, v.home_iso),
                   "Pick your travel month%s→" % NB, GREEN, False))
 
@@ -419,7 +469,7 @@ def expected(nl, pk, v, d):
             if s.get("fly") is not None:
                 units.append(PLANE + NB + "Flights" + NB + fly(s) + " (%s)" % (
                     "estimated, no fare yet" if s.get("fareEst")
-                    else "%s vs the route’s usual" % mn if s.get("fly_basis") == "month"
+                    else "%s vs the route’s usual" % MONTHS[month(s) - 1] if s.get("fly_basis") == "month"
                     else "year-round, for the distance"))
             line("grades", SEP.join(units))
             if s.get("advBy"):
@@ -451,22 +501,29 @@ def expected(nl, pk, v, d):
     for s in gems:
         images.append(flag(s))
         links.append(("text", guide(s), s["name"], GREEN, False))
-        # (the gap after the badge: a non-breaking space and an ordinary one)
-        line("gem", name(s) + NB + " " + letters(s))
+        # (the gap after the chip: a non-breaking space and an ordinary one)
+        line("gem", name(s) + NB + " " + letters(s, flowing=bool(by(s))))
         grouped.append(not by(s))
         badge(s)
     if usd:
-        # The month's /cheapest page is graded from the US: the USD edition only.
-        cheap = "The cheapest countries to visit in %s%s→" % (mn, NB)
+        # Each window month's /cheapest page is graded from the US: the USD
+        # edition only. A lead line, then one outline button per month,
+        # labelled with the month's full name, in window order.
         # (no 💰 here: in this email it marks the Affordability grade only)
-        line("budget", "On a budget? " + cheap)
-        links.append(("text", "%s/cheapest/%s" % (site, mn.lower()), cheap, GREEN, False))
+        line("budget", "On a budget? Cheapest countries in")
+        line("budget_buttons", " ".join(MONTHS[x - 1] for x in win))
+        for x in win:
+            links.append(("button", "%s/cheapest/%s" % (site, MONTHS[x - 1].lower()), MONTHS[x - 1], GREEN, False))
+    # The big button opens Top Picks on "Any time" (?vmf=1), the window's
+    # own view on the site (Doug's call).
     line("all_button", "See every country’s grades%s→" % NB)
-    links.append(("button", "%s/?vmn=%d%s" % (site, m, vo), "See every country’s grades%s→" % NB, WHITE, False))
+    links.append(("button", "%s/?vmf=1%s" % (site, vo), "See every country’s grades%s→" % NB, WHITE, False))
     line("reply", "\U0001f4ac Tell me where you’re headed — just hit reply, or write to "
                   "hello@wandergrade.com. I read every message.")
     links.append(("text", "mailto:hello@wandergrade.com", "hello@wandergrade.com", "#444", True))
-    q, who, src = QUOTES[(yr * 12 + m) % len(QUOTES)]
+    # The closing quote: the window's middle month's (one month: its own).
+    qi = len(win) // 2
+    q, who, src = QUOTES[(years[qi] * 12 + win[qi]) % len(QUOTES)]
     line("quote", "“%s”" % q)
     line("byline", "— %s, %s" % (who, src))
     if credits:
@@ -480,30 +537,36 @@ def expected(nl, pk, v, d):
     # clause to the scoring code; test_digest_variants 8 holds the facts.)
     # The flights sentence, with what "~" means, is there when a card or gem
     # has a fare grade.
-    line("key", ("Reading the grades: the badge is the Overall grade, an equal mix of the others. "
+    # In a window issue the badge and the weather are each card's month's.
+    line("key", ("Reading the grades: {badge} "
                  "{money}{nb}is mostly local prices against {home}, partly whether your {noun} goes further than "
                  "usual (against its 1-year average, after inflation). "
                  "{shield}{nb}is the {main} advisory level (Level{nb}1{nb}={nb}A, Level{nb}2{nb}={nb}B) "
                  "unless another government is named. "
-                 "{sun}{nb}is {month}’s usual weather."
+                 "{sun}{nb}is {month} usual weather."
                  + (" {plane}{nb}is the fare against the usual for that route or distance "
                     "(~{nb}={nb}estimated)." if flights else ""))
          .format(money=MONEY, shield=SHIELD, sun=SUN, plane=PLANE, nb=NB, home=v.vs_place, noun=v.noun,
-                 main=main, month=mn))
+                 main=main, month="%s’s" % first if one else "that month’s",
+                 badge="the badge is the Overall grade, an equal mix of the others." if one
+                 else "the badge is the month’s Overall, mixing the others equally."))
     held.append(("key", "1-year"))
     switch = "" if usd else (" Want another currency’s edition? Reply and say which, or change it in your "
                              "account on wandergrade.com (sign in with this address).")
-    line("footer", "Grades are for %s planning %s travel; set your home country on the site to re-grade "
-                   "for you.%s Currency data as of %s." % (v.traveler, mn, switch, d["as_of"]))
+    line("footer", "Grades are for %s, each pick in the month shown; set your home country on the site to "
+                   "re-grade for you.%s Currency data as of %s." % (v.traveler, switch, d["as_of"]))
     held += [("footer", "re-grade"), ("footer", d["as_of"])]
     # (parted like two grades: a line of the brand line can't start with a dot)
     line("brand", SEP.join(("WanderGrade grades every country A+ to F", "once a month, no spam",
                             "wandergrade.com", "unsubscribe")))
     links.append(("text", site, "wandergrade.com", SMALL, True))
     links.append(("text", UNSUB, "unsubscribe", SMALL, True))
-    return {"subject": "\U0001f9ed %s trips: where your %s goes furthest" % (mn, v.noun),
-            "lines": lines, "links": links, "images": images, "badges": badges, "credits": credits,
-            "held": held, "grouped": grouped}
+    # The subject: the window's first and last months' first three letters
+    # with an ASCII hyphen ("Feb-Apr"), one month's full name.
+    label = first if one else "%s-%s" % (first[:3], last[:3])
+    return {"subject": "\U0001f9ed %s trips: where your %s goes furthest" % (label, v.noun),
+            "lines": lines, "links": links, "images": images, "badges": badges, "chips": chips,
+            "credits": credits, "held": held, "grouped": grouped}
 
 
 # The block a line sits in: its tag, and the style it must carry (None: any
@@ -532,6 +595,8 @@ RULES = {
     "gems_sub": ("div", {"font-size": "13px", "line-height": "19px", "margin": None, "color": "#555"}),
     "gem": ("div", dict(_ROW, color=None, margin=None)),
     "budget": ("div", {"font-size": "14px", "line-height": "21px", "margin": None, "color": "#111"}),
+    # The row of month buttons under it: its own size and line height, no words of its own.
+    "budget_buttons": ("div", {"font-size": "15px", "line-height": "20px", "margin": None}),
     "all_button": ("div", dict(_ROW, margin=None)),
     "reply": ("div", {"font-size": "14px", "line-height": "21px", "margin": None, "color": "#444"}),
     # The quote as readers have always seen it (Buttondown delivered the old 13px <p> at 16px/24px).
@@ -615,24 +680,34 @@ def check(nl, pk, v, d, subject, body):
     for key, n in rows:
         kids = n.elements()
         b = kids[2] if len(kids) > 2 else None
+        ch = kids[3] if len(kids) > 3 else None
         one_group = groups.pop(0) if key == "gem" and groups else False
-        # (a card's row ends with its badge; a gem's four grades follow it on
+        # (a card's row ends with its chip; a gem's four grades follow it on
         # the same row)
-        if not ((len(kids) == 3 if key == "name" else len(kids) > 3) and kids[0].tag == "img"
-                and kids[1].tag == "a" and any(b is x for x in got.badges)):
-            bad.append("%s row %r is not flag, name link, badge%s"
+        if not ((len(kids) == 4 if key == "name" else len(kids) > 4) and kids[0].tag == "img"
+                and kids[1].tag == "a" and any(b is x for x in got.badges) and any(ch is x for x in got.chips)):
+            bad.append("%s row %r is not flag, name link, badge, chip%s"
                        % (key, norm(n.own_text())[:30], "" if key == "name" else ", grades"))
             continue
         if b.style.get("white-space") != "nowrap" or b.style.get("display") != "inline-block":
             bad.append("the badge after %r can wrap" % norm(kids[1].text()))
+        # The window's chip: right after the badge, outside the name's link (a
+        # label, not a link), one piece that can't wrap, ringed, with its own
+        # colour, size (12px at least) and line height.
+        if (ch.style.get("white-space") != "nowrap" or ch.style.get("display") != "inline-block"
+                or "color" not in ch.style or "background" not in ch.style
+                or _px(ch) is None or _px(ch) < MIN_PX or _px(ch, "line-height") is None
+                or any(x.tag == "a" for x in ch.walk())):
+            bad.append("the chip after %r is not one ringed piece of its own, 12px or more, that can't wrap"
+                       % norm(kids[1].text()))
         if key == "gem":
             # The four grades are one inline-block that may wrap inside: too
             # wide for the name's line, they move to the next one together.
             # A row that names another government has no group at all.
-            grp, row = kids[3], norm(n.own_text())
-            boxes = [x for x in kids[3:] if "display" in x.style]
+            grp, row = kids[4], norm(n.own_text())
+            boxes = [x for x in kids[4:] if "display" in x.style]
             if one_group:
-                if (len(kids) != 4 or grp.tag != "span" or grp.style.get("display") != "inline-block"
+                if (len(kids) != 5 or grp.tag != "span" or grp.style.get("display") != "inline-block"
                         or "white-space" in grp.style or (NB + " ") not in row
                         or norm(grp.text()) != row.split(NB + " ", 1)[1]):
                     bad.append("the grades after %r are not one group that moves to the next line together"
@@ -640,10 +715,24 @@ def check(nl, pk, v, d, subject, body):
             elif boxes:
                 bad.append("the grades after %r name another government and must flow freely, not as one group"
                            % norm(kids[1].text()))
+    chips = [norm(c.text()) for c in got.chips]
+    if chips != want["chips"]:
+        bad.append("chips " + _first_diff(chips, want["chips"]))
     if len(got.badges) != len(rows) or any(_px(b) is None or _px(b, "line-height") is None for b in got.badges):
         bad.append("%d badges for %d name rows, each with its own size" % (len(got.badges), len(rows)))
     elif len(rows) > 1 and rows[0][0] == "name" and not all(_px(got.badges[0]) > _px(b) for b in got.badges[1:]):
         bad.append("the top card's badge is not the biggest")
+    # The budget line's month buttons (USD): each a pill outlined in GREEN
+    # (Doug, 2026-11-05), on the light green fill, one piece that can't
+    # wrap, in the row under the budget line and nowhere else.
+    for x in got.links:
+        if "/cheapest/" not in (x["href"] or ""):
+            continue
+        st = x["node"].style
+        if (st.get("border") != "1px solid " + GREEN or st.get("border-radius") != "999px"
+                or st.get("background") != "#eef7f0" or st.get("white-space") != "nowrap"
+                or st.get("display") != "inline-block" or x["node"].parent is not node.get("budget_buttons")):
+            bad.append("the budget button %r is not a GREEN-outlined pill in the row under the budget line" % x["text"])
     # Words the small print must not break at a hyphen ("1-year", "re-grade",
     # the date) sit in a span that can't wrap.
     for key, words in want["held"]:

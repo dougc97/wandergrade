@@ -35,7 +35,23 @@ that edition and month, the text the golden hashes pin and
 test_digest_variants reads back against its payload. Until the redesign 1
 compared bodies with commit 4788fd2's, less a list of stripped pieces
 (digest_snapshot's docstring). 22 checks that every edition's subject, every
-month, is found by its own duplicate check (plain ASCII after the emoji).
+window, is found by its own duplicate check (plain ASCII after the emoji).
+
+Since the window (Doug, 2026-11-03: "window 1-3", first sent Jan 1 2027)
+each pick is graded in its best month of the three from the issue's first
+(send_digest --month N: the window N..N+2; default next month). So 1 runs
+this tree with a one-month window [m] (picks.WINDOW = 1 in the child, which
+picks what the base picks for m) and gives both trees an explicit --month
+(the base's default is two months out, the window's next month). Two of
+this tree's printed things are then set aside, each checked on its own: in
+a --dry-run with editions, the picks table's Month column (the window
+branch's; every row must name the run's month), and the hidden preheader
+line, which reads the base's in the window's wording ("of these picks.",
+"for {Month}."; set aside by mapping the base's line to it, once for each
+edition printed). 1b runs the real window: the default (Nov-Jan on
+2026-10-03) and --month 2 (Feb-Apr, the Jan 1 issue) send the snapshot's
+window issue under its "{Mon}-{Mon} trips: …" subject, with the photo check
+intact, and that subject already out means nothing is created.
 """
 import contextlib, io, json, os, random, re, shutil, subprocess, sys, tempfile, urllib.parse
 
@@ -230,6 +246,40 @@ def comparable(run):
     return t
 
 
+MON3 = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+# The dry run's picks table: the window branch's Month column (send_digest
+# _picks_table, "%-5s " after the country code), which the base's lacks.
+TABLE_HEAD = "  #  ISO  Month Overall Afford  FX %    Flights\n"
+TABLE_ROW = re.compile(r"^(  [\d ]{2} [A-Z]{2}   )([A-Z][a-z]{2})   (?=\S)", re.M)
+
+
+def without_month_column(t, mon):
+    """`t` (comparable()'s dict) with the picks tables' Month column taken
+    out, and True when every table had its header and every row named
+    `mon` (the one month of the run's window) and nothing else."""
+    out = t["out"]
+    heads = out.count(TABLE_HEAD)
+    months = TABLE_ROW.findall(out)
+    out = out.replace(TABLE_HEAD, "  #  ISO  Overall Afford  FX %    Flights\n")
+    out = TABLE_ROW.sub(lambda mm: mm.group(1), out)
+    rows_ok = all(x[1] == mon for x in months) and (heads == 0) == (not months)
+    return dict(t, out=out), rows_ok, heads
+
+
+# The base's hidden preheader as the window words it for a one-month
+# window: "of {Month}’s picks." reads "of these picks.", "on value,
+# safety, weather and flights for {Month}." reads "for {Month}.".
+PRE_OLD = re.compile(r"(?<= goes further than usual in )(\d+) of [A-Z][a-z]+’s picks\.(?=\n|&#847;)"
+                     r"|(?<= destinations graded A\+ to F )on value, safety, weather and flights (for [A-Z][a-z]+\.)(?=\n|&#847;)")
+
+
+def in_window_wording(t):
+    """The base's tokenised run with each printed preheader line in the
+    window's wording, and how many were mapped."""
+    out, n = PRE_OLD.subn(lambda mm: mm.group(1) + " of these picks." if mm.group(1) else mm.group(2), t["out"])
+    return dict(t, out=out), n
+
+
 def photo_checked(run):
     """What takes the place of "the output is the base's, line for line" for
     that one line: the check asked for exactly the cover addresses in the
@@ -262,6 +312,10 @@ def _child(root, scenario):
         # The editions switched on for this run (the committed ROLLOUT is USD only).
         dv.ROLLOUT.clear()
         dv.ROLLOUT.update(scenario["rollout"])
+    if scenario.get("window"):
+        # This tree with an N-month window (1: the one month the base
+        # features), read by picks.gather_window at call time.
+        picks.WINDOW = scenario["window"]
     # Every body render_digest hands send_digest, with the edition and month
     # it was built for: tokenised() swaps these, and main() holds each to
     # digest_snapshot's own render.
@@ -373,15 +427,15 @@ def main():
             return 1
         tags10 = ["currency-" + c.lower() for c in ALL_SEND] + ["cadence-monthly", "vip"]
         # What digest_snapshot renders on this tree for each edition, for the
-        # two months the runs below feature (December by default on the
-        # frozen 2026-10-03, and --month 3): every body sent or printed must
+        # two months the runs below feature (--month 12 and --month 3), with
+        # a one-month window as in the runs: every body sent or printed must
         # be one of these, exactly.
-        rendered = ds.snapshot(ROOT, tuple(ALL_SEND), months=(12, 3))
+        rendered = ds.snapshot(ROOT, tuple(ALL_SEND), months=(12, 3), window=1)
 
         # 1. The same calls, output and exit code as the base's code, bodies
         #    apart, USD-only and with editions switched on.
-        print("1. this tree's runs == %s's, call for call and line for line, each body swapped for a token "
-              "and the photo check's one line set aside" % against)
+        print("1. this tree's runs, one-month window, == %s's, call for call and line for line, each body "
+              "swapped for a token and the photo check's one line set aside" % against)
         base_subs = subs({"a@x.test": "", "b@x.test": "currency-eur", "c@x.test": "cadence-monthly"})
         sent_before = [{"id": "em900", "subject": "\U0001f9ed December trips: where your dollar goes furthest",
                         "status": "sent", "creation_date": "2026-10-01", "metadata": {},
@@ -392,30 +446,38 @@ def main():
         usd_only = []
         # (name, argv, the fake's set-up, ROLLOUT or None for the committed USD-only one, month,
         #  the editions whose emails are created, the editions whose bodies are printed)
+        # An explicit --month on both trees: the base's default is two months
+        # out (12), this tree's window starts next month (11); 1b runs this
+        # tree's default.
         for name, argv, fake, rollout, month, created, printed in (
-                ("send", [], {"subscribers": base_subs}, None, 12, ["USD"], []),
+                ("send --month 12", ["--month", "12"], {"subscribers": base_subs}, None, 12, ["USD"], []),
                 ("send --month 3", ["--month", "3"], {"subscribers": base_subs}, None, 3, ["USD"], []),
-                ("--draft", ["--draft"], {"subscribers": base_subs}, None, 12, ["USD"], []),
-                ("already sent", [], {"subscribers": base_subs, "emails": sent_before}, None, 12, [], []),
-                ("--dry-run", ["--dry-run"], {"subscribers": base_subs}, None, 12, [], ["USD"]),
-                ("send, EUR and GBP switched on (EUR 2 readers, GBP none)", [],
+                ("--draft --month 12", ["--draft", "--month", "12"], {"subscribers": base_subs}, None, 12, ["USD"], []),
+                ("already sent", ["--month", "12"], {"subscribers": base_subs, "emails": sent_before}, None, 12, [], []),
+                ("--dry-run --month 12", ["--dry-run", "--month", "12"], {"subscribers": base_subs}, None, 12, [], ["USD"]),
+                ("send --month 12, EUR and GBP switched on (EUR 2 readers, GBP none)", ["--month", "12"],
                  {"subscribers": two, "tag_names": tags10}, {"USD": "send", "EUR": "send", "GBP": "send"}, 12,
                  ["EUR", "USD"], []),
                 ("send --month 3, all ten switched on, a reader on each", ["--month", "3"],
                  {"subscribers": every, "tag_names": tags10}, dict(ALL_SEND), 3,
                  ["EUR", "GBP", "CAD", "AUD", "JPY", "CNY", "INR", "KRW", "CHF", "USD"], []),
-                ("--draft, EUR at draft and JPY at send", ["--draft"],
+                ("--draft --month 12, EUR at draft and JPY at send", ["--draft", "--month", "12"],
                  {"subscribers": subs({"e@x": "currency-eur", "j@x": "currency-jpy", "u@x": ""}),
                   "tag_names": tags10}, {"USD": "send", "EUR": "draft", "JPY": "send"}, 12, ["EUR", "JPY", "USD"], []),
-                ("--dry-run --variant EUR,JPY", ["--dry-run", "--variant", "EUR,JPY"],
+                ("--dry-run --variant EUR,JPY --month 12", ["--dry-run", "--variant", "EUR,JPY", "--month", "12"],
                  {"subscribers": base_subs, "tag_names": tags10}, None, 12, [], ["EUR", "JPY"])):
             sc = {"argv": argv, "fake": fake}
             if rollout:
                 sc["rollout"] = rollout
-            new, old = run_tree(ROOT, sc), run_tree(tmp, sc)
+            new, old = run_tree(ROOT, dict(sc, window=1)), run_tree(tmp, sc)
             if rollout is None and "--variant" not in argv:
                 usd_only.append(new)
-            new_t, old_t = comparable(new), tokenised(old)
+            # The window's two printed pieces, set aside and checked: the
+            # dry run's Month column (each row the run's month) and the
+            # preheader line (one for each edition a variant dry run prints).
+            new_t, cols_ok, n_tables = without_month_column(comparable(new), MON3[month - 1])
+            old_t, n_pre = in_window_wording(tokenised(old))
+            pieces = cols_ok and n_tables == n_pre == (len(printed) if "--variant" in argv else 0)
             # The base asks no image service and prints no such line.
             photos = photo_checked(new) and not old["asked"] and "cover check" not in old["out"]
             if len(created) == 10:
@@ -438,11 +500,14 @@ def main():
                 == ["December trips: where your dollar goes furthest"])
             same = new_t == old_t
             n_bodies = len(creates) + len(printed)
-            results.append(ok(same and exact and deduped and photos and (new["calls"] or printed),
-                              "%s: %d identical call%s, identical output (%d lines), exit %s; the photo check "
+            results.append(ok(same and exact and deduped and photos and pieces and (new["calls"] or printed),
+                              "%s: %d identical call%s, identical output (%d lines%s), exit %s; the photo check "
                               "asked for the %d cover address%s in the bodies, once each, and said so in one line; %s"
                               % (name, len(new["calls"]), "" if len(new["calls"]) == 1 else "s",
-                                 len(new_t["out"].splitlines()), new["code"],
+                                 len(new_t["out"].splitlines()),
+                                 "; the Month column, every row %s, and the %d preheader lines in the window's "
+                                 "wording set aside" % (MON3[month - 1], n_pre)
+                                 if n_tables else "", new["code"],
                                  len(new["asked"]), "" if len(new["asked"]) == 1 else "es",
                                  "found its own subject, nothing created" if name == "already sent" else
                                  "the %d %s %s digest_snapshot's render%s, exactly"
@@ -489,6 +554,41 @@ def main():
         results.append(ok(len(usd_only) == 5 and all(not (c[3] or {}).get("X-API-Version") and "filters" not in (c[2] or {})
                                                      for r in usd_only for c in r["calls"]),
                           "USD-only sends no X-API-Version header and no filters (all five USD-only runs)"))
+
+        # 1b. The window itself, USD-only: the default issue on 2026-10-03 is
+        #     Nov-Jan (next month and the two after), --month 2 is Feb-Apr
+        #     (the Jan 1 issue's window); each sends the snapshot's window
+        #     issue under its window subject, the duplicate check asking for
+        #     that subject's ASCII part, every cover looked at first; and that
+        #     subject already out (within 25 days) means one list call and
+        #     nothing created.
+        print("1b. the window issue: the default (Nov-Jan), --month 2 (Feb-Apr), --draft, already sent")
+        wsnap = ds.snapshot(ROOT, months=(11, 2))["USD"]
+        wanted = {11: ("\U0001f9ed Nov-Jan trips: where your dollar goes furthest", "Nov 2026 to Jan 2027"),
+                  2: ("\U0001f9ed Feb-Apr trips: where your dollar goes furthest", "February to April 2027")}
+        for name, argv, m in (("send", [], 11), ("send --month 2", ["--month", "2"], 2),
+                              ("--draft", ["--draft"], 11)):
+            r = run_tree(ROOT, {"argv": argv, "fake": {"subscribers": base_subs}})
+            subj, span = wanted[m]
+            cr = [c for c in r["calls"] if c[0] == "POST" and c[1].endswith("/v1/emails")]
+            gets = [urllib.parse.parse_qs(urllib.parse.urlsplit(c[1]).query) for c in r["calls"] if c[0] == "GET"]
+            pubs = [c for c in r["calls"] if c[0] == "POST" and c[1].endswith("/publish")]
+            draft = "--draft" in argv
+            results.append(ok(r["code"] == 0 and len(cr) == 1 and cr[0][2]["subject"] == subj == wsnap[str(m)][0]
+                              and cr[0][2]["body"] == wsnap[str(m)][1]
+                              and len(gets) == (0 if draft else 1) and len(pubs) == (0 if draft else 1)
+                              and (draft or gets[0]["subject"] == [subj.encode("ascii", "ignore").decode().strip()])
+                              and "Digest for %s (rates as of " % span in r["out"] and photo_checked(r),
+                              "%s: one issue, '%s', the snapshot's window issue for %s, %s; 'Digest for %s'; the "
+                              "photo check asked for its %d covers first" % (
+                                  name, subj, m, "a draft (no duplicate check, no publish)" if draft
+                                  else "the duplicate check asking for its ASCII part, then published", span,
+                                  len(r["asked"]))))
+        sent_window = [dict(sent_before[0], id="em901", subject=wanted[11][0])]
+        r = run_tree(ROOT, {"argv": [], "fake": {"subscribers": base_subs, "emails": sent_window}})
+        results.append(ok(r["code"] == 0 and [c[0] for c in r["calls"]] == ["GET"]
+                          and "already went out; nothing sent" in r["out"],
+                          "already sent: the Nov-Jan subject is found by its own duplicate check, nothing created"))
 
         H = Harness()
 
@@ -594,7 +694,7 @@ def main():
         print("10. USD out excluding EUR, EUR not out")
         f = FakeButtondown(subs({"e@x": "currency-eur", "u@x": ""}), tags10)
         eur_id = next(t["id"] for t in f.tags if t["name"] == "currency-eur")
-        f.emails.append({"id": "em500", "subject": "\U0001f9ed December trips: where your dollar goes furthest",
+        f.emails.append({"id": "em500", "subject": "\U0001f9ed Nov-Jan trips: where your dollar goes furthest",
                          "status": "sent", "creation_date": "2026-10-02", "metadata": None,
                          "filters": {"predicate": "and", "groups": [], "filters": [
                              {"field": "subscriber.tags", "operator": "not_contains", "value": eur_id}]},
@@ -661,6 +761,16 @@ def main():
                           and "--- AUDIENCE ---" in out and sorted(os.listdir(d)) == ["EUR.html", "JPY.html"],
                           "--dry-run --variant EUR,JPY --out: no calls, pages written"))
         shutil.rmtree(d, ignore_errors=True)
+        # The editions path (build_editions) takes --month as the window's
+        # first month too, and its default is next month, as run() does.
+        for argv, span, label in ((["--month", "2"], "February to April 2027", "Feb-Apr"),
+                                  ([], "Nov 2026 to Jan 2027", "Nov-Jan")):
+            code, out = H.run(["--dry-run", "--variant", "EUR"] + argv, f)
+            results.append(ok(code == 0 and f.calls == []
+                              and "[EUR] Digest for %s (rates as of " % span in out
+                              and "--- SUBJECT ---\n\U0001f9ed %s trips: where your euro goes furthest\n" % label in out,
+                              "--dry-run --variant EUR %s: the window %s, 'Digest for %s', no calls"
+                              % (" ".join(argv) or "(default)", label, span)))
         code, out = H.run(["--variant", "XYZ", "--dry-run"], f)
         results.append(ok(code == 2 and "unknown currency XYZ" in out, "unknown code: exit 2"))
 
@@ -713,7 +823,7 @@ def main():
 
         # 17. partially_sent counts as out in variant mode only.
         print("17. an edition partially_sent")
-        eur_subj = "\U0001f9ed December trips: where your euro goes furthest"
+        eur_subj = "\U0001f9ed Nov-Jan trips: where your euro goes furthest"
         f = FakeButtondown(subs({"e@x": "currency-eur", "u@x": ""}), tags10, emails=[
             {"id": "em700", "subject": eur_subj, "status": "partially_sent", "creation_date": "2026-10-02",
              "metadata": {"wg_variant": "EUR"}, "filters": None, "recipients": ["e@x"]}])
@@ -791,43 +901,65 @@ def main():
         results.append(ok(code == 2 and out.strip() == "--month needs a number 1-12",
                           "a bad --month says what it always said"))
 
-        # 22. Every edition's subject, every month, is found by its own
+        # 22. Every edition's subject, every window, is found by its own
         #     duplicate check. find_sent asks Buttondown for the subject with
         #     its non-ASCII taken out (a contains-match), then insists on the
         #     exact subject, so that needle must sit inside the real subject:
-        #     a ’ or — in the middle ("Januarys", "now  where") would never be
-        #     found, and every re-run would mail the list again.
+        #     a ’ or — in the middle ("Januarys", "now  where", "Feb–Apr")
+        #     would never be found, and every re-run would mail the list
+        #     again. The windows: three months from each start (the issue's,
+        #     "Feb-Apr" with an ASCII hyphen) and one month (WINDOW = 1, the
+        #     2026-11 wording's "February").
         print("22. every subject is found by its own duplicate check")
         nl = H.newsletter
         missed = []
+        n_subj = 0
+        abbr = [x[:3] for x in H.picks.MONTHS]
         # Each fake goes in here, outside H.run: put _call back after, so no
         # later case talks to this case's last fake (the trap) by mistake.
         saved_call = nl._call
         try:
             for v in H.dv.VARIANTS.values():
-                for mn in H.picks.MONTHS:
-                    subj = nl.digest_subject(v, mn)
-                    needle = subj.encode("ascii", "ignore").decode("ascii").strip()
-                    f = FakeButtondown(emails=[{"id": "em1", "subject": subj, "status": "sent",
-                                                "creation_date": "2026-10-01", "metadata": None, "filters": None}])
-                    nl._call = f.call
-                    rec = nl.find_sent(subj)
-                    asked = [urllib.parse.parse_qs(urllib.parse.urlsplit(c[1]).query)["subject"] for c in f.calls]
-                    if not (needle and needle in subj and asked == [[needle]] and (rec or {}).get("id") == "em1"
-                            and mn in needle and "your %s " % v.noun in needle):
-                        missed.append((v.code, mn, subj, needle))
-            # The trap this guards, as a control: a ’ inside is never found.
+                for start in range(1, 13):
+                    for n_win in (3, 1):
+                        win = H.picks.window_months(start, n_win)
+                        label = nl.window_label(win)
+                        want_label = (H.picks.MONTHS[start - 1] if n_win == 1
+                                      else "%s-%s" % (abbr[start - 1], abbr[win[-1] - 1]))
+                        subj = nl.digest_subject(v, label)
+                        n_subj += 1
+                        needle = subj.encode("ascii", "ignore").decode("ascii").strip()
+                        f = FakeButtondown(emails=[{"id": "em1", "subject": subj, "status": "sent",
+                                                    "creation_date": "2026-10-01", "metadata": None,
+                                                    "filters": None}])
+                        nl._call = f.call
+                        rec = nl.find_sent(subj)
+                        asked = [urllib.parse.parse_qs(urllib.parse.urlsplit(c[1]).query)["subject"]
+                                 for c in f.calls]
+                        if not (needle and needle in subj and asked == [[needle]]
+                                and (rec or {}).get("id") == "em1" and label == want_label
+                                and needle == "%s trips: where your %s goes furthest" % (want_label, v.noun)):
+                            missed.append((v.code, start, n_win, subj, needle))
+            # The trap this guards, as a control: a ’ (or an en dash) inside
+            # is never found.
             trap = "\U0001f9ed January’s trips: where your dollar goes furthest"
+            trap2 = "\U0001f9ed Feb–Apr trips: where your dollar goes furthest"
+            f = FakeButtondown(emails=[{"id": "em1", "subject": trap2, "status": "sent",
+                                        "creation_date": "2026-10-01", "metadata": None, "filters": None}])
+            nl._call = f.call
+            trap2_found = nl.find_sent(trap2)
             f = FakeButtondown(emails=[{"id": "em1", "subject": trap, "status": "sent",
                                         "creation_date": "2026-10-01", "metadata": None, "filters": None}])
             nl._call = f.call
             trap_found = nl.find_sent(trap)
         finally:
             nl._call = saved_call
-        results.append(ok(not missed and trap_found is None,
-                          "all %d editions x 12 months: the ASCII needle is inside the subject, names the month "
-                          "and 'your <noun> ', and find_sent finds the issue (a subject with ’ inside is not "
-                          "found: the trap)%s" % (len(H.dv.VARIANTS), "" if not missed else " -> %r" % missed[:3])))
+        results.append(ok(not missed and trap_found is None and trap2_found is None and n_subj == 240,
+                          "all %d subjects (%d editions x 12 starts, three-month and one-month windows): the "
+                          "ASCII needle is the subject less its emoji, names the window ('Feb-Apr', ASCII "
+                          "hyphen; 'February') and 'your <noun> ', and find_sent finds the issue (a subject with "
+                          "’ or – inside is not found: the trap)%s"
+                          % (n_subj, len(H.dv.VARIANTS), "" if not missed else " -> %r" % missed[:3])))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("\n%d/%d passed" % (sum(1 for r in results if r), len(results)))

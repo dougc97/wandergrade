@@ -85,8 +85,8 @@ def find_sent(subject, days=DUPLICATE_WINDOW_DAYS, headers=None, expected=None, 
     3-7 hours late, so a manual 'send' dispatch while it's still queued, or a
     re-run after an ambiguous publish timeout, mailed everyone twice —
     Buttondown happily accepts two emails with the same subject. The subject
-    names the featured month and carries no year, so the date window is the
-    real key: next year's same-named issue is far outside it.
+    names the issue's window ("Feb-Apr") and carries no year, so the date
+    window is the real key: next year's same-named issue is far outside it.
 
     `expected` (a currency code, from send_digest's per-currency run) skips a
     record whose metadata.wg_variant names a different edition. `headers`
@@ -361,7 +361,13 @@ def render_markdown(rows, as_of, baseline_days):
 
 
 # ---- monthly graded-picks digest -------------------------------------------
-# Renders the payload from fxtracker.picks.build() into an HTML email.
+# Renders the payload from fxtracker.picks.build_variant() into an HTML email.
+# Since the window (Doug, 2026-11-03: "window 1-3"; first sent Jan 1 2027) the
+# issue covers the three months after the send, each pick graded in its best
+# of them (picks.gather_window): each card says its month in a "Best in Feb"
+# chip, as the site's "Any time" rows do, and its grades, guide link and fare
+# basis are that month's. A payload without a window (picks.build) is its
+# one month.
 
 _FLAG = {1: "A", 2: "B", 3: "D"}   # safety grade by advisory level (picks.SAFE_GRADE)
 USD = VARIANTS["USD"]              # the edition every render defaults to
@@ -514,9 +520,40 @@ def _flag_img(iso):
             .format(_esc(iso.lower()), _esc(iso)))
 
 
-def _name(s, g, weight, badge):
+# Fixed, not strftime("%B"): that follows the machine's locale.
+_MONTH_SLUGS = ("january", "february", "march", "april", "may", "june", "july",
+                "august", "september", "october", "november", "december")
+_MON_ABBR = tuple(m[:3].capitalize() for m in _MONTH_SLUGS)
+
+
+# The site's "Best in Feb" chip (styles.css .seastag.seasbest: the green pill,
+# ringed), as an email can draw it: inline styles only, a border for the ring
+# (box-shadow is lost in Outlook and some webmail), non-breaking spaces as well
+# as nowrap so no client splits it, and its own leading space, which a client
+# that drops margins on a span still keeps. It is a label, not a link. Its
+# size is 12px on a 16px line, the smallest a reader sees here (the window
+# branch drew it at 11px before the Dec 2026 redesign set that floor). It
+# follows the Overall badge on every row (_name): where a row runs out of
+# room it drops to the next line whole. Measured in headless Chrome in the
+# Classic template over the ten editions x 12 window starts: the top card's
+# fits beside its badge at 360px and up; a compact card's has a line of its
+# own on 473 of 480 cards at 360px and 214 at 390px, and none at 600px; a
+# gem's stays beside its badge (_gem_line has the rest).
+CHIP_STYLE = ("display:inline-block;padding:1px 7px;border:1px solid %s;border-radius:999px;"
+              "background:#e7f6ec;color:%s;font-size:12px;font-weight:600;line-height:16px;"
+              "white-space:nowrap;vertical-align:middle" % (GREEN, GREEN))
+
+
+def _chip(month):
+    """The card's month, " Best in Feb" (short month names), with the
+    ordinary space before it where the row may break."""
+    return " <span style='%s'>Best&nbsp;in&nbsp;%s</span>" % (CHIP_STYLE, _MON_ABBR[month - 1])
+
+
+def _name(s, g, weight, badge, month=None):
     """A card's or gem's name row: the flag, the country's name linking to
-    its guide `g`, and the Overall badge.
+    its guide `g`, the Overall badge, and with `month` the card's "Best in
+    Feb" chip after the badge.
 
     The flag's gap is a non-breaking space, which every mail app keeps,
     widened by 3px on the link to the 7px the cards were drawn with (the
@@ -534,10 +571,12 @@ def _name(s, g, weight, badge):
     before the badge is an ordinary one for the same reason: where a name
     fills its line the badge drops to the next, whole. Were the row one
     unbreakable run, a narrow card (110px of photo beside it on a phone)
-    would be pushed wider than the screen."""
-    return "%s&nbsp;%s %s" % (
+    would be pushed wider than the screen. The chip follows the badge after
+    an ordinary space for the same reason: where the row runs out of room it
+    drops to the next line whole, and the name and badge stay together."""
+    return "%s&nbsp;%s %s%s" % (
         _flag_img(s["iso"]), _link(g, _esc(s["name"]), style="font-weight:%d;margin-left:3px" % weight),
-        _badge(s["value"], badge))
+        _badge(s["value"], badge), _chip(month) if month else "")
 
 
 def _acts(s):
@@ -580,13 +619,13 @@ def _grades(s, v=USD, month=None):
         est = bool(s.get("fareEst"))
         fly = _unit("✈️", ("~" if est else "") + _grade(s["fly"]), word("Flights"))
         if top:
-            # The grade's basis: the featured month's fare vs the route's own
+            # The grade's basis: the card's month's fare vs the route's own
             # typical, or — where a route has too few cached months — the
             # year-round fare vs a distance-typical one; an estimate says it
             # is one. The month is named ("February vs the route’s usual"):
-            # the issue goes out two months ahead, so "this month" read as
-            # the month it arrived in. The name comes from _MONTH_SLUGS, not
-            # strftime (the machine's locale).
+            # each card is in its best month of the window, so "this month"
+            # would read as the month the issue arrived in. The name comes
+            # from _MONTH_SLUGS, not strftime (the machine's locale).
             fly += " <span style='color:#6b7681'>(%s)</span>" % (
                 "estimated, no fare yet" if est
                 else "%s vs the route’s usual" % _MONTH_SLUGS[month - 1].capitalize()
@@ -740,11 +779,11 @@ PANEL_PAD, CARD_PAD = 14, 10
 
 
 def _hero_card(s, month, v=USD):
-    # The top card names the featured month beside its fare (_grades), so it
-    # can't go without one: no "this month" fallback, the very wording the
-    # month replaced.
+    # The top card names its month beside its fare (_grades) and in its chip,
+    # so it can't go without one: no "this month" fallback, the very wording
+    # the month replaced.
     if not month:
-        raise ValueError("_hero_card: the top card names the featured month; pass month=1-12")
+        raise ValueError("_hero_card: the top card names the card's month; pass month=1-12")
     g = _guide_url(s["iso"], month, v)
     photo = ("<a href='%s'><img src='%s' width='560' alt='%s' style='width:100%%;max-width:560px;"
              "height:220px;object-fit:cover;display:block'></a>" % (g, s["photo"], _esc(s["name"]))
@@ -758,7 +797,7 @@ def _hero_card(s, month, v=USD):
         %s%s%s
         <div style="font-size:14px;line-height:20px;margin:14px 0 0"><a href="%s" style="display:inline-block;background:%s;color:#fff;text-decoration:none;font-weight:700;font-size:14px;line-height:20px;padding:10px 18px;border-radius:9px"><span><span style="color:#ffffff">See %s’s guide&nbsp;→</span></span></a></div>
       </div>
-    </div>""" % (photo, _name(s, g, 800, BADGE_TOP), _grades(s, v, month), _source_line(s),
+    </div>""" % (photo, _name(s, g, 800, BADGE_TOP, month), _grades(s, v, month), _source_line(s),
                  _money_lines(s, v, top=True), _dont_miss(s), g, GREEN, _esc(s["name"]))
 
 
@@ -780,7 +819,7 @@ def _compact_card(s, month, v=USD):
           <div style="font-size:13px;line-height:19px;margin:5px 0 0">%s</div>
         </td>
       </tr>
-    </table>""" % (thumb, CARD_PAD, _name(s, g, 800, BADGE_CARD), _grades(s, v), _money_lines(s, v),
+    </table>""" % (thumb, CARD_PAD, _name(s, g, 800, BADGE_CARD, month), _grades(s, v), _money_lines(s, v),
                    _link(g, "See the guide&nbsp;→", style="font-weight:600"))
 
 
@@ -797,11 +836,25 @@ def _gem_line(s, month, v=USD):
     # ordinary one, twice the gap inside a grade: with a single space the
     # Overall badge read as a pair with the 💰 after it. The row can still
     # break at the ordinary space.
+    #
+    # The window's "Best in Feb" chip follows the badge, so a gem's first
+    # line is its name, badge and chip, and the grades' group moves to the
+    # next line whole (measured in headless Chrome in the Classic template,
+    # every gem of the ten editions x 12 window starts: two lines at 360 and
+    # 390px, one at 600px; the chip after the grades dropped alone onto a
+    # line of its own, the chip before the badge parted the name from its
+    # grade). On a row that flows, the chip's width left the last grade alone
+    # on the second line at 600px, so the last two grades are held together
+    # there (a non-breaking space after the last dot): such a row may break
+    # after any dot but the last, and takes two lines at 360, 390 and 600px.
     grades = _grades(s, v)
     if not _adv_by(s, v):
         grades = "<span style='display:inline-block'>%s</span>" % grades
+    else:
+        i = grades.rindex(_SEP)
+        grades = grades[:i] + "&nbsp;&middot;&nbsp;" + grades[i + len(_SEP):]
     return ("<div style='font-size:14px;line-height:24px;color:#555;margin:0 0 6px'>%s&nbsp; %s</div>"
-            % (_name(s, g, 700, BADGE_GEM), grades))
+            % (_name(s, g, 700, BADGE_GEM, month), grades))
 
 
 # One line of human at the end of a page of grades. Every author here died long
@@ -830,17 +883,42 @@ QUOTES = [
 ]
 
 
-# Fixed, not strftime("%B"): that follows the machine's locale.
-_MONTH_SLUGS = ("january", "february", "march", "april", "may", "june", "july",
-                "august", "september", "october", "november", "december")
-
-
 def _cheapest_url(month):
     """The site's /cheapest/<month> page (render_cheapest.path_for: lowercase
     English month names). Its year is the month's next occurrence counting
-    the current one, so the issue's month, about two months out, is the
-    year the page shows."""
+    the current one, so each of the issue's months, one to three months
+    out, is the year the page shows."""
     return "%s/cheapest/%s" % (SITE, _MONTH_SLUGS[month - 1])
+
+
+# The budget line's month buttons (Doug, 2026-11-05: "make the budget month
+# links bigger too"): "Cheapest countries in" and under it one rounded,
+# outline-style button per window month, so it doesn't compete with the solid
+# green "See every country’s grades →" below. The outline is GREEN, as on
+# the "Best in Feb" chips (Doug, 2026-11-05): the pale #cfe8d6 one left the
+# chips, which aren't links, looking more tappable than these. Their labels
+# are the months' full names ("February"); for short ones ("Feb") make
+# this _MON_ABBR.
+BUDGET_LABELS = tuple(m.capitalize() for m in _MONTH_SLUGS)
+# Inline styles only (Gmail drops <style>). In headless Chrome each is 38px
+# tall (a 20px line, 8px padding, the border) and 58-103px wide (July to
+# September); the space between two plus the 6px right margin keeps them
+# about 10px apart, and the 8px top margin puts a wrapped row 8px down.
+# Outlook desktop ignores inline-block, padding and margins on a link: the
+# space between them keeps "February March April" apart there as plain
+# green links. The row they sit in has its own size and line height (the
+# note above _link: Classic would make it 16px with a 1.4em line).
+BUDGET_BTN_STYLE = ("display:inline-block;margin:8px 6px 0 0;padding:8px 14px;border:1px solid %s;"
+                    "border-radius:999px;background:#eef7f0;color:%s;font-size:15px;font-weight:600;"
+                    "line-height:20px;text-decoration:none;white-space:nowrap" % (GREEN, GREEN))
+
+
+def _budget_button(month):
+    """One month's button to its /cheapest page, its label in two spans with
+    the colour on the inner one (GREEN's note: Buttondown's CSS recolours the
+    <a> and its child, not the inner span)."""
+    return ("<a href='%s' style='%s'><span><span style='color:%s'>%s</span></span></a>"
+            % (_cheapest_url(month), BUDGET_BTN_STYLE, GREEN, BUDGET_LABELS[month - 1]))
 
 
 def _quote_for(year, month):
@@ -859,21 +937,51 @@ def _quote_for(year, month):
     ).format(_esc(q), _esc(who), _esc(src), SMALL_PX, SMALL)
 
 
-def digest_subject(v, month_name):
-    """The issue's subject. A function of the edition and the month alone, so
-    send_digest can ask whether an edition already went out even when it
-    couldn't be rendered this run. The month leads ("January trips: ..."), as
-    the issue features the month two ahead of the one it arrives in.
+def issue_window(data):
+    """(months, years) the issue covers: picks.build_variant's "window" and
+    "window_years", or a payload's one month (picks.build)."""
+    if data.get("window"):
+        return list(data["window"]), list(data["window_years"])
+    return [data["month"]], [data["year"]]
+
+
+def window_label(win):
+    """The window in the subject: its first and last months' short names
+    with an ASCII hyphen ("Feb-Apr"), or a one-month window's full name
+    ("February", the 2026-11 wording's subject)."""
+    if len(win) == 1:
+        return _MONTH_SLUGS[win[0] - 1].capitalize()
+    return "%s-%s" % (_MON_ABBR[win[0] - 1], _MON_ABBR[win[-1] - 1])
+
+
+def window_span(win, years):
+    """The window with its year, as send_digest's log says it: "February to
+    April 2027", across two years "Nov 2026 to Jan 2027", one month
+    "February 2027". (The email itself prints no year since Dec 2026.)"""
+    first, last = _MONTH_SLUGS[win[0] - 1].capitalize(), _MONTH_SLUGS[win[-1] - 1].capitalize()
+    if len(win) == 1:
+        return "%s %d" % (first, years[0])
+    if years[0] == years[-1]:
+        return "%s to %s %d" % (first, last, years[0])
+    return "%s %d to %s %d" % (_MON_ABBR[win[0] - 1], years[0], _MON_ABBR[win[-1] - 1], years[-1])
+
+
+def digest_subject(v, label):
+    """The issue's subject. A function of the edition and the window's label
+    (window_label: "Feb-Apr") alone, so send_digest can ask whether an
+    edition already went out even when it couldn't be rendered this run.
+    The window leads ("Feb-Apr trips: ..."), the 2026-11 wording's
+    "February trips: ..." pattern.
 
     Plain ASCII after the leading emoji: find_sent searches Buttondown with
-    the non-ASCII taken out, so a ’ or — inside would leave a needle that is
-    not in the real subject, the duplicate check would never find the issue,
-    and a re-run would mail the list again (test_send_digest 22 checks every
-    edition and month)."""
-    return "\U0001f9ed %s trips: where your %s goes furthest" % (month_name, v.noun)
+    the non-ASCII taken out, so a ’, — or – inside would leave a needle that
+    is not in the real subject, the duplicate check would never find the
+    issue, and a re-run would mail the list again (test_send_digest 22
+    checks every edition and window)."""
+    return "\U0001f9ed %s trips: where your %s goes furthest" % (label, v.noun)
 
 
-def _grade_key(v, mn, flights=True):
+def _grade_key(v, mn, flights=True, window=False):
     """The footer's key to the grades, one short paragraph (70 words at most).
     Every clause states what the scoring code does; change one only with the
     code it cites. scripts/test_digest_variants.py 8 holds each to every pick
@@ -884,6 +992,13 @@ def _grade_key(v, mn, flights=True):
           weight, and picks._score's Overall is their weighted mean over the
           ones a place has (a place with no weather or fare data is averaged
           over the rest, hence "the others", not "the four").
+      (`window`, an issue of more than one month) the badge is the month's
+      Overall, mixing the others equally
+          picks.build_variant scores each country in every window month with
+          picks._score and keeps the whole score of the month
+          home_picks.best_of_window chooses: the badge's "value" is that
+          month's Overall, the month the card's chip names
+          (scripts/test_digest_window.py 2). The mix is the one above.
       mostly local prices against <home>, partly whether your <money> goes
       further than usual (against its 1-year average, after inflation)
           picks._score: afford = 0.7 x the price level against the edition's
@@ -899,10 +1014,12 @@ def _grade_key(v, mn, flights=True):
           letters an issue can show. The source is _adv_main(v); a place
           graded on another government's level says so (_adv_by on a compact
           card or gem, _source_line on the top card).
-      <Month>'s usual weather
+      <Month>'s usual weather (with `window`: that month's usual weather)
           picks._score reads climate.json's score for the month: five years
           of daily temperature and rain (fxtracker/build_climate.py; its
           curated list moves a country's "best" months, not these scores).
+          In a window issue the month is each card's own, the one its chip
+          names.
       the fare against the usual for that route or distance (~ = estimated)
           picks._score: the month's fare against the route's own median
           (month_fare), else the year-round fare against a fare fitted to
@@ -911,29 +1028,48 @@ def _grade_key(v, mn, flights=True):
           fareEst; _grades prints "~" before that letter, as the site does.
           `flights` False (no card has a fare grade: picks found no fare
           data and left Flights out of every Overall) leaves the sentence
-          out, as the rows leave ✈️ out.
+          out, as the rows leave ✈️ out. In a window issue this sentence
+          stays as it is and names no month: a route-based fare is the
+          card's month's (the top card says so, "February vs the route’s
+          usual"), but a distance-based one is the year-round fare, so
+          "that month's fare" would be untrue for those cards.
+
+    With `window` the key is 69 words in the USD edition: naming the month
+    in the badge and weather clauses costs one word, and "mixing the others
+    equally" says "an equal mix of the others" in two fewer, so the key
+    stays within test_digest_variants' 70.
     """
     # Non-breaking spaces hold each icon to its "is" and each "Level 1 = A"
     # and "~ = estimated" together, so a line never starts with "= B)";
     # "1-year" can't break at its hyphen either.
-    return ("<b>Reading the grades:</b> the badge is the Overall grade, an equal mix of the others. "
+    return ("<b>Reading the grades:</b> %s "
             "\U0001f4b0&nbsp;is mostly local prices against %s, partly whether your %s goes further than "
             "usual (against its %s average, after inflation). "
             "\U0001f6e1️&nbsp;is the %s advisory level (Level&nbsp;1&nbsp;=&nbsp;A, "
             "Level&nbsp;2&nbsp;=&nbsp;B) unless another government is named. "
-            "\U0001f324️&nbsp;is %s’s usual weather.%s"
-            % (_esc(v.vs_place), _esc(v.noun), _hold("1-year"), _esc(_adv_main(v)), _esc(mn),
+            "\U0001f324️&nbsp;is %s usual weather.%s"
+            % ("the badge is the month’s Overall, mixing the others equally." if window
+               else "the badge is the Overall grade, an equal mix of the others.",
+               _esc(v.vs_place), _esc(v.noun), _hold("1-year"), _esc(_adv_main(v)),
+               "that month’s" if window else "%s’s" % _esc(mn),
                " ✈️&nbsp;is the fare against the usual for that route or distance "
                "(~&nbsp;=&nbsp;estimated)." if flights else ""))
 
 
 def render_digest(data):
     """Return (subject, html_body) for the monthly graded-picks email, worded
-    for data["variant"]'s reader (digest_variants; USD when absent)."""
+    for data["variant"]'s reader (digest_variants; USD when absent). Each
+    pick and gem is shown in its own month (its "month", else the issue's
+    first): its chip, grades, guide link and the top card's fare basis."""
     v = VARIANTS[data.get("variant", "USD")]
-    mn, yr, m = data["month_name"], data["year"], data["month"]
+    win, years = issue_window(data)
+    m = win[0]
+    first, last = _MONTH_SLUGS[win[0] - 1].capitalize(), _MONTH_SLUGS[win[-1] - 1].capitalize()
     picks, gems = data["picks"], data["gems"]
-    month_link = "%s/?vmn=%s%s" % (SITE, m, _vo(v))
+    month_of = lambda s: s.get("month") or m
+    # The big button opens Top Picks on "Any time" (each country's best
+    # month), the site's own take on the window (Doug's call: ?vmf=1).
+    anytime_link = "%s/?vmf=1%s" % (SITE, _vo(v))
     # "Pick your travel month" opens Top Picks too: graded for this home.
     pick_link = SITE if v.code == "USD" else "%s/?vo=%s" % (SITE, v.home_iso)
     # Only non-USD editions say how to switch: the public form can't switch
@@ -942,16 +1078,24 @@ def render_digest(data):
         " Want another currency’s edition? Reply and say which, or change it in your account"
         " on wandergrade.com (sign in with this address).")
     nstrong = sum(1 for s in picks if (s.get("fx") or 0) >= 3)
+    # The closing quote follows the window's middle month, the single-month
+    # issue's featured month (the send month + 2), so the rotation runs on
+    # unbroken from the 2026-11 wording's issues: keyed on the first month,
+    # the Jan 1 2027 issue (Feb-Apr) would repeat Dec 1's (February). A
+    # one-month window [m] keeps m's.
+    qi = len(win) // 2
 
-    subject = digest_subject(v, mn)
-    # The inbox snippet: "Plan ahead:", and the featured month by name (two
-    # months out, so "this month" read as the month the issue arrived in).
+    subject = digest_subject(v, window_label(win))
+    # The inbox snippet: "Plan ahead:", and the window (each pick in its best
+    # month of it).
     if nstrong:
-        preheader = ("Plan ahead: after inflation, your %s goes further than usual in %d of %s’s picks."
-                     % (v.noun, nstrong, mn))
+        preheader = ("Plan ahead: after inflation, your %s goes further than usual in %d of these picks."
+                     % (v.noun, nstrong))
+    elif len(win) == 1:
+        preheader = "Plan ahead: %d destinations graded A+ to F for %s." % (len(picks), first)
     else:
-        preheader = ("Plan ahead: %d destinations graded A+ to F on value, safety, weather and flights for %s."
-                     % (len(picks), mn))
+        preheader = ("Plan ahead: %d destinations graded A+ to F, each in its best month from %s to %s."
+                     % (len(picks), first, last))
 
     # The first screen is one brand line and one paragraph, then the top
     # card (Dec 2026; before, a masthead with its tagline, a longer intro, a
@@ -964,19 +1108,30 @@ def render_digest(data):
     # which claimed too much: the gems are not in the list and often grade
     # higher. No issue went out with it.)
     # Flights is named only when a card has a fare grade: with no fare data
-    # picks leaves it out of every Overall and no row shows ✈️ (the hidden
-    # preheader, frozen with the subject, still names it).
+    # picks leaves it out of every Overall and no row shows ✈️ (the window's
+    # hidden preheader names none of the four grades).
+    # The window (Jan 1 2027 on) names its first and last months in the bold
+    # part, window order and no year ("February to April", "November to
+    # January"), and says once that each pick is graded in its best month of
+    # them (the window branch's 📅 box said it, which the redesign folded
+    # into this paragraph). Its last question is the window branch's "Going
+    # a set month?": with picks spread over three months, "another month"
+    # would ask about a month other than one the email names. A one-month
+    # window reads as the single-month issue, word for word.
     flights = any(s.get("fly") is not None for s in picks + gems)
-    intro = ("<b>%d top pick%s for %s</b>, graded A+ to F on %s.%s "
-             "Going another month? %s"
-             % (len(picks), "" if len(picks) == 1 else "s", _esc(mn),
+    n = len(picks)
+    intro = ("<b>%d top pick%s%s</b>, %sgraded A+ to F %son %s.%s %s %s"
+             % (n, "" if n == 1 else "s",
+                " for %s" % first if len(win) == 1 else ", %s to %s" % (first, last),
+                "" if len(win) == 1 else "each ", "" if len(win) == 1 else "in its best month ",
                 "money, safety, weather and flights" if flights else "money, safety and weather",
                 " %s&nbsp;marks where your %s goes further than usual right now." % (v.fx_emoji, _esc(v.noun))
                 if nstrong else "",
+                "Going another month?" if len(win) == 1 else "Going a set month?",
                 _link(pick_link, "Pick your travel month&nbsp;→", style="font-weight:600")))
 
-    hero = _hero_card(picks[0], m, v) if picks else ""
-    rest = "".join(_compact_card(s, m, v) for s in picks[1:])
+    hero = _hero_card(picks[0], month_of(picks[0]), v) if picks else ""
+    rest = "".join(_compact_card(s, month_of(s), v) for s in picks[1:])
     ai_callout = ("<div style='background:#eef7f0;border:1px solid #cfe8d6;border-radius:10px;"
                   "padding:12px 14px;margin:2px 0 18px;font-size:14px;line-height:20px;color:#1a5e33'>✨ Open any "
                   "country’s guide and tap <b>Plan with AI</b> for a tailored, month-aware itinerary — "
@@ -987,16 +1142,18 @@ def render_digest(data):
                       "\U0001f48e Hidden gems</h2>"
                       "<div style='font-size:13px;line-height:19px;color:#555;margin:0 0 10px'>"
                       "Under-the-radar, high-value spots the crowds miss:</div>"
-                      + "".join(_gem_line(s, m, v) for s in gems))
+                      + "".join(_gem_line(s, month_of(s), v) for s in gems))
 
-    # The issue month's /cheapest page (its rule and ranking are
-    # render_cheapest's, graded from the US): the USD edition only, as the
-    # page is US-origin and a euro reader's picks aren't.
+    # Each window month's /cheapest page (its rule and ranking are
+    # render_cheapest's, graded from the US), a button each on the row
+    # under "Cheapest countries in" (_budget_button): the USD edition only,
+    # as the page is US-origin and a euro reader's picks aren't. No 💰 on
+    # the lead: in this email it marks the Affordability grade only.
     cheap_link = "" if v.code != "USD" else (
         "<div style='font-size:14px;line-height:21px;color:#111;margin:18px 0 0'>"
-        "<b>On a budget?</b> %s</div>"
-        % _link(_cheapest_url(m), "The cheapest countries to visit in %s&nbsp;→" % _esc(mn),
-                style="font-weight:600"))
+        "<b>On a budget?</b> Cheapest countries in</div>"
+        "<div style='font-size:15px;line-height:20px;margin:0'>%s</div>"
+        % " ".join(_budget_button(x) for x in win))
 
     small = "font-size:%dpx;line-height:18px;color:%s" % (SMALL_PX, SMALL)
     body = """<div style="display:none;font-size:1px;color:#f4f5f6;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden">%s&#847;&#847;&#847;&#847;&#847;&#847;&#847;&#847;&#847;&#847;</div>
@@ -1014,14 +1171,14 @@ def render_digest(data):
   %s
   %s
   <div style="%s;border-top:1px solid #e0e0e0;margin:14px 0 0;padding:14px 0 0">%s</div>
-  <div style="%s;margin:8px 0 0">Grades are for %s planning %s travel; set your home country on the site to %s for you.%s Currency data as of %s.</div>
+  <div style="%s;margin:8px 0 0">Grades are for %s, each pick in the month shown; set your home country on the site to %s for you.%s Currency data as of %s.</div>
   <div style="%s;margin:8px 0 0"><b>WanderGrade</b> grades every country A+ to F&nbsp;· once a month, no spam&nbsp;· %s&nbsp;· %s</div>
 </div>""" % (_esc(preheader), PANEL_PAD, intro, hero, rest,
-             ai_callout, gems_block, cheap_link, month_link, GREEN,
+             ai_callout, gems_block, cheap_link, anytime_link, GREEN,
              _link("mailto:hello@wandergrade.com", "<b>hello@wandergrade.com</b>", "#444", underline=True),
-             _quote_for(yr, m), _credits(picks),
-             small, _grade_key(v, mn, flights),
-             small, _esc(v.traveler), _esc(mn), _hold("re-grade"), _esc(switch), _hold(_esc(data["as_of"])),
+             _quote_for(years[qi], win[qi]), _credits(picks),
+             small, _grade_key(v, first, flights, window=len(win) > 1),
+             small, _esc(v.traveler), _hold("re-grade"), _esc(switch), _hold(_esc(data["as_of"])),
              small, _link(SITE, "wandergrade.com", SMALL, underline=True),
              _link(UNSUB, "unsubscribe", SMALL, underline=True))
 

@@ -7,6 +7,11 @@ digest_snapshot.py's frozen fixtures (urlopen raises), the image service is
 a fake swapped in at cover_check.fetch, and Buttondown is test_send_digest's
 FakeButtondown.
 
+The issues built are the window issues send_digest builds since the window
+(picks.build_window and picks.gather_window, keyed by the window's first
+month: "2" is the Jan 1 issue, February to April), so the golden hashes are
+theirs.
+
     /usr/bin/python3 scripts/test_cover_check.py
 
   1. one answer: which are LOADS, BROKEN and UNKNOWN (the two answers
@@ -14,7 +19,8 @@ FakeButtondown.
      User-Agent that names nobody, a wait of 8 seconds at most, the body's
      first byte and no more;
   2. every cover loads: the payload and the email are those of a run that
-     never asked (all 12 months, the golden hashes; all ten editions), the
+     never asked (all 12 window issues, the golden hashes; all ten
+     editions), the
      addresses asked are the <img> addresses in the email, the top card's
      banner and every other card's small copy, each once, and the log is
      one line;
@@ -39,7 +45,8 @@ FakeButtondown.
      --dry-run all ask; a replaced photo, no photo at all, a raising check,
      a dead network (the real fetch on the frozen urlopen) and a spent
      budget all still send, exit 0;
- 10. nobody else asks: picks.build without the check makes no request, and
+ 10. nobody else asks: picks.build_window, picks.build and build_variant
+     without the check make no request, and
      the monthly workflow needs nothing new (standard library only, no
      environment variable, a worst case far inside the job's time).
 """
@@ -111,7 +118,7 @@ def checked(month, svc, variant="USD", shared=None, check=None, **kw):
     cc.fetch = svc
     try:
         if shared is None:
-            data = picks.build(month=month, cover_check=chk)
+            data = picks.build_window(month, cover_check=chk)
         else:
             data = picks.build_variant(shared, V[variant], cover_check=chk)
         if check is None:
@@ -171,11 +178,19 @@ def same_but(data, base, changed):
 
 
 # A run that never asked, every month: what "nothing changed" means below.
-PLAIN = {m: picks.build(month=m) for m in range(1, 13)}
+PLAIN = {m: picks.build_window(m) for m in range(1, 13)}
 PLAIN_SB = {m: list(nl.render_digest(PLAIN[m])) for m in PLAIN}
 FEB = PLAIN[2]
 ISOS = [s["iso"] for s in FEB["picks"]]
-TOP, SECOND = FEB["picks"][0], FEB["picks"][1]
+TOP = FEB["picks"][0]
+# The compact card 3 breaks: the first whose candidates hold a photo the
+# site's checks refuse as well as two approved ones, so the run shows the
+# refused one is never asked for. (Thailand: the second card of the
+# single-month February issue this test was written on, the third of the
+# Feb-Apr window issue.)
+SECOND = next(s for s in FEB["picks"][1:] if len(approved(s["iso"])) > 1 and any(
+    isinstance(e, str) and not ds.fake_cover(e) for e in picks.cover_candidates(ACTS[s["iso"]])))
+K = FEB["picks"].index(SECOND)
 FEB_ASKED = [TOP["photo"]] + [s["photo_thumb"] for s in FEB["picks"][1:]]
 
 print("1. one answer: LOADS, BROKEN or UNKNOWN; the request")
@@ -306,7 +321,7 @@ vn, th = approved(TOP["iso"]), approved(SECOND["iso"])
 refused = [e for e in picks.cover_candidates(ACTS[SECOND["iso"]]) if isinstance(e, str) and not ds.fake_cover(e)]
 svc = Service({vn[0][1]["url"]: [E404], th[0][1]["thumb"]: [E404]})
 data, sb, lines, pauses = checked(2, svc)
-p0, p1 = data["picks"][0], data["picks"][1]
+p0, p1 = data["picks"][0], data["picks"][K]
 by_card, in_order = card_photos(sb[1])
 results.append(ok(len(vn) > 1 and len(th) > 1 and (TOP["photo"], SECOND["photo_thumb"]) == (vn[0][1]["url"], th[0][1]["thumb"])
                   and (p0["photo"], p0["photo_thumb"], p0["photo_credit"]) == (vn[1][1]["url"], vn[1][1]["thumb"], vn[1][1]["credit"])
@@ -328,8 +343,8 @@ results.append(ok(by_card[TOP["name"]] == vn[1][1]["url"] and by_card[SECOND["na
                   "the email: each card shows the new photo and the credits block credits it (its photographer, its "
                   "file page); the photo that did not load, its address and its credit are nowhere; the email "
                   "still says what its payload says (digest_check)"))
-results.append(ok(svc.asked == [vn[0][1]["url"]] * 2 + [vn[1][1]["url"]] + [th[0][1]["thumb"]] * 2 + [th[1][1]["thumb"]]
-                  + FEB_ASKED[2:] and pauses == [cc.RETRY_PAUSE] * 2 and cc.RETRY_PAUSE > 0
+results.append(ok(svc.asked == [vn[0][1]["url"]] * 2 + [vn[1][1]["url"]] + FEB_ASKED[1:K] + [th[0][1]["thumb"]] * 2
+                  + [th[1][1]["thumb"]] + FEB_ASKED[K + 1:] and pauses == [cc.RETRY_PAUSE] * 2 and cc.RETRY_PAUSE > 0
                   and refused and svc.asked == in_order[:0] + svc.asked and sorted(set(svc.asked) - set(in_order))
                   == sorted([vn[0][1]["url"], th[0][1]["thumb"]]),
                   "the requests: two looks at each broken address, a pause between them, then the next approved "
@@ -461,7 +476,7 @@ svc, lines = Service({TOP["photo"]: [E404]}), []
 cc.fetch = svc
 try:
     chk = cc.CoverCheck(sleep=boom, out=lines.append)
-    data = picks.build(month=2, cover_check=chk)
+    data = picks.build_window(2, cover_check=chk)
     chk.report()
 finally:
     cc.fetch = REAL_FETCH
@@ -472,7 +487,7 @@ svc = Service(default=E404)
 cc.fetch = svc
 try:
     chk = cc.CoverCheck(sleep=lambda s: None, out=boom)
-    data = picks.build(month=2, cover_check=chk)
+    data = picks.build_window(2, cover_check=chk)
     chk.report()
     quiet = True
 except Exception as e:
@@ -498,7 +513,7 @@ class Broken(object):
 
 
 lines = []
-data = picks.build(month=2, cover_check=Broken())
+data = picks.build_window(2, cover_check=Broken())
 results.append(ok(data == FEB and len(lines) == 5 and all(" failed (RuntimeError: boom), keeping it" in l for l in lines),
                   "the check's own code raising: every photo kept, one line each"))
 
@@ -547,12 +562,12 @@ results.append(ok(0 < cc.TIMEOUT <= 8 and 45 <= cc.BUDGET <= 75 and worst < 90,
 
 print("8. several editions share one check")
 codes = tuple(tsd.ALL_SEND)
-shared0 = picks.gather(2)
+shared0 = picks.gather_window(2)
 plain10 = {c: picks.build_variant(shared0, V[c]) for c in codes}
 plain10_sb = {c: list(nl.render_digest(plain10[c])) for c in codes}
 svc, lines = Service(), []
 chk = cc.CoverCheck(sleep=lambda s: None, out=lines.append)
-shared1 = picks.gather(2)
+shared1 = picks.gather_window(2)
 got10 = {c: checked(2, svc, c, shared1, chk) for c in codes}
 chk.report()
 in_emails = sorted({u for c in codes for u in tsd.photos_in(got10[c][1][1])})
@@ -574,7 +589,7 @@ results.append(ok(both and all(banner[i] in svc.asked and small[i] in svc.asked 
 users = [c for c in codes if SECOND["iso"] in [s["iso"] for s in plain10[c]["picks"][1:]]]
 svc, lines = Service({th[0][1]["thumb"]: [E404]}), []
 chk = cc.CoverCheck(sleep=lambda s: None, out=lines.append)
-shared2 = picks.gather(2)
+shared2 = picks.gather_window(2)
 got = {c: checked(2, svc, c, shared2, chk) for c in codes}
 moved_to = {c: [s["photo_thumb"] for s in got[c][0]["picks"][1:] if s["iso"] == SECOND["iso"]] for c in users}
 results.append(ok(len(users) > 1 and svc.asked.count(th[0][1]["thumb"]) == 2 and svc.asked.count(th[1][1]["thumb"]) == 1
@@ -609,7 +624,8 @@ for name, argv in (("a send", ["--month", "2"]), ("a --draft", ["--draft", "--mo
     code, out, f = send(argv, svc)
     bodies = [c[2]["body"] for c in f.creates()] or [PLAIN_SB[2][1]] * out.count("\n" + PLAIN_SB[2][1] + "\n")
     asks[name] = (code == 0 and svc.asked == FEB_ASKED and bodies == [PLAIN_SB[2][1]]
-                  and out.count("cover check:") == 1 and "cover check: all 5 photos loaded\nDigest for February" in out)
+                  and out.count("cover check:") == 1
+                  and "cover check: all 5 photos loaded\nDigest for February to April 2027 (rates" in out)
 results.append(ok(all(asks.values()) and len(asks) == 3,
                   "a send, a --draft and a --dry-run each ask for the five addresses before the issue is built, "
                   "print the one line and carry the unchanged email%s"
@@ -665,16 +681,17 @@ results.append(ok(code == 0 and sorted(sent) == ["EUR", "USD"] and f.received() 
 print("10. nobody else asks; the workflow needs nothing new")
 cc.fetch = boom
 try:
-    quiet = picks.build(month=2) == FEB and list(nl.render_digest(picks.build(month=2))) == PLAIN_SB[2]
-    shared3 = picks.gather(2)
+    quiet = picks.build_window(2) == FEB and list(nl.render_digest(picks.build_window(2))) == PLAIN_SB[2]
+    quiet = quiet and picks.build(month=2)["picks"] and picks.build(month=2) != FEB
+    shared3 = picks.gather_window(2)
     quiet = quiet and all(picks.build_variant(shared3, V[c]) == plain10[c] for c in codes)
 except Exception as e:
     quiet = False
 finally:
     cc.fetch = REAL_FETCH
 results.append(ok(quiet and sha(PLAIN_SB[2]) == GOLDEN["2"],
-                  "picks.build and build_variant without the check never reach the image service (a fetch would "
-                  "have raised), and the payloads are the golden ones"))
+                  "picks.build_window, picks.build and build_variant without the check never reach the image "
+                  "service (a fetch would have raised), and the window payloads are the golden ones"))
 with open(os.path.join(ROOT, "fxtracker", "cover_check.py"), encoding="utf-8") as f:
     SRC = f.read()
 mods = set()

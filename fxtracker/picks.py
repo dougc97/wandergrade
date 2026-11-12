@@ -30,6 +30,15 @@ from that country, prices vs its price level, the currency's strength measured
 in it — what the site shows a visitor whose From and currency are set there.
 gather() fetches what every edition shares once, so a run building ten
 editions doesn't fetch the shared inputs ten times.
+
+The issue's window (Doug, 2026-11-03: "window 1-3"; first sent Jan 1 2027):
+gather_window() adds WINDOW months from the issue's first (default: the
+month after the send), and build_variant() then grades each country in its
+best month of them (home_picks.best_of_window, the tested copy of app.js
+bestOfWindow: the highest shown value, the sooner month on a tie) and ranks
+on that month's scores, as the site's "Any time" Top Picks do over their six
+months. gather(month) and build(month=) are the single-month issue as it
+was, byte for byte; a one-month window picks exactly what they pick.
 """
 
 import copy
@@ -114,6 +123,10 @@ FALLBACK_POPULAR = set((
     "EG MA ZA KE TZ AU NZ").split())
 
 POPULAR_N = 60
+# The issue's window: each pick graded in its best month of this many, from
+# the month after the send (Jan 1 -> Feb, Mar, Apr). gather_window reads it
+# when called, so a test can set it (1: the single-month selection).
+WINDOW = 3
 MONTHS = ["January", "February", "March", "April", "May", "June", "July",
           "August", "September", "October", "November", "December"]
 
@@ -763,6 +776,40 @@ def gather(month=None):
     }
 
 
+def window_months(start, n=None):
+    """The window's months, 1-12: `n` (WINDOW) from `start`, across the
+    Dec->Jan wrap ([12, 1, 2])."""
+    n = WINDOW if n is None else n
+    if not (isinstance(n, int) and 1 <= n <= 12):
+        raise ValueError("window: 1-12 months, not %r" % (n,))
+    return [(start - 1 + i) % 12 + 1 for i in range(n)]
+
+
+def gather_window(start=None, n=None):
+    """gather(start) plus the issue's window: "window", its `n` (WINDOW)
+    months from `start` (default: the month after today's, as the 1st's
+    send wants), and "window_years", each month's year: the first month's
+    next occurrence counting this one (render_cheapest.year_for, gather's
+    "year", the /cheapest page's), then the next year from January on.
+    build_variant then grades each country in its best month of them.
+
+    Outside calls: exactly gather(start)'s. A month's fare is a lookup in
+    the one flight-value payload fares_for already fetches per origin
+    (month_fare), so the window costs no request; only the picks' covers
+    can differ (other countries, other lookups)."""
+    if start is None:
+        start = datetime.date.today().month % 12 + 1
+    win = window_months(start, n)
+    shared = gather(start)
+    years, y = [], shared["year"]
+    for i, m in enumerate(win):
+        if i and m == 1:
+            y += 1
+        years.append(y)
+    shared["window"], shared["window_years"] = win, years
+    return shared
+
+
 def _fav_for(shared, code):
     """compute_favorability() in `code`, memoized (USD is gather()'s).
 
@@ -825,12 +872,22 @@ def build_variant(shared, v, n_picks=5, n_gems=3, cover_check=None):
     Picks are enriched with a cover photo + things-to-do; gems stay compact.
     A non-USD edition leaves its own home country out (v.exclude_home).
 
+    With gather_window()'s window, each country is scored in every window
+    month and graded in its best (home_picks.best_of_window: the highest
+    shown value, the sooner month on a tie), then ranked as ever on that
+    month's scores (value, its unrounded raw, the name); each pick and gem
+    carries its "month" and "year", and the payload the "window" and
+    "window_years" ("month", "month_name" and "year" are the window's
+    first). Without one, the single month, and the payload as it was.
+
     `cover_check` (a cover_check.CoverCheck, one for the whole run) is what
     send_digest.py passes so no issue goes out with a photo that does not
     load. Left out, as by every other caller, the payload is what it always
     was and the image service is never asked.
     """
+    from .home_picks import best_of_window   # home_picks imports this module
     month = shared["month"]
+    win = shared.get("window")
     ppp, climate, acts = shared["ppp"], shared["climate"], shared["acts"]
     rate_by_code, fit = shared["rate_by_code"], shared["fit"]
     fav = _fav_for(shared, v.code)
@@ -840,14 +897,24 @@ def build_variant(shared, v, n_picks=5, n_gems=3, cover_check=None):
     anchor = _price_level(v.home_iso, ppp, rate_by_code, fit) or 1
     fares = fares_for(shared, v.home_iso)
 
+    months = win or [month]
     scored = []
     for iso in CUR_BY_ISO:
         if v.exclude_home and iso == v.home_iso:
             continue
-        s = _score(iso, month, ppp, climate, rate_by_code, strength_by_code, adv_by_iso,
-                   fit, fares, anchor, home_iso=v.home_iso, home_cur=v.code)
-        if s and s["advLvl"] != 3:   # default "safe" floor: drop Level 3 (4 already gone)
-            scored.append(s)
+        by_month = {}
+        for m in months:
+            s = _score(iso, m, ppp, climate, rate_by_code, strength_by_code, adv_by_iso,
+                       fit, fares, anchor, home_iso=v.home_iso, home_cur=v.code)
+            if s:
+                by_month[m] = s
+        best = best_of_window(by_month, months)
+        if not best or best["s"]["advLvl"] == 3:   # default "safe" floor: drop Level 3 (4 already gone)
+            continue
+        s = best["s"]
+        if win:
+            s = dict(s, month=best["month"], year=shared["window_years"][win.index(best["month"])])
+        scored.append(s)
 
     # Ties on the shown score break on the unrounded one, then the name, as
     # app.js rankValue does: list order used to decide them.
@@ -866,11 +933,14 @@ def build_variant(shared, v, n_picks=5, n_gems=3, cover_check=None):
     for s in picks + gems:
         s["advBy"] = by.get(s["iso"])
 
-    return {
+    out = {
         "month": month, "month_name": MONTHS[month - 1], "year": shared["year"],
         "as_of": fav["as_of"], "picks": picks, "gems": gems,
         "variant": v.code, "home_iso": v.home_iso,
     }
+    if win:
+        out["window"], out["window_years"] = list(win), list(shared["window_years"])
+    return out
 
 
 def build(month=None, n_picks=5, n_gems=3, cover_check=None):
@@ -878,3 +948,11 @@ def build(month=None, n_picks=5, n_gems=3, cover_check=None):
     digest exactly as it was before editions existed. `cover_check`: see
     build_variant; only send_digest.py passes one."""
     return build_variant(gather(month), VARIANTS["USD"], n_picks, n_gems, cover_check)
+
+
+def build_window(start=None, n=None, n_picks=5, n_gems=3, cover_check=None):
+    """The USD edition of the window issue (send_digest's USD-only run):
+    build_variant(gather_window(start, n), VARIANTS["USD"]). `cover_check`:
+    see build_variant; send_digest.py passes one, or the issue would go out
+    with no photo checked."""
+    return build_variant(gather_window(start, n), VARIANTS["USD"], n_picks, n_gems, cover_check)

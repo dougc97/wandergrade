@@ -124,8 +124,8 @@ STAGES = ("send", "draft")
 assert sorted(SEND_ORDER) == sorted(VARIANTS) == sorted(PICKER_ORDER)
 assert SEND_ORDER[-1] == "USD"       # USD is everyone's fallback, so it goes last
 assert len(set(v.tag for v in VARIANTS.values())) == len(VARIANTS)
-# The subject names only the noun and the month, and it is how a re-run finds
-# what already went out: two editions with one noun would be mistaken for each other.
+# The subject names only the noun and the window ("Feb-Apr"), and it is how a re-run
+# finds what already went out: two editions with one noun would be mistaken for each other.
 assert len(set(v.noun for v in VARIANTS.values())) == len(VARIANTS)
 # accounts.py's opt-out reconcile reads the cadence- prefix; never collide.
 assert not any(v.tag.startswith("cadence-") for v in VARIANTS.values())

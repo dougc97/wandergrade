@@ -6,9 +6,18 @@ the graded picks to the Buttondown newsletter list.
                                     # skips if this subject already went out in the last 25 days
   python3 send_digest.py --draft    # build + save as a Buttondown DRAFT (preview / test)
   python3 send_digest.py --dry-run  # build + print the email, send nothing
-  python3 send_digest.py --month 8  # feature a specific month (1-12)
+  python3 send_digest.py --month 8  # the window starts at a given month (1-12): Aug-Oct
   python3 send_digest.py --dry-run --variant EUR,GBP --out DIR
                                     # preview home-currency editions; DIR/<CODE>.html to view
+
+The issue covers a window of three months (picks.WINDOW; Doug, 2026-11-03:
+"window 1-3", first sent Jan 1 2027): each pick and hidden gem is graded in
+its best month of them and tagged "Best in Feb". By default the window
+starts the month after today's (the Jan 1 send covers Feb, Mar and Apr; a
+Nov 1 send would cover Dec, Jan and Feb, across the new year); --month N
+starts it at N (N, N+1, N+2). The subject names it ("Feb-Apr trips: ...")
+and is the duplicate check's key, so never change the window between the
+1st and a re-run of that month's send.
 
 Home-currency editions (fxtracker/digest_variants.py): readers pick a
 currency in the subscribe box or their account, stored as a Buttondown tag
@@ -66,15 +75,16 @@ from fxtracker.digest_variants import (SEND_ORDER, VARIANTS, draft_codes, rollou
 
 
 def run(dry_run=False, month=None, draft=False):
+    """The USD-only run. `month`: the window's first month (default: next)."""
     # Every cover is asked for before the issue is built around it (the
     # "Photos" note above); the check prints its own lines.
     check = cover_check.CoverCheck()
-    data = picks.build(month=month, cover_check=check)
+    data = picks.build_window(start=month, cover_check=check)
     check.report()
     subject, body = newsletter.render_digest(data)
 
-    print("Digest for {0} {1} (rates as of {2}): {3} picks, {4} gems.".format(
-        data["month_name"], data["year"], data["as_of"],
+    print("Digest for {0} (rates as of {1}): {2} picks, {3} gems.".format(
+        newsletter.window_span(*newsletter.issue_window(data)), data["as_of"],
         len(data["picks"]), len(data["gems"])))
 
     if dry_run:
@@ -136,11 +146,12 @@ def _flight_counts(data):
 
 
 def build_editions(codes, month=None):
-    """Build and render USD plus every code in `codes`. USD is always built:
-    it is every other edition's fallback, and its subject is how a re-run
-    learns what already went out. Returns (editions, failed): editions maps
-    code -> {"data", "subject", "body"}; failed maps code -> reason."""
-    shared = picks.gather(month)             # raises: the run fails, as it always has
+    """Build and render USD plus every code in `codes`, for the window from
+    `month` (default: next month). USD is always built: it is every other
+    edition's fallback, and its subject is how a re-run learns what already
+    went out. Returns (editions, failed): editions maps code -> {"data",
+    "subject", "body"}; failed maps code -> reason."""
+    shared = picks.gather_window(month)      # raises: the run fails, as it always has
     # One photo check for the whole run: an address two editions share is
     # asked for once, and they share its 60 seconds.
     check = cover_check.CoverCheck()
@@ -170,21 +181,21 @@ def build_editions(codes, month=None):
 def _summary(code, ed):
     d = ed["data"]
     nm, nd = _flight_counts(d)
-    return ("[{0}] Digest for {1} {2} (rates as of {3}): {4} picks, {5} gems · flights: "
-            "{6} month-based, {7} by distance".format(
-                code, d["month_name"], d["year"], d["as_of"], len(d["picks"]), len(d["gems"]),
-                nm, nd))
+    return ("[{0}] Digest for {1} (rates as of {2}): {3} picks, {4} gems · flights: "
+            "{5} month-based, {6} by distance".format(
+                code, newsletter.window_span(*newsletter.issue_window(d)), d["as_of"],
+                len(d["picks"]), len(d["gems"]), nm, nd))
 
 
 def _picks_table(d):
-    lines = ["  #  ISO  Overall Afford  FX %    Flights"]
+    lines = ["  #  ISO  Month Overall Afford  FX %    Flights"]
     rows = [("pick", s) for s in d["picks"]] + [("gem", s) for s in d["gems"]]
     for i, (kind, s) in enumerate(rows, 1):
         fx = "—" if s.get("fx") is None else "%+.2f" % s["fx"]
         fly = "—" if s.get("fly") is None else "%s (%s)" % (picks.grade(s["fly"]), s.get("fly_basis"))
-        lines.append("  %-2d %-4s %-7s %-7s %-7s %s%s" % (
-            i, s["iso"], picks.grade(s["value"]), picks.grade(s["afford"]), fx, fly,
-            "   [gem]" if kind == "gem" else ""))
+        lines.append("  %-2d %-4s %-5s %-7s %-7s %-7s %s%s" % (
+            i, s["iso"], picks.MONTHS[(s.get("month") or d["month"]) - 1][:3], picks.grade(s["value"]),
+            picks.grade(s["afford"]), fx, fly, "   [gem]" if kind == "gem" else ""))
     return "\n".join(lines)
 
 
@@ -279,7 +290,8 @@ def _send(codes, eds, failed, draft=False):
     hdr = newsletter.VERSION_HDR
     usd = eds["USD"]
     others = [c for c in SEND_ORDER if c != "USD" and c in codes]
-    subjects = {c: newsletter.digest_subject(VARIANTS[c], usd["data"]["month_name"]) for c in others}
+    label = newsletter.window_label(newsletter.issue_window(usd["data"])[0])
+    subjects = {c: newsletter.digest_subject(VARIANTS[c], label) for c in others}
     usd_error = False
 
     tag_ids = None
@@ -508,7 +520,9 @@ def _main(argv):
         print(e)
         return 2
     if codes == ("USD",) and a["out"] is None:
-        # USD only: today's run, unchanged — same calls, same output.
+        # USD only: the single-issue run — the same Buttondown calls as ever
+        # (the window adds no rate, advisory or fare request; only which
+        # covers get looked up follows the picks).
         return run(dry_run=a["dry"], month=a["month"], draft=a["draft"])
     return run_variants(codes, dry_run=a["dry"], month=a["month"], draft=a["draft"], out=a["out"])
 
