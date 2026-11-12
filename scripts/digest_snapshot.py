@@ -50,6 +50,7 @@ the window (BASE, REDESIGN) always renders that one.
 
 BASE is the commit the Dec 2026 redesign started from. The tests compare this
 tree with it in two ways that don't read the body: the payloads must be equal
+but for ADDED_FIELDS and CHANGED_FIELDS below, each held to its rule
 (test_digest_variants 1), and every Buttondown call and printed line must be
 equal once each body is swapped for a token (test_send_digest 1). Until then
 the tests compared bodies with commit 4788fd2's, less a list of stripped
@@ -85,9 +86,11 @@ BASE = "7a1491f"
 # onto: cut from 8587315, then merged in up to cf43953 (its photo credits
 # without a signature's "(more photos)" and its footer date in non-breaking
 # hyphens) and up to 140a733 (compact-card photos that grow with the card on
-# a desktop, and no "Don't miss" highlight inside an avoid-all zone). Move
-# this with each later merge from that branch, to the commit that ships.
-REDESIGN = "140a733"
+# a desktop, and no "Don't miss" highlight inside an avoid-all zone) and up
+# to 643835f (that change's review fixes, which leave every render as it was,
+# and the offline fx-trend check). Move this with each later merge from that
+# branch, to the commit that ships.
+REDESIGN = "643835f"
 # The window branch (dec/digest-window), on the old layout: its selection,
 # subject and hidden preheader are what the port keeps.
 WINDOW_REF = "59f69b7"
