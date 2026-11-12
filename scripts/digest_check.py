@@ -94,6 +94,31 @@ QUOTES = (
     ("The mountains are calling and I must go.",
      "John Muir", "letter to his sister Sarah, 1873"),
 )
+# The window's two drawn pieces, every style property as the owner chose it,
+# spelled out here and not read from `nl` (as the window branch's tests held
+# them, word for word): a restyle there must be made here on purpose, or
+# check() fails in every window render, where before only the USD golden
+# hashes noticed. The "Best in Feb" chip is the site's own pill (styles.css
+# .seastag.seasbest) as the window branch drew it for Doug's 2026-11-03
+# window: ringed in GREEN on a pale green fill, GREEN text, 12px on a 16px
+# line, the redesign's floor (the window branch drew it at 11px).
+CHIP_LOOK = {"display": "inline-block", "padding": "1px 7px", "border": "1px solid " + GREEN,
+             "border-radius": "999px", "background": "#e7f6ec", "color": GREEN, "font-size": "12px",
+             "font-weight": "600", "line-height": "16px", "white-space": "nowrap",
+             "vertical-align": "middle"}
+# A budget month's button (USD): outlined in GREEN (Doug, 2026-11-05) on the
+# light green fill, 15px on a 20px line with 8px x 14px of padding (38px tall
+# with the border), 8px above and 6px to its right.
+BUDGET_BTN_LOOK = {"display": "inline-block", "margin": "8px 6px 0 0", "padding": "8px 14px",
+                   "border": "1px solid " + GREEN, "border-radius": "999px", "background": "#eef7f0",
+                   "color": GREEN, "font-size": "15px", "font-weight": "600", "line-height": "20px",
+                   "text-decoration": "none", "white-space": "nowrap"}
+
+
+def _look_diff(style, want):
+    """What in `style` differs from `want`, as "prop value (want value)", "; "-joined."""
+    return "; ".join("%s %s (want %s)" % (k, style.get(k, "none"), want.get(k, "none"))
+                     for k in sorted(set(style) | set(want)) if style.get(k) != want.get(k))
 
 
 # ---- reading an email back ---------------------------------------------------
@@ -703,6 +728,10 @@ def check(nl, pk, v, d, subject, body):
                 or any(x.tag == "a" for x in ch.walk())):
             bad.append("the chip after %r is not one ringed piece of its own, 12px or more, that can't wrap"
                        % norm(kids[1].text()))
+        # ... and drawn as the owner chose it, property for property.
+        if ch.style != CHIP_LOOK:
+            bad.append("the chip after %r is not drawn as the window's chip: %s"
+                       % (norm(kids[1].text()), _look_diff(ch.style, CHIP_LOOK)))
         if key == "gem":
             # The four grades are one inline-block that may wrap inside: too
             # wide for the name's line, they move to the next one together.
@@ -736,6 +765,9 @@ def check(nl, pk, v, d, subject, body):
                 or st.get("background") != "#eef7f0" or st.get("white-space") != "nowrap"
                 or st.get("display") != "inline-block" or x["node"].parent is not node.get("budget_buttons")):
             bad.append("the budget button %r is not a GREEN-outlined pill in the row under the budget line" % x["text"])
+        if st != BUDGET_BTN_LOOK:
+            bad.append("the budget button %r is not drawn as the owner's button: %s"
+                       % (x["text"], _look_diff(st, BUDGET_BTN_LOOK)))
     # Words the small print must not break at a hyphen ("1-year", "re-grade",
     # the date) sit in a span that can't wrap.
     for key, words in want["held"]:

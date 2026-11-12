@@ -544,10 +544,13 @@ _MON_ABBR = tuple(m[:3].capitalize() for m in _MONTH_SLUGS)
 # branch drew it at 11px before the Dec 2026 redesign set that floor). It
 # follows the Overall badge on every row (_name): where a row runs out of
 # room it drops to the next line whole. Measured in headless Chrome in the
-# Classic template over the ten editions x 12 window starts: the top card's
-# fits beside its badge at 360px and up; a compact card's has a line of its
-# own on 473 of 480 cards at 360px and 214 at 390px, and none at 600px; a
-# gem's stays beside its badge (_gem_line has the rest).
+# Classic template over the ten editions x 12 window starts, flags loaded
+# (2026-11-12): the top card's fits beside its badge at 360px and up; a
+# compact card's has a line of its own on 401 of 480 cards at 360px, 28 at
+# 390px and none at 600px; a gem's stays beside its badge (_gem_line has the
+# rest). (A first count, taken while the test page's flags failed to load
+# and headless Chrome drew wider broken-image boxes in their place, said 473
+# and 214.)
 CHIP_STYLE = ("display:inline-block;padding:1px 7px;border:1px solid %s;border-radius:999px;"
               "background:#e7f6ec;color:%s;font-size:12px;font-weight:600;line-height:16px;"
               "white-space:nowrap;vertical-align:middle" % (GREEN, GREEN))
@@ -847,15 +850,23 @@ def _gem_line(s, month, v=USD):
     # break at the ordinary space.
     #
     # The window's "Best in Feb" chip follows the badge, so a gem's first
-    # line is its name, badge and chip, and the grades' group moves to the
-    # next line whole (measured in headless Chrome in the Classic template,
-    # every gem of the ten editions x 12 window starts: two lines at 360 and
-    # 390px, one at 600px; the chip after the grades dropped alone onto a
-    # line of its own, the chip before the badge parted the name from its
-    # grade). On a row that flows, the chip's width left the last grade alone
-    # on the second line at 600px, so the last two grades are held together
-    # there (a non-breaking space after the last dot): such a row may break
-    # after any dot but the last, and takes two lines at 360, 390 and 600px.
+    # line is its name, badge and chip, and where the grades' group doesn't
+    # fit beside them it moves to the next line whole. Measured in headless
+    # Chrome in the Classic template, flags loaded, every gem of the ten
+    # editions x 12 window starts (2026-11-12): two lines on 358 of 360 at
+    # 360px and 322 at 390px (the rest fit on one), one line at 600px. Tried
+    # and dropped: the chip after the grades fell alone onto a line of its
+    # own (288 of 360 at 360px), and the chip before the badge parted the
+    # name from its grade.
+    #
+    # A row that flows (it names another government; none in the frozen
+    # months, so measured with every gem made one) takes two lines at 360
+    # and 390px. At 600px 286 of 360 fit on one line and the rest break
+    # once, and there the chip's width left the last grade alone on the
+    # second line (74 of 360). So the last two grades are held together (a
+    # non-breaking space after the last dot): such a row may break after any
+    # dot but the last, and at 600px those 74 break with the last two grades
+    # together.
     grades = _grades(s, v)
     if not _adv_by(s, v):
         grades = "<span style='display:inline-block'>%s</span>" % grades
@@ -1069,7 +1080,13 @@ def render_digest(data):
     """Return (subject, html_body) for the monthly graded-picks email, worded
     for data["variant"]'s reader (digest_variants; USD when absent). Each
     pick and gem is shown in its own month (its "month", else the issue's
-    first): its chip, grades, guide link and the top card's fare basis."""
+    first): its chip, grades, guide link and the top card's fare basis.
+
+    A one-month window ([m], picks.WINDOW = 1, a test aid) keeps the Dec
+    2026 single-month intro and grade key word for word, but the chip, the
+    hidden preheader, the footer clause, the ?vmf=1 button and the budget
+    button are the window's: it is not the Dec 1 email, which is
+    dec/newsletter-polish's code."""
     v = VARIANTS[data.get("variant", "USD")]
     win, years = issue_window(data)
     m = win[0]

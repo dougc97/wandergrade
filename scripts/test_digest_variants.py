@@ -746,8 +746,10 @@ def main():
                       "(%d: the top card's banner, the compact cards' small copies, the flags), every Overall "
                       "badge's letter and its fill and letter colour as the site's stylesheet has them (%d, each "
                       "right after its name's link and outside it, unable to wrap, the top card's the biggest), "
-                      "every chip's month (%d, right after its badge, outside the link, ringed, 12px, unable to "
-                      "wrap), each budget button a GREEN-outlined pill in the row under the budget line, and every "
+                      "every chip's month (%d, right after its badge, outside the link, unable to wrap, every "
+                      "style as digest_check.CHIP_LOOK spells it: GREEN ring and text, pale green fill, 12px), "
+                      "each budget button a GREEN-outlined pill in the row under the budget line, every style as "
+                      "digest_check.BUDGET_BTN_LOOK spells it, and every "
                       "photo credit's country, photographer, file page, licence and licence link (%d, one for each "
                       "card with a photo, in card order) are the payload's; the credits sit right under the quote "
                       "and above the footer, which is the grade key, the grades-for line and the brand line; every "
@@ -990,7 +992,12 @@ def main():
         ("an 11px chip", "both", body.replace("font-size:12px;font-weight:600;line-height:16px",
                                               "font-size:11px;font-weight:600;line-height:15px", 1)),
         ("a chip that can wrap", "check", body.replace("white-space:nowrap;vertical-align:middle", "vertical-align:middle", 1)),
-        ("a chip with no ring", "check", body.replace("padding:1px 7px;border:1px solid #0a7d28;", "padding:1px 7px;", 1)),
+        # (planted whatever the ring's colour, so a recoloured ring can't make
+        # this fault vanish from the body and pass as "not planted")
+        ("a chip with no ring", "check", body.replace(chip1, re.sub(r"border:[^;']*;", "", chip1, 1), 1)),
+        ("a chip ringed pale", "check",
+         body.replace(chip1, chip1.replace("border:1px solid #0a7d28", "border:1px solid #cfe8d6"), 1)),
+        ("a chip's text grey", "check", body.replace(chip1, chip1.replace(";color:#0a7d28;", ";color:#6b7681;"), 1)),
         ("a card's guide link in the window's first month", "check",
          body.replace("gc=%s&vmn=%d" % (later["iso"], later["month"]), "gc=%s&vmn=%d" % (later["iso"], wd[0]), 1)),
         ("the top card's fare basis naming another month", "check",
@@ -1009,6 +1016,8 @@ def main():
          body.replace(btn(0), btn(0).replace(">%s<" % picks.MONTHS[wd[0] - 1], ">%s<" % abbr(wd[0])), 1)),
         ("a budget button's outline back to the pale #cfe8d6", "check",
          body.replace(btn(0), btn(0).replace("border:1px solid #0a7d28", "border:1px solid #cfe8d6"), 1)),
+        ("a smaller budget button", "check",
+         body.replace(btn(0), btn(0).replace("padding:8px 14px", "padding:6px 10px").replace("font-size:15px", "font-size:13px"), 1)),
         ("a budget button's label out of its spans", "both",
          body.replace(btn(0), re.sub(r"<span><span style='[^']*'>([A-Z][a-z]+)</span></span>", r"\1", btn(0)), 1)),
         ("a budget button moved above the gems", "check",
