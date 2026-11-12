@@ -32,8 +32,9 @@ Checks 1 to 4 are the window branch's (dec/digest-window), unchanged: the
 window was carried onto the Dec 2026 redesign (dec/newsletter-polish) in
 Nov 2026 and its selection with it, untouched.
 
---wording-base <rev> (digest_snapshot.REDESIGN, 8587315: the redesign the
-window was ported onto) is the proof that the window is the only change to
+--wording-base <rev> (digest_snapshot.REDESIGN, cf43953: the redesign the
+window was ported onto, cut from 8587315 and merged up to cf43953 on
+2026-11-12) is the proof that the window is the only change to
 it: git archive <rev> into a temp dir and
   a. hold picks.build_variant(picks.gather(m)) and picks.build(month=m) to
      <rev>'s, payload for payload (JSON), all ten editions x 12 months: the

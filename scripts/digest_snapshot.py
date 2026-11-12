@@ -81,8 +81,11 @@ FIX = os.path.join(HERE, "digest_golden", "fixtures")
 TODAY = datetime.date(2026, 10, 3)
 # main before the Dec 2026 redesign (the tree dec/newsletter-polish was cut from).
 BASE = "7a1491f"
-# The Dec 2026 redesign (dec/newsletter-polish), the tree the window was ported onto.
-REDESIGN = "8587315"
+# The Dec 2026 redesign (dec/newsletter-polish), the tree the window was ported
+# onto: cut from 8587315, then cf43953 merged in (its photo credits without a
+# signature's "(more photos)" and its footer date in non-breaking hyphens).
+# Move this with each later merge from that branch, to the commit that ships.
+REDESIGN = "cf43953"
 # The window branch (dec/digest-window), on the old layout: its selection,
 # subject and hidden preheader are what the port keeps.
 WINDOW_REF = "59f69b7"
