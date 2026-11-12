@@ -49,7 +49,7 @@ import re
 import urllib.parse
 import urllib.request
 
-from . import advisories, geo, popularity, pricelevel, rates
+from . import advisories, avoid_marks, geo, popularity, pricelevel, rates
 from .digest_variants import VARIANTS
 
 # Wikimedia blocks the default urllib UA; identify ourselves.
@@ -323,9 +323,12 @@ def _cover_of(name, width, height):
     return _banner(bare, info["credit"], width, height)
 
 
-# A compact card shows its photo at 110x84 (newsletter._compact_card); it is
-# asked for at twice that, for sharp screens.
-THUMB_W, THUMB_H = 220, 168
+# A compact card's photo is 35% of the card, in the 220:168 shape approved in
+# Dec 2026 (newsletter._compact_card): 110x84 on a 360px phone, 194x148 at the
+# email's 600px. It is asked for at about 2.3 times the largest of those, for
+# sharp screens. The crop has the box's exact shape, so the card needs no
+# object-fit. (220x168 until 2026-11-12, twice the fixed 110x84 box then.)
+THUMB_W, THUMB_H = 440, 336
 
 
 def _banner(bare, credit, width, height):
@@ -346,8 +349,9 @@ def _banner(bare, credit, width, height):
     size = "&w={0}&h={1}&fit=cover&a=attention&output=jpg&q=80"
     return {"url": ("https://images.weserv.nl/?url=" + src + size.format(width, height)),
             # The same photo for a compact card: the same service and the same
-            # crop rule, at twice the size the card shows it (THUMB_W x THUMB_H).
-            # The cards used to load the whole 1024x420 banner into a 110x84 box.
+            # crop rule, at THUMB_W x THUMB_H (about 2.3 times the largest size
+            # a card shows it at). Until Dec 2026 the cards loaded the whole
+            # 1024x420 banner into a 110x84 box.
             "thumb": "https://images.weserv.nl/?url=" + src + size.format(THUMB_W, THUMB_H),
             "credit": credit}
 
@@ -719,15 +723,53 @@ def _popular_set():
     return set(FALLBACK_POPULAR)
 
 
+# ---- the highlights: never a place in an avoid-all zone ----------------------
+# The top card's "Don't miss:" line (newsletter._dont_miss) names a pick's
+# first two highlights, its "activities" below. On the site a highlight the
+# guide marks as inside one of Global Affairs Canada's "Avoid all travel"
+# zones keeps its place, with Canada's own words in an ⓘ beside it (Doug's
+# rule of 2026-10-30: mark, never remove; fxtracker/avoid_marks.py). An email
+# has no hover to hold those words, so the email skips such a highlight, as
+# the stay chips already skip avoid-zone places (Doug, 2026-11-12): the next
+# unmarked one moves up, and with none left the card has no "Don't miss"
+# line. The list is the site's own reviewed one, public/avoid-marks.json
+# (built from scripts/stay-skip.json "marks"), which already leaves out what
+# Doug chose not to mark, and a highlight matches as app.js zoneMarkHTML
+# matches it: an "activity" entry whose label is the same, character for
+# character. A marker the site hides as stale (Canada reworded or dropped the
+# block since the check) still skips here: the email has no live answer from
+# Canada, and the monthly review settles the list. Only the email reads a
+# pick's "activities": picks.build, build_window and build_variant are
+# send_digest.py's, and the site's pages read activities.json themselves.
+
+def _act_label(x):
+    """An activity's label, read as app.js actLabel reads it."""
+    return (x if isinstance(x, str) else x.get("t") if isinstance(x, dict) else "") or ""
+
+
+def highlights(iso, activities, marks=None):
+    """A country's activities.json list `activities`, in order, less every
+    one its guide marks as inside an avoid-all zone. `marks` is
+    public/avoid-marks.json's content (avoid_marks.load(), the site's own
+    reader, when None; that reads an unreadable file as no marks, as the
+    site does)."""
+    data = avoid_marks.load() if marks is None else marks
+    skip = set(e.get("i") for e in ((data or {}).get("countries") or {}).get(iso) or []
+               if e.get("s") == "activity")
+    return [a for a in activities if _act_label(a) not in skip]
+
+
 def _enrich(s, acts, with_photo, memo=None, check=None, top=False):
     """Attach flag, things-to-do, and (optionally) the cover photo cover_for
     picks. `memo` caches cover lookups across editions (a candidate is one
     lookup a run, not ten). `check` is a send's cover_check.CoverCheck, None
     for every other caller: it passes over a photo that does not load at the
-    address this card will use, the banner when `top`, else the small copy."""
+    address this card will use, the banner when `top`, else the small copy.
+    The things-to-do are the first two highlights() leaves: none in an
+    avoid-all zone (the note above highlights)."""
     a = acts.get(s["iso"], {})
     s["flag"] = flag(s["iso"])
-    s["activities"] = a.get("activities", [])[:2]
+    s["activities"] = highlights(s["iso"], a.get("activities", []))[:2]
     c = None
     if with_photo:
         c = (check.choose(s.get("name") or s["iso"], top, lambda loads: cover_for(a, memo, loads))

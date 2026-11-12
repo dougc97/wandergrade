@@ -82,10 +82,12 @@ TODAY = datetime.date(2026, 10, 3)
 # main before the Dec 2026 redesign (the tree dec/newsletter-polish was cut from).
 BASE = "7a1491f"
 # The Dec 2026 redesign (dec/newsletter-polish), the tree the window was ported
-# onto: cut from 8587315, then cf43953 merged in (its photo credits without a
-# signature's "(more photos)" and its footer date in non-breaking hyphens).
-# Move this with each later merge from that branch, to the commit that ships.
-REDESIGN = "cf43953"
+# onto: cut from 8587315, then merged in up to cf43953 (its photo credits
+# without a signature's "(more photos)" and its footer date in non-breaking
+# hyphens) and up to 140a733 (compact-card photos that grow with the card on
+# a desktop, and no "Don't miss" highlight inside an avoid-all zone). Move
+# this with each later merge from that branch, to the commit that ships.
+REDESIGN = "140a733"
 # The window branch (dec/digest-window), on the old layout: its selection,
 # subject and hidden preheader are what the port keeps.
 WINDOW_REF = "59f69b7"
@@ -93,11 +95,25 @@ WINDOW_REF = "59f69b7"
 # with its reason. The payload comparison (test_digest_variants 1) sets these
 # aside and nothing else, so name every one.
 ADDED_FIELDS = (
-    # A pick's cover at 220x168, for the compact cards (picks._banner's
-    # "thumb"): the same photo as "photo" from the same image service, where
-    # the cards used to load the 1024x420 banner into a 110x84 box. None on
-    # a pick with no cover and on every gem, as "photo" is.
+    # A pick's cover at 440x336 (picks.THUMB_W x THUMB_H; 220x168 until
+    # 2026-11-12), for the compact cards (picks._banner's "thumb"): the same
+    # photo as "photo" from the same image service, where the cards used to
+    # load the 1024x420 banner into a 110x84 box. None on a pick with no
+    # cover and on every gem, as "photo" is.
     "photo_thumb",
+)
+# Fields BASE's payload has too, whose value this tree changes on purpose,
+# each with its rule. The payload comparison sets these aside for its
+# field-for-field equality and holds each to its rule on its own
+# (test_digest_variants 1), so name every one with the rule that proves it.
+CHANGED_FIELDS = (
+    # A pick's or gem's highlights (the top card's "Don't miss" line): BASE
+    # keeps the country's first two in activities.json; this tree keeps the
+    # first two that its guide does not mark as inside a Global Affairs
+    # Canada avoid-all zone (picks.highlights, public/avoid-marks.json; Doug,
+    # 2026-11-12). The only differences allowed: a marked label gone, and the
+    # next unmarked one moved up.
+    "activities",
 )
 
 
@@ -148,9 +164,11 @@ def fake_cover(query, width=1024, height=420):
         return None
     slug = "".join(ch if ch.isalnum() else "_" for ch in query)[:40]
     return {"url": "https://images.example/%s_%dx%d.jpg?h=%s" % (slug, width, height, h[:8]),
-            # The compact cards' small copy (picks._banner's "thumb"); BASE's
-            # code doesn't read it, so its payload is the same as before.
-            "thumb": "https://images.example/%s_220x168.jpg?h=%s" % (slug, h[:8]),
+            # The compact cards' small copy (picks._banner's "thumb", at
+            # picks.THUMB_W x THUMB_H: test_digest_variants 8 holds the two
+            # equal); BASE's code doesn't read it, so its payload is the same
+            # as before.
+            "thumb": "https://images.example/%s_440x336.jpg?h=%s" % (slug, h[:8]),
             "credit": {"artist": "Artist %s" % h[2:6], "license": "CC BY-SA 4.0",
                        "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
                        "page": "https://commons.wikimedia.org/wiki/File:%s.jpg" % slug}}

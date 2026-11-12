@@ -32,10 +32,10 @@ Checks 1 to 4 are the window branch's (dec/digest-window), unchanged: the
 window was carried onto the Dec 2026 redesign (dec/newsletter-polish) in
 Nov 2026 and its selection with it, untouched.
 
---wording-base <rev> (digest_snapshot.REDESIGN, cf43953: the redesign the
-window was ported onto, cut from 8587315 and merged up to cf43953 on
-2026-11-12) is the proof that the window is the only change to
-it: git archive <rev> into a temp dir and
+--wording-base <rev> (digest_snapshot.REDESIGN, 140a733: the redesign the
+window was ported onto, cut from 8587315 and merged up to cf43953 and then
+up to 140a733 on 2026-11-12) is the proof that the window is the only
+change to it: git archive <rev> into a temp dir and
   a. hold picks.build_variant(picks.gather(m)) and picks.build(month=m) to
      <rev>'s, payload for payload (JSON), all ten editions x 12 months: the
      single-month build is as it was;
@@ -58,9 +58,12 @@ it: git archive <rev> into a temp dir and
 --window-ref <rev> (digest_snapshot.WINDOW_REF, 59f69b7: the window branch
 on the old layout) holds what the owner decided on that branch to this
 tree, all ten editions x 12 window starts: the window payloads equal field
-for field (but for digest_snapshot.ADDED_FIELDS, the redesign's), the
-subjects and hidden preheaders byte for byte, each card's chip month, the
-big button's link and USD's budget buttons (the exact markup) the same.
+for field (but for digest_snapshot.ADDED_FIELDS and CHANGED_FIELDS, the
+redesign's, the one changed field, "activities", held to its rule: the
+window branch's first two highlights less any the guide marks as inside an
+avoid-all zone, the next unmarked moved up), the subjects and hidden
+preheaders byte for byte, each card's chip month, the big button's link and
+USD's budget buttons (the exact markup) the same.
 """
 import json, os, re, shutil, subprocess, sys, tempfile
 
@@ -68,6 +71,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import digest_snapshot as ds  # noqa: E402
+import digest_check as dc  # noqa: E402
 
 ok = lambda c, m: print(("  PASS  " if c else "  FAIL  ") + m) or c
 
@@ -236,19 +240,46 @@ def window_ref_proof(rev, results):
         old, old_data = _snapshot_in_child(tmp), _snapshot_in_child(tmp, data=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    strip = lambda d: dict(d, picks=[{k: v for k, v in s.items() if k not in ds.ADDED_FIELDS} for s in d["picks"]],
-                           gems=[{k: v for k, v in s.items() if k not in ds.ADDED_FIELDS} for s in d["gems"]])
+    # Set aside: the redesign's added fields (ADDED_FIELDS) and the one it
+    # changes on purpose (CHANGED_FIELDS: "activities", the top card's
+    # highlights, less any the guide marks as inside an avoid-all zone),
+    # each held to its rule below. Nothing else is.
+    # The window branch's payload has no added field, so only the changed
+    # one is set aside on its side.
+    aside = ds.ADDED_FIELDS + ds.CHANGED_FIELDS
+    drop = lambda d, ks: dict(d, picks=[{k: v for k, v in s.items() if k not in ks} for s in d["picks"]],
+                              gems=[{k: v for k, v in s.items() if k not in ks} for s in d["gems"]])
+    with open(os.path.join(ROOT, "public", "activities.json"), encoding="utf-8") as f:
+        acts_now = json.load(f)
+    marked = dc.avoid_marked(os.path.join(ROOT, "public"))
+    label = lambda a: (a if isinstance(a, str) else a.get("t") if isinstance(a, dict) else "") or ""
     first = lambda body: body.split("\n", 1)[0]
     chips = lambda body: re.findall(r">Best&nbsp;in&nbsp;(%s)</span>" % _MON3, body)
     cta = lambda body: re.findall(r'<a href="(https://wandergrade\.com/\?[^"]*)" style="display:inline-block;background', body)
     budget = lambda body: re.findall(r"<a href='https://wandergrade\.com/cheapest/[^']*' style='[^']*'>.*?</a>", body)
-    pay, words, n, n_btn = [], [], 0, 0
+    pay, words, acts_off, moved, n, n_btn, n_acts = [], [], [], [], 0, 0, 0
     for c in old:
         for m in old[c]:
             n += 1
             (ns, nb), (os_, ob) = new[c][m], old[c][m]
-            if strip(new_data[c][m]) != old_data[c][m] or "window" not in old_data[c][m]:
+            if (drop(new_data[c][m], aside) != drop(old_data[c][m], ds.CHANGED_FIELDS)
+                    or "window" not in old_data[c][m]
+                    or any(k in s for s in old_data[c][m]["picks"] + old_data[c][m]["gems"] for k in ds.ADDED_FIELDS)):
                 pay.append((c, m))
+            # "activities": the window branch's are each country's first two
+            # highlights, this tree's the first two unmarked; they differ
+            # exactly where the window branch's had a marked one.
+            for sn, so in zip(new_data[c][m]["picks"] + new_data[c][m]["gems"],
+                              old_data[c][m]["picks"] + old_data[c][m]["gems"]):
+                n_acts += 1
+                mk = marked.get(sn["iso"], frozenset())
+                full = (acts_now.get(sn["iso"]) or {}).get("activities") or []
+                free = [a for a in full if label(a) not in mk]
+                if (so["activities"] != full[:2] or sn["activities"] != free[:2]
+                        or (sn["activities"] != so["activities"]) != any(label(a) in mk for a in so["activities"])):
+                    acts_off.append((c, m, sn["iso"]))
+                elif sn["activities"] != so["activities"]:
+                    moved.append((c, m, sn["iso"]))
             n_btn += len(budget(nb))
             if (ns != os_ or first(nb) != first(ob) or chips(nb) != chips(ob) or len(chips(nb)) != 8
                     or cta(nb) != cta(ob) or budget(nb) != budget(ob)
@@ -257,7 +288,13 @@ def window_ref_proof(rev, results):
     results.append(ok(n == 120 and not pay,
                       "the window payloads equal %s's for all ten editions x 12 window starts, field for field but "
                       "for %s (the same window, years, picks, gems, each card's month and scores)%s"
-                      % (rev, ", ".join(ds.ADDED_FIELDS), "" if not pay else " -> %r" % pay[:3])))
+                      % (rev, ", ".join(aside), "" if not pay else " -> %r" % pay[:3])))
+    results.append(ok(n == 120 and n_acts > 0 and not acts_off,
+                      "activities, in all %d picks and gems: %s's are each country's first two highlights, this "
+                      "tree's the first two its guide does not mark as inside an avoid-all zone (the redesign's "
+                      "140a733), and the two differ exactly where %s's had a marked one (%d: %s)%s"
+                      % (n_acts, rev, rev, len(moved), ", ".join(sorted(set("%s %s" % (c, i) for c, _m, i in moved)))
+                         or "none", "" if not acts_off else " -> %r" % acts_off[:3])))
     results.append(ok(n == 120 and not words and n_btn == 36,
                       "and so do the subjects and hidden preheaders (byte for byte), each card's and gem's chip "
                       "month, the big button's link (?vmf=1), the footer's 'each pick in the month shown' and "
