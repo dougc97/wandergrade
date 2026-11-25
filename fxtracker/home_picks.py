@@ -16,8 +16,9 @@ data is in (holdServedPicks), then draws the same ones.
 
 Mirrors renderValue's ranking for that view (valueScores per month through
 picks._score, which scripts/parity/parity.py holds equal to it; flexWindow,
-bestOfWindow, cheapestFareMonth, rankValue; the safety floor "b", the
-popular split, Top 5) and renderGradeTable's row markup (flexChips,
+bestOfWindow, cheapestFareMonth, rankValue; the safety floor "b", no
+country with a mandatory visitor fee (picks.fee_isos: Bhutan), the popular
+split, Top 5) and renderGradeTable's row markup (flexChips,
 seasonalTags, the price-data ⚠️, fxMark, safetyPill, advMovedMark, the
 weather pill and ⚠️, seasonStrip, the flights pill, coverageMark) and
 renderValue's picksNote. scripts/test_home_picks.py runs app.js itself under
@@ -27,7 +28,7 @@ jsc on one fixture and compares: change them together.
 import datetime
 import re
 
-from . import picks, pricelevel
+from . import geo, picks, pricelevel
 
 MON_FULL = ["January", "February", "March", "April", "May", "June", "July",
             "August", "September", "October", "November", "December"]
@@ -186,7 +187,7 @@ def rank(inputs, today):
     strength = {r["code"]: r["strength_pct"] for r in rows if "code" in r and "strength_pct" in r}
     fit = pricelevel.plausibility_fit(ppp, rate_by_code, picks.CUR_BY_ISO)
     anchor = picks._price_level("US", ppp, rate_by_code, fit) or 1
-    fares = picks.fare_context(inputs.get("flights")) if inputs.get("flights") else None
+    fares = picks.fare_context(inputs.get("flights"), geo.site_centroids()) if inputs.get("flights") else None
     fv = inputs.get("fv")
     if fares:
         fares["fv"] = fv
@@ -209,7 +210,10 @@ def rank(inputs, today):
         scored.append(s)
     # rankValue: value, then the unrounded score, then the name.
     scored.sort(key=lambda s: (-s["value"], -s["raw"], s["name"]))
-    eligible = [s for s in scored if s["advLvl"] != 3]          # safety floor "b"
+    # The safety floor "b", and no country with a mandatory daily visitor fee
+    # (picks.fee_isos; renderValue's FEE_ISOS).
+    fee = picks.fee_isos()
+    eligible = [s for s in scored if s["advLvl"] != 3 and s["iso"] not in fee]
     popular = [s for s in eligible if s["iso"] in inputs["popular"]]
     top = (popular or eligible)[:PICK_COUNT]
     # renderGradeTable re-sorts by the Overall column (raw, descending; stable).
@@ -295,7 +299,8 @@ def ppp_year(ppp):
 def ppp_note(iso, ppp, strength):
     """Whether app.js pppNotes(iso) says anything (the afford pill's ⚠️):
     the currency well below its average (pppDrift), high inflation with no
-    current figure (highInflUnknown), or old World Bank data (pppAgeNote)."""
+    current figure (highInflUnknown), old World Bank data (pppAgeNote), or a
+    mandatory daily visitor fee the price level leaves out (feeNote)."""
     code = picks.CUR_BY_ISO.get(iso)
     nom = strength.get(code) if code and code != "USD" else None
     if isinstance(nom, (int, float)) and not isinstance(nom, bool):
@@ -305,7 +310,7 @@ def ppp_note(iso, ppp, strength):
     if pricelevel.high_infl_unknown(iso, ppp):
         return True
     y, most = (ppp.get(iso) or {}).get("year"), ppp_year(ppp)
-    return bool(y and most and y < most - 1)
+    return bool(y and most and y < most - 1) or iso in picks.fee_isos()
 
 
 def fx_mark(s):
@@ -408,19 +413,23 @@ def note(win, popular_found, data_backed):
     """renderValue's picksNote for the view (no budget, nothing hidden)."""
     ranked_by = "each one's best month in " + flex_span(win)
     if popular_found:
-        return ("🌍 Popular destinations, ranked by %s%s — more finds under 💎 Hidden gems."
+        return ('🌍 Popular destinations, ranked by %s%s<span class="morefinds"> — more finds under 💎 Hidden gems.</span>'
                 % (ranked_by, ' <span class="muted">ⓘ</span>' if data_backed else ""))
     return "Ranked by %s — no mainstream destinations match these filters, so showing everything." % ranked_by
 
 
 def popular_set(arrivals):
     """app.js ensurePopularity: the top POPULAR_N of CUR_BY_ISO by tourism
-    receipts, or None (the fallback set stays) with 20 or fewer figures."""
+    receipts, plus every curated (FALLBACK_POPULAR) country the feed has no
+    figure for, as app.js and picks._popular_set keep them; or None (the
+    fallback set stays) with 20 or fewer figures. Leaving the curated ones out
+    served a different top 5 from the one app.js redraws (Taiwan, Spain, the
+    UK, Canada, China … have no figure in the live feed)."""
     if not arrivals or len(arrivals) <= 20:
         return None
     ranked = sorted((iso for iso in picks.CUR_BY_ISO if arrivals.get(iso) is not None),
                     key=lambda i: -arrivals[i])
-    return set(ranked[:_POPULAR_N])
+    return set(ranked[:_POPULAR_N]) | {i for i in picks.FALLBACK_POPULAR if arrivals.get(i) is None}
 
 
 def build(inputs, slugs, today=None):

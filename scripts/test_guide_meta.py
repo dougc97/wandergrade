@@ -25,6 +25,8 @@ What it holds the code to:
   * weather-only countries never claim "best months to visit";
   * names that take "the" have it inside every sentence, on both sides;
   * Level 3/4 titles ask "safe?", Level 4 never "cheap?" or "(very cheap)";
+    no band word beside a mandatory visitor fee (Bhutan's), whose
+    description names the fee instead;
   * a title with a price figure says "Costs vs US" wherever its rung fits in
     TITLE_MAX, on the best-time fallback too (only the Dominican Republic's
     ": Weather & Costs vs US" rung, 64, is too long);
@@ -101,14 +103,28 @@ results.append(ok(not any("Cheap" in R[i]["title"] for i in guides if (facts[i].
 # ladder that drops "vs US" fails.
 unsafe = [i for i in guides if facts[i].get("adv") in (3, 4) and not rg.best_time_title_on(i, facts[i])
           and not R[i]["title"].startswith("Is %s Safe" % rg.name_in_text(i))]
-l3_cheap = [i for i in guides if facts[i].get("adv") == 3 and facts[i].get("band") in ("cheap", "very cheap")
+l3_cheap = [i for i in guides if facts[i].get("adv") == 3 and facts[i].get("band") in ("cheap", "very cheap", "a bit cheaper")
             and not rg.best_time_title_on(i, facts[i]) and "Safe & Cheap to Visit?" not in R[i]["title"]]
 results.append(ok(not unsafe and not l3_cheap and sum(1 for i in guides if facts[i].get("adv") in (3, 4)) >= 40,
                   "every Level 3/4 question title asks \"Is X Safe…\"; Level 3 cheap ones \"Safe & Cheap\" %s"
                   % ((unsafe + l3_cheap) or "")))
+# The band in a description is "(very cheap)"; the 💰 fact line opens with it
+# ("💰 Very cheap: local prices…", review #11).
 l4_band = [i for i in guides if facts[i].get("adv") == 4
-           and re.search(r"\((very cheap|cheap|about the same|pricey)", R[i]["desc"] + R[i]["body"])]
+           and re.search(r"(\(|💰 )(very cheap|cheap|a bit cheaper|about the same|pricey)",
+                         R[i]["desc"] + R[i]["body"], re.I)]
 results.append(ok(not l4_band, "no Level 4 description or fact line gives a bargain band %s" % (l4_band or "")))
+# Nor where every visitor pays a mandatory daily fee (Bhutan's US$100 a night,
+# item D): the description names the fee where the band would be, and the
+# fact line opens "Local prices" with the fee beside it.
+fee_isos = sorted(i for i in guides if rg.visitor_fee(i))
+fee_bad = [i for i in fee_isos
+           if re.search(r"(\(|💰 )(very cheap|cheap|a bit cheaper|about the same|pricey)", R[i]["desc"] + R[i]["body"], re.I)
+           or "(%s)" % rg.fee_short(rg.visitor_fee(i)) not in R[i]["desc"]
+           or "💰 Local prices ≈ " not in R[i]["body"]]
+results.append(ok(fee_isos == ["BT"] and not fee_bad,
+                  "no band word beside a visitor fee (%s): the description names the fee instead (%r) %s"
+                  % (" ".join(fee_isos), R["BT"]["desc"][:62], fee_bad or "")))
 def cost_vs_us_fits(i):
     nt = rg.name_in_text(i)
     if rg.best_time_title_on(i, facts[i]):
@@ -367,9 +383,15 @@ results.append(ok(not claim, "weather-only countries never say \"best months to 
 ca_us = [i for i in guides if facts[i].get("src") == "ca" and "US State" in R[i]["desc"] + R[i]["body"]]
 results.append(ok(not ca_us, "Canada-rated guides (PR, US, GU, FK…) are never called a US advisory %s" % (ca_us or "")))
 co = R["CO"]
-results.append(ok("💰 Local prices ≈ %d%% of the US (%s %d)" % (facts["CO"]["pct"], rg.MON[asof.month - 1], asof.year)
-                  in co["body"] and "Safety · per US State Dept" in co["body"],
-                  "Colombia: dated cost line, attributed safety line"))
+results.append(ok("💰 %s: local prices ≈ %d%% of the US (%s %d)" % (facts["CO"]["band"].capitalize(), facts["CO"]["pct"],
+                                                                    rg.MON[asof.month - 1], asof.year)
+                  in co["body"] and "Safety · per US State Dept (checked %s %d)" % (rg.MON[asof.month - 1], asof.year)
+                  in co["body"],
+                  "Colombia: dated cost line opening with its band word (review #11), attributed safety line, its "
+                  "month when the list was checked (not the advisory's own date)"))
+af = R["AF"]["body"]
+results.append(ok(facts["AF"].get("adv") == 4 and "💰 Local prices ≈ %d%% of the US" % facts["AF"]["pct"] in af,
+                  "Afghanistan (Level 4): its cost line gives no band word"))
 
 # --- the client h1, run under jsc against the same snapshot --------------------------
 def js_fn(name):
@@ -414,8 +436,12 @@ results.append(ok(dm == {"title": D["TITLE"], "desc": D["DESC"], "og": D["OGTITL
 # visitor's floor), and a guide page serves none (its HTML is fixed).
 tiers = re.search(r"^const MILESTONE_TIERS = \[.*?\];", APP, re.M | re.S)
 try:
-    out = subprocess.run([JSC, "-e", "const host = {}; const $ = () => host; const visited = new Set(), wishlist = new Set();\n"
-                          "%s\n%s\n%s\nrenderVisitedStats(); print(host.innerHTML);"
+    # One stand-in per id: renderVisitedStats also writes the "Save this map"
+    # row beside the map (#visitedSaveRow; scripts/test_wander_save.py).
+    out = subprocess.run([JSC, "-e", "const hosts = {}; const $ = (id) => hosts[id] || (hosts[id] = {});\n"
+                          "const visited = new Set(), wishlist = new Set(); const ACCT_ON = true;\n"
+                          "const acctSignedIn = () => false, openSignIn = () => {};\n"
+                          "%s\n%s\n%s\nrenderVisitedStats(); print(hosts.visitedStats.innerHTML);"
                           % (js_fn_const("esc"), tiers.group(0) if tiers else "", js_fn("renderVisitedStats"))],
                          capture_output=True, text=True, timeout=30).stdout.strip()
 except Exception:

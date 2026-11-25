@@ -52,19 +52,22 @@ BASE is the commit the Dec 2026 redesign started from. The tests compare this
 tree with it in two ways that don't read the body: the payloads must be equal
 but for ADDED_FIELDS and CHANGED_FIELDS below, each held to its rule
 (test_digest_variants 1), and every Buttondown call and printed line must be
-equal once each body is swapped for a token (test_send_digest 1). Until then
-the tests compared bodies with commit 4788fd2's, less a list of stripped
-pieces; that machinery went with the redesign (REVIEW3, COVERS, CHEAP_LINK,
-the cost-line and weights grafts, the subject mapping), since a body nearly
-every piece of which changed can't be compared that way. What the body says
-is now checked against its own payload (digest_check.py).
+equal once each body is swapped for a token (test_send_digest 1). The base
+runs with GRAFTS applied: the scoring changes made on purpose since (review
+#21's Affordability, item D's visitor-fee rule), each named with its
+reason. Until then the tests compared bodies with commit 4788fd2's, less a
+list of stripped pieces; that machinery went with the redesign (REVIEW3,
+COVERS, CHEAP_LINK, the cost-line and weights grafts, the subject mapping),
+since a body nearly every piece of which changed can't be compared that way.
+What the body says is now checked against its own payload (digest_check.py).
 
 REDESIGN is the Dec 2026 redesign itself (dec/newsletter-polish), which the
-window was carried onto in Nov 2026: scripts/test_digest_window.py
---wording-base holds this tree's single-month payloads, and its one-month
-window renders less the window's own pieces, to it. WINDOW_REF is the
-window branch (dec/digest-window), built on the old layout: --window-ref
-holds this tree's window payloads, subjects and hidden preheaders to it.
+window was carried onto in Nov 2026, as main has it since: scripts/
+test_digest_window.py --wording-base holds this tree's single-month
+payloads, and its one-month window renders less the window's own pieces,
+to it. WINDOW_REF is the window branch (dec/digest-window), built on the
+old layout: --window-ref holds this tree's window payloads, subjects and
+hidden preheaders to it, run with GRAFTS too.
 """
 
 import argparse
@@ -88,9 +91,13 @@ BASE = "7a1491f"
 # hyphens) and up to 140a733 (compact-card photos that grow with the card on
 # a desktop, and no "Don't miss" highlight inside an avoid-all zone) and up
 # to 643835f (that change's review fixes, which leave every render as it was,
-# and the offline fx-trend check). Move this with each later merge from that
-# branch, to the commit that ships.
-REDESIGN = "643835f"
+# and the offline fx-trend check), and then main up to 1a1d75b (Nov 2026:
+# the redesign shipped there with 643835f, then the site reviews' batch B
+# and rounds 6-8, whose review #21 Affordability, household prices, station
+# rain, Taiwan's price basis and visitor-fee rule change which countries,
+# grades and numbers the email shows). Move this with each later merge from
+# main, to the commit that ships.
+REDESIGN = "1a1d75b"
 # The window branch (dec/digest-window), on the old layout: its selection,
 # subject and hidden preheader are what the port keeps.
 WINDOW_REF = "59f69b7"
@@ -120,18 +127,83 @@ CHANGED_FIELDS = (
 )
 
 
+# Scoring changes made on purpose since BASE, grafted onto the base's code by
+# extract_code, so the comparisons with it (test_digest_variants 1,
+# test_send_digest 1) still prove that the redesign changed wording and
+# layout and nothing else, and that these are the only changes to which
+# countries, grades and numbers go out. Each is (file, the base's text, what
+# replaces it, why); the base's text must occur once.
+GRAFTS = (
+    # Review #21 (Doug, 2026-11-23): Affordability is the price level alone,
+    # 100 at 15% of home prices and 0 at 130% (was 0.7 x a price part that
+    # maxed at 35% + 0.3 x the currency move vs its 1-yr average).
+    ("fxtracker/picks.py", "    aff = clamp100(((1.3 - pl) / 0.95) * 100)\n",
+     "    aff = clamp100(((1.3 - pl) / 1.15) * 100)\n", "review #21: Affordability's wider price scale"),
+    ("fxtracker/picks.py", '        "afford": clamp100(aff * 0.7 + fx * 0.3),\n',
+     '        "afford": aff,\n', "review #21: no currency move inside Affordability"),
+    # Item D of the 2026-11-24 follow-ups: no country with a mandatory daily
+    # visitor fee (visa.json "fee": Bhutan's US$100 a night) is a pick or a
+    # gem, as the site's Top Picks and Hidden gems leave it out (picks.fee_isos).
+    # On the frozen fixtures, before the station rain (r6/rain), Bhutan was a
+    # gem in the CNY and JPY editions' October and November and the KRW
+    # edition's November, and never in USD. With Paro's station rain it would
+    # be a USD gem in 9 months (Mar-Jun, Aug-Dec; staged runs 2026-11-24),
+    # and the rule takes it out of each. Made origin-aware the same day
+    # (Doug): a home whose nationals pay a rate of their own (visa.json fee
+    # "local": Indian nationals' ₹1,200 a night) isn't held to it, so the INR
+    # edition ranks Bhutan like any other country.
+    ("fxtracker/picks.py", "def _load(name):\n",
+     'def fee_isos(origin=None):\n    v = _load("visa.json")\n'
+     '    own = lambda f: isinstance(f.get("local"), dict) and isinstance(f["local"].get(origin), dict) \\\n'
+     '        and isinstance(f["local"][origin].get("amount"), (int, float)) and f["local"][origin]["amount"] > 0 \\\n'
+     '        and bool(f["local"][origin].get("cur"))\n'
+     '    return {i for i, x in v.items() if isinstance(x, dict) and isinstance(x.get("fee"), dict)\n'
+     '            and isinstance(x["fee"].get("usd"), (int, float)) and x["fee"]["usd"] > 0\n'
+     '            and not (origin and own(x["fee"]))}\n\n\n'
+     "def _load(name):\n", "item D: the visitor-fee countries (picks.fee_isos), by the edition's home"),
+    ("fxtracker/picks.py",
+     "    scored = []\n    for iso in CUR_BY_ISO:\n        if v.exclude_home and iso == v.home_iso:\n",
+     "    scored = []\n    fee = fee_isos(v.home_iso)\n    for iso in CUR_BY_ISO:\n        if v.exclude_home and iso == v.home_iso:\n",
+     "item D: read them once per edition, for its home"),
+    ("fxtracker/picks.py",
+     '        if s and s["advLvl"] != 3:   # default "safe" floor: drop Level 3 (4 already gone)\n',
+     '        if s and s["advLvl"] != 3 and iso not in fee:\n',
+     "item D: no visitor-fee country among the picks and gems"),
+    # The same rule in the window's loop (picks.build_variant scores each
+    # window month and keeps home_picks.best_of_window's), which a window
+    # tree older than main's 1a1d75b (WINDOW_REF) has in place of the
+    # single month's: it uses the fee set the graft above reads.
+    ("fxtracker/picks.py",
+     '        if not best or best["s"]["advLvl"] == 3:   # default "safe" floor: drop Level 3 (4 already gone)\n',
+     '        if not best or best["s"]["advLvl"] == 3 or iso in fee:\n',
+     "item D: no visitor-fee country among a window issue's picks and gems"),
+)
+
+
 def extract_code(root, rev, dest):
     """Commit `rev`'s code (fxtracker/ and send_digest.py, from `root`'s
     repository) into the empty directory `dest`, on `root`'s data: dest/public
     is a link to root/public. The data is input, not code, so a comparison
     with `rev` shows what the code changed and nothing a data refresh did
-    (as the 4788fd2 comparisons took this tree's climate.json). Raises
-    RuntimeError with git's message when `rev` can't be read."""
+    (as the 4788fd2 comparisons took this tree's climate.json). GRAFTS are
+    applied where `rev` has the text they replace (a later `rev` that has the
+    change already is left alone). Raises RuntimeError with git's message
+    when `rev` can't be read, and when a graft's text occurs more than once."""
     q = lambda x: "'" + x.replace("'", "'\\''") + "'"
     p = subprocess.run("git -C %s archive %s fxtracker send_digest.py | tar -x -C %s"
                        % (q(root), q(rev), q(dest)), shell=True, capture_output=True, text=True, timeout=50)
     if p.returncode != 0 or not os.path.isdir(os.path.join(dest, "fxtracker")):
         raise RuntimeError("git archive %s failed: %s" % (rev, (p.stderr or p.stdout).strip()))
+    for rel, old, new, why in GRAFTS:
+        path = os.path.join(dest, rel)
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        n = text.count(old)
+        if n > 1:
+            raise RuntimeError("graft %r: its text occurs %d times in %s at %s" % (why, n, rel, rev))
+        if n == 1:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text.replace(old, new))
     os.symlink(os.path.join(root, "public"), os.path.join(dest, "public"))
 
 

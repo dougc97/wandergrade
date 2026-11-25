@@ -18,7 +18,7 @@ const localStorage = (() => {
   };
 })();
 
-// This script's own deploy stamp (server.py rewrites /app.js to /app.js?v=<mtime>).
+// This script's own deploy stamp (server.py _app_js_version: /app.js?v=<stamp>, new every deploy).
 // Must be read at top level: document.currentScript is only set while the script
 // is first executing, not later inside a function.
 const ASSET_V = (() => {
@@ -692,13 +692,15 @@ function renderRates(data) {
   const rch = $("rateColHead");
   (rch.querySelector(".sortbtn") || rch).textContent = `1 ${base} =`;
   // Says "fixed at a year" on purpose: the chart's window toggle sits directly
-  // above this column and looks like it drives it. It must not — this figure is
-  // 30% of every Affordability grade, so a zoom control cannot be allowed to
-  // re-grade the site, and a one-month average is noise anyway.
+  // above this column and looks like it drives it. It must not — this figure
+  // is every currency chip on Top Picks and the guides (and the newsletter's
+  // 💵 lines), so a zoom control cannot be allowed to change them, and a
+  // one-month average is noise anyway. (It was 30% of every Affordability
+  // grade until review #21, Nov 2026.)
   $("vsAvgHead").title =
     `vs its own 1-year average — positive = ${w} is stronger than usual. `
     + `Nominal exchange rate: in high-inflation countries local prices can rise faster `
-    + `than the currency falls, so the Affordability grade uses this net of inflation. `
+    + `than the currency falls, so Top Picks' currency marks use this net of inflation. `
     + `Fixed at a year (the chart's window above doesn't change it): a shorter `
     + `average is mostly noise.`;
   $("asof").textContent = "As of " + fmtDay(data.as_of);
@@ -1070,12 +1072,19 @@ if (homeBase === "BGN") {
 const USDLINK = "#bcd0e6"; // pale blue: uses the US dollar (flat for your dollar)
 
 let worldGeo = null;
+let _worldReq = null;   // the fetch in flight, shared by everyone asking during it
 
 async function ensureWorld() {
   if (worldGeo) return worldGeo;
+  // One request however many ask at once: a guide landing starts it without
+  // waiting (init), and whatever asks next joins it rather than fetching a
+  // second copy. A failed fetch clears the slot, so the next caller retries.
   // ?v= busts the day-long HTTP cache when the geometry changes (bump manually)
-  worldGeo = await (await fetch("/world.geojson?v=8")).json();
-  return worldGeo;
+  if (!_worldReq) {
+    _worldReq = fetch("/world.geojson?v=8").then((r) => r.json()).then((g) => (worldGeo = g))
+      .catch((e) => { _worldReq = null; throw e; });
+  }
+  return _worldReq;
 }
 
 function hexToRgb(h) { return [1,3,5].map((i) => parseInt(h.slice(i, i + 2), 16)); }
@@ -1775,9 +1784,16 @@ function renderLegend(base) {
     '<span style="margin-left:6px"><span class="swatch"></span>No data</span>';
 }
 
+// A guide landing never shows the Data tab's currency map, and drew it
+// anyway, before the guide (init waited for world.geojson to do it): it is
+// left undrawn until that tab shows (setDataMode), then draws as before.
+let mapHeld = !!window.__WGGC__;
 function renderMapSafe() {
   const d = dataRates || lastRates;
-  if (worldGeo && d) renderMap(d.rows, d.base || "USD");
+  if (!worldGeo || !d) return;
+  if (mapHeld && $("tab-data").hidden) return;
+  mapHeld = false;
+  renderMap(d.rows, d.base || "USD");
 }
 
 // ---- PPP / affordability ---------------------------------------------------
@@ -2102,9 +2118,13 @@ function currencyFlag(code, iso) {
 const PL_SAME = 0.1;
 const plShown = (rel) => +rel.toFixed(2);
 function plBand(rel) { const r = plShown(rel); return r <= 1 - PL_SAME ? -1 : r <= 1 + PL_SAME ? 0 : 1; }
+// "a bit cheaper" from 75% to 90% (review #20, Nov 2026): "cheap" ran from 55%
+// to 90%, so Germany at 80% and the Bahamas at 90% read "cheap". plBand, the
+// three-way split the scoring and colours use, is unchanged. guide_facts.band
+// is the server's copy.
 function plWord(pl) {
-  const b = plBand(pl);
-  return b < 0 ? (plShown(pl) < 0.55 ? "very cheap" : "cheap") : b > 0 ? "pricey" : "about the same";
+  const b = plBand(pl), r = plShown(pl);
+  return b < 0 ? (r < 0.55 ? "very cheap" : r < 0.75 ? "cheap" : "a bit cheaper") : b > 0 ? "pricey" : "about the same";
 }
 // The price level in words, one way everywhere it is read (pill tip, row tip,
 // map card, AI prompts, share images). 1 − pl is how much cheaper prices are;
@@ -2123,9 +2143,14 @@ function plCls(rel) { const b = plBand(rel); return b < 0 ? "pos" : b > 0 ? "neg
 // Taiwan is a flight origin with no World Bank PPP row; it used to fall back to
 // the US silently while every label said "vs Taiwan", so the fallback now says
 // whose prices it really is.
+// The name reads in a sentence ("≈ 91% of the UK", "cheaper than the
+// Netherlands"): "of United Kingdom" was the guide's price line for every UK
+// reader, and the long form wrapped that line where the US one didn't.
+const PL_SHORT = { US: "the US", GB: "the UK", AE: "the UAE" };
+function plAnchorName(iso) { return PL_SHORT[iso] || countryNameInText(iso); }
 function plAnchor(iso) {
   const pl = iso ? priceLevel(iso) : null;
-  if (pl) return { iso, pl, name: iso === "US" ? "the US" : countryName(iso), cur: CUR_BY_ISO[iso] || "USD", home: true };
+  if (pl) return { iso, pl, name: plAnchorName(iso), cur: CUR_BY_ISO[iso] || "USD", home: true };
   return { iso: "US", pl: 1, name: "the US", cur: "USD", home: iso === "US" };
 }
 // "home" in the copy, unless the comparison had to fall back to the US.
@@ -2529,10 +2554,13 @@ let servedGuide = (() => {
   return w ? { iso: window.__WGGC__, month: +w.split(",")[0] } : null;
 })();
 let servedFaresOnScreen = !!servedGuide && !!$("guideFares") && !$("guideFares").hidden;
+// The map file too, with fares: a guide landing no longer waits for it
+// (init), and the distance-estimated fares behind the ✈️ grade read its
+// centroids (buildFareContext). One that failed to load ends the wait.
 function servedGuideReady() {
   return !!(lastRates && ppp && advisories) && valueFlightsSettled
     && (!flightsData || !flightsData.configured
-        || !!(flightValue && flightValue.origin === "US" && !flightValue.filling));
+        || !!(flightValue && flightValue.origin === "US" && !flightValue.filling && (worldGeo || !_worldReq)));
 }
 function holdServedGuide(iso) {
   if (!servedGuide) return false;
@@ -2559,6 +2587,24 @@ if (servedGuide) {
   }, 250);
 }
 
+// Writes a block's markup unless it already shows exactly that markup,
+// written here. Each /api/flight-value answer redraws the guide's grades
+// line and fare strip (every poll while the server fills, for up to 15
+// minutes after a deploy), and rewriting the same markup replaced the nodes
+// under the reader: keyboard focus inside fell to <body>, and an open tap
+// tip lost the element it was showing for. A block anything else rewrote
+// (its nodes no longer the ones written here, or emptied) is written again.
+// true when it wrote.
+function setBlockHTML(host, html) {
+  const kids = host.childNodes, was = host._wgNodes;
+  if (host._wgHtml === html && was && host.innerHTML !== "" && kids.length === was.length
+      && was.every((n, i) => kids[i] === n)) return false;
+  host.innerHTML = html;
+  host._wgHtml = html;
+  host._wgNodes = Array.from(host.childNodes);
+  return true;
+}
+
 async function renderGuideGrades(iso) {
   const host = $("guideGrades");
   if (!host) return;
@@ -2576,12 +2622,12 @@ async function renderGuideGrades(iso) {
       if (ccGuideIso) renderGuideGrades(ccGuideIso);
     });
     // Fares still out after 2.5s: the line is drawn without them (below).
-    setTimeout(() => { if (_guideFarePend) { _guideFareLate = true; if (ccGuideIso) renderGuideGrades(ccGuideIso); } }, 2500);
+    armGuideLate();
   }
   if (holdServedGuide(iso)) return;   // the served line stays (above)
   const month = travelMonth();
   let s = null;
-  try { s = valueScores(iso, month, advisoryByIso(), buildFareContext(), plAnchor(originIso()).pl); } catch (e) {}
+  try { s = guideScores(iso, month); } catch (e) {}
   // A graded line is drawn once, with its fares: drawn before them too, its
   // "—" for flights made it 445px against 438 after, and on an 810px iPad
   // the country picker beside the title wrapped under it and came back
@@ -2596,8 +2642,26 @@ async function renderGuideGrades(iso) {
   // ("B+ 84" for Thailand against "A 85" with them), the line was 7px
   // wider than its fares make it, and on an 810px iPad that wrapped the
   // country picker under the title (CLS 0.32).
-  if (s && _guideFarePend && !_guideFareLate) return;
-  const pending = !!(s && _guideFarePend);
+  // The map file is waited for as the fares are, for the same reason: the
+  // ✈️ grade of a route with no cached fare is a distance estimate, from its
+  // centroids ("—" without them, "~B" with). init draws this line again
+  // when it lands (or fails).
+  // And the month curves (/api/flight-value), asked once the fares are in:
+  // the ✈️ grade prefers the month's fare against the route's range. Drawn
+  // on the fares alone, a guide-first reader the served line isn't for (a
+  // ?vmn= newsletter link, a saved From) kept the distance grade for good —
+  // Thailand read "A+ 93, Flights B+" where its December is "B+ 81, F".
+  // (guideGradesWait, below.) The 2.5 s rule holds however the guide was
+  // opened: a waiting line arms it here too (armGuideLate). Another
+  // country's line (the served one, or one drawn before) is emptied
+  // meanwhile, so it never stands under this guide's title.
+  const pending = !!s && guideGradesWait();
+  if (pending && !_guideFareLate) {
+    if ((host._wgIso || window.__WGGC__) !== iso) { setBlockHTML(host, ""); host._wgIso = iso; }
+    armGuideLate();
+    return;
+  }
+  host._wgIso = iso;
   const act = activities && activities[iso];
   const days = act && act.days ? '<span class="ggdays" data-tip="' + esc("Worth " + act.days[0] + "–" + act.days[1]
     + " days on a first visit") + '" title="">🧳 ' + act.days[0] + "–" + act.days[1] + " days</span>" : "";
@@ -2606,7 +2670,7 @@ async function renderGuideGrades(iso) {
     const lvl = guideAdvLevel(iso);
     const why = lvl === 4 ? "Level 4, do not travel: not graded"
       : !lvl ? "No advisory from the governments we follow, so it isn't graded" : "Not enough data to grade it";
-    host.innerHTML = grey("—", why) + '<span class="vh"> ' + esc(why) + "</span>" + days;
+    setBlockHTML(host, grey("—", why) + '<span class="vh"> ' + esc(why) + "</span>" + days);
     return;
   }
   const wait = (k, cls, txt) => '<span class="' + cls + ' skel ggpend" data-gg="' + k + '" data-tip="Waiting for fares…" title="">'
@@ -2616,15 +2680,25 @@ async function renderGuideGrades(iso) {
     : s.fare == null ? grey("—", "No fare data")
     : (s.flyBasis !== "month" && s.fareEst) ? grey("~" + grade(s.fly), "Estimated — no cached fare yet, so flights count as a typical fare for the distance.")
     : gradePill(s.fly, s.flyBasis === "month" ? MONTHS[month - 1] + "'s fare vs this route's usual" : "Year-round fare vs the typical fare for this distance");
-  host.innerHTML = (pending ? wait("ov", "gr big", "A") + wait("num", "ggnum", s.value)
+  const drew = setBlockHTML(host, (pending ? wait("ov", "gr big", "A") + wait("num", "ggnum", s.value)
       : gradePill(s.value, "Overall " + grade(s.value) + " · " + s.value + "/100 for " + MONTHS[month - 1], "big")
         .replace('class="', 'data-gg="ov" class="') + '<span class="ggnum" data-gg="num">' + s.value + "</span>")
-    + f("💰", "Affordability", gradePill(s.afford, affordTitle(s).replace(" · click for cost-of-living detail", "")))
-    + f("🛡️", "Safety", safetyPill(s.advLvl, iso))
+    + f("💰", "Affordability", gradePill(s.afford, affordTitle(s).replace(" · click for cost-of-living detail", "")
+      + (s.plOf ? " · " + parentWide(s.plOf) + " figure" : "")))
+    + f("🛡️", "Safety", guideSafetyPill(s.advLvl, iso))
     + f("🌤️", "Weather", s.wx == null ? grey("—", "No weather data") : gradePill(s.wx, s.wx + "/100 weather comfort in " + MONTHS[month - 1]))
     + f("✈️", "Flights", pending ? fly : fly.replace('class="', 'data-gg="fly" class="')) + days
-    + '<span class="muted" data-tip="' + esc("Graded for " + MONTHS[month - 1] + " from " + originLabel()
-      + ", weighted by your Top Picks priorities — the grades the Top Picks table and this page's 📸 share card show.") + '" title="">ⓘ</span>';
+    // The month the grades are for, on the line: a reader from
+    // /cheapest/february saw Vietnam's A+ 93 there turn B+ 82 here with no
+    // reason given (it was December's). Held at the widest month's width
+    // (.ggmon), so a month's change moves nothing. It also links to the page
+    // with every grade's numbers (a.tiplink: a tap shows the tip, a second
+    // follows it). guide_lines.grades_link writes the same, tip and all.
+    + '<a class="muted ggmon tiplink" href="/how-grades-work" data-tip="' + esc(guideGradedTip(month) + " Click for how every grade is worked out.")
+      + '" title="">' + MON_ABBR[month - 1] + ' <span aria-hidden="true">ⓘ</span><span class="vh">, how grades work</span></a>');
+  // The same line again (a poll's answer that changed nothing): its boxes'
+  // widths and holds stand as they were.
+  if (!drew) return;
   // The pending boxes' widths, kept for this guide: every later draw of it
   // (the fares' own redraw, and their settling's) gives each grade at least
   // its box's width.
@@ -2637,6 +2711,34 @@ async function renderGuideGrades(iso) {
   }
 }
 let _ggHold = null;
+function guideGradedTip(month) {
+  return "Graded for " + MONTHS[month - 1] + " from " + originLabel()
+    + ", weighted by your Top Picks priorities — the grades the Top Picks table and this page's 📸 share card show.";
+}
+// The first /api/flight-value answer for the reader's origin still out
+// (askValueFlightValue); a re-ask while the server fills is not waited for.
+function guideFvPending() {
+  return !!(flightsData && flightsData.configured && _fvAsk && !_fvAsk.done && _fvAsk.origin === originIso()
+    && !(flightValue && flightValue.origin === originIso()));
+}
+// What a graded line waits for before it draws (renderGuideGrades): the
+// fares, the map file a distance-estimated ✈️ grade reads its centroids
+// from, and the first month curves.
+function guideGradesWait() {
+  return !!(_guideFarePend || (!worldGeo && _worldReq && flightsData && flightsData.configured) || guideFvPending());
+}
+// It waits 2.5 s at most, then draws with the grey pending boxes. The timer
+// used to start only with a guide-first landing's own fares fetch: a guide
+// opened from Top Picks while the month curves were still out stayed blank
+// until they came (9 s with them 12 s slow). One timer for every wait.
+let _guideLateT = null;
+function armGuideLate() {
+  if (_guideLateT || _guideFareLate) return;
+  _guideLateT = setTimeout(() => {
+    _guideLateT = null;
+    if (guideGradesWait()) { _guideFareLate = true; if (ccGuideIso) renderGuideGrades(ccGuideIso); }
+  }, 2500);
+}
 function fillGuideInsurance(host, iso) {
   // Named, and styled like the stay buttons it sits beside. It used to read
   // "Compare travel insurance" as a bare text link, which was wrong twice: it
@@ -2705,15 +2807,14 @@ function renderGuide(iso) {
       : iso === window.__WGGC__ ? null : false;
     if (fm) gtab.setAttribute("data-fm", "1");
     else if (fm === false) gtab.removeAttribute("data-fm");
-    // The FX and local-prices lines likewise (data-fx, data-cost): none for
-    // a currency the reader holds or a country without one, none on the
-    // reader's own country; the server's marks stand for its own guide
-    // otherwise (it also knows which have no price figure or FX chart).
+    // The FX line likewise (data-fx): none for a currency the reader holds
+    // or a country without one; the server's mark stands for its own guide
+    // otherwise (it also knows which have no FX chart). The local-prices
+    // line left this column for a place under the grades (review #11) and
+    // holds its own room (renderGuideCost).
     const fxIso = GUIDE_PARENT[iso] || iso, cur = CUR_BY_ISO[fxIso];
     if (!cur || cur === (homeBase || "USD")) gtab.setAttribute("data-fx", cur ? "home" : "0");
     else if (iso !== window.__WGGC__ || gtab.getAttribute("data-fx") === "home") gtab.removeAttribute("data-fx");
-    if (fxIso === originIso()) gtab.setAttribute("data-cost", "home");
-    else if (iso !== window.__WGGC__ || gtab.getAttribute("data-cost") === "home") gtab.removeAttribute("data-cost");
   }
   // The page's one h1. On /guide/<slug> the server already sent this exact
   // markup (render_guide.h1_html), so hydration writes nothing and nothing
@@ -2766,15 +2867,16 @@ function renderGuide(iso) {
       .then(() => requestAnimationFrame(() => requestAnimationFrame(release)));
   }
   renderGuideStay(iso);
-  // The fare column (fares by month, local prices, FX) fills in three
-  // fetches, 0 -> 19 -> 96px at 768 and 250 with the fares: each block keeps
-  // its place (.farecol.loading, styles.css) until all three have settled,
-  // then the ones that didn't come go at once — released as each landed, the
-  // column moved what is under it at every step.
+  // The fare column (fares by month, FX) fills in two fetches: each block
+  // keeps its place (.farecol.loading, styles.css) until both have settled,
+  // then one that didn't come goes — released as each landed, the column
+  // moved what is under it at every step. (The local-prices line was its
+  // third block until review #11 moved it under the grades.)
+  renderGuideCost(iso);
   const fc = document.querySelector("#tab-guide .farecol");
   const fcSeq = ++_fareColSeq;
   if (fc) fc.classList.add("loading");
-  Promise.allSettled([renderGuideFares(iso), renderGuideCost(iso), renderGuideFx(iso)])
+  Promise.allSettled([renderGuideFares(iso), renderGuideFx(iso)])
     .then(() => { if (fc && fcSeq === _fareColSeq) fc.classList.remove("loading"); });
   syncURL();
 }
@@ -2900,10 +3002,14 @@ async function renderGuideFares(iso) {
   const host = $("guideFares");
   if (!host) return;
   if (holdServedGuide(iso)) return;   // the served strip stays (renderGuideGrades)
-  // Over the served strip, it stays on screen while the curve is fetched.
-  const served = servedFaresOnScreen && iso === window.__WGGC__;
+  // Over the served strip, it stays on screen while the curve is fetched; so
+  // does this guide's own strip for the same curve (a /api/flight-value
+  // poll's redraw): hidden and shown again, the reader's focus inside fell
+  // to <body>. Another guide's or origin's strip hides meanwhile.
+  const curveKey = originIso() + ":" + iso;
+  const keep = (servedFaresOnScreen && iso === window.__WGGC__) || (!host.hidden && host._wgCurve === curveKey);
   servedFaresOnScreen = false;
-  if (!served) host.hidden = true;
+  if (!keep) host.hidden = true;
   const fm = await ensureFareMonths(iso);
   if (ccGuideIso !== iso) return;
   if (!fm || !fm.months) { host.hidden = true; return; }
@@ -2979,20 +3085,65 @@ async function renderGuideFares(iso) {
   const tip = "Cheapest cached round-trip Aviasales has seen for each departure month"
     + (approx ? ", converted at today's rate" : "") + " — indicative, not live. Taller = cheaper. "
     + "Colour = the month against the route's typical fare: green low, pale typical, red high"
-    + (typ ? " (the Flights tab's range)." : ".");
-  host.innerHTML = '<span class="fareshead">✈️ Fares by month'
+    + (typ ? " (the Flights tab's range)." : ".")
+    + " The ✈️ search link is an affiliate link: we may earn a commission, at no extra cost to you.";
+  const strip = (link) => '<span class="fareshead">✈️ Fares by month'
     + '<span class="legendinfo" data-tip="' + esc(tip) + '" title="">ⓘ</span>'
     + ' <span class="muted">' + esc(originName + " → " + countryName(iso) + " · round-trip, " + approx + cur)
     + "</span></span>"
-    + '<div class="bars farebars" role="img" aria-label="' + esc(ariaFares) + '">' + cols + "</div>";
+    + '<div class="bars farebars" role="img" aria-label="' + esc(ariaFares) + '">' + cols + "</div>"
+    + '<div class="faresearch">' + link + "</div>";
+  // The same strip again (a poll's answer that changed nothing for this
+  // route) writes nothing: setBlockHTML.
+  const html = strip(guideFareLink(iso, fm, selM, prices));
+  setBlockHTML(host, html);
+  host._wgCurve = curveKey;
+  const draw = host._wgDraw = {};
+  // Not known yet whether any government says not to go (guideNoBookings
+  // null: the lists still loading): the row holds its line, empty, and the
+  // link fills it once that is known, or never does. The latest draw fills
+  // it, with its own month's link, and the strip then counts as written
+  // with it, so the next redraw finds it unchanged. An earlier draw's wait
+  // (the strip drawn again meanwhile: the month curves landing) steps back:
+  // it filled the link in first, the strip was still counted without it,
+  // and the next poll's redraw rewrote it from under the reader's focus.
+  if (guideNoBookings(iso) == null) {
+    ensureBookingsKnown().then(() => {
+      const slot = host.querySelector(".faresearch");
+      if (host._wgDraw !== draw || ccGuideIso !== iso || !slot || !slot.isConnected || slot.firstChild) return;
+      const link = guideFareLink(iso, fm, selM, prices);
+      slot.innerHTML = link;
+      if (host._wgHtml === html) host._wgHtml = strip(link);
+    }, () => {});
+  }
+}
+// The fare chart's one booking link: the travel month's flights from the
+// route's hub ("✈️ Search Dec flights from NYC ↗"), or the cheapest month's
+// when the travel month has no fare, to the city that month's fare is for.
+// Never where a government says not to go, as the Trip tab and the stays
+// (guideNoBookings): "" there, and while that isn't known. The month bars
+// stay plain: on a phone they are the tap targets for their tips.
+function guideFareLink(iso, fm, selM, prices) {
+  if (guideNoBookings(iso) !== false) return "";
+  let m = selM;
+  if (prices[m - 1] == null) {
+    m = 0;
+    prices.forEach((p, i) => { if (p != null && (!m || p < prices[m - 1])) m = i + 1; });
+  }
+  if (!m) return "";
+  const key = nextMonthKey(m), rec = fm.months[key];
+  const url = flightSearchURLFrom(fm.hub, (rec && rec.dest) || fm.dest, key);
+  if (!url) return "";
+  return '<a href="' + esc(url) + '" target="_blank" rel="sponsored nofollow noopener">✈️ Search '
+    + MON_ABBR[m - 1] + " flights from " + esc(fm.hub) + ' <span class="ext">↗</span></a>';
 }
 
 // ---- FX trailing trend ------------------------------------------------------
 // A LINE, deliberately not bars: bars on this page mean "pick a month" (fares,
 // temperature). FX has no forecastable seasonality, so this chart answers only
 // "is your money going further than usual right now" — backward-looking
-// monthly averages, the same 1-yr-average anchor the affordability score's FX
-// component already uses. Never a month-picker. Plotted in today's prices
+// monthly averages, the same 1-yr-average anchor Top Picks' currency chips
+// (fxMark) use. Never a month-picker. Plotted in today's prices
 // (inflation gap removed, see realFxPct), so the headline matches the table's
 // FX mark and a steady depreciation no longer reads as a bargain.
 const _fxTrendCache = {};
@@ -3068,7 +3219,7 @@ async function renderGuideFx(iso) {
         + " countries prices can rise faster than the currency falls. "
       : nominal
       ? `Nominal — ${countryName(b.stale)}'s inflation data isn't current, so we can't say whether your money goes further. `
-      : gap ? `After inflation: the exchange-rate move minus the inflation gap (${gap}, World Bank)`
+      : gap ? `After inflation: the exchange-rate move minus the inflation gap (${gap}, ${srcName(fxIso)})`
           + (Math.abs(t.pct - pct) >= 0.1 ? `; the plain rate moved ${signedPct(Number(t.pct), 1)}` : "") + ". "
         : `No current inflation figure for ${countryName(fxIso)}, so this is the plain exchange-rate move. `)
     + `Monthly averages of the daily ${base}→${dest} rate, ${mLabel(months[0].m)} to ${mLabel(months[months.length - 1].m)}`
@@ -3085,7 +3236,7 @@ async function renderGuideFx(iso) {
   const basis = noInfl ? " (exchange rate only)"
     : nominal ? " (nominal — inflation data isn't current)"
     : gap ? ", after inflation" : " (exchange rate only)";
-  host.innerHTML = `<span class="fxhead">💱 <b>Your ${esc(base)} in ${esc(cn)}</b>: `
+  host.innerHTML = `<span class="fxhead">💱 <b>Your ${esc(base)} in ${esc(countryNameInText(iso))}</b>: `
     + `<b class="${cls}">${signedPct(pct, 1)}</b> vs its 12-month average${basis}`
     + (noInfl || nominal || !gap ? "" : ` <span class="muted">— ${verdict}</span>`)
     + `<span class="fxinfo" data-tip="${esc(tip)}" title="">ⓘ</span></span>`
@@ -3102,46 +3253,215 @@ async function renderGuideFx(iso) {
 // prompts state the same level in plPhrase's framing, Top Picks' own:
 // aiPriceWords.) Against the traveller's home; the US only as a fallback,
 // and then the line says so.
+// Why a price figure isn't a current World Bank household-spending one
+// (build_ppp.py), or "": Taiwan's hand-entered IMF figure (put on the
+// household footing with the Penn World Table's ratio, hh_ratio; GDP-wide as
+// entered without one), an older household figure carried forward along the
+// GDP-wide one (hh_year), or, where the two never overlap, the GDP-wide figure
+// itself. The IMF is named once. pricelevel.basis_note, word for word.
+function plBasisNote(iso) {
+  const e = (ppp || {})[GUIDE_PARENT[iso] || iso] || {};
+  if (e.src === "imf") {
+    const wo = e.src_note || "World Economic Outlook";
+    if (e.hh_ratio) return `Estimated from the IMF's GDP-wide figure (${wo}), adjusted to household spending with the Penn World Table: the World Bank doesn't cover it.`;
+    return `The IMF's GDP-wide figure (${wo}): the World Bank doesn't cover it.`;
+  }
+  if (e.basis === "gdp" && e.hh_year) return `Household-spending figure of ${e.hh_year}, carried forward along the GDP-wide one: the World Bank has no usable newer household figure for it.`;
+  if (e.basis === "gdp") return "GDP-wide figure: the World Bank has no household-spending one for it.";
+  return "";
+}
+// Whose price and inflation figures a country's are: the IMF's for a
+// hand-entered row (Taiwan, whose price figure the Penn World Table's ratio
+// adjusts: plBasisNote), else the World Bank's. pricelevel.source_name.
+function srcName(iso) { return ((ppp || {})[iso] || {}).src === "imf" ? "IMF" : "World Bank"; }
 function localPricesText(iso) {
   const A = plAnchor(originIso());
   const plIso = GUIDE_PARENT[iso] || iso;       // England etc: the UK's figure
   const pl = priceLevel(plIso);
   if (!pl) return null;
   return "≈ " + Math.round(100 * pl / A.pl) + "% of " + A.name
-    + (A.home ? "" : " (no figure for " + countryName(originIso()) + ")")
+    + (A.home ? "" : " (no figure for " + plAnchorName(originIso()) + ")")
     + (plIso !== iso ? " (" + parentWide(plIso) + " figure)" : "");
+}
+// A mandatory daily fee a visitor pays (visa.json "fee": Bhutan's
+// Sustainable Development Fee), beside the price level it isn't part of, and
+// in full in its ⓘ — render_guide visitor_fee / fee_short / fee_tip, the
+// served line's words (review #10). The reader's home is taken as their
+// passport, as elsewhere: a home whose nationals pay a rate of their own
+// (FEE_LOCAL: India's) gets that rate, everyone else the US-dollar one.
+function visitorFee(iso) {
+  const lf = localFee(iso);
+  if (lf) return lf;
+  const f = visa && visa[iso] && visa[iso].fee;
+  return f && f.usd > 0 ? f : null;
+}
+// The countries with such a fee, for the rankings: Top Picks, Hidden gems,
+// the ★ list and the Full ranking table leave them out (renderValue,
+// feeUnranked), as the cheap lists do (render_lists, render_cheapest), while
+// their grades stand (the guide, the map, the Data tab, with the fee in
+// pppNotes' ⚠️): US$100 a night on top of a 23% price level is no bargain to
+// rank on, and /how-grades-work says such a country "isn't ranked". Known
+// before visa.json loads (the homepage never fetches it); picks.fee_isos
+// reads the file, and scripts/test_home_picks.py holds the two equal.
+const FEE_ISOS = new Set(["BT"]);
+// The rates some nationals pay in their own currency instead, by country and
+// then home (visa.json fee "local", resolved as picks.visitor_fee returns it
+// for that origin; scripts/test_home_picks.py holds the two equal): Indian
+// nationals' ₹1,200 a night in Bhutan. A tourist tax's size, so for such a
+// reader the country is ranked like any other and its price line keeps its
+// band word. Known without visa.json, like FEE_ISOS (the Data tab's note).
+// Bangladesh's lower rate is for its first 15,000 guests only and the
+// Maldives' wasn't found on an official page: both stay on the US$100.
+const FEE_LOCAL = { BT: { IN: { amount: 1200, cur: "INR", symbol: "₹", who: "Indian nationals",
+                                per: "night", name: "Sustainable Development Fee" } } };
+function localFee(iso) { const m = FEE_LOCAL[iso]; return (m && m[guidePassport()]) || null; }
+// Out of every ranking: a fee country whose US-dollar rate this reader pays.
+function feeUnranked(iso) { return FEE_ISOS.has(iso) && !localFee(iso); }
+// 1200 -> "1,200"; rupees grouped the Indian way (150000 -> "1,50,000").
+// picks.fee_amount.
+function feeAmount(n, cur) {
+  const s = String(Math.round(n));
+  if (cur !== "INR" || s.length <= 3) return Number(Math.round(n)).toLocaleString("en-US");
+  return s.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ",") + "," + s.slice(-3);
+}
+function feeShort(f) {
+  if (f.cur) return "+ " + f.symbol + feeAmount(f.amount, f.cur) + "/" + (f.per || "day") + " fee";
+  return "+ $" + Number(f.usd).toLocaleString("en-US") + "/" + (f.per || "day") + " fee";
+}
+function feeTip(f) {
+  const per = f.per || "day";
+  let t = (f.name || "Mandatory visitor fee") + (f.cur
+    ? (f.who ? " for " + f.who : "") + ": " + f.symbol + feeAmount(f.amount, f.cur)
+    : ": US$" + Number(f.usd).toLocaleString("en-US"))
+    + " per person per " + per + ", on top of what you pay to stay";
+  const u = /^(\d{4})-(\d{2})-(\d{2})/.exec(f.until || "");
+  if (u) t += " (set until " + (+u[3]) + " " + MON_ABBR[+u[2] - 1] + " " + u[1] + ")";
+  t += ". Not in the price level.";
+  if (!f.cur) {
+    for (const l of Object.values(f.local || {})) {
+      if (l && l.who && l.amount) t += " " + l.who + " pay " + (l.symbol || (l.cur || "") + " ")
+        + feeAmount(l.amount, l.cur) + " a " + per + ".";
+    }
+  }
+  if (f.note) t += " " + String(f.note).replace(/\.$/, "") + ".";
+  return t;
+}
+// The line opens with its band word ("Very cheap: local prices ≈ 27% of the
+// US", review #11): most guide titles ask "Is Japan Cheap to Visit?", and the
+// page answered only in numbers. plWord on the same anchor as the number.
+// Never on a Level 4 guide: no bargain talk where a government says not to
+// go (its title and description give none either), nor beside a mandatory
+// daily visitor fee in US dollars: "Very cheap" next to Bhutan's US$100 a
+// night misled (an Indian reader's ₹1,200 keeps it on the live line, measured
+// against India: FEE_LOCAL; the snapshot line, measured against the US, drops
+// it for any fee, and for every reader whose home isn't the US).
+// render_guide.cost_lead is the server's copy.
+const costLead = (band) => band ? band[0].toUpperCase() + band.slice(1) + ": local" : "Local";
+// The ⓘ's last sentence: the line can say "cheap" beside an Affordability C,
+// so it says why (the grade's scale, valueScores: 100 at 15%, 0 at 130%).
+const COST_GRADE_TIP = " The 💰 Affordability grade puts every country on one scale, A+ up to about 24%"
+  + " of home prices and F above about 82%, so a cheap place can still grade C or D.";
+// A US-dollar fee country's instead: its grade can be A+ on prices the fee
+// isn't in.
+const COST_FEE_TIP = " The 💰 Affordability grade counts local prices only: the fee comes on top.";
+// The reader's own country's line, in place of "≈ 100% of the US", which
+// tells them nothing: what every other guide's figure is measured against.
+// England, Scotland and Wales are a UK reader's own (the UK-wide figure is
+// home's). guide_lines.HOME_LINE / home_line are the server's copy: the
+// served US guide carries it, its reader being the US.
+const COST_HOME = "Home prices: the 100% other guides compare to";
+function costHomeHtml(iso) {
+  const plIso = GUIDE_PARENT[iso] || iso;
+  return `💰 <b>${esc(COST_HOME)}</b><span class="fxinfo" data-tip="${esc(plIso !== iso
+    ? "Every other guide's percentage is measured against " + parentWide(plIso) + " prices, which apply here too."
+    : "Every other guide's percentage is measured against prices here.")}" title="">ⓘ</span>`;
 }
 async function renderGuideCost(iso) {
   const host = $("guideCost");
   if (!host) return;
-  host.hidden = true;
-  await ensurePPP().catch(() => {});
+  // Under the grades line since review #11 (it was two to three screens down
+  // on a phone, in the fare column). On /guide/<slug> the server sends it
+  // filled for a reader from the US (guide_lines.cost, this markup less the
+  // tip, data-iso its country; the US's own guide its home line), and
+  // index.html's pre-paint script makes it invisible for a reader from
+  // elsewhere (.pend): it keeps its room until this draw, so nothing under
+  // it moves. Another guide's line goes at once.
+  if (host.dataset.iso !== iso) { host.hidden = true; host.dataset.iso = iso; }
+  const show = (h) => { host.innerHTML = h || ""; host.hidden = !h; host.classList.remove("pend"); };
+  await Promise.all([ensurePPP(), ensureAdvisories(), ensureVisa()].map((p) => p.catch(() => {})));
   if (ccGuideIso !== iso) return;
-  // The reader's own country: "≈ 100% of the US" tells them nothing.
-  if ((GUIDE_PARENT[iso] || iso) === originIso()) return;
+  const plIso = GUIDE_PARENT[iso] || iso;
+  // The reader's own country: the home line. It used to be hidden, so the
+  // room stayed empty (18px, 36px on a phone) on the US's guide for every
+  // first visit, the default reader being the US, and a first visit from
+  // abroad needed its own case (the served line held unseen until /api/geo
+  // said whose, wg_geo). Now some line always fills the room, whoever the
+  // reader turns out to be. Not where live data is in with no figure for
+  // home: every percentage is then the US's (plAnchor), and the line below
+  // says so.
+  if (plIso === originIso() && (!(ppp && lastRates) || plAnchor(plIso).home)) return show(costHomeHtml(iso));
+  // Level 4 drops the band word. guideAdvLevel is null while the advisories
+  // are out (a failed, slow or blocked fetch), which drew "Very cheap" under
+  // "Level 4, do not travel": then the server's mark for its own guide
+  // (#tab-guide data-level, the reader's source's level as the pre-paint
+  // script leaves it), else the snapshot's (guide-facts adv), as
+  // guide_lines.cost falls back to snapshot_l4.
+  let l4 = guideAdvLevel(iso) === 4;
+  if (!advisories) {
+    const gtab = $("tab-guide");
+    l4 = (iso === window.__WGGC__ && !!gtab && gtab.getAttribute("data-level") === "4")
+      || await ensureGuideFacts().then((d) => !!(d && d[iso] && d[iso].adv === 4)).catch(() => false);
+    if (ccGuideIso !== iso) return;
+  }
+  const fee = visitorFee(iso);
+  // A nationals' own rate (FEE_LOCAL: an Indian reader's ₹1,200 a night in
+  // Bhutan) keeps the band word and the usual grade note; the US-dollar rate
+  // drops them.
+  const usdFee = !!fee && !fee.cur;
+  const feeHtml = fee ? ' <span class="guidefee">' + esc(feeShort(fee)) + "</span>" : "";
+  const feeTipTxt = fee ? " " + feeTip(fee) : "";
+  const gradeTip = l4 ? "" : usdFee ? COST_FEE_TIP : COST_GRADE_TIP;
   const line = localPricesText(iso);
   if (!line) {
     // Live rates or ppp.json didn't load: the dated snapshot the title and
     // snippet were written from (render_guide's SSR line, word for word), so
     // the page still shows what its description claims. Never when live data
     // loaded and found no honest figure.
-    if (ppp && lastRates) return;
+    if (ppp && lastRates) return show("");
     const f = await ensureGuideFacts().then((d) => d[iso]).catch(() => null);
-    if (ccGuideIso !== iso || !f || f.pct == null || !guideFactsFresh()) return;
+    if (ccGuideIso !== iso) return;
+    if (!f || f.pct == null || !guideFactsFresh()) return show("");
     const when = guideFactsMonth();
-    host.innerHTML = `💰 <b>Local prices ≈ ${f.pct}% of the US (${esc(
-      f.plof ? parentWide(f.plof) + " figure, " + when : when)})</b><span class="fxinfo" data-tip="${esc(
-      "World Bank price level for residents, carried to the " + when + " exchange rate (live rates"
+    // The snapshot's band is the US's ("Very cheap" at 30% of the US), so
+    // only a reader whose home is the US gets it: anyone else's live line is
+    // measured against their own home, which it can contradict (a German
+    // reader's Thailand, an Indian reader's "About the same … of India").
+    // Nor beside any fee, a nationals' own rate too (the same contradiction
+    // on Bhutan). The grade note explains a band word beside a C, so it goes
+    // with the band word; a fee country gets the fee note instead.
+    const usHome = originIso() === "US";
+    const snapTip = l4 ? "" : fee ? COST_FEE_TIP : usHome ? COST_GRADE_TIP : "";
+    return show(`💰 <b>${esc(costLead(l4 || fee || !usHome ? "" : f.band))} prices ≈ ${f.pct}% of the US (${esc(
+      f.plof ? parentWide(f.plof) + " figure, " + when : when)})</b>${feeHtml}<span class="fxinfo" data-tip="${esc(
+      srcName(GUIDE_PARENT[iso] || iso) + " price level for residents, carried to the " + when + " exchange rate (live rates"
       + " didn't load) — what a local basket costs here against the same basket in the US. National"
-      + " averages: tourist areas and foreigner rent run well above this.")}" title="">ⓘ</span>`;
-    host.hidden = false;
-    return;
+      + " averages: tourist areas and foreigner rent run well above this." + (plBasisNote(iso) ? " " + plBasisNote(iso) : "")
+      + feeTipTxt + snapTip)}" title="">ⓘ</span>`);
   }
-  host.innerHTML = `💰 <b>Local prices ${esc(line)}</b><span class="fxinfo" data-tip="${esc(
-    "World Bank price level for residents, carried to today's exchange rate — what a local basket"
-    + " costs here against the same basket at home. National averages: tourist areas and"
-    + " foreigner rent run well above this.")}" title="">ⓘ</span>`;
-  host.hidden = false;
+  // Live rates out, a country priced in US dollars (Ecuador, Panama…) still
+  // has its figure while a home in another currency has none, so the US
+  // stands in (plAnchor: "≈ 43% of the US (no figure for Germany)") and the
+  // band word is the US's, as on the snapshot line: it goes the same way,
+  // with its grade note. With live data in and no figure for home at all,
+  // the US's word stands, as the line says. Either way the basket is the US's.
+  const A = plAnchor(originIso());
+  const usStandIn = !A.home && !(ppp && lastRates);
+  const band = l4 || usdFee || usStandIn ? "" : plWord(priceLevel(plIso) / A.pl);
+  show(`💰 <b>${esc(costLead(band))} prices ${esc(line)}</b>${feeHtml}<span class="fxinfo" data-tip="${esc(
+    srcName(GUIDE_PARENT[iso] || iso) + " price level for residents, carried to today's exchange rate — what a local basket"
+    + " costs here against the same basket " + (A.home ? "at home" : "in the US") + ". National averages: tourist areas and"
+    + " foreigner rent run well above this." + (plBasisNote(iso) ? " " + plBasisNote(iso) : "")
+    + feeTipTxt + (usStandIn && !usdFee ? "" : gradeTip))}" title="">ⓘ</span>`);
 }
 
 // ---- Travel Guide: "Where to stay" Stay22 map -------------------------------
@@ -3151,6 +3471,10 @@ async function renderGuideCost(iso) {
 // routes any booking to our Stay22 account. FTC disclosure shown below the map
 // and in the footer.
 const STAY22_AID = "wandergrade";
+// Hostelworld's affiliate ID on Partnerize (campaign 1101l94), public by
+// design like STAY22_AID and the Travelpayouts marker: hostelworldURL wraps
+// every Hostelworld link in Partnerize's click URL with it.
+const HW_CAMREF = "1101l5NoBM";
 let _stayCoords = null;
 function ensureStayCoords() {
   if (_stayCoords) return Promise.resolve(_stayCoords);
@@ -3226,9 +3550,16 @@ const HW_COUNTRY = (() => {
     "WS:samoa GU:guam");
   return m;
 })();
+// The page goes to Partnerize in its console's own link format: camref,
+// pubref, then the page URL-encoded, last. Hostelworld's terms credit app
+// bookings only through correctly formatted Partnerize links. pubref
+// "guide-<ISO>" (letters, digits, hyphens) names the guide in its reports.
 function hostelworldURL(iso) {
-  return HW_COUNTRY[iso] ? "https://www.hostelworld.com/hostels/" + HW_COUNTRY[iso] + "/"
-                         : "https://www.hostelworld.com/";
+  const page = HW_COUNTRY[iso] ? "https://www.hostelworld.com/hostels/" + HW_COUNTRY[iso] + "/"
+                               : "https://www.hostelworld.com/";
+  return "https://hostelworld.prf.hn/click/camref:" + HW_CAMREF
+    + "/pubref:guide-" + String(iso).toUpperCase().replace(/[^A-Z0-9-]/g, "")
+    + "/destination:" + encodeURIComponent(page);
 }
 // Vrbo (holiday homes) through Stay22's /allez/vrbo, on Booking's aid, point
 // and dates; it lands on the reader's own Vrbo brand (Abritel in France,
@@ -3261,6 +3592,14 @@ let _ssrNoStay = null;                        // the server's data-nostay on its
 function renderGuideStay(iso) {
   const host = $("guideStay");
   if (!host) return;
+  // The country's usable stay spots in stay-coords.json (guide_sizers.stay
+  // is the server's same rule). Tolerates the old single-anchor shape from cache.
+  const spotsIn = (cc) => {
+    let s = cc && cc[iso];
+    if (!s) return [];
+    if (!Array.isArray(s)) s = [{ n: s.near, ll: s.ll }];
+    return s.filter((x) => x && x.ll && x.n);
+  };
   // Emptied, not hidden, until the spots load (the visa line's rule): empty
   // it keeps its held height (styles.css). Hidden, the stays column beside
   // the advisory collapsed to the insurance line and the weather chart under
@@ -3270,13 +3609,18 @@ function renderGuideStay(iso) {
   // The server's data-nostay (no room held for stays that never come) is
   // its own guide's; another guide's stays are held as usual, but for a
   // country already known to get none (guideNoBookings), or that never can
-  // be while a list's fetch has failed (dntSettled with no answer).
+  // be while a list's fetch has failed (dntSettled with no answer), or that
+  // has no spots in stay-coords.json (the French Southern Territories,
+  // Antarctica: reached in-app from another guide, their "Where to stay"
+  // chip stayed and scrolled to the newsletter box). After the first guide
+  // the file is in hand, so the chip goes before the guide paints.
   const gtab = $("tab-guide");
   if (gtab) {
     if (_ssrNoStay === null) _ssrNoStay = gtab.hasAttribute("data-nostay");
     const nb = guideNoBookings(iso);
     if (nb === true || (nb === null && advisories && dntSettled(advisories))
-        || (iso === window.__WGGC__ && _ssrNoStay)) gtab.setAttribute("data-nostay", "1");
+        || (iso === window.__WGGC__ && _ssrNoStay)
+        || (_stayCoords && !spotsIn(_stayCoords).length)) gtab.setAttribute("data-nostay", "1");
     else gtab.removeAttribute("data-nostay");
   }
   const none = () => { if (ccGuideIso === iso) { host.hidden = true; host.style.minHeight = ""; } };
@@ -3286,26 +3630,25 @@ function renderGuideStay(iso) {
     // that can't be known (guideNoBookings).
     if (guideNoBookings(iso) !== false) return none();
     // Spots = the country's top places (from the curated gallery), each a
-    // stay-search anchor. Tolerate the old single-anchor shape from cache.
-    let spots = cc[iso];
-    if (!spots) return none();
-    if (!Array.isArray(spots)) spots = [{ n: spots.near, ll: spots.ll }];
-    spots = spots.filter((s) => s && s.ll && s.n);
-    if (!spots.length) return none();
+    // stay-search anchor. None: no block and no jump chip (data-nostay; the
+    // file was still on its way when the guide drew).
+    const spots = spotsIn(cc);
+    if (!spots.length) { if (gtab) gtab.setAttribute("data-nostay", "1"); return none(); }
     if (_staySpotIso !== iso) { _staySpotIso = iso; _staySpotIdx = 0; }
     if (_staySpotIdx >= spots.length) _staySpotIdx = 0;
     const sp = spots[_staySpotIdx];
     const { checkin, checkout } = stayDates();
     // Allez deep links land users in Booking's (and Vrbo's, vrboOK) own UI at
     // the chosen spot with the traveler's month — earning through
-    // aid=wandergrade. Hostelworld is a plain link until the Partnerize camref
-    // arrives. Footer disclosure covers the affiliate relationship.
+    // aid=wandergrade. Hostelworld goes through Partnerize (hostelworldURL,
+    // HW_CAMREF) to its country page. All three are sponsored links; the
+    // section's affnote and the footer disclose them.
     const q = "aid=" + STAY22_AID + "&lat=" + sp.ll[0] + "&lng=" + sp.ll[1] +
               "&checkin=" + checkin + "&checkout=" + checkout;
     const hw = hostelworldURL(iso);
-    const btn = (href, label, sponsored) =>
-      '<a class="staybtn" target="_blank" rel="' + (sponsored ? "sponsored nofollow noopener" : "nofollow noopener") +
-      '" href="' + href + '">' + label + ' <span class="ext">↗</span></a>';
+    const btn = (href, label) =>
+      '<a class="staybtn" target="_blank" rel="sponsored nofollow noopener" href="' + href + '">' + label +
+      ' <span class="ext">↗</span></a>';
     const chips = spots.length > 1
       ? '<div class="staychips">' + spots.map((s, i) =>
           '<button type="button" class="staychip' + (i === _staySpotIdx ? " active" : "") +
@@ -3315,9 +3658,9 @@ function renderGuideStay(iso) {
       '<h3 class="staytitle">🏨 Where to stay <span class="staynear">near ' + esc(sp.n) + "</span></h3>" +
       chips +
       '<div class="staybtns">' +
-        btn("https://www.stay22.com/allez/booking?" + q, "🏨 Booking.com", true) +
-        (vrboOK(iso) ? btn("https://www.stay22.com/allez/vrbo?" + q, "🏡 Vrbo", true) : "") +
-        btn(hw, "🎒 Hostelworld", false) +
+        btn("https://www.stay22.com/allez/booking?" + q, "🏨 Booking.com") +
+        (vrboOK(iso) ? btn("https://www.stay22.com/allez/vrbo?" + q, "🏡 Vrbo") : "") +
+        btn(hw, "🎒 Hostelworld") +
       "</div>";
     host.querySelectorAll(".staychip").forEach((b) => b.addEventListener("click", () => {
       _staySpotIdx = parseInt(b.dataset.si, 10) || 0;
@@ -3436,6 +3779,47 @@ const advChangedOn = (it) => (it && (it.changed || it.updated)) || "";
 // Faroes under Denmark). The guide shows the parent's level and says so;
 // scoring never sees these ISOs, so nothing is ranked on it.
 const ADV_PARENT = { ...GUIDE_PARENT, GG: "GB", IM: "GB", JE: "GB", FO: "DK" };
+// A guide's grades for a place scoring leaves out on purpose — England,
+// Scotland, Wales, the Faroes, the Isle of Man and Guernsey: no advisory of
+// their own, and the home nations, Man and Guernsey no price level either.
+// Each showed a grey "—" ("Not enough data to grade it") right above the
+// UK-wide price line and the UK's advisory. Graded here, on the guide only
+// (its line, its share card): the parent's advisory, and the parent's price
+// level and currency where the place has none of its own (the Faroes keep
+// theirs); its own weather; no fare of its own there (none has a route), so
+// the Overall is over the rest, as valueScores does for any country missing
+// a measure. valueScores itself, so Top Picks and the newsletter, never
+// sees these places. guide_lines.score mirrors it for the served line.
+function guideScoreInputs(iso, advMap) {
+  const parent = ADV_PARENT[iso], lvl = parent && (advMap[iso] || advMap[parent]);
+  if (!lvl) return null;
+  return { parent, adv: { ...advMap, [iso]: lvl }, own: priceLevel(iso) != null };
+}
+function guideScores(iso, month) {
+  const advMap = advisoryByIso(), fares = buildFareContext(), anchorPl = plAnchor(originIso()).pl;
+  const b = guideScoreInputs(iso, advMap);
+  if (!b) return valueScores(iso, month, advMap, fares, anchorPl);
+  if (b.own) return valueScores(iso, month, b.adv, fares, anchorPl);
+  const p = valueScores(b.parent, month, b.adv, fares, anchorPl);
+  if (!p) return null;
+  const cl = climate && climate[iso];
+  const wx = cl && cl.scores && cl.scores[month - 1] != null ? cl.scores[month - 1] : null;
+  // valueScores' weighted mean, over the parent's affordability and safety
+  // and this place's weather.
+  const w = loadWeights(), comps = { afford: p.afford, safe: p.safe };
+  if (wx != null) comps.wx = wx;
+  let num = 0, den = 0;
+  for (const k in comps) { num += (w[k] || 0) * comps[k]; den += (w[k] || 0); }
+  return { ...p, iso, name: (cl && cl.name) || iso, raw: den ? num / den : 0, value: den ? clamp100(num / den) : 0,
+           wx, wxMissing: wx == null, fly: undefined, fare: null, fareEst: false, fareMin: null, fareBase: null,
+           dealRatio: null, flyBasis: null, flyMissing: !!fares, plOf: b.parent };
+}
+// The guide's 🛡️ pill: a place reading its parent's advisory says whose.
+function guideSafetyPill(lvl, iso) {
+  const parent = ADV_PARENT[iso] && !advisoryMetaByIso()[iso] ? ADV_PARENT[iso] : null;
+  if (!parent || !lvl) return safetyPill(lvl, iso);
+  return safetyPill(lvl, parent).replace(/ title="([^"]*)"/, (m, t) => ' title="' + t + esc(" (" + countryName(parent) + " advisory)") + '"');
+}
 // The level the reader's chosen source gives a guide's country (a territory
 // reads its parent's, as the badge does); 0 unrated, null while loading.
 function guideAdvLevel(iso) {
@@ -3556,8 +3940,16 @@ function renderGuideSafety(iso) {
     const deCall = advSrcOf(it) === "de";
     const badge = (deCall ? "" : "Level " + lvl + " · ") + (advLvlWords(it) || "");
     const badgeCls = deCall && lvl === 1 ? "nowarn" : "advlvl" + lvl;
+    // When the government issued it and when this site last read the list,
+    // in the badge's tip, not a visible line (the list pages show the date:
+    // Thailand's is 7 Jul 2026). Canada's feed carries no date of its own.
+    const dated = [it.updated ? "Advisory dated " + fmtDay(String(it.updated).slice(0, 10)) : "",
+      advisories.fetched ? (it.updated ? "fetched " : "Fetched ") + fmtDay(String(advisories.fetched).slice(0, 10)) : ""]
+      .filter(Boolean).join(" · ");
+    // A Tab stop, so a keyboard reader gets the tip too (it shows on focus).
+    const badgeTip = dated ? ` data-tip="${esc(dated)}" title="" tabindex="0"` : "";
     host.hidden = false;
-    host.innerHTML = `<span class="advbadge ${badgeCls}">🛡️ ${esc(badge.replace(/ · $/, ""))}</span>${moved}
+    host.innerHTML = `<span class="advbadge ${badgeCls}"${badgeTip}>🛡️ ${esc(badge.replace(/ · $/, ""))}</span>${moved}
       <span class="guidevisa-txt"><b>Safety · per ${esc(src)}:</b>${why}
       <span class="advlinks"><a href="${esc(url)}" target="_blank" rel="noopener">full advisory ↗</a> · <button type="button" class="linkbtn advsrcjump">switch source (US · CA · DE) → Safety tab</button></span>
       <span id="guideWatchouts"></span></span>`;
@@ -3588,7 +3980,7 @@ function renderGuideSafetySnapshot(iso) {
     const de = f.src === "de";
     const words = de ? DE_LVL_LABEL[f.adv] || "" : (ADV_LVL_WORDS[f.src] || ADV_LVL_WORDS.us)[f.adv - 1] || "";
     const badge = de ? words : "Level " + f.adv + " · " + words;
-    const when = guideFactsMonth();
+    const when = "checked " + guideFactsMonth();   // render_guide._safety_line's words
     host.innerHTML = `<span class="advbadge ${de && f.adv === 1 ? "nowarn" : "advlvl" + f.adv}">🛡️ ${esc(badge)}</span>
       <span class="guidevisa-txt"><b>Safety · per ${esc(ADV_SRC_SHORT[f.src] || ADV_SRC_SHORT.us)} (${esc(
         f.advof ? countryName(f.advof) + " advisory, " + when : when)})</b></span>`;
@@ -3712,10 +4104,14 @@ function renderWatchouts(iso) {
     const tabLink = ' <button type="button" class="linkbtn wotab">full picture → Safety tab</button>';
     // chips already arrives wrapped in .wochips — wrapping again indented the
     // chip row differently from every other line in the block.
+    // Canada's 📍 lines follow a heading naming Canada: drawn straight under
+    // the State Department's quote they read as its words, and "nothing
+    // unusual for a Level 1 country (per Global Affairs Canada)" paired the
+    // US level with Canada and judged safety in the site's own words.
     host.innerHTML = calm
-      ? reg + '<details class="wofold"><summary>🧭 Safety notes ('
-        + w.watchouts.length + ") — nothing unusual for a Level " + lvl
-        + " country " + srcNote + "</summary>" + chips + "</details>"
+      ? (reg ? '<span class="wohead">Regional advice ' + srcNote + "</span>" + reg : "")
+        + '<details class="wofold"><summary>🧭 Safety notes (' + w.watchouts.length + ")"
+        + (reg ? "" : " " + srcNote) + "</summary>" + chips + "</details>"
       : '<span class="wohead">Safety notes ' + srcNote + "</span>"
         + chips + reg
         + '<span class="advsrcnote">' + tabLink.trim() + "</span>";
@@ -3817,6 +4213,8 @@ async function wikiIconic(subject, minW, minH) {
     const orig = page.original && page.original.source;
     // file = the File: page name, for the author/licence credit.
     const p = { thumb, full: (orig && !PHOTO_BAD.test(orig)) ? orig : thumb, file: page.pageimage || "" };
+    // Its shape, so a box can ask for the width it really fills (photoAt).
+    if (t.width > 0 && t.height > 0) p.ar = t.width / t.height;
     // A file no wider than the 1600px asked comes back as itself, no /NNNpx-
     // to resize: w, its width, lets wmThumbAt ask for a real thumb instead.
     if (!/\/thumb\//.test(thumb)) p.w = (page.original && page.original.width) || t.width || 0;
@@ -3866,6 +4264,7 @@ async function commonsPhoto(name, minW, minH) {
     // asks nothing more.
     _photoCredit[file] = credit;
     const p = { thumb, full: (ii.url && !PHOTO_BAD.test(ii.url)) ? ii.url : thumb, file };
+    if (ii.width > 0 && ii.height > 0) p.ar = ii.width / ii.height;
     if (!/\/thumb\//.test(thumb)) p.w = ii.width || 0;   // unscaled: as wikiIconic's
     return p;
   } catch (e) { return null; }
@@ -3942,15 +4341,31 @@ function photoCreditHTML(p) {
   return '📷 <a href="' + esc(page) + '" target="_blank" rel="noopener">'
     + esc(c.artist || "Wikimedia Commons") + "</a>" + lic;
 }
+// The place a gallery subject names, for a screen reader: a Wikipedia title
+// without its disambiguation ("Golden Circle (Iceland)" -> "Golden Circle"),
+// or a pinned Commons file's label. "" when there is nothing better than the
+// country's name.
+function photoPlace(s) {
+  if (s && typeof s === "object") return String(s.label || "").trim();
+  return String(s || "").replace(/\s*\([^)]*\)\s*$/, "").trim();
+}
+// "Wat Arun, Thailand", or just the place when it already names the country
+// ("Ella, Sri Lanka"), or the country alone.
+function photoWhere(p, iso) {
+  const cn = countryName(iso), place = (p && p.place) || "";
+  return !place ? cn : place.includes(cn) ? place : place + ", " + cn;
+}
 const _heroCache = {};
 async function iconicPhotos(iso) {
   if (iso in _heroCache) return _heroCache[iso];
   // Arrow, not .map(wikiIconic): map's (index, array) args landed in minW/minH
-  // and switched the size gate off.
-  const settled = await Promise.all(photoSubjects(iso).map((s) => wikiIconic(s)));
+  // and switched the size gate off. Each photo keeps the place it shows, the
+  // hero's accessible name (it used to read only "Thailand" on every slide).
+  const settled = await Promise.all(photoSubjects(iso).map((s) =>
+    wikiIconic(s).then((p) => (p ? { ...p, place: photoPlace(s) } : p))));
   const out = [], seen = new Set();
-  // An unscaled original shows as a thumb (heroThumb); the viewer still opens
-  // the original.
+  // An unscaled original shows as a thumb (heroThumb); the viewer links the
+  // original ("full size").
   for (const p of settled) if (p && !seen.has(fileKey(p.full))) { seen.add(fileKey(p.full)); out.push(p.w ? { ...p, thumb: heroThumb(p.thumb, p.w) } : p); }
   if (out.length) _heroCache[iso] = out;
   return out;
@@ -3997,10 +4412,12 @@ function loadHeroPhotos(iso) {
     host.classList.remove("loading");
     if (!heroUrls.length) { host.classList.add("empty"); return; }
     host.classList.add("loaded");
-    heroUrls.forEach((p) => { const im = new Image(); im.src = p.thumb; });  // warm cache
+    // No warming every slide up front: five 1920px files (2.3 MB of a 2.9 MB
+    // phone page) for a 360px box. showHero loads the one on show, at the
+    // box's width, and the next one only.
     const multi = heroUrls.length > 1;
     host.innerHTML =
-      `<img class="heroimg" alt="${esc(countryName(iso))}" title="click to enlarge">` +
+      `<img class="heroimg" fetchpriority="high" alt="${esc(photoWhere(heroUrls[0], iso))} — open the photo viewer" title="click to enlarge">` +
       (multi ? '<button class="heronav prev" type="button" aria-label="previous photo">‹</button>' +
                '<button class="heronav next" type="button" aria-label="next photo">›</button>' +
                '<div class="herocount"></div>' : "") +
@@ -4028,11 +4445,27 @@ function heroStep(d) {
   showHero();
   syncLightbox();
 }
+// Slide i at the width the hero box needs: object-fit: cover fills its
+// width, or its height times the photo's shape where that is wider (a 3:2
+// photo in a 400x300 box is drawn 450px wide). A 358px phone box used to get
+// the API's 1920px thumb.
+function heroSrc(i) {
+  const host = $("guideHero"), img = host && host.querySelector(".heroimg"), p = heroUrls[i];
+  const w = (host && host.clientWidth) || window.innerWidth;
+  return photoAt(p, Math.max(w, ((img && img.clientHeight) || 300) * (p.ar || 0)));
+}
 function showHero() {
   const host = $("guideHero");
   const img = host && host.querySelector(".heroimg");
   if (!img) return;
-  img.src = heroUrls[heroIdx].thumb;
+  const p = heroUrls[heroIdx];
+  // A size Wikimedia won't serve falls back to the API's own thumb, once.
+  img.onerror = () => { img.onerror = null; img.src = p.thumb; };
+  img.src = heroSrc(heroIdx);
+  // The next slide only, the likeliest tap: every one used to load at once.
+  if (heroUrls.length > 1) { const im = new Image(); im.src = heroSrc((heroIdx + 1) % heroUrls.length); }
+  // Named for the place on this slide, as the activity photos are.
+  img.alt = photoWhere(heroUrls[heroIdx], ccGuideIso) + " — open the photo viewer";
   const c = host.querySelector(".herocount");
   if (c) c.textContent = (heroIdx + 1) + " / " + heroUrls.length;
   const cr = host.querySelector(".herocredit");
@@ -4078,10 +4511,14 @@ function lbTakeFocus(lb) {
   lb.querySelector(".lbclose").focus();   // dialog gets focus; Escape/✕ leave it
 }
 // The credit for whatever the viewer shows (a single photo or the carousel's).
+// The original file is a link now, not what the viewer loads: originals ran
+// 5-10 MB each (Koh Phi Phi's 9.2 MB against 267 KB at 960px).
 function syncLightboxCredit() {
   const lb = $("lightbox");
   const cr = lb && !lb.hidden && lb.querySelector(".lbcredit");
-  if (cr) cr.innerHTML = photoCreditHTML(lbSingle || heroUrls[heroIdx]);
+  const p = lbSingle || heroUrls[heroIdx];
+  if (cr) cr.innerHTML = photoCreditHTML(p) + (p && p.full && /^https:\/\//.test(p.full)
+    ? ' · <a href="' + esc(p.full) + '" target="_blank" rel="noopener">full size ↗</a>' : "");
 }
 function openLightbox() {
   if (!heroUrls.length) return;
@@ -4091,9 +4528,6 @@ function openLightbox() {
   document.addEventListener("keydown", lbKey);
   lbTakeFocus(lb);
   syncLightbox();
-  // Preload every full-res image now (intent signalled), so clicking through
-  // the carousel is instant instead of waiting on each load.
-  heroUrls.forEach((p) => { if (p.full && p.full !== p.thumb) { const im = new Image(); im.src = p.full; } });
 }
 // One-off viewer for a single photo (activity thumbnails) — same lightbox,
 // no carousel nav; lbSingle guards the arrow keys from stepping the hero.
@@ -4105,11 +4539,15 @@ function openLightboxSingle(photo) {
   document.body.style.overflow = "hidden";
   document.addEventListener("keydown", lbKey);
   const img = lb.querySelector(".lbimg");
-  img.src = photo.thumb;
-  if (photo.full && photo.full !== photo.thumb) {
+  // The row's own small thumb at once (already loaded), then the screen's
+  // size: never the original.
+  const small = wmThumbAt(photo.thumb, 330, photo.w), want = viewerSrc(photo);
+  img.alt = photo.place ? photoWhere(photo, ccGuideIso) : "";
+  img.src = small;
+  if (want !== small) {
     const hi = new Image();
-    hi.onload = () => { if (!lb.hidden && lbSingle === photo) img.src = photo.full; };
-    hi.src = photo.full;
+    hi.onload = () => { if (!lb.hidden && lbSingle === photo) img.src = want; };
+    hi.src = want;
   }
   lb.querySelector(".lbcount").textContent = "";
   lb.querySelectorAll(".lbnav").forEach((b) => { b.style.display = "none"; });
@@ -4134,11 +4572,19 @@ function syncLightbox() {
   if (!lb || lb.hidden) return;
   const img = lb.querySelector(".lbimg");
   const idx = heroIdx, ph = heroUrls[idx];
-  img.src = ph.thumb;                              // instant (already cached)
-  if (ph.full && ph.full !== ph.thumb) {          // then upgrade to full-res
+  // The carousel's copy first (loaded, or loading), then the screen's size —
+  // the original went with it, and so did preloading all six originals.
+  const have = heroSrc(idx), want = viewerSrc(ph);
+  img.alt = photoWhere(ph, ccGuideIso);
+  img.src = have;
+  if (want !== have) {
     const hi = new Image();
-    hi.onload = () => { if (!lb.hidden && heroIdx === idx) img.src = ph.full; };
-    hi.src = ph.full;
+    hi.onload = () => { if (!lb.hidden && heroIdx === idx) img.src = want; };
+    hi.src = want;
+  }
+  // Its two neighbours, the photos one arrow away.
+  if (heroUrls.length > 1) for (const d of [1, -1]) {
+    const im = new Image(); im.src = viewerSrc(heroUrls[(idx + d + heroUrls.length) % heroUrls.length]);
   }
   lb.querySelector(".lbcount").textContent = (idx + 1) + " / " + heroUrls.length;
   const multi = heroUrls.length > 1;
@@ -4177,6 +4623,20 @@ function wmThumbAt(url, w, origW) {
   if (!o || !(w > 0 && origW > w)) return url;
   try { if (new TextEncoder().encode(decodeURIComponent(o[3])).length > 160) return url; } catch (e) { return url; }
   return o[1] + "thumb/" + o[2] + o[3] + "/" + w + "px-" + o[3] + (o[4] || "");
+}
+// A photo ({thumb, w?, ar?}) at the width a box draws it, cssW CSS pixels, at
+// up to 2 device pixels per CSS pixel, rounded up to a thumbnail step
+// (wmThumbAt keeps the thumb it has when that is narrower already). 2x, not a
+// 3x phone's 3: 1920px for a 358px box is what this replaced.
+const PHOTO_STEPS = [500, 960, 1280, 1920];
+function photoAt(p, cssW) {
+  const need = (cssW || 0) * Math.min(window.devicePixelRatio || 1, 2);
+  return wmThumbAt(p.thumb, PHOTO_STEPS.find((s) => s >= need) || 1920, p.w);
+}
+// The viewer's size for a photo: .lbimg is contained in 94vw x 90vh.
+function viewerSrc(p) {
+  const W = window.innerWidth * 0.94, H = window.innerHeight * 0.9;
+  return photoAt(p, p.ar ? Math.min(W, H * p.ar) : W);
 }
 // The hero's size for an original under the 1600px asked: the widest step
 // below it, down to 960 (smaller ones stay as they are, at most 960px).
@@ -5194,8 +5654,18 @@ function pppAgeNote(iso) {
   return `⚠️ The World Bank's latest price data here is from ${y} (${most} for most countries), `
     + "so this figure is rougher than most.";
 }
+// A mandatory daily visitor fee, which the price level leaves out: in full
+// once visa.json is in (feeTip), else in general words (the Data tab never
+// fetches it; FEE_ISOS is known without it). A reader whose nationals pay a
+// rate of their own gets it in full either way (FEE_LOCAL). "" for every
+// other country.
+function feeNote(iso) {
+  const f = visitorFee(iso);
+  if (f) return "⚠️ " + feeTip(f);
+  return FEE_ISOS.has(iso) ? "⚠️ Every visitor pays a daily fee on top of what they pay to stay. Not in the price level." : "";
+}
 // Every price-data caveat for a country, one per line, for a single ⚠️.
-function pppNotes(iso) { return [pppDriftNote(iso), pppAgeNote(iso)].filter(Boolean).join("\n"); }
+function pppNotes(iso) { return [pppDriftNote(iso), pppAgeNote(iso), feeNote(iso)].filter(Boolean).join("\n"); }
 function renderAfford() {
   // The trend columns read the yearly history; its arrival re-renders.
   // (Not gated on loaded.afford: on a direct /?dm=afford load the history can
@@ -5397,6 +5867,19 @@ function colSeries(iso, anchor) {
   return out;
 }
 
+// The years a country's line follows the World Bank's GDP-wide figure
+// (build_pl_history "gdp"): the years with no usable household one, linked
+// to it; all of them only where the two never overlap (no hh_year: the map's
+// figure is GDP-wide too).
+function colBasisNote(iso) {
+  const r = iso !== "world" && plHist && plHist.gdp && plHist.gdp[iso];
+  if (!r) return "";
+  const e = (ppp || {})[iso] || {};
+  if (e.basis === "gdp" && !e.hh_year) return " " + countryName(iso) + "'s are GDP-wide figures: the World Bank has no household-spending one for it.";
+  return " " + r.map(([a, b]) => (a === b ? String(a) : a + "–" + b)).join(", ")
+    + " follow the GDP-wide figure's moves (no usable household-spending one), linked at the nearest year with both.";
+}
+
 // Whether today's map figure can follow a country's yearly ones. Not where the
 // World Bank converts that economy at another rate than the official one the
 // map uses (plHist.alt: Burundi's yearly 0.19 beside today's 0.46), nor across
@@ -5491,13 +5974,14 @@ async function renderCol() {
     + (lastP.year == null ? "" : " (no figures since)");
   $("colNote").innerHTML = esc("Lower = your money buys more there. Yearly averages from the World Bank"
     + (lastP.year == null ? ", then today's figure from the map." : "."))
-    + ` <span class="muted" data-tip="${esc("A year's price level is the World Bank's purchasing-power-parity factor over that year's exchange rate — the same measure as the map, which brings the latest year up to date with inflation and today's rate. National averages: the places visitors go run above them."
+    + ` <span class="muted" data-tip="${esc("A year's price level is the World Bank's household-spending purchasing-power-parity factor over that year's exchange rate — the same measure as the map, which brings the latest year up to date with inflation and today's rate. National averages: the places visitors go run above them."
+      + colBasisNote(colIso)
       + (colIso === "world" ? " A typical country is the geometric mean across every country with figures, chained year to year so countries joining the data don't move it." : ""))}" title="">ⓘ</span>`;
   const cheaper = lastP.value < first.value;
   stockChart(host, pts, {
     byDate: true,
     color: cheaper ? cssVar("--green", "#0a7d28") : cssVar("--red", "#b00020"),
-    ref: { value: 1, label: anchor.name === "the US" ? "US prices" : anchor.name + " prices" },
+    ref: { value: 1, label: anchor.name.replace(/^the /, "") + " prices" },
     aria: `${name}: price level ${lastP.value.toFixed(2)} vs ${anchor.name}, ${chgText(lastP).text}`,
     onScrub: (i) => (i ? showHead(pts[i], when(pts[i]))
       : ($("colNow").textContent = pts[0].value.toFixed(2),
@@ -5507,14 +5991,15 @@ async function renderCol() {
 }
 
 // ===========================================================================
-//  Best value now (blend affordability + currency timing + safety + weather)
+//  Best value now (blend affordability + safety + weather + flights)
 // ===========================================================================
 const clamp100 = (x) => Math.max(0, Math.min(100, Math.round(x)));
 
 // User-adjustable priorities: High / Medium / Low per factor (simpler than
 // numeric sliders). "fly" only participates for countries with a fare loaded.
-// "afford" blends cost-of-living (PPP price level) with current FX strength into
-// one Affordability factor — users found "Dollar" vs "Prices" hard to tell apart.
+// "afford" is the cost of living (PPP price level) alone since review #21 (Nov
+// 2026); it used to blend in the currency's move, which the rows now show as a
+// chip beside the grade (fxMark) instead.
 // Every factor starts at Med (Doug, 2026-10-14). Affordability started on
 // High, a leftover of the site's FX-tracker beginnings ("Cheap" was High
 // before there was a ranking to speak of), and flights are a cost too: at
@@ -5878,13 +6363,16 @@ function valueScores(iso, month, advMap, fares, anchorPl) {
   const wxKnown = !!(cl && cl.scores && cl.scores[month - 1] != null);
 
   const w = loadWeights();
-  // Sub-scores (kept for tooltips/detail): cheapness maxes once prices are ~1/3
-  // of home prices; FX maxes at +8% vs the 1-year average.
-  const aff = clamp100(((1.3 - pl) / 0.95) * 100);
-  const fx = fxReal != null ? clamp100(50 + fxReal * 6.25) : 50;
   const comps = {
-    // Affordability = mostly structural cost of living, nudged by FX timing.
-    afford: clamp100(aff * 0.7 + fx * 0.3),
+    // Affordability is the price level alone (review #21, Nov 2026): 100 at
+    // 15% of home prices, 0 at 130%. It was 70% a price part that maxed at
+    // 35% and 30% the currency's move vs its 1-yr average (+8% = full), so
+    // every country under 35% scored the same on price and the move alone
+    // ordered them (Vietnam at 27% B+, Poland at 49% A), and the move was
+    // partly counted twice: the price level is at today's rate already. The
+    // move stays on screen as the row's currency chip (fxMark), not in the
+    // grade. picks.py _score mirrors this.
+    afford: clamp100(((1.3 - pl) / 1.15) * 100),
     safe: advLvl ? { 1: 100, 2: 70, 3: 35 }[advLvl] : 70,
   };
   // No climate entry = no weather measure. It used to be a made-up 50 (a D pill)
@@ -6160,7 +6648,13 @@ function askValueFlightValue(origin, seq, attempt) {
     flightValue = fv;
     if (loaded.value && (fv.ready || 0) !== had) renderValue();
     if (fv.filling) again();
-  }).catch(again).then(() => { ask.done = true; refreshGuidePrompt(); });
+  }).catch(again).then(() => {
+    ask.done = true;
+    refreshGuidePrompt();
+    // A guide on screen grades and colours its fares by these ranges: it
+    // waited for them (renderGuideGrades) and is drawn with them now.
+    if (seq === _vfSeq && ccGuideIso) { renderGuideGrades(ccGuideIso); renderGuideFares(ccGuideIso); }
+  });
 }
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible" || !flightsData || !flightsData.configured) return;
@@ -6238,6 +6732,9 @@ function isoAliases(v) {
 // fill: a select whose options come when it is first used (the guide's
 // country box holds only the country on show): enhanced whatever its size,
 // and fill() runs once, on the first focus, before the list draws.
+// The longest list a touch screen opens as tap-only (enhanceSelect's setTap):
+// the 13 of Top Picks' month picker, the Flights tab's 12.
+const COMBO_TAP_MAX = 14;
 function enhanceSelect(sel, fill) {
   if (!sel || sel.dataset.combo || (sel.options.length < 10 && !fill)) return;
   sel.dataset.combo = "1";
@@ -6276,7 +6773,23 @@ function enhanceSelect(sel, fill) {
   sel.style.display = "none";
   let active = -1;
   const labelFor = () => { const o = sel.selectedOptions[0]; return o && o.value !== "" ? o.textContent.trim() : ""; };
-  const sync = () => { if (document.activeElement !== input) input.value = labelFor(); };
+  // Touch screens, short lists (the months: 13 with Any time): a tap opens
+  // the list and does nothing else. Searching 13 names isn't needed, and the
+  // focused text box popped the phone's keyboard over half the list, emptied
+  // itself to "Type to search…" and showed the group's tip over Help me
+  // choose. Read-only with no keyboard (inputmode=none), the box keeps its
+  // value; the list still answers the arrow keys, and "pick" fires as before.
+  // Not a list filled on first focus (the guide's country picker: one
+  // option until then, 190 after): it would open read-only, unsearchable.
+  const lazy = !!fill;
+  const setTap = () => {
+    const on = !lazy && sel.options.length <= COMBO_TAP_MAX && !!window.matchMedia && matchMedia("(pointer: coarse)").matches;
+    input.readOnly = on;
+    if (on) input.setAttribute("inputmode", "none"); else input.removeAttribute("inputmode");
+    wrap.classList.toggle("combo-tap", on);
+  };
+  setTap();
+  const sync = () => { setTap(); if (document.activeElement !== input) input.value = labelFor(); };
   sel._sync = sync;
   const render = (q) => {
     q = searchFold((q || "").trim());
@@ -6296,9 +6809,42 @@ function enhanceSelect(sel, fill) {
     sel.dispatchEvent(new Event("pick"));
     input.value = labelFor(); setOpen(false);
   };
+  // Tap mode opens on the chosen option, or on the select's own anchor (the
+  // month picker's: this month, under Any time), scrolled into the middle of
+  // the list: December, next month, sat below the fold of an 8-row list.
+  let tapOpened = 0;
+  const openTap = () => {
+    render(""); setOpen(true); tapOpened = Date.now();
+    // Kept inside the screen: from the month box at 390x664 the 280px list
+    // ran 80px past the bottom, December (next month) with it. Shorter
+    // instead (not under 150px), so the page doesn't have to move.
+    list.style.maxHeight = "";
+    const room = (document.documentElement.clientHeight || window.innerHeight) - list.getBoundingClientRect().top - 8;
+    if (room > 0 && list.scrollHeight > room) list.style.maxHeight = Math.max(room, 150) + "px";
+    const items = [...list.querySelectorAll(".combo-opt[data-val]")];
+    const at = items.findIndex((li) => li.dataset.val === sel.value);
+    if (at >= 0) {
+      active = at;
+      items[at].classList.add("active");
+      input.setAttribute("aria-activedescendant", items[at].id);
+    }
+    const want = sel._tapAnchor ? sel._tapAnchor() : sel.value;
+    const li = items.find((x) => x.dataset.val === String(want)) || items[at];
+    // The list's own scroll, not scrollIntoView: that scrolls the page too.
+    if (li) list.scrollTop = Math.max(0, li.offsetTop - (list.clientHeight - li.offsetHeight) / 2);
+  };
   input.addEventListener("focus", () => {
     if (fill) { fill(); fill = null; }
+    if (input.readOnly) { openTap(); return; }
     input.value = ""; render(""); setOpen(true);
+  });
+  // Focus stays in the box after a pick, so a second tap fires no focus:
+  // it reopens the list here, and a tap on the open box closes it, as a
+  // native picker does (not the tap that just opened it).
+  input.addEventListener("click", () => {
+    if (!input.readOnly) return;
+    if (list.hidden) openTap();
+    else if (Date.now() - tapOpened > 400) setOpen(false);
   });
   input.addEventListener("input", () => { render(input.value); setOpen(true); });
   input.addEventListener("blur", () => setTimeout(() => { setOpen(false); input.value = labelFor(); }, 150));
@@ -6319,7 +6865,7 @@ function enhanceSelect(sel, fill) {
     const li = e.target.closest(".combo-opt[data-val]");
     if (li) { e.preventDefault(); choose(li.dataset.val); }
   });
-  new MutationObserver(sync).observe(sel, { childList: true });  // options rebuilt -> resync label
+  new MutationObserver(sync).observe(sel, { childList: true });  // options rebuilt -> resync label (and tap mode)
   // Programmatic picks that announce themselves (the guided picker's month)
   // left the box showing the old value while the page ranked for the new one.
   sel.addEventListener("change", sync);
@@ -6333,6 +6879,9 @@ function buildValueTab() {
   const reg = $("valueRegion"), mon = ensureMonthOptions();
   fillRegionSelect(reg);
   mon.onchange = renderValue;
+  // A phone opens the list on this month under Any time (its own row is at
+  // the top, out of the way), else on the month chosen.
+  mon._tapAnchor = () => (mon.value === "0" ? String(curMonth()) : mon.value);
   enhanceSelect(mon);
   // Fares auto-load for the home country (defaults to United States) and
   // reload whenever the user picks a different one — no button needed.
@@ -6366,10 +6915,13 @@ function buildValueTab() {
   buildFactorChips();
   buildInterestChips();
   if ($("beenFilter")) {
-    $("beenFilter").value = localStorage.getItem("wg_showvisited") === "1" ? "show" : "hide";
+    const saved = localStorage.getItem("wg_showvisited");
+    $("beenFilter").value = saved === "1" ? "show" : saved === "want" ? "want" : "hide";
     $("beenFilter").addEventListener("change", () => {
-      localStorage.setItem("wg_showvisited", $("beenFilter").value === "show" ? "1" : "0");
+      const v = $("beenFilter").value;
+      localStorage.setItem("wg_showvisited", v === "show" ? "1" : v === "want" ? "want" : "0");
       renderValue();
+      syncURL();
     });
   }
   for (const b of document.querySelectorAll("#valueMapMode button")) {
@@ -7415,11 +7967,13 @@ function aiGuideBudget(iso, month) {
   if (!s) {
     const fm = _aiFares[originIso() + ":" + iso], rec = fm && fm.months && fm.months[nextMonthKey(month)];
     const pl = priceLevel(GUIDE_PARENT[iso] || iso);
-    if (rec) s = { fare: rec.price, fareEst: false, fareMin: null, pl: pl ? pl / A.pl : null, flyBasis: "month" };
+    if (rec) s = { iso, fare: rec.price, fareEst: false, fareMin: null, pl: pl ? pl / A.pl : null, flyBasis: "month" };
   }
-  const bf = s && budgetFit(s);   // null until a rate for the budget's money is in
+  const bf = s && budgetFit(s);   // null until a rate for the budget's money (or a visitor fee's) is in
   if (!bf) return head + ".";
-  if (bf.impossible || bf.estOut) return head + "; the " + fmtBC(bf.fare) + " flight alone uses it up.";
+  if (bf.impossible || bf.estOut) return head + "; " + (!feeTipped(bf) ? "the " + fmtBC(bf.fare) + " flight alone uses it up"
+    : bf.fee >= bf.total ? budgetFeeWords(bf) + " alone uses it up"
+    : "the " + fmtBC(bf.fare) + " flight and " + budgetFeeWords(bf) + " use it up") + ".";
   const avg = s.flyBasis !== "month" && !bf.fareEst && !bf.fareIsMin;
   return head + "; " + budgetWords(s, bf) + (avg ? " (planned on the route's average cached fare)" : "") + ".";
 }
@@ -7575,7 +8129,7 @@ function buildCountryAIPrompt(iso) {
 function renderGuideAI(iso) {
   const host = $("guideAI");
   if (!host) return;
-  const name = countryName(iso);
+  const name = countryNameInText(iso);   // "Add the United Kingdom to my trip"
   // The button alone reads as "an AI writes your trip", which is not what this
   // does and oversells it. It writes the *prompt* — with the month, the visa
   // rules for your passport, the season, and the local price level already
@@ -7599,12 +8153,46 @@ function renderGuideAI(iso) {
     + '<div id="guideAIPanel" class="aipanel" hidden></div>';
   $("guideAIBtn").onclick = () => openGuideAI(iso);
   $("guideTripBtn").onclick = () => {
+    const had = document.activeElement === $("guideTripBtn");
     tripToggle(iso);
     renderGuideAI(iso);                       // relabel in place
+    if (had) $("guideTripBtn").focus();       // the relabelled button, not <body>
     if (loaded.value) renderValue();          // keep the Top Picks trip bar in step
-    status(tripHas(iso) ? "Added to your trip 🧳 — open the Trip tab to plan it."
-                        : "Removed from your trip.", "ok");
+    if (!tripHas(iso)) { status("Removed from your trip.", "ok"); return; }
+    status("Added to your trip 🧳", "ok");
+    tripToastLink();
   };
+}
+// "Added to your trip" said to open the Trip tab and gave no way there: the
+// tab bar isn't sticky, ~800px up a phone's page, and the Trip tab is the one
+// place with a dated flight link. The toast carries the way now, added the
+// way Clear all's Undo is, with its focus handling: a keyboard user is put on
+// it (the toast is ~30 Tabs away), and when it goes, focus goes back to the
+// trip button rather than dropping to <body>.
+const TRIP_TOAST_MS = 8000;
+function tripToastLink() {
+  const go = document.createElement("button");
+  go.type = "button"; go.className = "linkbtn"; go.textContent = "Open my trip →";
+  go.onclick = async () => {
+    clearTimeout(_statusTimer);
+    await activateTab("trip", true);          // hides the toast (clearTransientStatus)
+    // Focus to the trip's heading, as the skip link does for <main>: the
+    // button it was on is gone with the toast.
+    const h = document.querySelector("#tab-trip h2");
+    if (h) {
+      h.setAttribute("tabindex", "-1");
+      h.addEventListener("blur", () => h.removeAttribute("tabindex"), { once: true });
+      h.focus({ preventScroll: true });
+    }
+    $("tab-trip").scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
+  };
+  $("status").append(" ", go);
+  if (_kbdNav) go.focus();
+  clearTimeout(_statusTimer);   // the link stays as long as Undo does
+  _statusTimer = setTimeout(() => {
+    $("status").hidden = true;
+    if (document.activeElement === go && $("guideTripBtn")) $("guideTripBtn").focus();
+  }, TRIP_TOAST_MS);
 }
 
 // The guide's AI panel. What its prompt quotes loads on its own schedule —
@@ -7912,18 +8500,47 @@ function budgetOf() {
 // when that alone eats the budget but a cheaper fare has been seen, plans on
 // the cheapest (fareIsMin). Only real fares make a country `impossible`; an
 // estimate over budget is `estOut` — dropped too, but counted and said apart.
+// A mandatory visitor fee this reader owes there (visitorFee: Bhutan's US$100
+// a night, an Indian reader's ₹1,200) comes off what's left first, one night
+// per day of the trip: a 10-day budget pays 10 nights, at most one more than
+// most such trips sleep there, so the per-day figure is never too rosy, and
+// it is simply what the fare leaves a day less the nightly fee. Over budget
+// on a real fare plus the fee is `impossible` like a fare alone (and on the
+// fee alone, whatever the fare); no price yet for the fee (visa.json or the
+// rupee's rate not in) is no opinion, never a budget that ignores it.
 function budgetFit(s) {
   const { total, days } = budgetOf();
   if (!total || s.fare == null) return null;
+  const feeInfo = s.iso ? visitorFee(s.iso) : null;
+  const feeNight = feeInfo ? feeUsd(feeInfo) : s.iso && FEE_ISOS.has(s.iso) ? null : 0;
+  if (feeNight == null) return null;
+  const fee = feeNight * days;
   const cheapest = !s.fareEst && s.fareMin > 0 ? Math.min(s.fareMin, s.fare) : s.fare;
-  const fare = s.fare < total ? s.fare : cheapest;
-  const left = total - fare;
+  const fare = s.fare + fee < total ? s.fare : cheapest;
+  const left = total - fare - fee;
   const perDay = left / days;
   // s.pl is already relative to the traveler's home country, so dividing by it
   // converts local spending power back into home money.
   const homeEquiv = s.pl > 0 ? perDay / s.pl : null;
+  const real = !s.fareEst || (fee > 0 && fee >= total);
   return { total, days, fare, fareEst: s.fareEst, fareIsMin: fare !== s.fare, left,
-           perDay, homeEquiv, impossible: !s.fareEst && left <= 0, estOut: !!s.fareEst && left <= 0 };
+           fee, feeNight, feeInfo: fee > 0 ? feeInfo : null,
+           perDay, homeEquiv, impossible: real && left <= 0, estOut: !real && left <= 0 };
+}
+// A visitor fee (visitorFee) in US dollars, the budget's working money: the
+// rupee rate by today's rate, null while that rate isn't in.
+function feeUsd(f) {
+  if (!f.cur) return f.usd;
+  const r = rateForCurrency(f.cur);
+  return r ? f.amount / r : null;
+}
+
+// Whether the visitor fee is what put a budget over: the fare alone fits it,
+// the fare and the fee don't. Only then do the budget note, the ★ list's
+// reason, the "Any time" chip and the guide's AI prompt name the fee; a
+// fare already over on its own is "the flight alone", fee or not.
+function feeTipped(bf) {
+  return !!bf && bf.fee > 0 && bf.fare < bf.total;
 }
 
 function passesBudget(s) {
@@ -7941,9 +8558,19 @@ function passesFloor(s, floor) {
 function budgetWords(s, bf) {
   const home = plHomeWord();
   const atHome = home === "home" ? "at home" : "in " + home;
-  return `${fmtBC(bf.fare)} ${bf.fareIsMin ? "cheapest " : ""}flight${bf.fareEst ? " (est.)" : ""} leaves `
+  return `${fmtBC(bf.fare)} ${bf.fareIsMin ? "cheapest " : ""}flight${bf.fareEst ? " (est.)" : ""}`
+    + (bf.feeInfo ? " and " + budgetFeeWords(bf) + " leave " : " leaves ")
     + `${fmtBC(bf.perDay)}/day`
     + (bf.homeEquiv && s.pl < 0.95 ? ` — like ${fmtBC(bf.homeEquiv)}/day ${atHome}` : "");
+}
+// "the INR 1,200/night visitor fee": in the budget's money like every amount
+// beside it, with the fee's own figure after it when that money is another
+// ("the USD 13/night (₹1,200) visitor fee" on a budget in dollars).
+function budgetFeeWords(bf) {
+  const f = bf.feeInfo;
+  const own = f.cur ? f.symbol + feeAmount(f.amount, f.cur) : "US$" + Number(f.usd).toLocaleString("en-US");
+  return "the " + fmtBC(bf.feeNight) + "/" + (f.per || "day")
+    + ((f.cur || "USD") !== budgetCur() ? " (" + own + ")" : "") + " visitor fee";
 }
 // With a budget set, the per-day figure under the destination's name, where
 // the answer is read. It used to live only in the row's title, which touch
@@ -7995,6 +8622,24 @@ function whyLine(s, month) {
 // How many answer cards to show (persisted per browser; default 5 so the map
 // stays visible below the fold).
 const PICK_COUNT_DEFAULT = 5;
+// Top Picks' Been-to filter: "hide" (Somewhere new, the default), "show"
+// (Include visited) or "want" (rank only the ★ want-to-go list). The select
+// is the truth once built (a link's vb=want sets it for the visit only);
+// before that, what was saved (wg_showvisited "1" / "want").
+function beenMode() {
+  const v = ($("beenFilter") || {}).value;
+  if (v === "hide" || v === "show" || v === "want") return v;
+  const s = localStorage.getItem("wg_showvisited");
+  return s === "1" ? "show" : s === "want" ? "want" : "hide";
+}
+// The ★ list as Top Picks can rank it: England, Scotland and Wales are graded
+// as the United Kingdom (GUIDE_PARENT), so a ★ on any of them ranks the UK.
+function wantRankable() {
+  const out = new Set();
+  for (const iso of loadWishlist()) out.add(GUIDE_PARENT[iso] || iso);
+  return out;
+}
+
 function pickCount() {
   const sel = $("pickCount");
   const v = parseInt((sel && sel.value) || localStorage.getItem("fx_pickcount") || "5", 10);
@@ -8183,9 +8828,10 @@ function seasonStrip(iso, month) {
   // is a different proposition from one that is pleasant all year.
   const scarce = good > 0 && good <= 4;
   // Names the months the guide sentence and the "🗓️ Best in" tag name
-  // (climate.best: hand-curated for 35 countries, top weather months for the
-  // rest). The bright cells are weather alone; a "Best: May–Aug" beside a
-  // curated "Best in Apr, May, Sep, Oct" read as the site contradicting itself.
+  // (climate.best: hand-curated for build_climate.CURATED's countries, top
+  // weather months for the rest). The bright cells are weather alone; a
+  // "Best: May–Aug" beside a curated "Best in Apr, May, Sep, Oct" read as the
+  // site contradicting itself.
   const bestM = (cl.best || []).filter((m) => m >= 1 && m <= 12);
   const best = bestM.map((m) => MON_ABBR[m - 1]);
   // The scarcity count is the bright (peak) cells. When those aren't the best
@@ -8219,7 +8865,10 @@ function flexChips(s) {
   // "Best value: Jan, 80/100 — the other months 70–90" read as a 90 passed over.
   const moved = !!s.budgetMoved;
   const others = ws.filter((x) => x.m !== s.month && x[key] != null && !x.over && !x.nofare);
-  const over = moved ? ws.filter((x) => x.over).map((x) => MON_ABBR[x.m - 1]) : [];
+  // over "fee": the month's fare fits the budget, its fare and the visitor
+  // fee don't (flexWinScores), said as the budget note says it.
+  const overOn = (fee) => moved ? ws.filter((x) => x.over && (x.over === "fee") === fee).map((x) => MON_ABBR[x.m - 1]) : [];
+  const over = overOn(false), overFee = overOn(true);
   const nofare = moved ? ws.filter((x) => x.nofare).map((x) => MON_ABBR[x.m - 1]) : [];
   const same = others.filter((x) => x[key] === s[key]).map((x) => MON_ABBR[x.m - 1]);
   const vals = others.map((x) => x[key]), lo = Math.min(...vals), hi = Math.max(...vals);
@@ -8232,6 +8881,7 @@ function flexChips(s) {
                                 : same.join(", ") + " the same" + (byValue ? ", " + tie : "") + ".")
       : " — the other months " + (lo === hi ? lo : lo + "–" + hi) + ".")
     + (over.length ? " " + over.join(", ") + ": out of reach on the flight alone." : "")
+    + (overFee.length ? " " + overFee.join(", ") + ": out of reach on the flight and visitor fee." : "")
     + (nofare.length ? " " + nofare.join(", ") + ": no fare cached for " + (nofare.length === 1 ? "that month." : "those months.") : "");
   const ch = s.cheapFly;
   let ftip = "";
@@ -8319,9 +8969,21 @@ function seasonalTags(iso, month, max, flex) {
 // The chosen month gets the season strip's tick, dimmed at rest like it.
 // A row with a month of its own ("Any time": data-m, its best month) ticks
 // that one instead.
+// Only slots on screen are asked for: below 640px the strips are hidden
+// (styles.css) and the Hidden gems rows sit in a closed fold, and phones
+// fetched 12-14 strips they never showed (21 calls where 9 are seen). The
+// rest fill when they can be seen: the gems fold opening, the screen
+// widening past 640px, or the tab coming back (renderValue redraws).
+const _rowFareMonth = {};   // host id -> the month its strips tick
 function fillRowFareStrips(hostSel, month) {
+  const host = document.querySelector(hostSel);
+  if (host && host.id) _rowFareMonth[host.id] = month;
   const slots = document.querySelectorAll(hostSel + " .rowfares");
   slots.forEach(async (slot) => {
+    // Filled already, or not on screen. A closed fold's rows still have
+    // boxes in Chrome (its content is content-visibility: hidden), so the
+    // fold is asked directly.
+    if (slot.firstChild || slot.closest("details:not([open])") || !slot.getClientRects().length) return;
     const iso = slot.dataset.iso;
     const fm = await ensureFareMonths(iso);
     if (!fm || !fm.months || !slot.isConnected) return;
@@ -8329,6 +8991,18 @@ function fillRowFareStrips(hostSel, month) {
     if (strip) slot.innerHTML = '<span class="farestrip" role="img" aria-label="'
       + esc("Fares by month — " + strip.note) + '">' + strip.cells + "</span>";
   });
+}
+// The strips a hidden slot skipped, once it can be seen.
+function fillSeenRowFares() {
+  for (const id of ["topCards", "gemRows"])
+    if (_rowFareMonth[id] != null) fillRowFareStrips("#" + id, _rowFareMonth[id]);
+}
+if ($("gemsBox")) $("gemsBox").addEventListener("toggle", () => { if ($("gemsBox").open) fillSeenRowFares(); });
+if (window.matchMedia) {
+  const _rowFareMq = matchMedia("(max-width: 640px)");
+  const onMq = () => { if (!_rowFareMq.matches) fillSeenRowFares(); };
+  if (_rowFareMq.addEventListener) _rowFareMq.addEventListener("change", onMq);
+  else if (_rowFareMq.addListener) _rowFareMq.addListener(onMq);
 }
 
 // Table-sized versions of the guide's two trend signals, compressed to the
@@ -8353,7 +9027,7 @@ function fxMark(iso) {
     ? "After inflation, your " + homeBase + " buys " + Math.abs(Math.round(pct)) + "% " + (up ? "more" : "less")
       + " in " + cn + " than its 1-yr average — your money goes " + (up ? "further" : "less far")
       + " there than usual right now. Exchange-rate move " + signedPct(Math.round(f.nom))
-      + "; inflation " + inflGapText(iso, f.homeIso) + " (World Bank)."
+      + "; inflation " + inflGapText(iso, f.homeIso) + " (" + srcName(iso) + ")."
     : "Your " + homeBase + " is " + Math.abs(Math.round(pct)) + "% " + (up ? "stronger" : "weaker")
       + " in " + cn + " than its 1-yr average. Exchange rate only — no inflation figure for " + cn
       + ", so rising local prices aren't netted out.";
@@ -8439,7 +9113,7 @@ function renderGradeTable(host, list, month, gem, sortable, state = pickSort) {
   const flexRows = list.some((s) => s.month);
   host.innerHTML = `<table class="gradetable">
     <thead><tr><th><span class="vh">Rank</span></th><th class="dest${sc}"${sa("dest")}>Destination</th>
-      <th class="${sc.trim()}"${sa("afford")} title="how far your money goes — daily prices vs home, plus how strong your currency is right now"><span aria-hidden="true">💰</span> <span class="thword">Affordability</span></th>
+      <th class="${sc.trim()}"${sa("afford")} title="how far your money goes — daily prices vs home"><span aria-hidden="true">💰</span> <span class="thword">Affordability</span></th>
       <th class="${sc.trim()}"${sa("safety")} title="${esc(advSafetyTitle())}"><span aria-hidden="true">🛡️</span> <span class="thword">Safety</span></th>
       <th class="${sc.trim()}"${sa("weather")} title="weather comfort for ${flexRows ? "each row's month" : "your chosen month"}"><span aria-hidden="true">🌤️</span> <span class="thword">Weather</span></th>
       <th class="${sc.trim()}"${sa("flights")} title="${flexRows ? "the fare in each row's month" : "this month's fare"} vs the route's usual where we have cached months; otherwise the year-round fare vs a typical fare for the distance (the strip shows each month)"><span aria-hidden="true">✈️</span> <span class="thword">Flights</span></th>
@@ -8449,8 +9123,10 @@ function renderGradeTable(host, list, month, gem, sortable, state = pickSort) {
   if (!reducedMotion() && !served) host.querySelectorAll(".grnum").forEach(countUp);
   fillRowFareStrips("#" + host.id, month);
 }
-// Tooltip for the merged Affordability cell: explains both the price level and
-// the FX timing, both measured against the traveler's home country/currency.
+// Tooltip for the Affordability cell: the price level against the traveller's
+// home, the one thing the grade measures since review #21 (Nov 2026). The
+// currency's move vs its 1-yr average had a clause here while it was 30% of
+// the grade; it is the row's own chip now (fxMark), with its own tip.
 function affordTitle(s) {
   const parts = [];
   const home = plHomeWord();
@@ -8459,11 +9135,6 @@ function affordTitle(s) {
   // the US (0.904) read "about the same" here but "0.90 cheap" in the table
   // and "~10% cheaper" in its guide (Vanuatu vs Germany, 1.1048, the reverse).
   if (s.pl != null) parts.push("daily prices " + plPhrase(s.pl, home));
-  // "after inflation" only when a destination figure was actually netted out.
-  // Whole percentages: two decimals on a cached 1-yr average claimed a
-  // precision the figure doesn't have.
-  if (s.fx != null && Math.abs(s.fx) >= 1)
-    parts.push(`your ${homeBase} is ${signedPct(Math.round(s.fx))} vs its 1-yr average${s.fxAdj ? ", after inflation" : ""}`);
   // Repeatedly the sharpest critique this gets: PPP is a national consumption
   // basket, so it under-weights the one cost a visitor most feels — rent in the
   // few neighbourhoods foreigners actually stay in. Say so where the number is
@@ -8613,6 +9284,17 @@ function bestOfWindow(byMonth, win, key, ok, own) {
   const fit = pick(ok);
   return fit ? { s: fit.s, month: fit.month, moved: true } : best;
 }
+// Every month's two scores, for the "Any time" chip's "the other months" tip
+// (flexChips); b is bestOfWindow's pick. Where the budget moved the month,
+// the ones it rules out are marked over ("fee" where the month's fare fits
+// and its fare plus the visitor fee doesn't: Bhutan's May for an Indian
+// reader), and where a month with its own fare was preferred, the fare-less
+// ones passed over on the route's cheapest are marked too (nofare).
+function flexWinScores(byMonth, win, b, fits, own) {
+  return win.map((m) => (byMonth[m] ? Object.assign({ m, value: byMonth[m].value, wx: byMonth[m].wx },
+    b.moved && !fits(byMonth[m]) ? { over: feeTipped(budgetFit(byMonth[m])) ? "fee" : true }
+      : b.own && !own(byMonth[m]) ? { nofare: true } : null) : null)).filter(Boolean);
+}
 // The window's cheapest departure month on a route, for the "✈️ cheapest"
 // chip. Only on a banded route (flightvalue's min_months of fares, c.median):
 // a curve of two or three cached months has a cheapest month by accident of
@@ -8655,7 +9337,8 @@ function holdServedPicks(flex, win) {
   const view = flex && win.join() === servedPicks && originIso() === "US" && homeBase === "USD"
     && regionSel === "all" && pickCount() === PICK_COUNT_DEFAULT && safetyFloor() === "b"
     && valueMapMode === "score" && advisorySource() === "us" && !budgetOf().total
-    && !loadInterests().size && !ownVisited().size && JSON.stringify(loadWeights()) === _servedWeights;
+    && !loadInterests().size && !ownVisited().size && beenMode() !== "want"
+    && JSON.stringify(loadWeights()) === _servedWeights;
   if (view && !servedPicksReady()) return true;
   releaseServedPicks();
   return false;
@@ -8669,11 +9352,84 @@ if (servedPicks) {
   const t0 = Date.now(), tick = setInterval(() => {
     if (!servedPicks) { clearInterval(tick); return; }
     if (loaded.value && (servedPicksReady() || Date.now() - t0 > SERVED_HOLD_MS)) {
-      if (!servedPicksReady()) releaseServedPicks();
+      // Timed out: drawn now with what there is (the first paint's own hold
+      // below would otherwise keep the served rows FIRST_HOLD_MS more).
+      if (!servedPicksReady()) { releaseServedPicks(); _firstHold.done = true; }
       renderValue();
     }
   }, 250);
 }
+
+// The skeleton's own hold. A view the served rows aren't for (a story or
+// shared link, any query but tracking, a non-US or returning visitor: the
+// pre-paint script shows the skeleton) drew its rows as soon as the rates
+// were in, then again as popularity, the fares and the fare curves landed:
+// on the story link Thailand, Vietnam, Argentina became Egypt, Puerto Rico,
+// Vietnam within a second, Thailand's Flights went B+ to F, and a tap aimed
+// at #1 could open another country. The first draw over the skeleton now
+// waits for those — any answer from the curves, not a finished fill (only
+// the US is pre-warmed) — for at most FIRST_HOLD_MS from its first try,
+// re-checked every 250 ms. Only that first draw: what the visitor does to
+// the ranking ends the hold at once (endsFirstHold), and nothing after it is
+// held.
+// The same goes for the served rows when a change the visitor didn't make
+// takes them off (the geo seed's From on a first visit from DE): they stay
+// until that view's data is in, where they gave way at once and the rows
+// were redrawn as each piece landed (four orders in a second).
+const FIRST_HOLD_MS = 2500;
+const _firstHold = { t0: 0, done: false, tick: 0 };
+// The home currency's rates too: the rows' currency chips (fxMark) read
+// them (and until review #21 Affordability's FX part did: a first visit
+// from DE moved #5 when the EUR set came in).
+function firstPicksReady() {
+  const o = originIso();
+  return !!activities && popularitySettled && valueFlightsSettled && !!homeRatesNow()
+    && (!flightsData || !flightsData.configured
+        || !!(flightValue && flightValue.origin === o)
+        || !!(_fvAsk && _fvAsk.origin === o && _fvAsk.done));
+}
+function skeletonOnScreen() {
+  const h = $("topCards");
+  return !!(h && h.querySelector("table.skeleton:not([hidden])"));
+}
+// The skeleton, or served rows a change the visitor didn't make released.
+const firstPaintOnScreen = () => skeletonOnScreen() || servedOnScreen;
+function holdFirstPicks() {
+  const H = _firstHold;
+  if (H.done) return false;
+  // A redraw run from inside the visitor's own click, key or input (the Help
+  // me choose dialog, the map's country card) is theirs, wherever it is.
+  if (endsFirstHold(window.event, true)) { H.done = true; return false; }
+  if (servedPicks || !firstPaintOnScreen()) { H.done = true; return false; }
+  if (!H.t0) H.t0 = Date.now();
+  if (firstPicksReady() || Date.now() - H.t0 >= FIRST_HOLD_MS) { H.done = true; return false; }
+  if (!H.tick) H.tick = setInterval(() => {
+    if (!H.done && !firstPicksReady() && Date.now() - H.t0 < FIRST_HOLD_MS) return;
+    clearInterval(H.tick);
+    if (loaded.value && firstPaintOnScreen()) renderValue();
+  }, 250);
+  return true;
+}
+// What the visitor does to the ranking is drawn at once (their change's own
+// renderValue, else the tick above): a value they changed (input, change),
+// or a click, Enter or Space on a control in Top Picks. A tap on the
+// skeleton, a scroll key or a swipe re-ranks nothing and no longer ends it:
+// one tap aimed at the skeleton's #1 brought the three orders back.
+// inHandler: renderValue asking about the event it runs inside, where any
+// trusted input counts (a dialog's button lives outside Top Picks).
+const HOLD_CONTROL = "button, a[href], select, input, textarea, th.sortable, [role=button], [role=option], "
+  + "[role=tab], [role=checkbox], [role=radio], [role=switch], [role=slider]";
+const HOLD_INPUT = /^(click|dblclick|keydown|keyup|input|change|submit|pointerup|mouseup|touchend|popstate)$/;
+function endsFirstHold(e, inHandler) {
+  if (!e || !e.isTrusted || !HOLD_INPUT.test(e.type)) return false;
+  if (inHandler || e.type === "input" || e.type === "change") return true;
+  if (e.type === "keydown" && e.key !== "Enter" && e.key !== " ") return false;
+  if (e.type !== "click" && e.type !== "keydown") return false;
+  const t = e.target && e.target.closest ? e.target.closest(HOLD_CONTROL) : null;
+  return !!(t && t.closest("#tab-value"));
+}
+for (const ev of ["click", "input", "change", "keydown"])
+  document.addEventListener(ev, (e) => { if (endsFirstHold(e)) _firstHold.done = true; }, true);
 
 function renderValue() {
   const region = regionSel;
@@ -8682,8 +9438,9 @@ function renderValue() {
   // Trip tab's month, a row with no month of its own).
   const flex = picksFlex();
   const win = flex ? flexWindow() : null;
-  // The served rows and note stay while held (holdServedPicks).
-  const held = holdServedPicks(flex, win || []);
+  // The served rows and note stay while held (holdServedPicks), and so does
+  // the skeleton on a first paint whose data is still coming (holdFirstPicks).
+  const held = holdServedPicks(flex, win || []) || holdFirstPicks();
   // win[0], not travelMonth(): that is the month of a row the reader opened
   // (flexFocusMonth), and the ranking is of the window, whichever row it was.
   const month = flex ? win[0] : travelMonth();
@@ -8724,13 +9481,7 @@ function renderValue() {
     if (!b) continue;
     const s = b.s;
     s.month = b.month;
-    // Every month's two scores, for the chip's "the other months" tip; where
-    // the budget moved the month, the ones it rules out are marked (over),
-    // and where a month with its own fare was preferred, the fare-less ones
-    // passed over on the route's cheapest are marked too (nofare).
-    s.winScores = win.map((m) => (byMonth[m] ? Object.assign({ m, value: byMonth[m].value, wx: byMonth[m].wx },
-      b.moved && !fits(byMonth[m]) ? { over: true }
-        : b.own && !ownFare(byMonth[m]) ? { nofare: true } : null) : null)).filter(Boolean);
+    s.winScores = flexWinScores(byMonth, win, b, fits, ownFare);
     if (b.moved) s.budgetMoved = true;
     const ch = fvC ? cheapestFareMonth(fvC[iso], winKeys) : null;
     if (ch && ch.month !== s.month) s.cheapFly = ch;
@@ -8820,16 +9571,25 @@ function renderValue() {
   // off-the-beaten-path. Both come from the safety-filtered, unvisited pool.
   const floor = safetyFloor();
   // "Somewhere new" (default) keeps your ✓ been countries out of the picks;
-  // interests narrow to countries matching any selected tag.
-  const showVisited = localStorage.getItem("wg_showvisited") === "1";
-  const preBudget = rankedAll.filter((s) =>
-    (showVisited || !been.has(s.iso)) && passesFloor(s, floor) && matchesInterests(s.iso));
+  // interests narrow to countries matching any selected tag. "★ My
+  // want-to-go" ranks the wishlist alone, ✓ been or not, with every other
+  // filter still on, and no popular/hidden-gems split (it is your list).
+  const bm = beenMode(), wantMode = bm === "want";
+  const wantSet = wantMode ? wantRankable() : null;
+  const showVisited = bm !== "hide";
+  // A country with a mandatory daily visitor fee in US dollars for this
+  // reader (feeUnranked: FEE_ISOS less their home's FEE_LOCAL rate) is in no
+  // list, the Full ranking below included.
+  const preBudget = rankedAll.filter((s) => !feeUnranked(s.iso) &&
+    (wantMode ? wantSet.has(s.iso) : (showVisited || !been.has(s.iso))) && passesFloor(s, floor) && matchesInterests(s.iso));
   const eligible = preBudget.filter(passesBudget);
   // Counted so the note can say the filter did something. At a roomy budget it
   // drops nothing, and a control that silently changes nothing reads as broken.
   // Drops on a real cached fare and on a distance estimate are told apart, and
   // nothing is called "reachable" that had no fare to judge.
-  let outOfReach = 0, outOfReachEst = 0, judged = 0, unjudged = 0;
+  // outOfReachFee: of those, the ones a flight alone would have fitted, put
+  // out by a daily visitor fee (budgetFit's fee: Bhutan's for an Indian reader).
+  let outOfReach = 0, outOfReachEst = 0, outOfReachFee = 0, judged = 0, unjudged = 0;
   const fromIso = flightsData && flightsData.origin;   // home needs no flight
   for (const s of preBudget) {
     const f = budgetFit(s);
@@ -8837,6 +9597,7 @@ function renderValue() {
     judged++;
     if (f.impossible) outOfReach++;
     else if (f.estOut) outOfReachEst++;
+    if ((f.impossible || f.estOut) && feeTipped(f)) outOfReachFee++;
   }
   // The "Somewhere new" filter is on by default and works, but it lives inside
   // a collapsed Filters fold — so a reader with 34 countries marked sees them
@@ -8850,10 +9611,32 @@ function renderValue() {
     note.hidden = !bits.length;
     note.textContent = bits.join(" · ");
   }
-  const popular = eligible.filter((s) => popularSet.has(s.iso));
-  const offbeat = eligible.filter((s) => !popularSet.has(s.iso));
+  const popular = wantMode ? eligible : eligible.filter((s) => popularSet.has(s.iso));
+  const offbeat = wantMode ? [] : eligible.filter((s) => !popularSet.has(s.iso));
   // Fall back to the full list if no popular destinations match the filters.
   const picks = (popular.length ? popular : eligible).slice(0, pickCount());
+  // The ★ countries the want list can't show, each with its reason (one
+  // muted count in the note, the list in its tip), so none vanish silently:
+  // Level 4 or ungraded (no price level, no rating, not a country we grade),
+  // or set aside by a filter the reader can change.
+  let wantNote = "";
+  if (wantMode) {
+    const shown = new Set(eligible.map((s) => s.iso)), miss = [];
+    for (const iso of wantSet) {
+      if (shown.has(iso)) continue;
+      const s = scored[iso];
+      const why = s ? (feeUnranked(iso) ? "a daily visitor fee comes on top of its prices"
+                       : !passesFloor(s, floor) ? "below your safety filter"
+                       : !matchesInterests(iso) ? "doesn't match your interests"
+                       : feeTipped(budgetFit(s)) ? "its flight and visitor fee are over your budget"
+                       : "its flight alone is over your budget")
+        : region !== "all" && ISO_REGION[iso] !== region ? "outside " + (REGIONS[region] || "this region")
+        : advMap[iso] === 4 ? "Level 4: Do Not Travel"
+        : notScoredReason(iso);
+      miss.push(countryName(iso) + ": " + why);
+    }
+    if (miss.length) wantNote = ` <span class="muted wantmiss" data-tip="${esc(miss.sort().join("\n"))}" title="">· ${miss.length} not ranked ⓘ</span>`;
+  }
   const picksNote = $("picksNote");
   initBudgetCur();
   const bud = budgetOf();
@@ -8861,12 +9644,13 @@ function renderValue() {
   const budNote = bud.total
     ? ` 💵 <b>${bud.cur} ${Math.round(bud.entered).toLocaleString()} for ${bud.days} ${bud.days === 1 ? "day" : "days"}</b>`
       + (!judged ? " — no fare data yet, so nothing was filtered."
-         : nOut ? ` — ${nOut} ${nOut === 1 ? "country is" : "countries are"} out of reach on the flight alone`
+         : nOut ? ` — ${nOut} ${nOut === 1 ? "country is" : "countries are"} out of reach on the flight`
+           + (!outOfReachFee ? " alone" : outOfReachFee === nOut ? " and visitor fee" : " alone or with a visitor fee")
            + (outOfReachEst ? ` (${outOfReachEst === nOut ? "all" : outOfReachEst} on estimated fares)` : "") + "."
          : unjudged ? " — every pick with a fare is reachable."
          : " — every pick below is reachable.")
       + (judged && unjudged ? ` ${unjudged} had no fare to judge.` : "")
-      + ` <span class="muted" data-tip="Flights are the cached fares Aviasales has seen (the cheapest one decides what's out of reach); where none is cached, a distance-based estimate, marked est. What's left is your budget minus the fare, spread over your days — and &quot;at home&quot; converts that by the local price level (World Bank PPP), so you can judge whether it's liveable. We don't guess a daily cost for you.">ⓘ</span>`
+      + ` <span class="muted" data-tip="Flights are the cached fares Aviasales has seen (the cheapest one decides what's out of reach); where none is cached, a distance-based estimate, marked est. What's left is your budget minus the fare and any visitor fee (a night for each day of the trip), spread over your days — and &quot;at home&quot; converts that by the local price level (World Bank PPP), so you can judge whether it's liveable. We don't guess a daily cost for you.">ⓘ</span>`
     : "";
   const rankedBy = flex ? `each one's best ${weatherMode ? "weather" : "month"} in ${flexSpan(win)}`
     : weatherMode ? `weather comfort in ${MONTHS[month - 1]}` : "value";
@@ -8877,13 +9661,19 @@ function renderValue() {
   // (the Been-to filter's own "Include visited", so it persists the same way).
   const beenNote = hiddenVisited
     ? ` <span class="beennote">${hiddenVisited} you've been to hidden · <button type="button" class="linkbtn" id="showBeen">show</button></span>` : "";
-  if (picksNote && !held) picksNote.innerHTML = (popular.length
-    ? `${weatherMode ? "🌤️" : "🌍"} Popular destinations, ranked by ${rankedBy}${popularDataBacked ? ' <span class="muted" data-tip="popularity = international tourism spend (UN Tourism / World Bank)">ⓘ</span>' : ""} — more finds under 💎 Hidden gems.`
+  if (picksNote && !held) picksNote.innerHTML = wantMode
+    ? `★ Your want-to-go list, ranked by ${rankedBy}${wantNote}` + budNote
+    : (popular.length
+    ? `${weatherMode ? "🌤️" : "🌍"} Popular destinations, ranked by ${rankedBy}${popularDataBacked ? ' <span class="muted" data-tip="popularity = international tourism spend (UN Tourism / World Bank)">ⓘ</span>' : ""}<span class="morefinds"> — more finds under 💎 Hidden gems.</span>`
     : `Ranked by ${weatherMode || flex ? rankedBy : "overall value"} — no mainstream destinations match these filters, so showing everything.`) + beenNote + budNote;
   // lastPicksMonth stays a real month (the Trip tab and the stays plan for
   // one); lastPicksFlex tells the exports to word "the next 6 months".
   lastPicks = picks; lastPicksMonth = month; lastPicksFlex = flex; lastPicksWx = weatherMode;   // for the share image + re-sort
   if (!held) renderGradeTable($("topCards"), picks, month, false, true);
+  // An empty ★ list (or one the filters empty) says where the stars come from.
+  if (!held && wantMode && !picks.length && $("topCards")) $("topCards").innerHTML = wantSet.size
+    ? "<p class='hint'>None of your ★ want-to-go countries match these filters.</p>"
+    : "<p class='hint'>Your ★ want-to-go list is empty. Star countries on your <button type='button' class='linkbtn' id='wantGo'>🗺️ Wander List</button>.</p>";
   // Pulse the picked countries on the map so table and map visibly agree.
   if (!reducedMotion()) {
     const pickSet = new Set(picks.map((s) => s.iso));
@@ -8908,6 +9698,9 @@ function renderValue() {
     gemsBox.hidden = !gems.length;
     if (gems.length) renderGradeTable($("gemRows"), gems, month, true, true, gemSort);
   }
+  // index.html's ★-list stand-in (data-vb: no gems fold, an empty list's
+  // hint) has done its job once rows are drawn; [hidden] decides from here.
+  if (!held) document.documentElement.removeAttribute("data-vb");
   // "Show more" reveals 10 then 20. When the popular list runs out before the
   // Show count (a region with most of its famous names marked ✓ been: two
   // rows under "Top 20"), the same button points at the gems instead — the
@@ -8916,8 +9709,11 @@ function renderValue() {
   const sm = $("showMore");
   if (sm) {
     const cap = pickCount();
-    const more = cap < 20 && picks.length >= cap;
-    const toGems = !more && popular.length > 0 && picks.length < cap && gems.length > 0;
+    // Only when there IS more: a ★ list of exactly five offered "Show top
+    // 10", which showed the same five and saved Top 10 for every view.
+    const pool = popular.length ? popular : eligible;
+    const more = cap < 20 && pool.length > picks.length;
+    const toGems = popular.length > 0 && pool.length <= picks.length && gems.length > 0;
     sm.hidden = !more && !toGems;
     sm.dataset.go = toGems ? "gems" : "";
     // The gems fold lists as many as the Show count, so "5 more" at Top 5
@@ -8929,7 +9725,7 @@ function renderValue() {
          : gems.length === 1 ? `💎 1 ${gemWord} ↓` : `💎 All ${gems.length} ${gemWord} ↓`)
       : cap === 5 ? "Show top 10 ↓" : "Show top 20 ↓";
   }
-  const ranked = sortRows(rankedAll, fullSort, FULL_GET).slice(0, 40);
+  const ranked = sortRows(rankedAll.filter((s) => !feeUnranked(s.iso)), fullSort, FULL_GET).slice(0, 40);
   markSort("#valueTable", fullSort);
   // Same vocabulary as the popular table (rank, flag, the four factor emoji,
   // Overall last on its band), but the raw 0–100 numbers stay: this is "the
@@ -9001,7 +9797,13 @@ const TP_MARKER = "738472";
 // 15th has passed), so a month's fare links to that month. Returns null if we
 // lack the hub or a destination city (older cached fares have no `dest`).
 function flightSearchURL(dest, monthKey) {
-  if (!dest || !flightsData || !flightsData.hub) return null;
+  return flightsData ? flightSearchURLFrom(flightsData.hub, dest, monthKey) : null;
+}
+// The same search from a hub the caller names: the guide's fare chart has
+// its route's own (/api/flight-months' hub), with no fares payload loaded.
+// guide_lines.search_url mirrors it for the served strip.
+function flightSearchURLFrom(hub, dest, monthKey) {
+  if (!dest || !hub) return null;
   let dep = new Date(); dep.setDate(dep.getDate() + 60);
   if (/^\d{4}-\d{2}$/.test(monthKey || "")) {
     dep = new Date(+monthKey.slice(0, 4), +monthKey.slice(5) - 1, 15);
@@ -9011,7 +9813,7 @@ function flightSearchURL(dest, monthKey) {
   const ret = new Date(dep); ret.setDate(ret.getDate() + 10);
   const p = (n) => String(n).padStart(2, "0");
   const seg = (d) => p(d.getDate()) + p(d.getMonth() + 1);
-  const path = flightsData.hub + seg(dep) + dest + seg(ret) + "1";
+  const path = hub + seg(dep) + dest + seg(ret) + "1";
   return "https://www.aviasales.com/search/" + encodeURIComponent(path) +
          "?marker=" + TP_MARKER;
 }
@@ -10167,7 +10969,7 @@ function renderActivity(iso) {
     return `<li><span class="actemoji">${activityEmoji(label)}</span><span class="actmain">`
       + `<span class="actlabel">${esc(label)}${zoneMarkHTML(iso, "activity", label, zw)}</span>`
       + (desc ? `<span class="actdesc">${esc(desc)}</span>` : "")
-      + `</span><span class="actthumbslot" data-subj="${esc(subj)}"></span></li>`;
+      + `</span><span class="actthumbslot" data-subj="${esc(subj)}" data-place="${esc(label)}"></span></li>`;
   }).join("");
   const seas = (a.seasonal || []).map((s) => {
     const on = s.months.includes(m);
@@ -10262,14 +11064,20 @@ function loadActivityThumbs(iso) {
     // An interactive control, so it is neither alt="" (invisible to SRs) nor
     // mouse-only: named, focusable, Enter/Space opens the same viewer.
     img.className = "actthumb"; img.loading = "lazy";
-    img.alt = "Photo — open viewer";
+    // Named for its row ("Northern lights — open the photo viewer"): every
+    // one of them read "Photo — open viewer". Not for its subject, which can
+    // be a Commons file name ("File:Aurora Borealis over … (16283783717).jpg")
+    // or carry a Wikipedia disambiguation ("Blue Lagoon (geothermal spa)").
+    const place = slot.dataset.place || "";
+    img.alt = (place || "Photo") + " — open the photo viewer";
     img.title = "view photo";
     img.tabIndex = 0; img.setAttribute("role", "button");
     img.onerror = () => { img.onerror = null; img.src = p.thumb; };
     img.src = small;
-    img.addEventListener("click", () => openLightboxSingle(p));
+    const open = () => openLightboxSingle({ ...p, place });
+    img.addEventListener("click", open);
     img.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openLightboxSingle(p); }
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); }
     });
     slot.appendChild(img);
     shown.push([img, p]);
@@ -10345,7 +11153,9 @@ let _displayNames = null;
 const NAME_FIX = { US: "United States", BA: "Bosnia and Herzegovina", CD: "DR Congo",
   CG: "Republic of the Congo", CF: "Central African Republic", DO: "Dominican Republic",
   GQ: "Equatorial Guinea", SS: "South Sudan", SB: "Solomon Islands",
-  EH: "Western Sahara", TF: "French Southern Territories" };
+  EH: "Western Sahara", TF: "French Southern Territories",
+  // World Bank names for places the map data lacks ("Macao SAR, China").
+  MO: "Macau", FM: "Micronesia" };
 function countryName(iso) {
   if (EXTRA_PLACES[iso]) return EXTRA_PLACES[iso];   // flag-emoji places
   if (NAME_FIX[iso]) return NAME_FIX[iso];
@@ -10583,7 +11393,18 @@ function buildVisited() {
   $("visitedMap").addEventListener("click", (e) => {
     const p = e.target.closest("path");
     const iso = p && p.getAttribute("data-iso");
-    if (iso && iso !== "-99") { toggleMark(iso); renderVisited(); }
+    if (iso && iso !== "-99") {
+      // On phones the "Save this map" line above the map (styles.css .vsave)
+      // comes with the first mark and goes with the last: 40px that slid the
+      // map under the finger, so a second tap at the same spot hit the
+      // country below the one just marked. Scroll by what the map moved and
+      // it stays put while the line opens above it. Over the map (561px up)
+      // and in full screen the map doesn't move, so this scrolls nothing.
+      const map = $("visitedMap"), y0 = map.getBoundingClientRect().top;
+      toggleMark(iso); renderVisited();
+      const dy = map.getBoundingClientRect().top - y0;
+      if (dy) window.scrollBy(0, dy);
+    }
   });
   $("visitedChips").addEventListener("click", (e) => {
     const chip = e.target.closest(".rm");
@@ -10757,6 +11578,32 @@ function renderVisitedStats() {
   const host = $("visitedStats");
   if (!host) return;
   const n = visited.size, m = wishlist.size;
+  // Save prompt lives HERE, not only in the header. The header button reads
+  // "Save map" on all four tabs, three of which contain no map — and it asks
+  // for the save before the reader has anything worth saving. Motivation peaks
+  // at exactly this point: they have just marked N countries and can see what
+  // they'd lose. Only shown once there is something to lose, and never to
+  // someone already signed in. The why is a ⓘ, and it counts been and want
+  // to go apart: added together, a country on both lists was counted twice
+  // and the note disagreed with the stats line. One element, beside the map
+  // rather than in this column (index.html #visitedSaveRow): styles.css puts
+  // it over the map's top-right corner from 561px up and on its own line
+  // above the map on phones. As a boxed panel under the continent chips it
+  // looked out of place, with blank space under it (Doug, 2026-11-13).
+  // Written before the empty state returns, so clearing the lists takes it
+  // away again; server.py VISITED_HOLD's "s" holds its phone line at first
+  // paint by the same rule.
+  const save = $("visitedSaveRow");
+  if (save) {
+    save.innerHTML = (ACCT_ON && !acctSignedIn() && (n || m))
+      ? `<button type="button" id="visitedSave">👤 Save this map</button>`
+        + `<span class="muted" data-tip="${esc(`Saved in this browser only. Sign in to keep your `
+          + (n ? `${n} been` : "") + (n && m ? " + " : "") + (m ? `${m} want to go` : "")
+          + ` on every device.`)}" title="">ⓘ</span>`
+      : "";
+    const sb = $("visitedSave");
+    if (sb) sb.onclick = () => openSignIn();
+  }
   // The empty state lives here, beside the map, so the layout is the same
   // before and after the first mark (the map doesn't jump under the cursor).
   // The first rung of the badge ladder sits with it: the column then holds a
@@ -10798,24 +11645,8 @@ function renderVisitedStats() {
   // One <span> per line of text: .vstats-line is a flex row (for the award
   // pill), and a bare <b> would become its own flex item — the gap property
   // then splits the number from its own sentence.
-  // Save prompt lives HERE, not only in the header. The header button reads
-  // "Save map" on all four tabs, three of which contain no map — and it asks
-  // for the save before the reader has anything worth saving. Motivation peaks
-  // at exactly this point: they have just marked N countries and can see what
-  // they'd lose. Only shown once there is something to lose, and never to
-  // someone already signed in. The why is a ⓘ, and it counts been and want
-  // to go apart: added together, a country on both lists was counted twice
-  // and the note disagreed with the stats line right above it.
-  const saveCta = (ACCT_ON && !acctSignedIn() && (n || m))
-    ? `<div class="vsave"><button type="button" id="visitedSave">👤 Save this map</button>`
-      + `<span class="muted" data-tip="${esc(`Saved in this browser only. Sign in to keep your `
-        + (n ? `${n} been` : "") + (n && m ? " + " : "") + (m ? `${m} want to go` : "")
-        + ` on every device.`)}" title="">ⓘ</span></div>`
-    : "";
   host.innerHTML = `<div class="vstats-line"><span>${bits.join(" · ")}</span>${award}</div>`
-    + contRow + saveCta;
-  const sb = $("visitedSave");
-  if (sb) sb.onclick = () => openSignIn();
+    + contRow;
   // idempotent across re-renders (property assignment, not addEventListener)
   host.onclick = (e) => {
     const chip = e.target.closest(".contchip");
@@ -11119,6 +11950,24 @@ $("bestDetail").addEventListener("keydown", (e) => {
   if (again) again.focus();
 });
 
+// "Skip to content" moves focus into <main>, not just the view: followed as a
+// #main link it left focus on <body> (some screen readers start over from
+// the top), put #main in the address bar and a history entry, and its
+// popstate drew the open guide again. tabindex -1 only while focused, so a
+// click on plain text in <main> still leaves focus on <body> (the lightbox
+// and submodal hand focus back to what had it). Without JS, #main scrolls.
+(function () {
+  const skip = document.querySelector(".skiplink"), main = $("main");
+  if (!skip || !main) return;
+  skip.addEventListener("click", (e) => {
+    e.preventDefault();
+    main.setAttribute("tabindex", "-1");
+    main.addEventListener("blur", () => main.removeAttribute("tabindex"), { once: true });
+    main.focus({ preventScroll: true });
+    main.scrollIntoView({ block: "start" });
+  });
+})();
+
 // Guide jump chips: smooth-scroll to a section (buttons, not #hash links, so
 // the clean /guide/<slug> URLs stay untouched).
 document.querySelector(".guidejump").addEventListener("click", (e) => {
@@ -11141,6 +11990,15 @@ $("showMore").addEventListener("click", () => {
   $("pickCount").value = next;
   localStorage.setItem("fx_pickcount", next);
   renderValue();
+});
+
+// The empty ★ list's door: the Wander List on its ★ Want to go switch.
+$("topCards").addEventListener("click", (e) => {
+  if (!e.target.closest("#wantGo")) return;
+  activateTab("visited", true).then(() => {
+    const b = document.querySelector('#visitedMode button[data-vm="wishlist"]');
+    if (b && !b.classList.contains("active")) b.click();
+  });
 });
 
 // The picks note's "show" (beenNote): the Been-to filter's "Include visited",
@@ -11187,6 +12045,7 @@ async function setDataMode(mode) {
       loaded.risk = true;
     }
     if (mode === "currency") {
+      if (mapHeld) renderMapSafe();                 // a guide landing's (renderMapSafe)
       if (!lastIndexData) loadIndex(activeRange);   // deferred from init
       else refitIndex();
       // Re-render the (already-populated) rates table so rows carry their level.
@@ -11268,15 +12127,19 @@ function renderFeedback() {
 }
 
 function subscribeFormHTML() {
-  const base = "https://buttondown.com/" + BUTTONDOWN_USER;
   if (!BUTTONDOWN_USER)
     return '<span class="hint">📬 Newsletter signup not configured yet — set BUTTONDOWN_USER in app.js.</span>';
   // embed-subscribe, with a HYPHEN. It was embed/subscribe — a slash — which
   // Buttondown 404s, so every visitor who ever tried to subscribe landed on
   // "Not found" and no one was ever added to the list. The endpoint is otherwise
   // unchanged; nothing here was ever going to reveal it, because the form posts
-  // to a popup and the site never sees the response.
+  // to Buttondown and the site never sees the response.
   // The hidden embed=1 is what Buttondown's own embed docs specify.
+  // A plain post into a new tab (target="_blank"), no scripted popup: an
+  // in-app browser (Instagram's on iOS) can block a scripted popup, and the
+  // post then went nowhere while the page counted the visitor as subscribed.
+  // The list pages' server-rendered box (render_lists.subscribe_html) is the
+  // same form.
   if (digestCurs().length > 1) {
     // The currency rides as Buttondown's `tag` field. No "written in US
     // dollars" line: the reader picks the edition written for them.
@@ -11292,8 +12155,7 @@ function subscribeFormHTML() {
     // subform-cur: only the picker form changes shape on a phone (styles.css).
     return `<span class="sublabel">📬 Once a month: the best-value places to travel, straight to your inbox.</span>
     <form action="https://buttondown.com/api/emails/embed-subscribe/${BUTTONDOWN_USER}"
-          method="post" target="popupwindow"
-          onsubmit="window.open('${base}','popupwindow')" class="subform subform-cur">
+          method="post" target="_blank" class="subform subform-cur">
       <input type="email" name="email" placeholder="you@email.com" aria-label="Email address" required>
       <span class="subcurwrap"><select name="tag" class="subcur" aria-label="Newsletter currency">${subCurOptions(subCurDefault(), true)}</select><span class="muted subcurtip" data-tip="${esc(tip)}" title="">ⓘ</span></span>
       <input type="hidden" name="embed" value="1">
@@ -11305,8 +12167,7 @@ function subscribeFormHTML() {
   // should know that before they type an email — so it is text, not a ⓘ.
   return `<span class="sublabel">📬 Once a month: the best-value places to travel, straight to your inbox.</span>
     <form action="https://buttondown.com/api/emails/embed-subscribe/${BUTTONDOWN_USER}"
-          method="post" target="popupwindow"
-          onsubmit="window.open('${base}','popupwindow')" class="subform">
+          method="post" target="_blank" class="subform">
       <input type="email" name="email" placeholder="you@email.com" aria-label="Email address" required>
       <input type="hidden" name="embed" value="1">
       <button type="submit">Subscribe</button>
@@ -11324,18 +12185,35 @@ function renderSubscribe() {
 
 // Newsletter modal — opened by the header "📬 Subscribe" button, or auto-shown
 // after the visitor has engaged (see armSubscribeAutoPrompt below). Two states
-// govern the auto-invite: submitting a subscribe form marks the visitor as
-// subscribed (never auto-invite again); closing without subscribing records a
-// dismissal that re-arms the invite after 30 days.
-const SUB_DONE_KEY = "wg_sub_done";          // "1" once they submit a signup form
+// govern the auto-invite: submitting a subscribe form snoozes it for 60 days
+// (the form posts to Buttondown in a new tab and the page never learns whether
+// the signup went through, so it must not count the visitor subscribed for
+// good); closing without subscribing records a dismissal that re-arms the
+// invite after 30 days.
+const SUB_SENT_KEY = "wg_sub_sent";          // ms timestamp of the last signup submit
+const SUB_SNOOZE_MS = 60 * 24 * 60 * 60 * 1000;
+// The old permanent mark ("1" once they had submitted): read once and turned
+// into a snooze from that day, so a signup that silently failed is invited again.
+const SUB_DONE_KEY = "wg_sub_done";
 const SUB_DISMISS_KEY = "wg_sub_dismissed";  // ms timestamp of last dismissal
 const SUB_REARM_MS = 30 * 24 * 60 * 60 * 1000;
 
-function subDone() {
-  try { return localStorage.getItem(SUB_DONE_KEY) === "1"; } catch (e) { return false; }
+function subSentAt() {
+  try {
+    if (localStorage.getItem(SUB_DONE_KEY) === "1") {
+      localStorage.setItem(SUB_SENT_KEY, String(Date.now()));
+      localStorage.removeItem(SUB_DONE_KEY);
+    }
+    return parseInt(localStorage.getItem(SUB_SENT_KEY) || "0", 10) || 0;
+  } catch (e) { return 0; }
 }
-function markSubscribed() {
-  try { localStorage.setItem(SUB_DONE_KEY, "1"); } catch (e) {}
+// Submitted a signup within the last 60 days.
+function subDone() {
+  const ts = subSentAt();
+  return ts > 0 && Date.now() - ts < SUB_SNOOZE_MS;
+}
+function snoozeAfterSignup() {
+  try { localStorage.setItem(SUB_SENT_KEY, String(Date.now())); } catch (e) {}
 }
 function markDismissed() {
   try { localStorage.setItem(SUB_DISMISS_KEY, String(Date.now())); } catch (e) {}
@@ -11348,10 +12226,10 @@ function shouldAutoPrompt() {
   } catch (e) {}
   return true;
 }
-// Submitting any subscribe form (modal or footer) = subscribed → stop inviting.
+// Submitting any subscribe form (modal or footer) snoozes the invite 60 days.
 function wireSubForm(root) {
   const f = root && root.querySelector("form.subform");
-  if (f) f.addEventListener("submit", markSubscribed);
+  if (f) f.addEventListener("submit", snoozeAfterSignup);
   if (f) touchSubCur(f.querySelector("select.subcur"));
 }
 
@@ -11368,7 +12246,7 @@ function openSubscribeModal(opts) {
   requestAnimationFrame(() => m.classList.add("show"));
   const close = () => {
     document.removeEventListener("keydown", onKey);   // however it closes
-    // Closed without subscribing → count as a dismissal (re-arm in 30 days).
+    // Closed without submitting → count as a dismissal (re-arm in 30 days).
     if (!subDone()) markDismissed();
     m.classList.remove("show");
     setTimeout(() => m.remove(), 220);
@@ -11385,8 +12263,8 @@ if ($("subscribeBtn")) $("subscribeBtn").addEventListener("click", () => openSub
 
 // Auto-invite: surface the newsletter after the visitor has shown interest —
 // whichever comes first of ~50% scroll depth or 45s dwell. Never interrupts
-// another overlay. Suppressed permanently once they subscribe, and for 30 days
-// after a dismissal, so a not-yet-convinced visitor gets a second chance later.
+// another overlay. Suppressed for 60 days after a signup submit, and for 30
+// days after a dismissal, so a not-yet-convinced visitor gets a second chance later.
 // Geo-seeded defaults: first-time visitors start on their own country instead
 // of the US — home country, currency, budget and fare display all follow.
 // Strictly a SEED: any stored choice wins, and nothing is written until the
@@ -11639,6 +12517,15 @@ function buildShareURL(forShare) {
     if (own && originIso() !== "US") q.set("vo", originIso());
     if (own && homeManual && homeBase !== homeCurAuto()) q.set("hc", homeBase);
     if (valueMapMode === "weather") q.set("vmm", "weather");
+    // The ★ list isn't in the link, so a recipient's vb=want ranked THEIR
+    // list, for most an empty one. Shares show the default ranking; the
+    // address bar keeps vb=want only for a visit a link opened it on (the
+    // saved choice comes back on a reload anyway), so a copied bar is safe.
+    if (!forShare && beenMode() === "want") {
+      let saved = false;
+      try { saved = localStorage.getItem("wg_showvisited") === "want"; } catch (e) {}
+      if (!saved) q.set("vb", "want");
+    }
     const p = loadPriorities();
     const compact = WEIGHT_DEFS.map((w) => p[w.key][0]).join(".");   // e.g. h.m.m.m.m
     if (compact !== WEIGHT_DEFS.map((w) => w.def[0]).join(".")) q.set("pri", compact);
@@ -11899,6 +12786,8 @@ async function postApplyShared() {
   }
   if (sharedQ.get("pc")) { $("pickCount").value = sharedQ.get("pc"); rerender = true; }
   if (["a", "b", "any"].includes(sharedQ.get("sf"))) { $("safeFloor").value = sharedQ.get("sf"); rerender = true; }
+  // The reader's OWN ★ list (wishlists aren't shared), for this visit.
+  if (sharedQ.get("vb") === "want" && $("beenFilter")) { $("beenFilter").value = "want"; rerender = true; }
   if (sharedQ.get("fac")) {
     const keys = sharedQ.get("fac").split(".").filter((k) => WEIGHT_DEFS.some((w) => w.key === k));
     if (keys.length) { factors = keys; sharedPrefsView = true; buildFactorChips(); rerender = true; }   // a view, as pri= is
@@ -12321,6 +13210,7 @@ function buildRankShareSVG() {
   const month = MONTHS[(lastPicksMonth || curMonth()) - 1];
   // "Any time": each pick was graded on its own best month, said on its line.
   const flexWin = lastPicksFlex ? flexWindow() : null;
+  const wantImg = beenMode() === "want";
   // A month the budget moved (s.budgetMoved) is the best one the budget
   // reaches: under USD 700 Thailand came in on October (85), and the image
   // called that its best month, where January scores 90. Said in place of
@@ -12377,12 +13267,14 @@ function buildRankShareSVG() {
     + '<text x="24" y="44" font-family="' + F + '" font-size="26" font-weight="800" fill="' + FG
     + '">' + esc2("Where to travel in " + (flexWin ? "the next 6 months" : month)) + "</text>"
     + '<text x="24" y="70" font-family="' + F + '" font-size="12.5" fill="' + MUTE
+    // The ★ want-to-go ranking (Been-to) says whose list it is, in the room
+    // its tail gives up (the line is near the image's width already).
     + '">' + esc2(flexWin
-      ? "Top " + picks.length + " by " + (lastPicksWx ? "weather" : "value") + " from " + originName
+      ? (wantImg ? "My ★ list: top " : "Top ") + picks.length + " by " + (lastPicksWx ? "weather" : "value") + " from " + originName
         + ", each on its " + (lastPicksWx ? "best-weather month" : "best month") + " of "
-        + flexSpan(flexWin) + (inBudget ? " within budget" : " — graded A+ to F")
-      : "Top " + picks.length + " by value from " + originName
-      + " — affordability, safety, weather and flights, graded A+ to F") + "</text>"
+        + flexSpan(flexWin) + (inBudget ? " within budget" : wantImg ? "" : " — graded A+ to F")
+      : (wantImg ? "My ★ list: top " : "Top ") + picks.length + " by value from " + originName
+      + (wantImg ? " — graded A+ to F" : " — affordability, safety, weather and flights, graded A+ to F")) + "</text>"
     + '<line x1="24" x2="' + (W - 24) + '" y1="' + (HEAD - 10) + '" y2="' + (HEAD - 10)
     + '" stroke="' + LINE + '" stroke-width="1"/>'
     + body
@@ -12436,10 +13328,10 @@ function buildGuideCardSVG(iso) {
   const F = "Helvetica Neue, Helvetica, Arial, sans-serif";
   const esc2 = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const month = travelMonth();
-  const A = plAnchor(originIso()), anchorPl = A.pl;   // US fallback when home has no price level
-
+  // guideScores anchors on the home's price level (the US's when the home
+  // has none), as the guide's line does; a home nation is graded as there.
   let s = null;
-  try { s = valueScores(iso, month, advisoryByIso(), buildFareContext(), anchorPl); } catch (e) {}
+  try { s = guideScores(iso, month); } catch (e) {}
   const g = s ? grade(s.value) : null;
 
   const facts = [];
@@ -12684,6 +13576,9 @@ function openGuidedPicker() {
     // Land the user on the answer, not back at the top of the page.
     // The picks, not #valueRows: that always exists, inside the closed fold.
     const rows = $("topCards");
+    // Focus goes to the first answer, not back to the button (see the modal
+    // observer's _returnTo); the scroll below stays the fallback.
+    m._returnTo = () => { const t = $("topCards"); return t && t.querySelector("a.destlink"); };
     if (rows) rows.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "center" });
   };
 }
@@ -13425,11 +14320,20 @@ function _placeTip(t) {
   _tipEl.style.top = top + "px";
 }
 
+// A tap into a tap-only combobox (a phone's month picker, enhanceSelect)
+// opens its list; the group's tip ("when you're going") popped up as well,
+// over Help me choose. The keyboard still gets it.
+const _tipTapCombo = (e) => !_kbdNav && !!(e.target.closest && e.target.closest(".combo-tap"));
 // A pointer or tap on the tip itself leaves it as it is.
-const _tipShowFor = (e) => { if (!_tipEl.contains(e.target)) _showTipFor(e.target.closest && e.target.closest("[data-tip]")); };
+const _tipShowFor = (e) => {
+  if (_tipEl.contains(e.target)) return;
+  if (_tipTapCombo(e)) { _hideTip(); return; }
+  _showTipFor(e.target.closest && e.target.closest("[data-tip]"));
+};
 document.addEventListener("mouseover", (e) => {
   _tipHovered = _tipEl.contains(e.target);
   if (_tipHovered) { clearTimeout(_tipHideT); return; }
+  if (_tipTapCombo(e)) return;
   const t = e.target.closest && e.target.closest("[data-tip]");
   if (!_tipEl.hidden && _tipFor && _tipFor.isConnected && t !== _tipFor && (!t || t.contains(_tipFor))) {
     clearTimeout(_tipHideT);
@@ -13462,8 +14366,13 @@ document.addEventListener("mousemove", (e) => {
 // they still filter on click.
 // The pointer behind the next click: click events don't carry pointerType in
 // every browser (older Safari), so remember it from pointerdown.
-let _lastPtrType = "";
-document.addEventListener("pointerdown", (e) => { _lastPtrType = e.pointerType || ""; }, true);
+// _tipAtDown: the element whose tip was up when this press began, before the
+// press's own mouseover/focus could show one (a tiplink's second tap, below).
+let _lastPtrType = "", _tipAtDown = null;
+document.addEventListener("pointerdown", (e) => {
+  _lastPtrType = e.pointerType || "";
+  _tipAtDown = _tipEl.hidden ? null : _tipFor;
+}, true);
 document.addEventListener("click", (e) => {
   // Every info-only mark that lives inside a clickable row/cell belongs on
   // this list — anything missing navigates on tap and its tip is unreachable
@@ -13475,6 +14384,16 @@ document.addEventListener("click", (e) => {
   // which already got the tip on hover — clicks through them to the row.
   const t = e.target.closest ? e.target : null;
   const mouse = (e.pointerType || _lastPtrType) === "mouse";
+  // An ⓘ that is also a link (a.tiplink: the grades' ⓘ, to /how-grades-work).
+  // A mouse read its tip on hover and a keyboard on focus (detail 0), so their
+  // click follows the link; a tap shows the tip first, and a tap while that
+  // tip is up follows it. Never the row's or cell's own navigation.
+  const tl = t && t.closest("a.tiplink[data-tip]");
+  if (tl) {
+    e.stopPropagation();
+    if (!mouse && e.detail !== 0 && _tipAtDown !== tl) { e.preventDefault(); _showTipFor(tl); }
+    return;
+  }
   const info = t && (t.closest(".hzmark, .muted[data-tip], .legendinfo, .fxinfo, .covmark")
     || (!mouse && t.closest(".fxmark, .advmv, .advmoved, .farestrip .fcell, .seasonstrip[data-tip], .wochip, .fv, .gr.grx[data-tip], #advRows .lvl[data-tip], #rows .pegnote, #advRows .advmvp, #advRows .rkwrap[data-tip], #advRows .hzwrap[data-tip], #advRows .sftext[data-tip], #affRows td.num [data-tip], #affRows .range")));
   if (info) { _showTipFor(info.dataset && info.dataset.tip ? info : e.target.closest("[data-tip]")); e.stopPropagation(); return; }
@@ -13512,6 +14431,7 @@ function _tipMarks() {
     const txt = el.textContent;
     if (!/[ⓘ⚠]/.test(txt) && !el.matches(".awardtag, .wochip")) continue;
     if (el.parentElement && el.parentElement.closest('button, a, [role="button"]')) continue;
+    if (el.matches("a[href]")) continue;   // a.tiplink: a link, already a Tab stop with its own name
     el.tabIndex = 0;
     el.setAttribute("role", "button");
     const g = txt.trim();
@@ -13521,10 +14441,16 @@ function _tipMarks() {
   }
 }
 _tipMarks();
+// One rescan per burst of changes, not one per change: a home load made 273
+// of them (~680 ms of main thread on a 4x-slowed phone), most for rows and
+// pills drawn a few ms apart. A mark drawn now is a Tab stop within
+// TIPMARK_BATCH_MS, long before anyone can Tab to it.
+const TIPMARK_BATCH_MS = 120;
+let _tipMarksT = 0;
 new MutationObserver((muts) => {
   // The tooltip's own text swaps on every hover; nothing to mark there.
   if (muts.every((m) => m.target === _tipEl)) return;
-  _tipMarks();
+  if (!_tipMarksT) _tipMarksT = setTimeout(() => { _tipMarksT = 0; _tipMarks(); }, TIPMARK_BATCH_MS);
 }).observe(document.body, { childList: true, subtree: true });
 // role=button answers Enter and Space: both (re)show the tip — after Escape,
 // say — and Space must not scroll the page out from under it.
@@ -13600,9 +14526,15 @@ new MutationObserver((muts) => {
       if (n.dataset.nofocus && !n._kbdIn) continue;
       // Only when focus went down with the modal — never yank it from
       // somewhere the visitor has since moved to.
+      // A modal whose answer is elsewhere on the page names it (_returnTo,
+      // asked now: the rows drawn since it closed are the ones to land on),
+      // and focus goes there without scrolling: Help me choose has already
+      // scrolled to its ranking, and focus back on its button, far above,
+      // snapped the page up again (Chrome on Android: 449 -> 56).
       const a = document.activeElement;
-      if (n._opener && n._opener.isConnected && (!a || a === document.body || n.contains(a)))
-        n._opener.focus({ preventScroll: !!n.dataset.nofocus });
+      const back = (n._returnTo && n._returnTo()) || n._opener;
+      if (back && back.isConnected && (!a || a === document.body || n.contains(a)))
+        back.focus({ preventScroll: !!n.dataset.nofocus || !!n._returnTo });
     }
   }
 }).observe(document.body, { childList: true });
@@ -13656,9 +14588,16 @@ document.addEventListener("scroll", () => {
   // World Bank ones ("Iran, Islamic Rep.", "Lao PDR"). Every landing used to
   // load it with Top Picks; a Data landing no longer builds Top Picks (init
   // below), so it comes here, before the first list is drawn.
-  await Promise.all([ensurePPP().catch(() => {}), ensureWorld().catch(() => {}), loadRates(),
+  // A guide landing doesn't wait for world.geojson (58 KB): nothing it draws
+  // first needs the map, and the Data tab's map it used to draw here is
+  // hidden (renderMapSafe holds it). What the guide reads from it — the
+  // centroids behind distance-estimated fares, so the ✈️ grade — is drawn
+  // again when it lands, inside the same holds (renderGuideGrades).
+  const worldP = ensureWorld().catch(() => {});
+  await Promise.all([ensurePPP().catch(() => {}), window.__WGGC__ ? null : worldP, loadRates(),
                      ensureClimate().catch(() => {})]);
-  renderMapSafe();
+  if (window.__WGGC__) worldP.then(() => { renderMapSafe(); if (ccGuideIso) renderGuideGrades(ccGuideIso); });
+  else renderMapSafe();
   // The 1-year index chart lives in the Explore-the-Data tab; it loads there
   // on first open (setDataMode) instead of costing every landing visit.
   // A /guide/<slug> page (server injects window.__WGGC__) opens that country

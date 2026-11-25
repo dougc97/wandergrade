@@ -14,13 +14,16 @@ on scripts/digest_snapshot.py's frozen inputs (today 2026-10-03):
   2. the selection, all ten editions x 12 window starts: each pick's and
      gem's month is home_picks.best_of_window's choice over that country's
      per-month picks._score, its scores are that month's _score exactly, and
-     the lists are every eligible country (Level 3 and 4 out) ranked by the
-     shown value, then the chosen month's unrounded raw, then the name,
-     split into picks._popular_set's top 5 and the rest's top 3;
+     the lists are every eligible country (Level 3 and 4 out, and a country
+     whose visitor fee is the US-dollar rate for the edition's home:
+     picks.fee_isos, main's item D) ranked by the shown value, then the
+     chosen month's unrounded raw, then the name, split into
+     picks._popular_set's top 5 and the rest's top 3;
   3. the rules on made-up scores: a tie on the shown value between two
      months goes to the sooner one (the raw does not break it), a country
      with no score in a month is chosen from the others, Level 3 is out,
-     ranking ties break on raw then name, gems are the non-popular rest;
+     ranking ties break on raw then name, gems are the non-popular rest,
+     and Bhutan (its US$100 a night visitor fee) is out however it scores;
   4. a window of three identical months, and a one-month window, give the
      single-month list exactly (picks.build_variant on picks.gather(m)),
      every edition and month: the window changes the choice of month and
@@ -28,13 +31,16 @@ on scripts/digest_snapshot.py's frozen inputs (today 2026-10-03):
 
     /usr/bin/python3 scripts/test_digest_window.py [--wording-base <rev>] [--window-ref <rev>]
 
-Checks 1 to 4 are the window branch's (dec/digest-window), unchanged: the
-window was carried onto the Dec 2026 redesign (dec/newsletter-polish) in
-Nov 2026 and its selection with it, untouched.
+Checks 1 to 4 are the window branch's (dec/digest-window): the window was
+carried onto the Dec 2026 redesign (dec/newsletter-polish) in Nov 2026 and
+its selection with it, untouched; since main's 1a1d75b was merged in, 2 and
+3 also hold its visitor-fee rule (item D), which build_variant applies to
+the window's best month as to a single month.
 
---wording-base <rev> (digest_snapshot.REDESIGN, 140a733: the redesign the
-window was ported onto, cut from 8587315 and merged up to cf43953 and then
-up to 140a733 on 2026-11-12) is the proof that the window is the only
+--wording-base <rev> (digest_snapshot.REDESIGN, 1a1d75b: the redesign the
+window was ported onto, cut from 8587315 and merged up to cf43953, 140a733
+and 643835f on 2026-11-12, then main up to 1a1d75b on 2026-11-25 with the
+site reviews' scoring and wording) is the proof that the window is the only
 change to it: git archive <rev> into a temp dir and
   a. hold picks.build_variant(picks.gather(m)) and picks.build(month=m) to
      <rev>'s, payload for payload (JSON), all ten editions x 12 months: the
@@ -56,7 +62,9 @@ change to it: git archive <rev> into a temp dir and
      machinery; the redesign removed that machinery.)
 
 --window-ref <rev> (digest_snapshot.WINDOW_REF, 59f69b7: the window branch
-on the old layout) holds what the owner decided on that branch to this
+on the old layout, run with digest_snapshot.GRAFTS, main's scoring changes
+since: review #21's Affordability and item D's visitor-fee rule, in the
+window's loop too) holds what the owner decided on that branch to this
 tree, all ten editions x 12 window starts: the window payloads equal field
 for field (but for digest_snapshot.ADDED_FIELDS and CHANGED_FIELDS, the
 redesign's, the one changed field, "activities", held to its rule: the
@@ -351,8 +359,9 @@ def main():
             anchor = picks._price_level(v.home_iso, shared["ppp"], shared["rate_by_code"], shared["fit"]) or 1
             fares = picks.fares_for(shared, v.home_iso)
             eligible = []
+            fee = picks.fee_isos(origin=v.home_iso)
             for iso in picks.CUR_BY_ISO:
-                if v.exclude_home and iso == v.home_iso:
+                if (v.exclude_home and iso == v.home_iso) or iso in fee:
                     continue
                 by = {}
                 for wm in win:
@@ -383,7 +392,8 @@ def main():
                 wrong.append((m, c, "payload window", d.get("window")))
     results.append(ok(not wrong and n_checked > 900,
                       "every pick and gem (%d) is best_of_window's month with that month's _score exactly, and the "
-                      "lists are the eligible countries by value, raw, name split by picks._popular_set (%d not in "
+                      "lists are the eligible countries (no Level 3 or 4, no US-dollar visitor fee for the "
+                      "edition's home) by value, raw, name split by picks._popular_set (%d not in "
                       "the window's first month; %d other months tie on the shown value and lose to the sooner)%s"
                       % (n_checked, n_moved, n_ties, "" if not wrong else " -> %r" % wrong[:3])))
     results.append(ok(n_moved > 0 and n_ties > 0,
@@ -399,11 +409,12 @@ def main():
         "EG": {11: (99, 99.0, 3), 12: (99, 99.0, 3), 1: (99, 99.0, 3)},    # Level 3: out
         "KH": {12: (80, 80.0, 2)},                                         # tie on value and raw:
         "JO": {11: (80, 80.0, 2)},                                         # the name (Cambodia < Jordan)
-        "BT": {11: (95, 94.6, 1), 12: (96, 95.7, 1), 1: (96, 96.4, 1)},    # gem, December
+        "LK": {11: (95, 94.6, 1), 12: (96, 95.7, 1), 1: (96, 96.4, 1)},    # gem, December
+        "BT": {11: (99, 99.0, 1), 12: (99, 99.0, 1), 1: (99, 99.0, 1)},    # visitor fee: out
         "LA": {11: (75, 75.0, 2), 1: (89, 88.6, 1)},                       # gem, January
     }
     names = {"TH": "Thailand", "VN": "Vietnam", "MA": "Morocco", "PE": "Peru", "EG": "Egypt", "KH": "Cambodia",
-             "JO": "Jordan", "BT": "Bhutan", "LA": "Laos"}
+             "JO": "Jordan", "LK": "Sri Lanka", "BT": "Bhutan", "LA": "Laos"}
 
     def fake_score(iso, month, *a, **k):
         r = table.get(iso, {}).get(month)
@@ -428,8 +439,9 @@ def main():
                       "picks: a shown tie between months goes to the sooner (TH Nov over Dec's higher raw, VN Dec "
                       "over Jan), raw breaks a value tie (VN 90.6 over MA 90.5), PE takes its one scored month, "
                       "Level 3 Egypt is out, a full tie goes by name (Cambodia before Jordan) -> %s" % got))
-    results.append(ok([(s["iso"], s["month"], s["year"]) for s in d["gems"]] == [("BT", 12, 2026), ("LA", 1, 2027)],
-                      "gems: the non-popular rest by the same rule, each with its month and year"))
+    results.append(ok([(s["iso"], s["month"], s["year"]) for s in d["gems"]] == [("LK", 12, 2026), ("LA", 1, 2027)],
+                      "gems: the non-popular rest by the same rule, each with its month and year, and Bhutan, "
+                      "the best score of all, out for its visitor fee (picks.fee_isos)"))
     results.append(ok([(s["iso"], s["month"]) for s in d1["picks"]] == [("MA", 11), ("TH", 11), ("VN", 11),
                                                                       ("JO", 11)],
                       "three identical months score each country in that month alone"))

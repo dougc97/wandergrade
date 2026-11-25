@@ -120,8 +120,9 @@ def _watchouts(wo, lvl):
     src = ('<span class="muted">(per %s%s)</span>'
            % (_e(wo.get("source")), " — <a>details ↗</a>" if wo.get("link") else ""))
     if 0 < lvl <= 2:
-        return (reg + '<details class="wofold"><summary>🧭 Safety notes (%d) — nothing unusual for a Level %d '
-                'country %s</summary></details>' % (len(wo.get("watchouts") or []), lvl, src))
+        return (('<span class="wohead">Regional advice %s</span>' % src + reg if reg else "")
+                + '<details class="wofold"><summary>🧭 Safety notes (%d)%s</summary></details>'
+                % (len(wo.get("watchouts") or []), "" if reg else " " + src))
     return ('<span class="wohead">Safety notes %s</span>' % src + chips + reg
             + '<span class="advsrcnote"><button type="button" class="linkbtn wotab" tabindex="-1">'
               'full picture → Safety tab</button></span>')
@@ -387,6 +388,7 @@ def insurance(iso):
 def ai(iso, name):
     """The trip and AI buttons as renderGuideAI draws them for a country not
     on the reader's trip: one row or two by the length of the name (45px or
-    100 on a phone — Italy one, Thailand two)."""
+    100 on a phone — Italy one, Thailand two). From 900px always one row: a
+    long name wraps inside its button instead (61px, styles.css .guideai)."""
     return _wrap(iso, '<button type="button" class="tripbtn" tabindex="-1">🧳 Add %s to my trip</button>'
                  '<button type="button" class="aibtn" tabindex="-1">✨ Plan %s with AI →</button>' % (_e(name), _e(name)))

@@ -354,6 +354,19 @@ HISTORY_START = "1999-01-04"      # the ECB's first euro fixing
 HISTORY_TTL = 12 * 3600           # the ECB publishes once a business day
 HISTORY_STALE = 7 * 24 * 3600     # serve an older copy this long if it's down
 HISTORY_RETRY = 600               # after a failed fetch, don't ask again sooner
+# A refresh of a copy in hand asks only for the days from this many before its
+# last date on (get_history's update), where the whole history since 1999 is a
+# 2.75 MB reply whose one json.loads held the GIL ~17-22 ms on a fast Mac (a
+# second or more of stalled /healthz on Render's 0.15 CPU), every 12 hours,
+# inline on whichever request asked first. The overlap must come back with the
+# copy's own rates, or the full history is fetched instead.
+HISTORY_TAIL_DAYS = 10
+# The whole history (the first fetch after a boot, or a fallback) comes in
+# pieces of this many years: each reply's json.loads is one call that holds
+# the GIL, ~16 ms for 1999-today on a fast Mac, and stall_check's Nov 16
+# replay showed the server deaf to /healthz for 4.3-4.8 s at boot + 25 s while
+# it ran (--on-ms 2). Six replies of <= 5 years hold it a sixth as long each.
+HISTORY_CHUNK_YEARS = 5
 # Chronic high inflation is not the dollar getting stronger: the lira fell
 # ~155x against it from 1999. Kept in, it would add ~24 points to this index's
 # since-1999 change and double its 10-year one.
@@ -397,11 +410,94 @@ def _check_history(days, old_dates):
         raise ValueError("FX history came back behind the copy held")
 
 
+def _history_url(start, end=""):
+    return "{0}/{1}..{2}?base=USD&symbols={3}".format(HISTORY_API, start, end, ",".join(sorted(MAJORS)))
+
+
+def _history_spans(today=None):
+    """[(start, end)] covering HISTORY_START to the latest fixing in
+    HISTORY_CHUNK_YEARS-year pieces, calendar years, the last open-ended
+    (end "") and always holding a whole past year, so it is never empty in
+    the first days of January."""
+    y0, last = int(HISTORY_START[:4]), (today or datetime.date.today()).year
+    spans, y = [], y0
+    while y + HISTORY_CHUNK_YEARS < last:
+        spans.append((HISTORY_START if y == y0 else "%d-01-01" % y, "%d-12-31" % (y + HISTORY_CHUNK_YEARS - 1)))
+        y += HISTORY_CHUNK_YEARS
+    spans.append((HISTORY_START if y == y0 else "%d-01-01" % y, ""))
+    return spans
+
+
+def _history_col(days, dates, c):
+    """One currency's column over `dates`, INDEX_MASK applied."""
+    lo, hi = INDEX_MASK.get(c, ("~", "~"))
+    return [None if lo <= d <= hi else (days[d].get(c) or None) for d in dates]
+
+
+def _history_full(old_dates):
+    """(dates, cols) from the whole history since HISTORY_START, fetched in
+    _history_spans pieces. Each piece must reach within a week of both its
+    ends (holidays aside, the ECB fixes every business day), so a reply cut
+    short can't leave a hole of years in the middle; then the whole passes
+    _check_history as one reply did."""
+    days = {}
+    week = datetime.timedelta(days=7)
+    for start, end in _history_spans():
+        data = fetch_json(_history_url(start, end))
+        part = {_day(k): v for k, v in (data.get("rates") or {}).items()}
+        if not part or min(part) > (datetime.date.fromisoformat(start) + week).isoformat() \
+                or (end and max(part) < (datetime.date.fromisoformat(end) - week).isoformat()):
+            raise ValueError("FX history for %s..%s came back %s" % (
+                start, end, "empty" if not part else "as %s..%s" % (min(part), max(part))))
+        days.update(part)
+    _check_history(days, old_dates)
+    dates = sorted(days)
+    return dates, {c: _history_col(days, dates, c) for c in MAJORS}
+
+
+class _NoOverlap(ValueError):
+    """An update reply that doesn't continue the copy held."""
+
+
+def _history_update(snap):
+    """(dates, cols): the copy in hand plus the days after it, from a reply
+    for HISTORY_TAIL_DAYS before its last date onward. Every day the copy
+    holds from there must come back with the same rates (to a part in a
+    million, masked days aside), and no other day before its last, else
+    _NoOverlap: a revised fixing, a fixing published late, or a different
+    series is fetched whole instead. Nothing new: the copy's own
+    lists. Network errors propagate as from the full fetch."""
+    _at, dates, cols = snap
+    start = (datetime.date.fromisoformat(dates[-1]) - datetime.timedelta(days=HISTORY_TAIL_DAYS)).isoformat()
+    data = fetch_json(_history_url(start))
+    days = {_day(k): v for k, v in (data.get("rates") or {}).items()}
+    i0 = len(dates)
+    while i0 and dates[i0 - 1] >= start:
+        i0 -= 1
+    held = dates[i0:]
+    if not held or any(d not in days for d in held):
+        raise _NoOverlap("FX history update doesn't cover the copy's last %d days" % len(held))
+    if any(start <= d < dates[-1] for d in set(days) - set(held)):
+        raise _NoOverlap("FX history update has a day inside the copy that the copy lacks")
+    for c in MAJORS:
+        for old, new in zip(cols[c][i0:], _history_col(days, held, c)):
+            if (old is None) != (new is None) or (old is not None and abs(new - old) > 1e-6 * abs(old)):
+                raise _NoOverlap("FX history update disagrees with the copy on %s" % c)
+    added = sorted(d for d in days if d > dates[-1])
+    if not added:
+        return dates, cols
+    new_dates = dates + added
+    _check_history(new_dates, dates)
+    return new_dates, {c: cols[c] + _history_col(days, added, c) for c in MAJORS}
+
+
 def get_history():
     """(fetched_at, dates, {code: [USD-based rate or None per date]}) from
     1999 to the latest ECB fixing, cached HISTORY_TTL; an older copy (up to
     HISTORY_STALE) is served while the source is down, or while another
-    request is already refreshing it. Raises when there is nothing to serve."""
+    request is already refreshing it. Raises when there is nothing to serve.
+    The first fetch is the whole history; a refresh of a copy in hand asks
+    only for its last days and what came after (_history_update)."""
     snap = _history["snap"]
     if snap[1] and time.time() - snap[0] < HISTORY_TTL:
         return snap
@@ -419,23 +515,27 @@ def get_history():
             if have:
                 return snap
             raise RuntimeError("FX history unavailable")
+        c0 = time.thread_time()
         try:
-            data = fetch_json("{0}/{1}..?base=USD&symbols={2}".format(
-                HISTORY_API, HISTORY_START, ",".join(sorted(MAJORS))))
-            days = {_day(k): v for k, v in (data.get("rates") or {}).items()}
-            _check_history(days, snap[1])
+            got = None
+            if snap[1]:
+                try:
+                    got = _history_update(snap)
+                except _NoOverlap as e:
+                    print("[fx-history] %s; fetching it whole" % e, flush=True)
+            dates, cols = got or _history_full(snap[1])
         except Exception as e:
             _history["retry_at"] = time.time() + HISTORY_RETRY
+            print("[refresh] fx-history failed in %.2fs (cpu %d ms)"
+                  % (time.time() - now, (time.thread_time() - c0) * 1000), flush=True)
             if have:
                 print("[fx-history] refresh failed (%s); serving the copy from %ds ago"
                       % (e, now - snap[0]), flush=True)
                 return snap
             raise
-        dates = sorted(days)
-        cols = {}
-        for c in MAJORS:
-            lo, hi = INDEX_MASK.get(c, ("~", "~"))
-            cols[c] = [None if lo <= d <= hi else (days[d].get(c) or None) for d in dates]
+        print("[refresh] fx-history %s in %.2fs (cpu %d ms)"
+              % ("update +%d days" % (len(dates) - len(snap[1])) if got else "whole, %d days" % len(dates),
+                 time.time() - now, (time.thread_time() - c0) * 1000), flush=True)
         _history["snap"] = (time.time(), dates, cols)
         _history["retry_at"] = 0.0
         return _history["snap"]

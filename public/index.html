@@ -102,6 +102,7 @@
   {{ACCOUNTS}}
 </head>
 <body>
+  <a class="skiplink" href="#main">Skip to content</a>
   <div class="bgdoodle" aria-hidden="true"></div>
   <div class="bgseason" aria-hidden="true"></div>
   <header>
@@ -130,7 +131,7 @@
   <!-- Five tabs. The emoji sit in .temoji so a phone can drop them (they are
        what pushed "Data" onto a row of its own at 390), and Travel Guide has a
        short twin for the narrowest screens — see the phone rules in styles.css. -->
-  <nav class="tabs" id="tabs">
+  <nav class="tabs" id="tabs" aria-label="Sections">
     <button data-tab="value"{{VALUE_ACTIVE}}><span class="temoji" aria-hidden="true">🧭 </span>Top Picks</button>
     <button data-tab="guide"{{GUIDE_ACTIVE}}><span class="temoji" aria-hidden="true">📅 </span><span class="lbl-tab-lg">Travel Guide</span><span class="lbl-tab-sm">Guide</span></button>
     <button data-tab="trip"><span class="temoji" aria-hidden="true">🧳 </span><span id="tripTabLabel">Trip</span></button>
@@ -160,6 +161,7 @@
   <div id="acctnote" class="status" role="status" aria-live="polite" hidden></div>
 
   <!-- ============ TAB: TOP PICKS ============ -->
+  <main id="main">
   <section class="tab" id="tab-value"{{VALUE_HIDDEN}}>
     <div class="cardwide">
       <div class="charthead">
@@ -193,11 +195,12 @@
         </span>
         <!-- Budget lives up here, not in the fold: it is the site's sharpest
              differentiator and it was invisible until a click. Drops countries
-             the flight alone puts out of reach (the cheapest cached fare, or a
-             distance estimate where none is cached — counted separately),
+             the flight (plus any visitor fee: budgetFit) puts out of reach (the
+             cheapest cached fare, or a distance estimate where none is cached —
+             counted separately),
              shows what's left per day in home-money terms. Blank = off. No
              invented daily-cost anchor, ever. -->
-        <span class="pickgroup budgethero" title="your whole trip budget — flights plus spending. Countries whose flight alone costs more are dropped (cached fares, or a distance estimate where none is cached); the rest show what's left per day. Blank = no budget.">
+        <span class="pickgroup budgethero" title="your whole trip budget — flights plus spending. Countries whose flight (plus any visitor fee) costs more are dropped (cached fares, or a distance estimate where none is cached); the rest show what's left per day. Blank = no budget.">
           <span class="picklabel"><span class="lbl-lg">💵 Budget</span><span class="lbl-sm">💵</span></span>
           <input id="budgetTotal" aria-label="Budget amount" class="numin" type="number" min="0" step="50" placeholder="any" inputmode="numeric">
           <select id="budgetCur" title="the currency your budget is in"></select>
@@ -223,8 +226,8 @@
             <select id="homeCur"></select>
           </span>
           <span class="pickgroup" data-tip="hide countries below this safety grade from both Top Picks and Hidden Gems" title="">
-            <span class="picklabel">🛡️ Safety at least</span>
-            <select id="safeFloor">
+            <span class="picklabel" id="safeFloorLbl">🛡️ Safety at least</span>
+            <select id="safeFloor" aria-labelledby="safeFloorLbl">
               <option value="a">A — Level 1 only</option>
               <option value="b" selected>B — Levels 1–2</option>
               <option value="any">Any level</option>
@@ -233,19 +236,20 @@
           <span class="pickgroup" id="interestChips" title="only suggest countries matching at least one of these — tap to toggle">
             <span class="picklabel">Into</span>
           </span>
-          <span class="pickgroup" data-tip="countries marked ✓ been on your travel map — hide them from picks, or include them" title="">
-            <span class="picklabel">Been-to</span>
-            <select id="beenFilter">
+          <span class="pickgroup" data-tip="countries marked ✓ been on your travel map — hide them from picks, or include them; or rank only the ones you've starred ★ want to go" title="">
+            <span class="picklabel" id="beenFilterLbl">Been-to</span>
+            <select id="beenFilter" aria-labelledby="beenFilterLbl">
               <option value="hide" selected>Somewhere new</option>
               <option value="show">Include visited</option>
+              <option value="want">★ My want-to-go</option>
             </select>
           </span>
           <span class="pickgroup" id="factorChips" title="which factors count toward the grade — tap to toggle">
             <span class="picklabel">Count</span>
           </span>
           <span class="pickgroup" data-tip="how many picks to show" title="">
-            <span class="picklabel">Show</span>
-            <select id="pickCount">
+            <span class="picklabel" id="pickCountLbl">Show</span>
+            <select id="pickCount" aria-labelledby="pickCountLbl">
               <option value="5" selected>Top 5</option>
               <option value="10">Top 10</option>
               <option value="20">Top 20</option>
@@ -263,8 +267,8 @@
              usual one), so it wraps where the real one will: empty, it took
              no room beside the button and then grew to two lines on a phone
              (41 -> 77px), dropping the table and everything under it. -->
-        <p class="picksnote" id="picksNote"><span class="skeltext" aria-hidden="true"{{NOTE_SKEL_HIDDEN}}>🌍 Popular destinations, ranked by value ⓘ — more finds under 💎 Hidden gems.</span>{{PICKS_NOTE}}</p>
-        <button id="rankShare" class="themebtn shareimg" type="button"
+        <p class="picksnote" id="picksNote"><span class="skeltext" aria-hidden="true"{{NOTE_SKEL_HIDDEN}}>🌍 Popular destinations, ranked by value ⓘ<span class="morefinds"> — more finds under 💎 Hidden gems.</span></span>{{PICKS_NOTE}}</p>
+        <button id="rankShare" class="themebtn shareimg" type="button" aria-label="Share ranking"
           title="Download the ranked list as an image — grades, fares and sourcing included">📸 <span class="btxt">Share ranking</span></button>
       </div>
       <!-- A skeleton of the real table, not a "Loading…" line: this swaps for a
@@ -294,15 +298,39 @@
           </tbody>
         </table>{{TOP_PICKS}}
         <!-- As many placeholder rows as the Top N the table will show (the
-             head script's data-pc: Top 10 or 20); and on a weather-ranked
-             link the note's stand-in says what renderValue will (a line
-             longer at 768, where it wrapped to two when it came). -->
+             head script's data-pc: Top 10 or 20); and the note's stand-in
+             says what renderValue will: Any time (no vmn=, or vmf=1) ranks
+             by "each one's best month in Dec–May" (flexWindow, flexSpan), a
+             weather-ranked link by its weather (a line longer at 768, where
+             it wrapped to two when it came), and the ★ want-to-go list
+             (vb=want, or saved) has its own words and no "more finds". On a
+             phone, where "more finds" is hidden, the Any time line is two
+             lines where "ranked by value" is one.
+             The ★ list gets as many rows as it has countries (England,
+             Scotland and Wales as one UK; at most the Top N, at least one)
+             and, empty, renderValue's own hint in their place; data-vb
+             hides the gems fold it never has (styles.css). Its 5 rows used
+             to fold into 2 or into the hint, and the fold vanished under
+             the held skeleton (CLS 0.04-0.08). -->
         <script>(function(){var n=+document.documentElement.getAttribute("data-pc")||5,
-          b=document.querySelector("#topCards tbody"),r=b&&b.lastElementChild;
+          b=document.querySelector("#topCards tbody"),r=b&&b.lastElementChild,
+          q=new URLSearchParams(location.search),w=q.get("vb")==="want",u={},nw=0;
+          try{w=w||localStorage.getItem("wg_showvisited")==="want";
+            if(w)JSON.parse(localStorage.getItem("fx_wishlist")||"[]").forEach(function(x){
+              x=String(x).replace(/^GB-(ENG|SCT|WLS)$/,"GB");if(!u[x]){u[x]=1;nw++;}});}catch(e){}
+          if(w){n=Math.max(1,Math.min(n,nw));document.documentElement.setAttribute("data-vb",nw?"want":"empty");
+            if(!nw&&b)b.parentNode.insertAdjacentHTML("afterend","<p class='hint'>Your ★ want-to-go list is empty. Star countries on your <button type='button' class='linkbtn' id='wantGo'>🗺️ Wander List</button>.</p>");}
           for(var i=6;i<=n&&r;i++){var c=r.cloneNode(true);c.querySelector(".rank").textContent="#"+i;b.appendChild(c);}
-          var q=new URLSearchParams(location.search),m=parseInt(q.get("vmn"),10),k=document.querySelector("#picksNote > .skeltext");
-          if(k&&q.get("vmm")==="weather"){if(!(m>=1&&m<=12))m=new Date().getMonth()+1;
-            k.textContent="🌤️ Popular destinations, ranked by weather comfort in "+["January","February","March","April","May","June","July","August","September","October","November","December"][m-1]+" ⓘ — more finds under 💎 Hidden gems.";}})();</script>{{TOP_HOLD}}
+          while(b&&b.children.length>n)b.removeChild(b.lastElementChild);
+          var m=parseInt(q.get("vmn"),10),k=document.querySelector("#picksNote > .skeltext");
+          if(!k)return;
+          var wx=q.get("vmm")==="weather",flex=q.get("vmf")==="1"||!(m>=1&&m<=12),by;
+          if(flex){var A=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"],d=new Date(),o=d.getMonth(),
+            s=new Date(d.getFullYear(),o+1,0).getDate()-d.getDate()+1<10?o+1:o;
+            by="each one's best "+(wx?"weather":"month")+" in "+A[s%12]+"–"+A[(s+5)%12];}
+          else by=wx?"weather comfort in "+["January","February","March","April","May","June","July","August","September","October","November","December"][m-1]:"value";
+          if(flex||wx||w)k.replaceChild(document.createTextNode((w?"★ Your want-to-go list":(wx?"🌤️":"🌍")+" Popular destinations")+", ranked by "+by+" ⓘ"),k.firstChild);
+          if(w)k.removeChild(k.lastChild);})();</script>{{TOP_HOLD}}
       </div>
       <button id="showMore" class="showmore" type="button" hidden>Show top 10 ↓</button>
 
@@ -404,16 +432,16 @@
           <span class="vchip" data-g="A">100</span> Level 1 ·
           <span class="vchip" data-g="B">70</span> Level 2 ·
           <span class="vchip" data-g="D">35</span> Level 3
-          <span class="keysep">·</span> <span aria-hidden="true">✈️</span> <span class="vchip" data-g="x">~70</span> estimated fare<span class="muted" data-tip="Safety follows the government you choose under 📊 Data → 🛡️ Safety (US, Canada or Germany). Where it publishes nothing, one of the other two fills the gap, and the cell's hover names which. Level 4, do not travel, is left out entirely, and places none of the three rate aren't graded or ranked. A ~ flight score means no cached fare: it counts as a typical fare for the distance." title=""> ⓘ</span></p>
+          <span class="keysep">·</span> <span aria-hidden="true">✈️</span> <span class="vchip" data-g="x">~70</span> estimated fare<a class="muted tiplink" href="/how-grades-work" data-tip="Safety follows the government you choose under 📊 Data → 🛡️ Safety (US, Canada or Germany). Where it publishes nothing, one of the other two fills the gap, and the cell's hover names which. Level 4, do not travel, is left out entirely, and places none of the three rate aren't graded or ranked. A ~ flight score means no cached fare: it counts as a typical fare for the distance. Click for how every grade is worked out." title=""> <span aria-hidden="true">ⓘ</span><span class="vh">How grades work</span></a></p>
         <section class="tablewrap">
           <table id="valueTable">
             <thead><tr>
               <th class="rank"><span class="vh">Rank</span></th>
               <th class="dest sortable" aria-sort="none" data-sk="country"><button type="button" class="sortbtn">Country</button></th>
-              <th class="num sortable" aria-sort="none" data-sk="afford" title="cost of living vs home + how strong your currency is now"><button type="button" class="sortbtn"><span aria-hidden="true">💰</span> <span class="thword">Affordability</span></button></th>
+              <th class="num sortable" aria-sort="none" data-sk="afford" title="cost of living vs home"><button type="button" class="sortbtn"><span aria-hidden="true">💰</span> <span class="thword">Affordability</span></button></th>
               <th class="num sortable" aria-sort="none" data-sk="safety" title="government travel-advisory level — source picked under Data → Safety"><button type="button" class="sortbtn"><span aria-hidden="true">🛡️</span> <span class="thword">Safety</span></button></th>
-              <th class="num sortable" aria-sort="none" data-sk="weather" title="weather comfort for your chosen month"><button type="button" class="sortbtn"><span aria-hidden="true">🌤️</span> <span class="thword">Weather</span></button></th>
-              <th class="num sortable" aria-sort="none" data-sk="flight" title="this month's fare vs the route's usual where we have cached months; otherwise the year-round fare vs a typical fare for the distance · ~ = no cached fare, counted as typical"><button type="button" class="sortbtn"><span aria-hidden="true">✈️</span> <span class="thword">Flights</span></button></th>
+              <th class="num sortable" aria-sort="none" data-sk="weather" title="weather comfort in the month graded"><button type="button" class="sortbtn"><span aria-hidden="true">🌤️</span> <span class="thword">Weather</span></button></th>
+              <th class="num sortable" aria-sort="none" data-sk="flight" title="the graded month's fare vs the route's usual where we have cached months; otherwise the year-round fare vs a typical fare for the distance · ~ = no cached fare, counted as typical"><button type="button" class="sortbtn"><span aria-hidden="true">✈️</span> <span class="thword">Flights</span></button></th>
               <th class="num sortable ovh" aria-sort="none" data-sk="value" title="everything blended, weighted by your priorities"><button type="button" class="sortbtn">Overall</button></th>
             </tr></thead>
             <tbody id="valueRows"><tr><td colspan="7">Loading…</td></tr></tbody>
@@ -428,16 +456,14 @@
     <!-- The server's data-fm (a fares-by-month strip to hold room for) stands
          until the reader's own origin's curve says otherwise (renderGuide,
          loadFlightValue): the UK, German and Canadian curves cover the same
-         popular guides. The FX and local-prices lines a US reader doesn't get
-         (data-fx="home", data-cost="home") are theirs again for a reader with
-         another From. A reader who follows Canada's or Germany's advisories
-         gets that government's advisory stand-in and level (data-lvca,
-         data-lvde: data-gsrc picks the stand-in, styles.css) — the US one was
-         another height, and its Level 4 hid an insurance line theirs draws. -->
+         popular guides. The FX line a US reader doesn't get (data-fx="home")
+         is theirs again for a reader with another From. A reader who follows
+         Canada's or Germany's advisories gets that government's advisory
+         stand-in and level (data-lvca, data-lvde: data-gsrc picks the
+         stand-in, styles.css) — the US one was another height, and its
+         Level 4 hid an insurance line theirs draws. -->
     <script>(function(){try{var o=localStorage.getItem("fx_origin"),t=document.getElementById("tab-guide");
-      if(o&&o!=="US"){
-        if(t.getAttribute("data-fx")==="home")t.removeAttribute("data-fx");
-        if(t.getAttribute("data-cost")==="home")t.removeAttribute("data-cost");}
+      if(o&&o!=="US"&&t.getAttribute("data-fx")==="home")t.removeAttribute("data-fx");
       var s=localStorage.getItem("wg_advsrc"),l=(s==="ca"||s==="de")?t.getAttribute("data-lv"+s):null;
       if(l!==null){t.setAttribute("data-gsrc",s);
         if(+l)t.setAttribute("data-level",l);else t.removeAttribute("data-level");}}catch(e){}})();</script>
@@ -456,6 +482,15 @@
           <!-- The grades the share card prints, on the page (renderGuideGrades).
                Static, height reserved in styles.css — the CLS rule. -->
           <div id="guideGrades" class="guidegrades">{{GUIDE_GRADES}}</div>
+          <!-- The price level the share card and AI prompt assert, opening
+               with its band word ("Very cheap: local prices ≈ 27% of the
+               US"), under the grades: the answer to the "Is X cheap?" most
+               guide titles ask, where it was two to three screens down on a
+               phone (review #11). On /guide/<slug> the server fills it for a
+               reader from the US (guide_lines.cost), and the script after it
+               keeps its room unseen for a reader it isn't for;
+               renderGuideCost draws over it. -->
+          <div id="guideCost" class="guidecost"{{COST_ATTRS}}>{{GUIDE_COST}}</div>{{COST_HOLD}}
           <!-- No subtitle: the one it had named three of the page's ten blocks
                and said "right now" even when another month was chosen. -->
         </div>
@@ -502,16 +537,12 @@
         <div id="guideSafety" class="guidevisa">{{GUIDE_SAFETY}}</div>
         <div id="guideAI" class="guideai">{{GUIDE_AI}}</div>
         <div id="bestDetail" class="bestdetail{{CHART_LOADING}}">{{GUIDE_CHART}}</div>{{GUIDE_MONTHS}}
-        <!-- .loading: its blocks hold their places until renderGuide's three
+        <!-- .loading: its blocks hold their places until renderGuide's two
              fills have settled (styles.css). -->
         <div class="farecol loading">
           <!-- Fare-by-month strip: the flights answer to "when should I go".
                Static host (CLS rule); renderGuideFares fills or leaves hidden. -->
           <div id="guideFares" class="guidefares"{{FARES_HIDDEN}}>{{GUIDE_FARES}}</div>{{GUIDE_HOLD}}
-          <!-- The price level the share card and AI prompt assert, said on the
-               page too (renderGuideCost). Own host: the FX line below it is
-               empty for a traveller whose currency the country uses. -->
-          <div id="guideCost" class="guidecost" hidden></div>
           <div id="guideFx" class="guidefx" hidden></div>
         </div>
         <hr class="softrule">
@@ -606,9 +637,17 @@
       <!-- Map beside its stats (count, badge, continent progress) from 900px up,
            like the Data tab's paired cards; the country lists keep the full
            width below, where a long list has room. The map's own aspect sets
-           the row's height, so nothing under it moves as marks are added. -->
+           the row's height, so nothing under it moves as marks are added.
+           The map shares a box with the "Save this map" button
+           (renderVisitedStats fills #visitedSaveRow): over the map's top-right
+           corner from 561px up, its own line above the map on phones
+           (styles.css .vsave). Not inside #visitedMap: drawMap rewrites that
+           node's contents on every render. -->
       <div class="vrow">
-        <div id="visitedMap" class="map">Loading…</div>
+        <div class="vmapwrap">
+          <div id="visitedSaveRow" class="vsave"></div>
+          <div id="visitedMap" class="map">Loading…</div>
+        </div>
         <div id="visitedStats" class="visitedstats">{{VISITED_STATS}}</div>
       </div>
       <div id="visitedChips" class="chips"></div>
@@ -712,7 +751,7 @@
       </div>
 
       <div class="filterbar">
-        <input id="curFilter" class="tablefilter" type="search" placeholder="🔍 Filter by currency or country…">
+        <input id="curFilter" class="tablefilter" type="search" aria-label="Filter the currency table by currency or country" placeholder="🔍 Filter by currency or country…">
         <!-- The four Data Region pickers carry their options in the markup
              (REGIONS in app.js, which only binds them): filled by app.js, each
              grew 144px when it arrived and pushed the checkbox beside it along.
@@ -727,9 +766,9 @@
               <th class="sortable" aria-sort="none" data-sk="code"><button type="button" class="sortbtn">Currency</button></th><th class="num sortable" aria-sort="none" data-sk="rate" id="rateColHead"><button type="button" class="sortbtn">1 USD =</button></th>
               <!-- Name the baseline: this column sits under the chart's 1M/3M/6M/1Y
                    toggle and reads as though that toggle drives it. It doesn't, and
-                   must not — strength_pct is 30% of every Affordability grade, so a
-                   view control cannot own it. The window is always a year. -->
-              <th class="num sortable" aria-sort="none" data-sk="vsavg" id="vsAvgHead" title="vs its own 1-year average — positive = the dollar buys more of this currency than usual. Nominal: in a high-inflation country local prices can rise faster than the currency falls, so the Affordability grade uses the inflation-adjusted move instead."><button type="button" class="sortbtn">vs <span class="lbl-lg">1-yr </span>avg<span class="muted favinfo" id="favInfo" data-tip="Green rows: your money is stronger than usual there, even after inflation." title="">&nbsp;ⓘ</span></button></th>
+                   must not — strength_pct is every currency chip on Top Picks and the
+                   guides, so a view control cannot own it. The window is always a year. -->
+              <th class="num sortable" aria-sort="none" data-sk="vsavg" id="vsAvgHead" title="vs its own 1-year average — positive = the dollar buys more of this currency than usual. Nominal: in a high-inflation country local prices can rise faster than the currency falls, so Top Picks' currency marks use the inflation-adjusted move instead."><button type="button" class="sortbtn">vs <span class="lbl-lg">1-yr </span>avg<span class="muted favinfo" id="favInfo" data-tip="Green rows: your money is stronger than usual there, even after inflation." title="">&nbsp;ⓘ</span></button></th>
               <!-- Against the home country (renderRates rewrites the title with
                    its name), the same measure as the Cost of living tab. -->
               <th class="num sortable" aria-sort="none" data-sk="price" title="local prices vs your home country; below 1.00 = cheaper than home. A currency several countries share shows the range across them."><button type="button" class="sortbtn">Price level</button></th>
@@ -800,7 +839,7 @@
       </section>
       </div>
       <div class="filterbar">
-        <input id="affFilter" class="tablefilter" type="search" placeholder="🔍 Filter by country…">
+        <input id="affFilter" class="tablefilter" type="search" aria-label="Filter the cost-of-living table by country" placeholder="🔍 Filter by country…">
         <select id="affRegion" class="regionpick" aria-label="Region" title="show one region — filters this table, the list under the map and the side panel, and zooms the map; the same setting on every Data tab and Top Picks"><option value="all">🌍 All regions</option><option value="AMER">Americas</option><option value="EUR">Europe</option><option value="MENA">Middle East &amp; N. Africa</option><option value="ASIA">Asia</option><option value="AFRICA">Africa (Sub-Saharan)</option><option value="OCEANIA">Oceania</option></select>
         <label class="chk"><input type="checkbox" id="affRisky"> <span class="lbl-lg">Include higher-risk (L3–4) destinations</span><span class="lbl-sm">Higher-risk (L3–4)</span></label>
       </div>
@@ -869,7 +908,7 @@
       </section>
       </div>
       <div class="filterbar">
-        <input id="advFilter" class="tablefilter" type="search" placeholder="🔍 Filter by country…">
+        <input id="advFilter" class="tablefilter" type="search" aria-label="Filter the safety table by country" placeholder="🔍 Filter by country…">
         <select id="advRegion" class="regionpick" aria-label="Region" title="show one region — filters this table, the list under the map and the side panel, and zooms the map; the same setting on every Data tab and Top Picks"><option value="all">🌍 All regions</option><option value="AMER">Americas</option><option value="EUR">Europe</option><option value="MENA">Middle East &amp; N. Africa</option><option value="ASIA">Asia</option><option value="AFRICA">Africa (Sub-Saharan)</option><option value="OCEANIA">Oceania</option></select>
         <select id="advLevel" title="filter by advisory level">
           <option value="all">All levels</option>
@@ -974,7 +1013,7 @@
       </section>
       </div>
       <div class="filterbar">
-        <input id="flightFilter" class="tablefilter" type="search" placeholder="🔍 Filter by destination…">
+        <input id="flightFilter" class="tablefilter" type="search" aria-label="Filter the flights table by destination" placeholder="🔍 Filter by destination…">
         <select id="flightRegion" class="regionpick" aria-label="Region" title="show one region — filters this table, the list under the map and the side panel, and zooms the map; the same setting on every Data tab and Top Picks"><option value="all">🌍 All regions</option><option value="AMER">Americas</option><option value="EUR">Europe</option><option value="MENA">Middle East &amp; N. Africa</option><option value="ASIA">Asia</option><option value="AFRICA">Africa (Sub-Saharan)</option><option value="OCEANIA">Oceania</option></select>
         <label class="chk"><input type="checkbox" id="flightRisky"> <span class="lbl-lg">Include higher-risk (L3–4) destinations</span><span class="lbl-sm">Higher-risk (L3–4)</span></label>
       </div>
@@ -997,6 +1036,7 @@
       </section>
     </div>
   </section>
+  </main>
 
   <section class="subscribe" id="subscribe"></section>
 
@@ -1009,7 +1049,7 @@
        still in the HTML and still crawled. -->
   <details class="guideindex">
     <summary>Browse all {{GUIDE_COUNT}} country guides</summary>
-    <nav class="guideindex-links">{{GUIDE_LINKS}}</nav>
+    <nav class="guideindex-links" aria-label="All country guides">{{GUIDE_LINKS}}</nav>
   </details>
 
   <footer>
@@ -1018,7 +1058,7 @@
          for the credit. Advisory sources in country order, not the US first:
          the safety source follows the traveller's home country. -->
     Currency: <a href="https://fxratesapi.com" target="_blank" rel="noopener">fxratesapi.com</a> (live) &amp; <a href="https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html" target="_blank" rel="noopener">ECB reference rates</a> (history since 1999) ·
-    PPP: World Bank ·
+    PPP: World Bank (Taiwan: IMF, Penn World Table) ·
     Climate: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> ·
     Advisories: <a href="https://travel.gc.ca/travelling/advisories" target="_blank" rel="noopener">Global Affairs Canada</a>, <a href="https://www.auswaertiges-amt.de/de/ReiseUndSicherheit/reise-und-sicherheitshinweise" target="_blank" rel="noopener">German Foreign Office</a> &amp; <a href="https://travel.state.gov" target="_blank" rel="noopener">US State Dept</a> ·
     Safety notes: Global Affairs Canada ·
@@ -1029,7 +1069,7 @@
     <br><a href="/data"><strong>Free dataset:</strong> cost of living by country (CSV &amp; JSON)</a> ·
     Lists: <a href="/safe-and-cheap">Safest cheap countries</a>, <a href="/cheapest">Cheapest by month</a>, <a href="/dollar-strength">Dollar strength</a> &amp; <a href="/do-not-travel">Do Not Travel list (US, Canada &amp; Germany)</a> ·
     Informational only — verify before booking.
-    <span class="disclosure">WanderGrade earns a commission when you book through some of our flight, stay &amp; activity links, at no extra cost to you. &middot;&nbsp;<a href="/privacy">Privacy</a></span>
+    <span class="disclosure">WanderGrade earns a commission when you book through some of our flight, stay &amp; activity links, at no extra cost to you. &middot;&nbsp;<a href="/how-grades-work">How grades work</a> &middot;&nbsp;<a href="/privacy">Privacy</a></span>
   </footer>
 
   <script src="/app.js"></script>

@@ -7,18 +7,21 @@
      scripts/digest_golden/usd_sha256.json, and the USD edition built the
      per-currency way (gather_window + build_variant) is the same text.
      Against the code the Dec 2026 redesign started from
-     (digest_snapshot.BASE, run on this tree's data), every edition's
-     single-month payload (picks.gather / picks.build, which the window
-     leaves as they were), every month, is equal field for field but for
-     digest_snapshot.ADDED_FIELDS and CHANGED_FIELDS: the redesign changes
-     wording and layout, not which countries, grades, links or numbers go
-     out. The one changed field, a pick's highlights ("activities"), is
-     held to its rule: the only differences are highlights the guide marks
-     as inside an avoid-all zone gone and the next unmarked ones moved up.
-     A one-month window's subject (the duplicate-send key) is the base's,
-     byte for byte, and its hidden preheader is the base's in the window's
-     wording (scripts/test_digest_window.py has the window's own
-     selection). Every pick's cover and
+     (digest_snapshot.BASE, run on this tree's data with
+     digest_snapshot.GRAFTS: the scoring changes made on purpose since,
+     review #21's Affordability and item D's visitor-fee rule), every
+     edition's single-month payload (picks.gather / picks.build, which the
+     window leaves as they were), every month, is equal field for field but
+     for digest_snapshot.ADDED_FIELDS and CHANGED_FIELDS: the redesign
+     changes wording and layout, not which countries, grades, links or
+     numbers go out. The one changed field, a pick's highlights
+     ("activities"), is held to its rule: the only differences are
+     highlights the guide marks as inside an avoid-all zone gone and the
+     next unmarked ones moved up. A one-month window's subject (the
+     duplicate-send key) is the base's, byte for byte, and its hidden
+     preheader is the base's in the window's wording
+     (scripts/test_digest_window.py has the window's own selection). Every
+     pick's cover and
      credit are the ones digest_snapshot.fake_rule_cover works out under the
      fakes (the cover rule, picks.cover_for; activities.json `photo` is an
      optional override), and with every cover lookup failing each email is
@@ -69,6 +72,15 @@
      site's own list, hand-made top cards for every country it touches
      (none of them is featured in a frozen month), three faults the checks
      must report, and no code but the email's builds those highlights.
+ 10. No country whose mandatory visitor fee is the US-dollar rate for the
+     edition's home (picks.fee_isos by origin: Bhutan's US$100 a night) is a
+     pick or a gem in any edition or month; where the frozen fixtures score
+     Bhutan in (CNY, JPY, KRW gems; USD with its weather forced to 100) it
+     is there with the rule off and gone with it on, the rest moving up in
+     order. The INR edition's readers pay the Indian nationals' own rate
+     (visa.json fee "local", ₹1,200 a night), so it isn't held to the rule:
+     with Bhutan's weather and fare from India forced it is ranked, the
+     edition the same as with the rule off.
 
     /usr/bin/python3 scripts/test_digest_variants.py [--against <rev>]
 
@@ -593,11 +605,15 @@ def main():
                       and datas["USD"][11]["window_years"] == [2026, 2026, 2027],
                       "USD: the Jan 1 issue is 'Feb-Apr trips', '5 top picks, February to April'; a window across "
                       "the year end reads 'Nov-Jan trips', 'November to January' (no year)"))
-    cad = "".join(b for _, b in snap["CAD"].values())
+    # The window issues and the one-month ones: since review #21 (the move no
+    # longer lifts Affordability) no CAD window pick on the frozen data has
+    # the 3% move that brings the 💵 line, where the one-month May, June and
+    # September issues do.
+    cad = "".join(b for _, b in list(snap["CAD"].values()) + list(one_snap["CAD"].values()))
     results.append(ok("\U0001f4b5&nbsp;marks where your Canadian dollar goes further than usual right now." in cad
                       and re.search(r">\U0001f4b5 Canadian dollar goes ~\d+% further than&nbsp;usual</div>", cad)
-                      and "partly whether your Canadian dollar goes further than usual" in snap["CAD"]["1"][1]
-                      and "local prices against Canada," in snap["CAD"]["1"][1]
+                      and "is local prices against Canada." in snap["CAD"]["1"][1]
+                      and "partly whether your" not in cad
                       and "\U0001f4b4" in "".join(b for _, b in snap["JPY"].values()),
                       "CAD: the intro, the dollar line and the grade key name the Canadian dollar and Canada; "
                       "JPY uses the yen banknote"))
@@ -1196,8 +1212,6 @@ def main():
         ("the footer's border on its second line", "check",
          body.replace('margin:8px 0 0">Grades are for', 'border-top:1px solid #e0e0e0;margin:8px 0 0">Grades are for', 1)),
         ("the grade key without what ~ means", "check", body.replace(" (~&nbsp;=&nbsp;estimated)", "", 1)),
-        ("'1-year' free to break at its hyphen", "check",
-         body.replace('<span style="white-space:nowrap">1-year</span>', "1-year", 1)),
         ("'re-grade' free to break at its hyphen", "check",
          body.replace('<span style="white-space:nowrap">re-grade</span>', "re-grade", 1)),
         ("the date free to break at a hyphen", "check",
@@ -1431,36 +1445,47 @@ def main():
     # The grade key (newsletter._grade_key). Each fact it states, held to the
     # scoring code and to every pick and gem of every frozen render.
     # (The window issue's cards, each in its own month, and the single-month
-    # issue's, which the one-month window shows: the window's frozen picks
-    # all have the four grades, so the three-grade case is in the latter.)
-    import inspect
+    # issue's, which the one-month window shows.)
     climate = picks._load("climate.json")
     every = [(c, int(m), s_) for c, m in cells for s_ in datas[c][int(m)]["picks"] + datas[c][int(m)]["gems"]]
     every1 = [(c, int(m), s_) for c, m in cells for s_ in one_data[c][int(m)]["picks"] + one_data[c][int(m)]["gems"]]
     comps = lambda s_: [s_[k] for k in ("afford", "safe", "wx", "fly") if s_.get(k) is not None]
     off = [(c, m, s_["iso"]) for c, m, s_ in every + every1
            if picks.clamp100(sum(comps(s_)) / float(len(comps(s_)))) != s_["value"]]
+    # "the others", not "the four": a place with no weather data is averaged
+    # over the grades it has. The frozen renders showed one (Malta, which has
+    # no climate entry, in EUR's gems) until review #1's weather points moved
+    # the picks; _score itself shows it either way.
+    real_pl = picks._price_level
+    try:
+        picks._price_level = lambda iso, ppp_, rates, fit=None: 0.5
+        nowx = picks._score("MT", 1, {}, {}, {}, {}, {"MT": 1}) or {}
+    finally:
+        picks._price_level = real_pl
+    three = sum(len(comps(s_)) == 3 for _c, _m, s_ in every + every1)
     results.append(ok(len(set(picks.WEIGHTS.values())) == 1 and sorted(picks.WEIGHTS) == ["afford", "fly", "safe", "wx"]
-                      and not off and any(len(comps(s_)) == 3 for _c, _m, s_ in every1),
+                      and not off and "MT" not in climate and nowx.get("wx") is None and comps(nowx)
+                      and nowx["value"] == picks.clamp100(sum(comps(nowx)) / float(len(comps(nowx)))),
                       "'an equal mix of the others' ('mixing the others equally' in a window issue): picks.WEIGHTS "
-                      "are equal, and every one of %d window and %d one-month picks and gems has an Overall that "
-                      "is the plain mean of the grades it has (some one-month ones have three: no weather data)%s"
-                      % (len(every), len(every1), "" if not off else " -> %r" % off[:3])))
+                      "are equal, every one of %d window and %d one-month picks and gems has an Overall that is "
+                      "the plain mean of the grades it has (%d with three), and _score averages a place with no "
+                      "weather data (Malta) over the rest%s"
+                      % (len(every), len(every1), three, "" if not off else " -> %r" % off[:3])))
 
+    # Review #21 (Nov 2026): the price level alone, 100 at 15% of home
+    # prices and 0 at 130%. A currency move in the formula would show here:
+    # the frozen months have picks whose real move is far from 0.
     def afford(s_):
-        price = picks.clamp100(((1.3 - s_["pl"]) / 0.95) * 100)
-        move = picks.clamp100(50 + s_["fx"] * 6.25) if s_["fx"] is not None else 50
-        return picks.clamp100(price * 0.7 + move * 0.3)
+        return picks.clamp100(((1.3 - s_["pl"]) / 1.15) * 100)
     off = [(c, m, s_["iso"]) for c, m, s_ in every
            if afford(s_) != s_["afford"]
            or s_["fx"] != pl.real_fx_pct(s_["fx_nominal"], s_["iso"], V[c].home_iso, ppp)]
-    results.append(ok(not off and inspect.signature(rates.compute_favorability).parameters["baseline_days"].default == 365
-                      and abs(rates.MAX_HISTORY_DAYS - 365) <= 7 and newsletter._span_words(rates.MAX_HISTORY_DAYS) == "1-year",
-                      "'mostly local prices against {home}, partly whether your {money} goes further than usual "
-                      "(against its 1-year average, after inflation)': every Affordability is 0.7 x the price "
-                      "level's score + 0.3 x the currency move's, the move being pricelevel.real_fx_pct of the "
-                      "nominal one, measured over %d days%s"
-                      % (rates.MAX_HISTORY_DAYS, "" if not off else " -> %r" % off[:3])))
+    moved = [s_ for _c, _m, s_ in every if s_["fx"] is not None and abs(s_["fx"]) >= 2]
+    results.append(ok(not off and moved,
+                      "'local prices against {home}': every Affordability is the price level's score alone "
+                      "(1.3 - pl) / 1.15, whatever the currency's move (%d picks and gems moved 2%% or more), "
+                      "and the payload's fx is still pricelevel.real_fx_pct of the nominal move%s"
+                      % (len(moved), "" if not off else " -> %r" % off[:3])))
     off = [(c, m, s_["iso"], s_["advLvl"]) for c, m, s_ in every if s_["advLvl"] not in (1, 2)]
     named = [(c, m) for c, m in cells
              if ("is the %s advisory level (Level&nbsp;1&nbsp;=&nbsp;A, Level&nbsp;2&nbsp;=&nbsp;B) unless "
@@ -1668,6 +1693,70 @@ def main():
                       "is not followed)%s"
                       % (", ".join(sorted(callers)), len(probes),
                          "" if not (unseen or quiet) else " -> unseen %r, wrongly found %r" % (unseen, quiet))))
+
+    print("10. no country whose visitor fee is the US-dollar rate for the edition's home is a pick or a gem")
+    # picks.fee_isos (visa.json "fee": Bhutan's US$100 a night), as the site's
+    # Top Picks and Hidden gems leave it out (Doug, item D, 2026-11-24). On the
+    # frozen fixtures Bhutan scores into the CNY and JPY editions' October and
+    # November gems and the KRW edition's November ones, and into a USD
+    # reader's February once its weather is forced to 100 every month: with
+    # the rule switched off it is there, with it on it is gone and nothing
+    # else moves (the next pick or gem moves up).
+    picks, newsletter, dv = ds.install(ROOT)
+    fee_by = {c_: picks.fee_isos(origin=dv.VARIANTS[c_].home_iso) for c_ in dv.VARIANTS}
+    in_any = sorted({(c_, m_, s_["iso"]) for c_ in datas for m_, d_ in datas[c_].items()
+                     for s_ in d_["picks"] + d_["gems"] if s_["iso"] in fee_by.get(c_, ())})
+    results.append(ok(all(f_ == (set() if c_ == "INR" else {"BT"}) for c_, f_ in fee_by.items())
+                      and picks.fee_isos() == {"BT"} and not in_any and len(datas) == len(dv.VARIANTS),
+                      "no US-dollar visitor-fee country (BT, for every edition but INR, whose readers pay the "
+                      "Indian nationals' rate) among any edition's picks or gems, any month %s" % (in_any or "")))
+    # Bhutan's fare from India forced to US$200 (it is 1.7 times what the
+    # distance predicts, which scores 0 on Flights): with its weather forced
+    # too it then scores into the INR edition.
+    real_fee, real_raw, seen, bad_fee = picks.fee_isos, picks._fares_raw, [], []
+
+    def forced_raw(origin=picks.HOME_ISO):
+        raw = copy.deepcopy(real_raw(origin))
+        if origin == "IN" and raw and raw.get("by_country"):
+            raw["by_country"]["BT"] = 200
+            for r_ in raw.get("countries") or []:
+                if r_.get("iso") == "BT":
+                    r_.update(avg=200, min=190)
+        return raw
+    for c_, m_, forced in [("CNY", 10, False), ("CNY", 11, False), ("JPY", 10, False), ("JPY", 11, False),
+                           ("KRW", 11, False), ("USD", 2, True), ("INR", 2, True), ("INR", 10, True)]:
+        picks._fares_raw = forced_raw if c_ == "INR" else real_raw
+        try:
+            shared = picks.gather(m_)
+            if forced:
+                clim = copy.deepcopy(shared["climate"])
+                clim["BT"]["scores"] = [100] * 12
+                shared = dict(shared, climate=clim)
+            on = picks.build_variant(shared, dv.VARIANTS[c_])
+            picks.fee_isos = lambda visa=None, origin=None: set()
+            try:
+                off = picks.build_variant(shared, dv.VARIANTS[c_], n_picks=6, n_gems=4)
+            finally:
+                picks.fee_isos = real_fee
+        finally:
+            picks._fares_raw = real_raw
+        ids = lambda xs: [s_["iso"] for s_ in xs]
+        where = "picks" if "BT" in ids(off["picks"]) else "gems" if "BT" in ids(off["gems"]) else None
+        seen.append("%s %s%s: %s" % (c_, picks.MONTHS[m_ - 1][:3], " (weather forced)" if c_ != "INR" and forced
+                                     else " (weather and fare forced)" if forced else "", where))
+        if c_ == "INR":
+            # Not held to the rule: Bhutan ranked, the edition the rule-off one.
+            if (not where or "BT" not in ids(on["picks"] + on["gems"])
+                    or ids(on["picks"]) != ids(off["picks"])[:5] or ids(on["gems"]) != ids(off["gems"])[:3]):
+                bad_fee.append((c_, m_, ids(on["picks"] + on["gems"]), ids(off["picks"] + off["gems"])))
+        elif (not where or "BT" in ids(on["picks"] + on["gems"])
+                or ids(on["picks"]) != [i for i in ids(off["picks"]) if i != "BT"][:5]
+                or ids(on["gems"]) != [i for i in ids(off["gems"]) if i != "BT"][:3]):
+            bad_fee.append((c_, m_, ids(on["picks"] + on["gems"]), ids(off["picks"] + off["gems"])))
+    results.append(ok(not bad_fee and picks.fee_isos is real_fee and picks._fares_raw is real_raw,
+                      "where Bhutan would score in with the rule off it is gone with it on, and the rest move up in "
+                      "order; in the INR edition it stays, ranked like any other country (%s)%s"
+                      % ("; ".join(seen), " -> %r" % bad_fee if bad_fee else "")))
 
     print("\n%d/%d passed" % (sum(1 for r in results if r), len(results)))
     return 0 if all(results) else 1

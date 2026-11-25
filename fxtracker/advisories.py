@@ -9,6 +9,8 @@ import os
 import re
 import json
 import html
+import copy
+import threading
 
 from . import rates  # reuse fetch_json's verifying SSL + retries
 
@@ -54,7 +56,7 @@ PRIMARY = {"BQ": "bonaire"}
 ALIASES = {
     "burma": "MM", "myanmar": "MM",
     "democratic republic of the congo": "CD", "dr congo": "CD",
-    "republic of the congo": "CG", "congo": "CG",
+    "republic of the congo": "CG", "republic of congo": "CG", "congo": "CG",
     "cote d ivoire": "CI", "ivory coast": "CI",
     "south korea": "KR", "korea": "KR", "north korea": "KP",
     "russia": "RU", "russian federation": "RU",
@@ -100,6 +102,8 @@ ALIASES = {
     "turks and caicos islands": "TC", "montserrat": "MS",
     "saint kitts and nevis": "KN", "saint vincent and the grenadines": "VC",
     "french guiana": "GF",
+    # Nauru's row is titled in Nauruan.
+    "naoero": "NR",
 }
 
 
@@ -107,7 +111,11 @@ def _norm(name):
     # Accents fold to their letters first: "Saint Barthélemy" used to become
     # "saint barth lemy" and match nothing.
     import unicodedata
-    name = unicodedata.normalize("NFKD", html.unescape(name)).encode("ascii", "ignore").decode().lower()
+    # A curly apostrophe has no ASCII fold and vanished, so the feed's
+    # "Côte d’Ivoire" became "cote divoire" and matched nothing; read as a
+    # space like a straight one, it is "cote d ivoire".
+    name = re.sub("[\u2018\u2019\u02bc`\u00b4]", "'", html.unescape(name))
+    name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
     name = re.sub(r"\btravel advisory\b", "", name)
     name = re.sub(r"[^a-z ]", " ", name)
     name = re.sub(r"\s+", " ", name).strip()
@@ -172,6 +180,74 @@ def _from(source):
     return _us_advisories()
 
 
+# One parse of each feed, shared for FEED_MEMO_TTL seconds. get_advisories
+# reads every source: its own and the other two as gap-fills, so refreshing
+# the three lists parsed the US feed (551 KB of RSS, ~0.4 s of CPU on a Mac,
+# 6-13 s on the server's 0.1 CPU) three times and Canada's and Germany's
+# twice each, and Render's /healthz timed out (2026-11-10, 2026-11-16). With a
+# TTL, the first caller of a source parses it and every caller that arrives
+# while that parse is in flight waits for it and gets its outcome: the same
+# list, or the same error. Sharing the error matters as much as the list: a
+# timing-out feed takes ~65 s (3 tries of 20 s plus the backoff), and
+# callers that each retried in turn after it, behind one lock, waited N
+# times that and fetched it N times anyway. Each caller gets its own deep
+# copy (get_advisories appends gap-fills to its list, advhistory stamps
+# items). A parse that raises is not kept past its flight, so a caller
+# arriving after it tries again, as before. 0 (the default) is off: every
+# call parses, which is what the newsletter build (check.py, send_digest.py,
+# picks.py) and the tests get. server.main() turns it on.
+FEED_MEMO_TTL = 0
+# A caller joins a parse in flight only while that parse is younger than
+# this: past one fetch's worst case (3 tries of rates.TIMEOUT, 20 s, plus
+# 1.5 + 3 s of backoff = 64.5 s) the fetch is stuck (a response trickling in
+# under the per-read timeout, a DNS hang), and the caller fetches the feed
+# itself, as it did with the memo off. Without it server.py's escape from a
+# stuck advisory computation (_adv_compute_once past ADV_FLIGHT_WAIT) joined
+# the very fetch it was escaping and waited on it with no timeout.
+FEED_FLIGHT_WAIT = 70
+_feed_memo = {}                # source -> (parsed at, payload)
+_feed_flights = {}             # source -> {"done": Event, "at": started, "data" | "error"}: the parse in flight
+_feed_lock = threading.Lock()
+
+
+def _from_shared(source):
+    ttl = FEED_MEMO_TTL
+    if not ttl or ttl <= 0:
+        return _from(source)
+    with _feed_lock:
+        hit = _feed_memo.get(source)
+        if hit is not None and time.time() - hit[0] < ttl:
+            fresh, lead, flight = hit, False, None
+        else:
+            fresh = None
+            flight = _feed_flights.get(source)
+            lead = flight is None
+            if lead:
+                flight = _feed_flights[source] = {"done": threading.Event(), "at": time.time()}
+    if fresh is not None:
+        return copy.deepcopy(fresh[1])
+    if lead:
+        try:
+            flight["data"] = _from(source)
+        except BaseException as e:
+            flight["error"] = e         # for this flight's waiters only, never memoized
+            raise
+        finally:
+            with _feed_lock:
+                if "data" in flight:
+                    _feed_memo[source] = (time.time(), flight["data"])
+                _feed_flights.pop(source, None)
+            flight["done"].set()
+    elif not flight["done"].wait(max(0.0, flight["at"] + FEED_FLIGHT_WAIT - time.time())):
+        data = _from(source)            # the parse in flight is stuck: fetch it ourselves
+        with _feed_lock:
+            _feed_memo[source] = (time.time(), data)
+        return copy.deepcopy(data)
+    elif "error" in flight:
+        raise flight["error"]
+    return copy.deepcopy(flight["data"])
+
+
 def get_advisories(source="us"):
     """Advisories from the given government source, normalized to a common shape:
     {items: [{iso, country, level, level_text, link, via?, via_name?}], source, ...}.
@@ -200,14 +276,14 @@ def get_advisories(source="us"):
     voice vanished. A substitute judgment must never be softer than any
     government's published view.
     """
-    primary = _from(source)
+    primary = _from_shared(source)
     have = {i["iso"] for i in primary["items"] if i.get("iso")}
     fills = {}   # iso -> (item, source_key) with the highest level seen
     for key in FALLBACK_ORDER:
         if key == source:
             continue
         try:
-            other = _from(key)
+            other = _from_shared(key)
         except Exception:
             continue            # a filler that won't load must never break the page
         for it in other["items"]:
@@ -458,6 +534,162 @@ def _names(sentence, iso, name_iso):
     return any(i == iso for _, i in hits), any(i != iso for _, i in hits)
 
 
+def _sentences(desc):
+    """The advisory description as plain-text sentences, in order, before
+    _summary picks from them: markup gone, section titles dropped, and a
+    block (paragraph, list item, heading, line break, list, <div>) that ends
+    without punctuation ending its sentence. One ending in a colon runs on
+    into the list it opens ("Do not travel to: …"). The tests read every
+    recorded advisory through it, so no title is glued onto a sentence."""
+    if not desc:
+        return []
+    text = re.sub(r"<!\[CDATA\[|\]\]>", "", desc)
+    # Markup boundaries that are sentence breaks (\x01), handled before tags go:
+    #  * the bold-italic change note ("...Advisory summary was updated</i>") has
+    #    no full stop, so it ran into the next sentence and the bookkeeping
+    #    filter dropped both. Its text stays (Vietnam's lead is inside it);
+    #  * headings, as their own bold paragraph ("<p><b>Crime</b></p>", possibly
+    #    in a <span>) or run into the text ("<b>Crime<br></b>Violent crime..."),
+    #    read as "Crime Violent crime..." once tags were stripped. Dropped.
+    text = re.sub(r"<p>\s*<b>\s*<i>(.*?)</i>\s*</b>\s*</p>", " \\1 \x01 ", text, flags=re.I | re.S)
+    # What a bold line, a styled heading or a heading tag holds:
+    #  * "lead": a level lead (a bold "Do not travel to Belarus due to:" is
+    #    the lead, not a heading), kept as it is;
+    #  * "intro": an instruction that opens a list ("Americans should
+    #    reconsider travel to:" over Egypt's places), kept as it is, so it
+    #    runs on into its list as the leads do. Cut off at its colon it read
+    #    "Americans should reconsider travel to.";
+    #  * "sentence": an instruction ("U.S. citizens in Russia should leave
+    #    immediately", the item's most actionable line) or a whole statement
+    #    (Afghanistan's "There is a high risk of wrongful detention of U.S.
+    #    nationals in Afghanistan."), kept as a sentence of its own;
+    #  * "title": a section title, dropped. Titles are noun phrases, short
+    #    ("Crime", "U.S. embassy operations") or long ("Dual nationals and
+    #    U.S. citizens of Chinese heritage", China; "Missile and drone attacks
+    #    from Iran and threats from Houthis in Yemen", Saudi Arabia: a length
+    #    test kept those as sentences), with or without a full stop ("Crime
+    #    and kidnapping.", Ecuador) or a colon. An aside in brackets says
+    #    nothing about which: Mexico's "U.S. government employee travel
+    #    restrictions (U.S. citizens are strongly advised to follow):" is a
+    #    title.
+    #  A short line that ends in a full stop and has a verb ("Terrorists may
+    #  attack.", "The airport has closed.") is a sentence; a short one with
+    #  no verb ("Crime and kidnapping.") is a title. The feed's apostrophes
+    #  are curly as often as straight ("don’t", Egypt).
+    SAYS = r"\b(should|must|leave|depart|avoid|do not|don['’]t|won['’]t|can['’]t|are|is|will|cannot)\b"
+    STATES = r"\b(has|have|had|was|were|been|may|can|could|might|remains?|continues?)\b"
+    def kind(t):
+        t = re.sub(r"\s+$", "", html.unescape(t).strip())
+        if re.match(r"(exercise|reconsider|do not travel)\b", t, re.I):
+            return "lead"
+        bare = re.sub(r"\([^)]*\)", " ", t)
+        says = re.search(SAYS, bare, re.I)
+        if t.endswith(":"):
+            return "intro" if says else "title"
+        stop, states = re.search(r"[.!?]$", t), re.search(STATES, bare, re.I)
+        if says or (stop and states) or (len(t.split()) > 6 and (stop or states)):
+            return "sentence"
+        return "title"
+    def heading(m):
+        t = m.group(1).strip()
+        if not html.unescape(t).strip():
+            return m.group(0)       # a styled span holding only a line break is no title
+        k = kind(t)
+        if k == "title":
+            return " \x01 "
+        if k != "sentence" or re.search(r"[.!?]\s*$", t):
+            return m.group(0)
+        return " " + t.rstrip(":;, ") + ". "
+    # The bold tag may carry a style of its own, here and below (Oman's
+    # "<p><b style='white-space: initial;'>Armed conflict</b></p>", Gaza's
+    # "Terrorism").
+    text = re.sub(r"<p>\s*(?:<span[^>]*>\s*)?<b\b[^>]*>([^<]{1,80})</b>(?:\s|&nbsp;)*(?:</span>\s*)?</p>",
+                  heading, text, flags=re.I)
+    text = re.sub(r"<b\b[^>]*>\s*([^<]{1,60}?)<br\s*/?>\s*</b>", heading, text, flags=re.I)
+    # …or closed before the break: "<p><b>U.S. government employee travel
+    # restrictions</b><br> U.S. government employees…" (UAE, Guinea), and the
+    # styled headings ("<span class='header-paragraph'>Crime<br></span>",
+    # Mauritius; "…>Unrest</span></p>", Gabon) that read "Crime Most crimes…",
+    # bold inside too ("…'header-paragraph'><b>Aviation safety</b></span>",
+    # Somalia, quoted as a sentence "Aviation safety."), with a line break
+    # styled on its own after the title (Belarus: "…><b>Ordered
+    # departure</b><span class='header-callout'><br /></span></span>On
+    # February 28, 2022…"). Colombia styles its titles as a callout instead:
+    # "<span class='header-callout'>Demonstrations&nbsp;</span>".
+    text = re.sub(r"<p>\s*(?:<span[^>]*>\s*)?<b\b[^>]*>([^<]{1,80})</b>\s*<br\s*/?>", heading, text, flags=re.I)
+    text = re.sub(r"<span class=['\"]header-(?:paragraph|callout)['\"]>\s*(?:<(?:b|strong)\b[^>]*>\s*)?([^<]{1,80}?)\s*"
+                  r"(?:</(?:b|strong)>\s*)?(?:<br\s*/?>\s*)?"
+                  r"(?:<span class=['\"]header-callout['\"]>(?:\s|&nbsp;|<br\s*/?>)*</span>\s*)?</span>",
+                  heading, text, flags=re.I)
+    # Section titles in heading tags (the feed's template since 2026:
+    # "<h5>Crime</h5>", "<h5><b>Terrorism</b></h5>") ran into the sentence
+    # after them once tags went: Belgium's tip quoted "…due to crime,
+    # terrorism, and unrest. Crime Petty crime is common…", Ukraine's
+    # "…war. U.S. embassy operations The Embassy is open…". A heading tag is
+    # its own block: it ends whatever came before it, and the title in it is
+    # dropped. Whatever else it holds stays, as a paragraph of its own: a
+    # lead, an intro, a sentence (see kind), and the body that follows a
+    # title already cut above (Belarus, Mauritius: a header-paragraph span,
+    # then the text, all inside one <h4>).
+    def heading_tag(m):
+        inner = m.group(2)
+        t = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", inner)).split())
+        if "\x01" in inner or kind(t) != "title":
+            return " \x01 <p>%s</p> " % inner
+        return " \x01 "
+    text = re.sub(r"<(h[1-6])\b[^>]*>(.*?)</\1\s*>", heading_tag, text, flags=re.I | re.S)
+    INL = r"</?(?:span|b|i|em|strong|u|a|font)\b[^>]*>"
+    # A list's lead-in on its own ("If you decide to travel to Tonga:" over a
+    # list of tips; Yemen's ends a paragraph) says nothing without the list:
+    # it ends the sentence before it and is dropped. Only as a whole sentence
+    # that ends its block: "If you decide to travel to Belgium, avoid the
+    # north: it is unsafe." is an instruction, and stays.
+    text = re.sub(r"(?:^|(?<=>)|(?<=[.!?]))(?:\s|&nbsp;)*(?-i:If) you decide to travel"
+                  r"(?:\s+to\b(?:[^.:!?,<]|" + INL + r"){0,80})?:"
+                  r"(?=(?:\s|&nbsp;|" + INL + r")*(?:</?(?:p|li|ul|ol|div|h[1-6])\b|<br\b|$))",
+                  " \x01 ", text, flags=re.I)
+    # An inline tag INSIDE a word is no word break ("a<b>rbitrary",
+    # "citizen</span>s", "W<u>eather"): the feed's markup split words, and
+    # quoted back they read "a rbitrary". Only where one side is a single
+    # letter — "caution</b>in Mexico" stays two words.
+    # A block that ends without punctuation ends its sentence: "Exercise normal
+    # precaution<p>in Aruba</p> <p>Aruba is…" and Afghanistan's "…for any
+    # reason</span></p>" were quoted as one run-on sentence.
+    # So does a list or a <div> (Greece's text is one).
+    text = re.sub(r"(?<=[A-Za-z0-9)])((?:\s|&nbsp;|</(?:span|b|i|em|strong|u|a|font)>)*)"
+                  r"(</p>|</li>|<br\s*/?>|</div>|</ul>|</ol>)", r".\1\2", text, flags=re.I)
+    prev = None
+    while prev != text:
+        prev = text
+        text = re.sub(r"(?<![A-Za-z])([A-Za-z])" + INL + r"(?=[a-z])", r"\1", text, flags=re.I)
+        text = re.sub(r"(?<=[a-z])" + INL + r"([a-z])(?![A-Za-z])", r"\1", text, flags=re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(re.sub(r"\s+", " ", text)).strip()
+    # "Read the entire Travel Advisory." is boilerplate in most items;
+    # "Advisory summary:" is a section heading that survives tag-stripping (its
+    # colon used to survive too: "...due to terrorism. : Terrorist groups...");
+    # "Summary not available" is the feed's placeholder, glued onto the lead
+    # ("Exercise normal precautionSummary not available").
+    # A bare "Read the entire" also turns up before a link to another level's
+    # area (Rwanda, Oct 2026: "Read the entire <a>Do not travel</a> to within
+    # 10 kilometers..."), and was quoted as the row's summary.
+    # Belize's "Please read the entire Travel Advisory." left a "Please".
+    text = re.sub(r"\s*(?:Please\s+)?Read the entire(?:\s+Travel Advisory\.?)?", "", text, flags=re.I)
+    text = re.sub(r"\bAdvisory summary\b\s*:?", "", text, flags=re.I)
+    # One more heading that survives as text: the old template's "Country
+    # Summary:" (Morocco's tip read "…due to terrorism. Country Summary:
+    # Terrorist groups…"). It ends the sentence before it and is dropped;
+    # only where it opens a sentence ("See the Country Summary: …" stays).
+    text = re.sub(r"(^|[.!?]\s*|\x01\s*)Country Summary\s*:", "\\1 \x01 ", text, flags=re.I)
+    text = re.sub(r"\s*Summary not available\.?", " \x01 ", text, flags=re.I)
+    # Shield abbreviations the sentence splitter would break on ("...travel to
+    # Japan, U.S. government employees...").
+    text = text.replace("U.S.", "U\x00S\x00")
+    parts = [re.sub(r"^[\s:;,.]+", "", p.replace("U\x00S\x00", "U.S."))
+             for p in re.split(r"(?<=[.!?])\s+|\s*\x01\s*", text)]
+    return [p for p in parts if p.strip()]
+
+
 def _summary(desc, level=None, iso=None, name_iso=None, full=False, any_level=False):
     """First two meaningful sentences of the advisory description, plain text.
     The description opens by restating the level ("Exercise increased caution
@@ -476,59 +708,7 @@ def _summary(desc, level=None, iso=None, name_iso=None, full=False, any_level=Fa
     unrest", quoted as the reason beside a "Reconsider travel" pill."""
     if not desc:
         return ""
-    text = re.sub(r"<!\[CDATA\[|\]\]>", "", desc)
-    # Markup boundaries that are sentence breaks (\x01), handled before tags go:
-    #  * the bold-italic change note ("...Advisory summary was updated</i>") has
-    #    no full stop, so it ran into the next sentence and the bookkeeping
-    #    filter dropped both. Its text stays (Vietnam's lead is inside it);
-    #  * headings, as their own bold paragraph ("<p><b>Crime</b></p>", possibly
-    #    in a <span>) or run into the text ("<b>Crime<br></b>Violent crime..."),
-    #    read as "Crime Violent crime..." once tags were stripped. Dropped.
-    text = re.sub(r"<p>\s*<b>\s*<i>(.*?)</i>\s*</b>\s*</p>", " \\1 \x01 ", text, flags=re.I | re.S)
-    # (A bold "Do not travel to Belarus due to:" is the lead, not a heading.)
-    def heading(m):
-        t = m.group(1).strip()
-        if re.search(r"[.!?]\s*$", t) or re.match(r"(exercise|reconsider|do not travel)\b", t, re.I):
-            return m.group(0)
-        # A bold line that reads as an instruction ("U.S. citizens in Russia
-        # should leave immediately") is the item's most actionable sentence,
-        # not a section title: keep it, as its own sentence. Titles are short
-        # noun phrases ("Crime", "U.S. embassy operations").
-        if len(t.split()) > 6 or re.search(
-                r"\b(should|must|leave|depart|avoid|do not|don't|are|is|will|cannot)\b", t, re.I):
-            return " " + t.rstrip(":;, ") + ". "
-        return " \x01 "
-    text = re.sub(r"<p>\s*(?:<span[^>]*>\s*)?<b>([^<]{1,80})</b>(?:\s|&nbsp;)*(?:</span>\s*)?</p>",
-                  heading, text, flags=re.I)
-    text = re.sub(r"<b>\s*([^<]{1,60}?)<br\s*/?>\s*</b>", heading, text, flags=re.I)
-    # An inline tag INSIDE a word is no word break ("a<b>rbitrary",
-    # "citizen</span>s", "W<u>eather"): the feed's markup split words, and
-    # quoted back they read "a rbitrary". Only where one side is a single
-    # letter — "caution</b>in Mexico" stays two words.
-    INL = r"</?(?:span|b|i|em|strong|u|a|font)\b[^>]*>"
-    prev = None
-    while prev != text:
-        prev = text
-        text = re.sub(r"(?<![A-Za-z])([A-Za-z])" + INL + r"(?=[a-z])", r"\1", text, flags=re.I)
-        text = re.sub(r"(?<=[a-z])" + INL + r"([a-z])(?![A-Za-z])", r"\1", text, flags=re.I)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = html.unescape(re.sub(r"\s+", " ", text)).strip()
-    # "Read the entire Travel Advisory." is boilerplate in most items;
-    # "Advisory summary:" is a section heading that survives tag-stripping (its
-    # colon used to survive too: "...due to terrorism. : Terrorist groups...");
-    # "Summary not available" is the feed's placeholder, glued onto the lead
-    # ("Exercise normal precautionSummary not available").
-    # A bare "Read the entire" also turns up before a link to another level's
-    # area (Rwanda, Oct 2026: "Read the entire <a>Do not travel</a> to within
-    # 10 kilometers..."), and was quoted as the row's summary.
-    text = re.sub(r"\s*Read the entire(?:\s+Travel Advisory\.?)?", "", text, flags=re.I)
-    text = re.sub(r"\bAdvisory summary\b\s*:?", "", text, flags=re.I)
-    text = re.sub(r"\s*Summary not available\.?", " \x01 ", text, flags=re.I)
-    # Shield abbreviations the sentence splitter would break on ("...travel to
-    # Japan, U.S. government employees...").
-    text = text.replace("U.S.", "U\x00S\x00")
-    parts = [re.sub(r"^[\s:;,.]+", "", p.replace("U\x00S\x00", "U.S."))
-             for p in re.split(r"(?<=[.!?])\s+|\s*\x01\s*", text)]
+    parts = _sentences(desc)
     # Drop the bookkeeping sentences ("Reissued after periodic review...",
     # "An area of increased risk was added.") — they describe the document,
     # not the country — and the read-more boilerplate.
@@ -607,7 +787,18 @@ def _summary(desc, level=None, iso=None, name_iso=None, full=False, any_level=Fa
         return ""          # a bare level phrase says no more than the level itself
     if full:
         return out
-    return (out[:277] + "...") if len(out) > 280 else out
+    if len(out) <= 280:
+        return out
+    # Cut at the last full sentence that fits, else at a word: a fixed 277
+    # characters quoted the State Department mid-word ("U.S. pas...").
+    cut = out[:280]
+    # A sentence ends at punctuation before a capital, not after an initial
+    # ("U.S. government", "D.C.").
+    ends = [m.end() for m in re.finditer(r"[.!?](?= [A-Z])", cut)
+            if not re.search(r"(?:^|[\s(])(?:[A-Z]\.)*[A-Z]\.$", cut[:m.end()])]
+    if ends and ends[-1] >= 120:
+        return cut[:ends[-1]]
+    return cut[:279].rsplit(" ", 1)[0].rstrip(",;:") + "…"
 
 
 # The reasons a US advisory gives for its level, in its own "due to" clause

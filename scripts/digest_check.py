@@ -659,18 +659,16 @@ def expected(nl, pk, v, d):
     # has a fare grade.
     # In a window issue the badge and the weather are each card's month's.
     line("key", ("Reading the grades: {badge} "
-                 "{money}{nb}is mostly local prices against {home}, partly whether your {noun} goes further than "
-                 "usual (against its 1-year average, after inflation). "
+                 "{money}{nb}is local prices against {home}. "
                  "{shield}{nb}is the {main} advisory level (Level{nb}1{nb}={nb}A, Level{nb}2{nb}={nb}B) "
                  "unless another government is named. "
                  "{sun}{nb}is {month} usual weather."
                  + (" {plane}{nb}is the fare against the usual for that route or distance "
                     "(~{nb}={nb}estimated)." if flights else ""))
-         .format(money=MONEY, shield=SHIELD, sun=SUN, plane=PLANE, nb=NB, home=v.vs_place, noun=v.noun,
+         .format(money=MONEY, shield=SHIELD, sun=SUN, plane=PLANE, nb=NB, home=v.vs_place,
                  main=main, month="%s’s" % first if one else "that month’s",
                  badge="the badge is the Overall grade, an equal mix of the others." if one
                  else "the badge is the month’s Overall, mixing the others equally."))
-    held.append(("key", "1-year"))
     switch = "" if usd else (" Want another currency’s edition? Reply and say which, or change it in your "
                              "account on wandergrade.com (sign in with this address).")
     # The date's hyphens are U+2011 (non-breaking, same look), so a mail app
@@ -866,7 +864,7 @@ def check(nl, pk, v, d, subject, body):
         if st != BUDGET_BTN_LOOK:
             bad.append("the budget button %r is not drawn as the owner's button: %s"
                        % (x["text"], _look_diff(st, BUDGET_BTN_LOOK)))
-    # Words the small print must not break at a hyphen ("1-year", "re-grade",
+    # Words the small print must not break at a hyphen ("re-grade",
     # the date) sit in a span that can't wrap.
     for key, words in want["held"]:
         if not any(x.tag == "span" and x.style.get("white-space") == "nowrap" and norm(x.text()) == words

@@ -61,7 +61,15 @@ body {
   pointer-events: none;
   z-index: 0;
 }
-body > *:not(.bgdoodle):not(.bgseason):not(.lightbox):not(.wgtip):not(.submodal):not(.spinover):not(.mapfs) { position: relative; z-index: 1; }
+body > *:not(.bgdoodle):not(.bgseason):not(.lightbox):not(.wgtip):not(.submodal):not(.spinover):not(.mapfs):not(.skiplink) { position: relative; z-index: 1; }
+/* Off screen until focused: the first Tab stop skips the header and tabs. */
+.skiplink { position: absolute; left: 8px; top: -60px; z-index: 30; padding: 8px 12px; border-radius: 8px;
+  background: var(--card); color: var(--ink); font-weight: 700; }
+.skiplink:focus { top: 8px; }
+/* The skip link focuses <main> (app.js): no ring around the whole page. */
+#main:focus { outline: none; }
+/* The tabs moved into <main>: each keeps the positioning it had as a body child. */
+#main > * { position: relative; z-index: 1; }
 
 header, .bar, .tablewrap, footer, .tabs, .cardwide, .filterbar, .shellmain { max-width: 1200px; margin: 0 auto; padding: 0 20px; }
 
@@ -1111,13 +1119,36 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
   cursor: help; font-weight: 400; }
 .guidefx .fxspark { display: block; width: 240px; max-width: 100%; height: 46px; }
 .guidefx .fxavg { stroke: var(--line); stroke-width: 1; stroke-dasharray: 3 3; }
-/* The local price level, one line above the FX trend, same voice. */
-.guidecost { display: block; margin: 12px 0 0; font-size: 12.5px; color: var(--gray); }
+/* The local price level, under the grades line (review #11): its band word
+   answers the "Is X cheap?" most guide titles ask. Served filled on a guide
+   (guide_lines.cost); .pend keeps its room, unseen, for a reader from
+   elsewhere until renderGuideCost draws theirs (server.py _COST_HOLD). */
+/* Its room is the same whoever's line it holds: the served line is a US
+   reader's, and a reader from elsewhere gets their own words (another band
+   word, another country's name), which wrapped where the US line didn't, or
+   the other way round (the hero moved 18px for a UK reader at 390, CLS
+   0.012). One line from 561px (every reader's fits, the longest about 74
+   characters in 455px at 1280), two on a phone, the one-line ones centred in
+   it; a fixed line-height, so the font swap can't change it either. The
+   reader's own country's guide has a line too (the home line: the 100% the
+   others compare to), so the room is never left empty: the US's guide is
+   served with it, for a first visit as much as anyone. */
+.guidecost { display: block; margin: 4px 0 0; font-size: 12.5px; line-height: 18px; min-height: 18px;
+  color: var(--gray); }
+@media (max-width: 560px) { .guidecost { min-height: 36px; align-content: center; } }
+/* [hidden] has to say so here: the display above outranks the browser's own
+   [hidden] rule, and a hidden line (a guide with no figure, or another
+   guide's line on its way out) stayed on screen until app.js emptied it. */
+.guidecost[hidden] { display: none; }
+.guidecost.pend { visibility: hidden; }
 .guidecost b { color: var(--ink); }
 .guidecost .fxinfo { margin-left: 5px; cursor: help; }
+/* A mandatory daily visitor fee beside the price level (Bhutan's, app.js
+   visitorFee): ink, kept whole so it wraps as one piece. */
+.guidecost .guidefee { color: var(--ink); font-weight: 700; white-space: nowrap; }
 
 /* Guide top half in two columns from 900px (index.html .guidegrid): visa |
-   trip + AI, safety | stays + insurance, weather chart | fares + prices + FX.
+   trip + AI, safety | stays + insurance, weather chart | fares + FX.
    Each block used to take a full 1158px row with two thirds of it empty, and
    the two 12-bar charts sat one above the other. Phones keep the DOM order;
    the rule inside the grid is a phone-only fold. Three rows, no spans: a
@@ -1129,6 +1160,14 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
   .guidegrid > hr { display: none; }
   #guideVisa { grid-row: 1; grid-column: 1; }
   #guideAI { grid-row: 1; grid-column: 2; margin-top: 0; }
+  /* The trip and AI buttons stay one row beside the visa line: each takes
+     at most half of it (less half the 12px gap) and a long name wraps inside
+     its button, 61px tall. Stacked, they made row 1 100px and left a blank
+     band of 46px under the visa line (1280: "Add the United Kingdom to my
+     trip", the Falklands, the UAE and eight more; 1000: 47 guides); wrapped,
+     7px. The server's held row (guide_sizers.ai, in a display:contents
+     .gsizer) gets the same rule, so it holds what app.js draws. */
+  .guideai :is(.tripbtn, .aibtn) { max-width: calc(50% - 6px); text-wrap: balance; }
   #guideSafety { grid-row: 2; grid-column: 1; }
   .guidegrid .staycol { grid-row: 2; grid-column: 2; }
   #bestDetail { grid-row: 3; grid-column: 1; }
@@ -1341,6 +1380,10 @@ select.combosel { height: 32px; padding: 0 10px; border-radius: 8px; }
 
 /* "Plan with AI" export bar */
 .aibar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 4px; }
+/* An empty trip has nothing to plan: its green "Plan this trip with AI" only
+   answered with an error. Hidden while the bar shows the empty state (the
+   markup's own, from first paint, and renderTripBar's). */
+#tripBar:has(> .triphint) ~ .aibar { display: none; }
 .aibtn { background: var(--green-fill); color: #fff; border: none; border-radius: 10px;
   padding: 10px 16px; font-size: 14px; font-weight: 700; cursor: pointer; }
 .aibtn:hover { filter: brightness(1.06); }
@@ -1554,6 +1597,11 @@ html[data-tab="guide"] #tab-guide .cardwide { min-height: 100vh; }
 /* Canada's full text behind a guide's 📍 line (.wotip, app.js) runs long. */
 .wgtip.wide { max-width: min(480px, calc(100vw - 16px)); }
 .hzmark, [data-tip] { cursor: help; }
+/* An ⓘ that is also a link (a.muted.tiplink: tap once for the tip, again to
+   follow; app.js tip engine). The .muted rules draw it as the other ⓘ marks
+   where they are drawn (.charthead .muted); elsewhere it keeps its text's
+   colour, never a link's blue and underline. */
+a.tiplink { position: relative; color: inherit; text-decoration: none; cursor: pointer; }
 /* Viator "book activities" CTA under the things-to-do list. */
 .viatorbtn { display: inline-block; margin: 6px 0 4px; padding: 8px 14px; border: 1px solid var(--line);
   border-radius: 10px; font-size: 13.5px; font-weight: 600; color: var(--ink); text-decoration: none;
@@ -1576,6 +1624,12 @@ html[data-tab="guide"] #tab-guide .cardwide { min-height: 100vh; }
    index.html ships it [hidden] and nearly every render shows it, so removing
    its box would push the gems fold and the map down on each first render. */
 #showMore[hidden] { visibility: hidden; }
+/* The ★ want-to-go ranking before renderValue first draws it (index.html's
+   stand-in sets data-vb, renderValue drops it): no gems fold, which that
+   list never has (it vanished under the held skeleton: everything below
+   moved up 64px), and an empty list shows renderValue's hint in place of
+   the skeleton (styled out, not [hidden]: _TOP_HOLD un-hides it). */
+html[data-vb] #gemsBox, html[data-vb="empty"] #topCards > table.skeleton { display: none; }
 /* The picks note's "show" (the ✓ been countries it hides): the site's green,
    not the system LinkText, which is a dark blue on the dark theme. */
 .picksnote .linkbtn { color: var(--green); font-weight: 600; text-decoration: none; }
@@ -1739,7 +1793,10 @@ html[data-theme="dark"] .bars .col.best .fill { outline-color: var(--gray); }
    sets the row height, so the card is as short as the map allows; the country
    lists sit under the row at full width. */
 .vrow { margin-top: 10px; }
-.vrow > .map { margin-top: 0; }
+/* The map and its "Save this map" button (.vsave, below) in one box: the
+   button's corner is measured from the map's, and the box is the grid cell. */
+.vmapwrap { position: relative; }
+.vmapwrap > .map { margin-top: 0; }
 @media (min-width: 900px) {
   .vrow { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 18px; align-items: start; }
   .vrow > .visitedstats { margin-top: 0; }
@@ -1754,15 +1811,24 @@ html[data-theme="dark"] .bars .col.best .fill { outline-color: var(--gray); }
    (VISITED_HOLD): the served line stands down for a floor the real content
    can't go under — the count line plus the continent row with ✓ been (29 +
    9 + 25, measured 63 at 768), the hint line alone with only ★ want to go
-   (22), each plus the save prompt where one will show ("s": its 62px box
-   and 14px margin), one chip row either way (8 + 25 + 8 = 41). Floors, not
-   estimates: a long list still grows past them, but nothing is left hollow —
-   renderVisited drops the flag once the real content stands. */
+   (22), one chip row either way (8 + 25 + 8 = 41). Floors, not estimates: a
+   long list still grows past them, but nothing is left hollow — renderVisited
+   drops the flag once the real content stands. The save prompt ("s": accounts
+   on, not signed in) is no longer in this column: its phone line above the
+   map is held with the .vsave rules below.
+   Phones up to 430px: the badge no longer fits beside the count line, so a
+   been list with a UN member ("c", the one kind that draws the continent row)
+   draws two lines plus that row, 95px at the least (measured: 95 for 1
+   country at 350-480px and for 5 in one continent at 375-470px; 117-211px for
+   longer lists or narrower screens). Held at 63 there, the stats grew 32px+
+   and slid the newsletter box under them (CLS 0.054 at 390). 475px is where
+   the 5-country list first fits on one line; 430 keeps 40px of slack for
+   other fonts. Home nations and territories alone (England, Puerto Rico)
+   draw no continent row (61px), so they get no "c". */
 html[data-vis] #visitedStats .vstand { display: none; }
 html[data-vis*="v"] #visitedStats { min-height: 63px; }
 html[data-vis^="w"] #visitedStats { min-height: 22px; }
-html[data-vis*="v"][data-vis*="s"] #visitedStats { min-height: 139px; }
-html[data-vis^="w"][data-vis*="s"] #visitedStats { min-height: 98px; }
+@media (max-width: 430px) { html[data-vis*="c"] #visitedStats { min-height: 95px; } }
 html[data-vis] #visitedChips:empty { display: flex; min-height: 41px; }
 /* The add-a-country select, until buildVisited lists the countries and
    enhanceSelect wraps it in a .combo: the combo's width (the base rule here,
@@ -1812,17 +1878,16 @@ button.chip2 { border: 0; }
    Order among the blocks themselves is unchanged.
    =========================================================================== */
 
-/* gentle motion — all of it disabled for prefers-reduced-motion users */
+/* gentle motion — all of it disabled for prefers-reduced-motion users.
+   Nothing here runs forever: the background layers used to drift 2–6 px a
+   second (basedrift, seasondrift), where nobody could see it, repainting two
+   full-screen layers for as long as the tab stayed open; the top picks'
+   pulse ran without end. It pulses 4 times now (the legend's key too). */
 @media (prefers-reduced-motion: no-preference) {
-  .bgdoodle { animation: basedrift 360s linear infinite; }
-  .bgseason { animation: seasondrift 180s linear infinite; }
-  @keyframes basedrift  { to { background-position: -760px 760px; } }
-  @keyframes seasondrift { to { background-position: 520px 1040px; } }
-
   .gradetable tbody tr { animation: rowin .38s ease both; animation-delay: calc(var(--i, 0) * 55ms); }
   @keyframes rowin { from { opacity: 0; transform: translateY(7px); } }
 
-  .map path.toppick { animation: mappulse 2.6s ease-in-out infinite; }
+  .map path.toppick { animation: mappulse 2.6s ease-in-out 4; }
   @keyframes mappulse { 50% { opacity: .5; } }
 }
 
@@ -2266,6 +2331,16 @@ button.chip2 { border: 0; }
    strip: cells across a year, colour carries the answer, tips carry numbers. */
 .guidefares { display: block; margin: 14px 0 4px; }
 .fareshead { display: block; font-size: 13.5px; font-weight: 700; margin-bottom: 6px; }
+/* Under the bars, the chart's one booking link (renderGuideFares'
+   guideFareLink, guide_lines.fares): one line, held empty where there is no
+   link (a country a government says not to visit, or not known yet), so the
+   strip is one height and the hold below (.farecol.loading) fits it. */
+.faresearch { height: 19px; margin-top: 6px; font-size: 13px; line-height: 19px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.faresearch .ext { font-size: 11px; opacity: .6; }
+/* Its focus ring drawn inside the link: outside, the line's overflow (the
+   ellipsis) clipped it to a sliver. */
+.faresearch a:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; border-radius: 3px; }
 .farestrip { display: inline-flex; gap: 2px; }
 .farestrip .fcell { width: 13px; height: 15px; border-radius: 2px; cursor: help; }
 .farestrip.big .fcell { width: 22px; height: 18px; border-radius: 3px; }
@@ -2333,6 +2408,28 @@ button.chip2 { border: 0; }
   .charthead.compact h2 { flex: 1 1 0; min-width: 0; }
   #tab-value .herobtns { width: 100%; justify-content: flex-start; }
   #tab-value .herobtns > button { flex: 1 1 0; min-width: 0; text-align: center; }
+  /* A phone landing from the Instagram story (390x664, what its browser
+     leaves the page) showed no graded row: row #1 started at 707px. Three
+     things give way, about 100px: the section heading and its sub-line
+     (clipped, not display:none, so screen readers keep the section's
+     name; the site title above already asks the question), Share ranking
+     down to its 📸 beside the note (its name in aria-label and title), and
+     the note's "more finds under 💎 Hidden gems", whose fold is right
+     below. All three copies of the note carry .morefinds (app.js
+     renderValue, index.html's stand-in, home_picks.note), so nothing
+     moves when one replaces another. */
+  #tab-value .charthead:not(.compact) > div:first-child {
+    position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
+  }
+  .picksrow { flex-wrap: nowrap; }
+  .picksrow .picksnote { flex: 1 1 0; }
+  .picksrow .shareimg { position: relative; padding: 5px 8px; }
+  .picksrow .shareimg .btxt {
+    position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
+  }
+  .morefinds { display: none; }
 }
 
 /* ---- tap targets (measured, not guessed) ----
@@ -2496,14 +2593,53 @@ button.chip2 { border: 0; }
 
 /* Contextual save prompt in Wander List — appears once there is something to
    lose, which is the moment it persuades. The header button asks before the
-   reader has marked anything. */
-.vsave { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  margin: 14px 0 0; padding: 12px 14px; border: 1px solid var(--line);
-  border-radius: 10px; background: var(--soft); }
-.vsave button { font: inherit; font-weight: 700; font-size: 14px; padding: 8px 14px;
-  border: 0; border-radius: 8px; background: var(--green-fill); color: #fff;
-  cursor: pointer; min-height: 24px; }
-.vsave .muted { color: var(--gray); font-size: 14px; }
+   reader has marked anything. One element (#visitedSaveRow, renderVisitedStats
+   fills it), placed per width: from 561px up OVER the map, top right, just
+   left of the map's own zoom column (.mapzoom: top 10px, right 10px, 32px
+   buttons, so right 10 + 32 + an 8px gap), as tall as those buttons. A
+   card-coloured pill with the zoom buttons' 1px line holds the button and
+   the ⓘ, the button 3px inside its edge: light theme's button green is a
+   marked country's green (#0a7d28 both), and flush to the pill's edge it lost
+   its outline over a marked Russia; the frame keeps it legible over either
+   theme's map, marked or not.
+   Absolute, so it moves nothing; only its own box takes the map's clicks.
+   Full screen moves #visitedMap alone into its overlay, so it stays behind
+   (openMapFullscreen), and the share image is drawn from the lists, not the
+   page. Empty (nothing marked, signed in, accounts off), it is nothing. */
+.vsave { position: absolute; top: 10px; right: 50px; z-index: 5; height: 32px;
+  display: flex; align-items: center; gap: 6px; box-sizing: border-box; padding: 3px;
+  border-radius: 8px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
+.vsave:empty { display: none; }
+.vsave button { position: relative; font: inherit; font-weight: 700; font-size: 14px; line-height: 1;
+  height: 26px; padding: 0 11px; border: 0; border-radius: 6px; white-space: nowrap;
+  background: var(--green-fill); color: #fff; cursor: pointer; }
+/* The frame round the button still takes its clicks (the pill reads as one
+   button): its hit area reaches out over the frame to the pill's edges. */
+.vsave button::before { content: ""; position: absolute; inset: -3px 0 -3px -3px; }
+/* The ⓘ fills the pill's height inside its 3px frame, and its touch target
+   (the [data-tip]::after rule, inset -9px elsewhere) reaches back over the
+   gap and out over the frame to the pill's edges: 26 x 32, none of it over
+   the map outside the pill. */
+.vsave .muted { align-self: stretch; display: flex; align-items: center; padding: 0 3px 0 0;
+  border-radius: 0 6px 6px 0; color: var(--gray); font-size: 14px; }
+#visitedSaveRow .muted::after { inset: -3px -3px -3px -6px; }
+/* A keyboard ring in the theme's ink, which stands off either theme's map. */
+.vsave button:focus-visible, .vsave .muted:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+/* Phones: its own short line directly above the map, right-aligned to the
+   map's edge. Over a ~140px phone map the button hid Europe and Russia.
+   A returning visitor whose button will show ("s" in html[data-vis], set
+   before first paint by server.py VISITED_HOLD on the same rule:
+   accounts on, not signed in, anything marked) gets the line held empty
+   from first paint, so the map doesn't drop 40px when app.js fills it. */
+@media (max-width: 560px) {
+  .vsave { position: static; justify-content: flex-end; margin: 0 0 8px; padding: 0;
+    background: none; box-shadow: none; border-radius: 0; }
+  .vsave button { height: 32px; padding: 0 12px; border-radius: 8px; }
+  .vsave button::before { content: none; }
+  .vsave .muted { padding: 0; border-radius: 4px; }
+  #visitedSaveRow .muted::after { inset: 0 -6px; }
+  html[data-vis*="s"] .vsave:empty { display: flex; }
+}
 
 /* Share-image buttons sit in the map headers beside the legend. */
 .charthead .shareimg { margin-left: auto; align-self: center; white-space: nowrap; }
@@ -2588,7 +2724,7 @@ html[data-trip] .trippeek[hidden] { display: block; visibility: hidden; min-heig
    key and the thing it describes are visibly the same effect. */
 .legend .swatch.pulsekey { background: #0a7d28; }
 @media (prefers-reduced-motion: no-preference) {
-  .legend .swatch.pulsekey { animation: mappulse 2.6s ease-in-out infinite; }
+  .legend .swatch.pulsekey { animation: mappulse 2.6s ease-in-out 4; }
 }
 
 /* Ranked picks on the live value map — the same panel the exported PNG carries,
@@ -2693,6 +2829,10 @@ html[data-trip] .trippeek[hidden] { display: block; visibility: hidden; min-heig
 @media (pointer: coarse) {
   :root :is(input:not([type=checkbox], [type=radio], [type=range], [type=button], [type=submit], [readonly]),
     select, textarea:not([readonly])) { font-size: 16px; }
+  /* Except the tap-only short combobox (app.js enhanceSelect: read-only on a
+     touch screen so no keyboard opens): it keeps the 16px of the field it
+     is. At 14px it stood 32px tall where the select it replaces is 34. */
+  .combo-tap .combo-input { font-size: 16px; }
   /* The When/From pair was measured at 14px (97px and 120px boxes at 375);
      at 16px "September" needs the 8px this padding gives back. */
   .pickersmain .combo-input { padding-left: 6px; padding-right: 6px; }
@@ -2898,6 +3038,9 @@ a.destlink:focus-visible { outline: 2px solid var(--green); outline-offset: 2px;
 .guidegrades .ggnum { font-weight: 800; font-size: 14px; margin-left: -6px; }
 .guidegrades .ggf { display: inline-flex; align-items: center; gap: 4px; font-size: 15px; }
 .guidegrades .ggdays { font-size: 13px; color: var(--gray); }
+/* "Dec ⓘ", the month the grades are for: the widest month's width (44px at
+   14px) for every month, so changing it moves nothing beside it. */
+.guidegrades .ggmon { display: inline-block; min-width: 46px; white-space: nowrap; }
 /* Fares late (renderGuideGrades): the Overall, its number and ✈️ wait as
    grey boxes, sized by an invisible one-letter grade and number inside. */
 .guidegrades .ggph { visibility: hidden; }
@@ -2989,14 +3132,15 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
   #guideStay:empty { min-height: 154px; }
   #guideInsurance:empty { min-height: 84px; }
 }
-/* The fare column's three blocks (fares by month, local prices, FX) fill
-   from three fetches in any order, and the fares strip, arriving last, sat
-   on top and pushed the other two down 154px. Until all three have settled
-   (.farecol.loading, renderGuide) each one not yet drawn keeps its own place,
-   invisibly, at its usual height — 250px for the column at 768 (288 on a
-   phone): the strip 142 (161), the prices line 18, the FX chart 68, 86 where
-   its heading wraps (a phone, and the half-width column below ~1150px).
-   Those that never come go with the class. The strip only where the page
+/* The fare column's blocks (fares by month, FX) fill from two fetches in
+   either order, and the fares strip, arriving last, sat on top and pushed
+   what was under it down 154px. Until both have settled (.farecol.loading,
+   renderGuide) each one not yet drawn keeps its own place, invisibly, at
+   its usual height: the strip 167 (186 on a phone) with its search link's
+   line, the FX chart 68, 86 where its heading wraps (a phone, and the
+   half-width column below ~1150px). (The local-prices line was a third,
+   18px, until review #11 took it up under the grades.) Those that never
+   come go with the class. The strip only where the page
    knows it will come (data-fm: the server's cached curves for the default
    origin, or renderGuide's flight-value data): production draws it for
    about half the graded guides, and held on the rest it was given back
@@ -3004,17 +3148,14 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
    up 154px (CLS 0.14 at 1280 on Slovakia; 0.002 held only where it comes). */
 .farecol.loading > [hidden] { display: block; visibility: hidden; }
 #tab-guide:not([data-fm]) .farecol.loading > #guideFares[hidden] { display: none; }
-/* The same for the other two where the server knows they won't come
-   (data-fx, data-cost: no FX for a dollar country or one the feed doesn't
-   chart, no local prices on your own country's guide or without a figure):
-   held, Puerto Rico's column fell from 250px to 18 at 768 (CLS 0.12). */
-#tab-guide[data-fx] .farecol.loading > #guideFx[hidden],
-#tab-guide[data-cost] .farecol.loading > #guideCost[hidden] { display: none; }
-.farecol.loading > #guideFares[hidden] { min-height: 142px; }
-.farecol.loading > #guideCost[hidden] { min-height: 18px; }
+/* The same for the FX line where the server knows it won't come (data-fx:
+   no FX for a dollar country or one the feed doesn't chart): held, Puerto
+   Rico's column fell from 250px to 18 at 768 (CLS 0.12). */
+#tab-guide[data-fx] .farecol.loading > #guideFx[hidden] { display: none; }
+.farecol.loading > #guideFares[hidden] { min-height: 167px; }
 .farecol.loading > #guideFx[hidden] { min-height: 68px; }
 @media (max-width: 560px) {
-  .farecol.loading > #guideFares[hidden] { min-height: 161px; }
+  .farecol.loading > #guideFares[hidden] { min-height: 186px; }
   .farecol.loading > #guideFx[hidden] { min-height: 86px; }
 }
 @media (min-width: 900px) and (max-width: 1149px) {
@@ -3073,6 +3214,9 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
 /* A guide with no stay spots at all (data-nostay, from the server): none of
    its places is outside the zones Canada says to avoid (Ethiopia). */
 #tab-guide[data-nostay] #guideStay:empty { display: none; }
+/* …and no "Where to stay" jump chip pointing at it (it scrolled to the
+   newsletter box on Syria, Yemen, Antarctica). */
+#tab-guide[data-nostay] .guidejump [data-go="guideStay"] { display: none; }
 #tab-guide[data-level="4"] #guideSafety:is(:empty, .filling) { min-height: 243px; }
 @media (max-width: 560px) {
   #tab-guide[data-level="4"] #guideVisa:empty { min-height: 78px; }
@@ -3214,11 +3358,21 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
 .listpage .risk, .listpage .hnote { background: var(--soft); color: var(--ink); border-radius: 999px;
   padding: 1px 8px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
 .listpage .fn { font-size: 10px; margin-left: 1px; }
+/* A mandatory daily visitor fee beside a price (render_lists.fee_mark):
+   ink and whole, its full terms in the tooltip. */
+.listpage .fee { color: var(--ink); font-size: 11.5px; font-weight: 700; white-space: nowrap; cursor: help; }
 .listpage .changes { list-style: none; padding: 0; margin: 0 0 8px; }
 .listpage .changes li { padding: 8px 0; border-top: 1px solid var(--line); font-size: 13.5px; line-height: 1.5; }
 .listpage .changes li:first-child { border-top: none; }
 .listpage .changes .when { display: inline; margin: 0 6px 0 0; font-weight: 700; }
 .listpage .changes .name { font-weight: 700; }
+/* The newsletter box at the foot of /safe-and-cheap, /cheapest and
+   /dollar-strength (render_lists.subscribe_html): the guides' .subscribe
+   card; its email field gives way to the button at 320px instead of
+   pushing it out of the card. */
+.listpage .listsub { margin-top: 24px; }
+.listsub .subform { flex-wrap: wrap; justify-content: center; }
+.listsub .subform input[type=email] { flex: 1 1 200px; min-width: 0; }
 /* /privacy (fxtracker/render_privacy.py): the list pages' type, at a reading
    measure — short sections, each an h2 and a line or two. */
 .privacy { max-width: 72ch; }
@@ -3229,10 +3383,26 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
 .privacy code { font-size: .9em; overflow-wrap: anywhere; }
 .privacy .hosts { color: var(--gray); font-size: 12.5px; }
 .privacy .asof { margin: 0 0 4px; }
+/* /how-grades-work (fxtracker/render_methodology.py): /privacy's layout, plus
+   the letter bands as a row of pills and the worked examples in grey. */
+.method .bands { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13.5px; }
+.method .lband { white-space: nowrap; }
+.method .lband .gr { margin-right: 3px; }
+.method .ex { color: var(--gray); font-size: 13.5px; }
+.method .ex .gr { margin-left: 2px; }
 .listbox { background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin: 10px 0 0; }
 .listtable { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .listtable thead { display: none; }
-.listtable tbody tr { display: block; padding: 10px 12px; border-top: 1px solid var(--line); }
+/* Below 1024px each row is a card of two columns at every width, phones
+   included (one cell per line made /cheapest/february ~10,000px and
+   /dollar-strength ~27,000px tall at 390): the name across the top, then
+   the cells in pairs. From 520px a cell's label (data-l) sits beside its
+   value; below it, above the value, in short words, and a row of chips
+   that would end the card alone (render_lists._card's "wide") takes its
+   full width. A cell with only a dash (_cell's "nil") is left out of the
+   card. */
+.listtable tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 16px;
+  padding: 10px 12px; border-top: 1px solid var(--line); }
 .listtable tbody tr:first-child { border-top: none; }
 .listtable td { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; min-width: 0; }
 .listtable td::before { content: attr(data-l); flex: 0 0 6.2em; color: var(--gray); font-size: 11px;
@@ -3241,15 +3411,28 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
    and a row of chips wrap inside it. As separate items they sat side by
    side and the "Nearly made it" rows pushed the table 30px past its box at 320. */
 .listtable td .v { flex: 1 1 auto; min-width: 0; }
-.listtable td.name { display: block; font-weight: 800; font-size: 15.5px; padding-bottom: 4px; }
+.listtable td.name { grid-column: 1 / -1; display: block; font-weight: 800; font-size: 15.5px; padding-bottom: 4px; }
 .listtable td.name::before { content: none; }
 .listtable td.num { display: none; }
 /* The rank rides in the name cell below 1024px, where the # column is hidden
    (render_lists, render_cheapest, render_strength: <span class="rk">N.</span>). */
 .listtable .rk { color: var(--gray); font-weight: 700; margin-right: 2px; }
-@media (min-width: 520px) and (max-width: 1023px) {
-  .listtable tbody tr { display: grid; grid-template-columns: 1fr 1fr; column-gap: 16px; }
-  .listtable td.name { grid-column: 1 / -1; }
+@media (max-width: 1023px) {
+  .listtable td.nil { display: none; }
+}
+@media (max-width: 519px) {
+  .listtable tbody tr { column-gap: 14px; row-gap: 8px; }
+  .listtable td.wide { grid-column: 1 / -1; }
+  .listtable td { display: block; padding: 0; border-bottom: none; overflow-wrap: anywhere; }
+  .listtable td.name { padding-bottom: 0; overflow-wrap: normal; }
+  .listtable td::before { display: block; line-height: 1.3; margin-bottom: 1px; }
+  .listtable td .v { display: block; }
+  /* A pill's words wrap inside a half-width column ("High degree of
+     caution" is wider than one at 320px). */
+  .listtable .lvl { white-space: normal; line-height: 1.35; border-radius: 9px; }
+  /* /dollar-strength's "Before inflation" leaves the card on a phone: the
+     rank is by the after-inflation figure beside it. */
+  .listtable td.dsbefore { display: none; }
 }
 /* 1024, not 900: at 900-1023 the nine-column safe-and-cheap table only fits by
    scrolling inside its box, and overlay scrollbars never show that it can. */
@@ -3293,6 +3476,11 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
 .listpage .dsfig figcaption { display: flex; justify-content: space-between; gap: 12px; color: var(--gray);
   font-size: 11.5px; margin-top: 4px; }
 .listpage .dscode { font-weight: 800; }
+/* The red "Do not travel" pill beside a place any of the three governments
+   rates Level 4, linked to /do-not-travel: white on red, not the page's
+   green link colour. */
+.listpage a.lvl4 { color: #fff; text-decoration: none; margin-left: 2px; }
+.listpage a.lvl4:hover { text-decoration: underline; }
 .listpage .dspegs, .listpage .dsmore { color: var(--gray); font-size: 11.5px; font-weight: 600; white-space: nowrap;
   cursor: help; }
 .listpage .dsnone { margin: 0; padding-left: 18px; font-size: 13.5px; line-height: 1.5; max-width: 80ch; }

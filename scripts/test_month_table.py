@@ -15,20 +15,28 @@ What it holds the code to:
   * the caption: "Measured at {at}, Open-Meteo {window}; fares as of {date}",
     and "one representative point in the country" where climate.json names
     no place, never a guessed city;
+  * every table has its Rain column; where the rain is a weather station's
+    (build_climate.STATION_RAIN, climate.json "rain_src": Paro, Quito and 25
+    more whose reanalysis rain was over 1.5 times off) the caption says
+    "Temperatures measured at {at}, Open-Meteo {window}; rain: {rain_src}",
+    and a station that doesn't count days at 1 mm (rain_days None) shows
+    millimetres only, its column title without the days;
   * the fare column ("Fare from the US", price and Low/Typical/High): only
     with the country's typical range (median, i.e. MIN_MONTHS months),
     never on the UK-market guides (CV IM GG LT) or where no bookings are
     offered (Level 4), "—" for a month with no cached fare, the January row
     on the next January's fare, each band flightvalue.band's;
   * no table where scores are flat (Antarctica) or a month's temperature or
-    rain is missing; only the allowlisted guides (MONTH_TABLE), every
-    eligible one with MONTH_TABLE_ALL;
-  * the page: the block right after #bestDetail on an allowlisted guide, once,
-    with the committed climate.json for all 23; the homepage and every other
-    guide without it; app.js hides it when another country is opened in-app;
+    rain is missing; every eligible guide since review #19 (MONTH_TABLE_ALL,
+    Nov 2026), only the first 23 (MONTH_TABLE) with it off;
+  * the page: the block right after #bestDetail on a guide, once, with the
+    committed climate.json for all 186 that have the data; the homepage
+    without it; app.js hides it when another country is opened in-app;
     /guide/<slug>/<anything> is still a 404, the guide itself a 200.
+    (That each table's place is a named one is review #1's test, with the
+    named points.)
 """
-import copy, datetime, json, os, re, sys, threading, urllib.error, urllib.request
+import copy, datetime, html, json, os, re, sys, threading, urllib.error, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -144,31 +152,73 @@ CLIM["AU"] = dict(FIX, scores=[0] * 12)
 results.append(ok(rg.month_table("AU", FV, DAY) == "", "flat scores (Antarctica's all-zero year): no table"))
 CLIM["AU"] = FIX
 CLIM["AQ"] = dict(FIX, scores=REAL_CLIM["AQ"]["scores"])
+results.append(ok(rg.MONTH_TABLE_ALL and rg.month_table_on("JP") and rg.month_table("AQ", FV, DAY) == ""
+                  and "rain_mm" not in CLIM["GB-ENG"] and rg.month_table("GB-ENG", FV, DAY) == "",
+                  "MONTH_TABLE_ALL (review #19): every guide is on; Antarctica (flat) and England (no rain data) "
+                  "still get none"))
+results.append(ok(rg.month_table("JP", FV, DAY).startswith('<div id="when-to-go"'),
+                  "a guide off the first 23 with the data (Japan) gets it"))
 try:
-    rg.MONTH_TABLE_ALL = True
-    results.append(ok(rg.month_table("AQ", FV, DAY) == "" and "rain_mm" not in CLIM["GB-ENG"]
-                      and rg.month_table("GB-ENG", FV, DAY) == "" and rg.month_table_on("JP"),
-                      "MONTH_TABLE_ALL: every guide is on; Antarctica (flat) and England (no rain data) still get none"))
-    results.append(ok(rg.month_table("JP", FV, DAY).startswith('<div id="when-to-go"'),
-                      "MONTH_TABLE_ALL: a guide off the list with the data (Japan) gets it"))
-finally:
     rg.MONTH_TABLE_ALL = False
+    results.append(ok(rg.month_table("JP", FV, DAY) == "" and not rg.month_table_on("JP")
+                      and rg.month_table("AU", FV, DAY) and len(rg.MONTH_TABLE) == 23,
+                      "with MONTH_TABLE_ALL off, only the first 23 (MONTH_TABLE) have it"))
+finally:
+    rg.MONTH_TABLE_ALL = True
     CLIM["AQ"], CLIM["JP"] = REAL_CLIM["AQ"], REAL_CLIM["JP"]
-results.append(ok(rg.month_table("JP", FV, DAY) == "" and not rg.month_table_on("JP")
-                  and len(rg.MONTH_TABLE) == 23 and not rg.MONTH_TABLE_ALL,
-                  "off by default for a guide off the 23-guide allowlist"))
 
-# --- the real climate.json: all 23 allowlisted guides ---------------------------------
+# --- the real climate.json: every guide with the data ---------------------------------
 for k in list(CLIM):
     CLIM[k] = REAL_CLIM[k]
+GUIDES = [iso for _s, iso in rg.all_slugs()]
 miss = [i for i in sorted(rg.MONTH_TABLE) if not rg.month_table(i, FV, DAY)]
-results.append(ok(not miss, "every allowlisted guide has its table from the committed climate.json %s" % (miss or "")))
-at = {i: re.search(r"<caption>Measured at (.*?), Open-Meteo", rg.month_table(i)).group(1)
-      for i in rg.MONTH_TABLE if rg.month_table(i)}
+none = sorted(i for i in GUIDES if not rg.month_table(i, FV, DAY))
+results.append(ok(not miss and none == ["AQ", "GB-ENG", "GB-SCT", "GB-WLS"] and len(GUIDES) - len(none) >= 186,
+                  "%d of %d guides have their table from the committed climate.json, the first 23 among them; none "
+                  "for %s (flat, or no rain data) %s" % (len(GUIDES) - len(none), len(GUIDES), " ".join(none), miss or "")))
+# The caption is HTML: Chad's "N'Djamena" is served as N&#x27;Djamena.
+at = {i: html.unescape(re.search(r"<caption>(?:Measured|Temperatures measured) at (.*?), Open-Meteo",
+                                 rg.month_table(i)).group(1))
+      for i in GUIDES if rg.month_table(i)}
 results.append(ok(at.get("AU") == "Sydney" and at.get("CL") == "Santiago" and at.get("GL") == "Nuuk"
                   and all(v == REAL_CLIM[i].get("at", "one representative point in the country") for i, v in at.items()),
                   "each caption names climate.json's place or none: AU %s, CL %s, GL %s, PT %s"
                   % (at.get("AU"), at.get("CL"), at.get("GL"), at.get("PT"))))
+
+# Rain from a weather station (build_climate.STATION_RAIN: the reanalysis read it over
+# 1.5 times off): the caption names the station, the column stays, days only where the
+# station counts them at 1 mm; every table has its rain.
+from fxtracker import build_climate  # noqa: E402
+st = {}
+for i in ("BT", "HR", "EC"):
+    tt = rg.month_table(i, FV, DAY)
+    st[i] = (cells(rows_of(tt)[0][1]), re.search(r"<caption>(.*?)</caption>", tt).group(1),
+             cells(rows_of(tt)[5][1]), re.search(r'<th scope="col" title="([^"]*)">Rain</th>', tt).group(1))
+station_rows = sorted(i for i in GUIDES if REAL_CLIM.get(i, {}).get("rain_src"))
+no_rain_col = [i for i in GUIDES if rg.month_table(i) and ">Rain</th>" not in rg.month_table(i)]
+bt_may = (REAL_CLIM["BT"]["rain_mm"][4], REAL_CLIM["BT"]["rain_days"][4])
+results.append(ok(station_rows == sorted(build_climate.STATION_RAIN) and not no_rain_col
+                  and st["BT"][1] == "Temperatures measured at Paro, Open-Meteo 2021–2025; rain: Paro station normals 1996–2017"
+                  and st["BT"][2][2] == "%d mm · %d days" % bt_may
+                  and st["BT"][3] == "Monthly total, and the days with more than 1 mm"
+                  and REAL_CLIM["HR"]["rain_days"] is None and st["HR"][2][2] == "%d mm" % REAL_CLIM["HR"]["rain_mm"][4]
+                  and st["HR"][3] == "Monthly total"
+                  and st["HR"][1] == "Temperatures measured at Split, Open-Meteo 2021–2025; rain: Split station normals 1991–2020"
+                  and st["EC"][1].startswith("Temperatures measured at Quito, Open-Meteo 2021–2025; rain: Quito station")
+                  and all(h[:3] == ["Month", "Avg temp", "Rain"] for h, _c, _r, _t in st.values()),
+                  "station rain (%d guides): the caption names it, the Rain column stays, days only where the station "
+                  "counts them at 1 mm; every table has rain: %s" % (len(station_rows), {i: (v[1], v[2][2]) for i, v in st.items()})))
+CLIM["AU"] = dict(FIX, rain_days=None, rain_src="Sydney station normals 1991–2020")
+t3 = rg.month_table("AU", FV, DAY)
+results.append(ok(cells(rows_of(t3)[1][1])[2] == "133 mm" and "Monthly total\">Rain" in t3
+                  and re.search(r"<caption>(.*?)</caption>", t3).group(1)
+                  == "Temperatures measured at Sydney, Open-Meteo 2021–2025; rain: Sydney station normals 1991–2020; "
+                     "fares as of 28 Oct 2026"
+                  and rg.month_table("AU", FV, DAY) and not rg.month_table("AU", FV, DAY).count(" days<"),
+                  "a station row without days: \"133 mm\" cells, the caption's rain source before the fare date"))
+CLIM["AU"] = dict(FIX, rain_days=FIX["rain_days"][:11] + [None])
+results.append(ok(rg.month_table("AU", FV, DAY) == "", "a month's rain days missing (but not all of them): no table"))
+CLIM["AU"] = REAL_CLIM["AU"]
 
 # --- the page -----------------------------------------------------------------------------
 real_fv = server._guide_fv
@@ -184,9 +234,10 @@ results.append(ok(au.count('id="when-to-go"') == 1
                   and re.search(r'<div id="bestDetail"[^>]*>.*?</div></div></div>\n        <div id="when-to-go"', au, re.S)
                   and au.index('id="when-to-go"') < au.index('class="farecol')
                   and "Fare from the US" in au and "Fare from the US" in pt,
-                  "an allowlisted guide: the block once, right after #bestDetail, fares from the default origin"))
-results.append(ok("when-to-go" not in jp and "when-to-go" not in home and "{{GUIDE_MONTHS}}" not in jp + home,
-                  "the homepage and a guide off the list: no block, no bare token"))
+                  "a guide: the block once, right after #bestDetail, fares from the default origin"))
+results.append(ok(jp.count('id="when-to-go"') == 1 and "when-to-go" not in home
+                  and "{{GUIDE_MONTHS}}" not in jp + home,
+                  "a guide off the first 23 (Japan): the block once; the homepage: none, no bare token"))
 tpl = server._index_template()
 results.append(ok(tpl.count("{{GUIDE_MONTHS}}") == 1 and "{{GUIDE_CHART}}</div>{{GUIDE_MONTHS}}\n" in tpl,
                   "index.html's token has no bytes of its own (the other guides stay byte-identical)"))

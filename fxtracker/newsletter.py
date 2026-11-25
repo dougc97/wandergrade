@@ -1080,14 +1080,13 @@ def _grade_key(v, mn, flights=True, window=False):
           home_picks.best_of_window chooses: the badge's "value" is that
           month's Overall, the month the card's chip names
           (scripts/test_digest_window.py 2). The mix is the one above.
-      mostly local prices against <home>, partly whether your <money> goes
-      further than usual (against its 1-year average, after inflation)
-          picks._score: afford = 0.7 x the price level against the edition's
-          home (pl = the place's level / the home's) + 0.3 x the currency
-          move; the move is rates.compute_favorability's rate now against its
-          average over MAX_HISTORY_DAYS (364 days, _span_words' "1-year"),
-          made real by pricelevel.real_fx_pct (the inflation gap). The 💵
-          lines and the intro say "further than usual" for the same figure.
+      local prices against <home>
+          picks._score: afford is the price level against the edition's home
+          alone (pl = the place's level / the home's; review #21, Nov 2026).
+          The key used to say "mostly local prices, partly whether your
+          <money> goes further than usual" for the 0.3 x currency move the
+          grade then carried; that move is now the 💵 lines and the intro's
+          alone ("further than usual").
       the <main source> advisory level (Level 1 = A, Level 2 = B)
       unless another government is named
           _FLAG (picks.SAFE_GRADE) by the level; picks.build_variant leaves
@@ -1115,23 +1114,22 @@ def _grade_key(v, mn, flights=True, window=False):
           usual"), but a distance-based one is the year-round fare, so
           "that month's fare" would be untrue for those cards.
 
-    With `window` the key is 69 words in the USD edition: naming the month
-    in the badge and weather clauses costs one word, and "mixing the others
-    equally" says "an equal mix of the others" in two fewer, so the key
-    stays within test_digest_variants' 70.
+    With `window` the key is 54 words in the USD edition (55 with one
+    month): naming the month in the badge and weather clauses costs one
+    word, and "mixing the others equally" says "an equal mix of the others"
+    in two fewer. test_digest_variants holds both within 70 (69 with the
+    window until review #21's shorter money clause).
     """
     # Non-breaking spaces hold each icon to its "is" and each "Level 1 = A"
-    # and "~ = estimated" together, so a line never starts with "= B)";
-    # "1-year" can't break at its hyphen either.
+    # and "~ = estimated" together, so a line never starts with "= B)".
     return ("<b>Reading the grades:</b> %s "
-            "\U0001f4b0&nbsp;is mostly local prices against %s, partly whether your %s goes further than "
-            "usual (against its %s average, after inflation). "
+            "\U0001f4b0&nbsp;is local prices against %s. "
             "\U0001f6e1️&nbsp;is the %s advisory level (Level&nbsp;1&nbsp;=&nbsp;A, "
             "Level&nbsp;2&nbsp;=&nbsp;B) unless another government is named. "
             "\U0001f324️&nbsp;is %s usual weather.%s"
             % ("the badge is the month’s Overall, mixing the others equally." if window
                else "the badge is the Overall grade, an equal mix of the others.",
-               _esc(v.vs_place), _esc(v.noun), _hold("1-year"), _esc(_adv_main(v)),
+               _esc(v.vs_place), _esc(_adv_main(v)),
                "that month’s" if window else "%s’s" % _esc(mn),
                " ✈️&nbsp;is the fare against the usual for that route or distance "
                "(~&nbsp;=&nbsp;estimated)." if flights else ""))

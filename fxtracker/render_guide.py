@@ -23,7 +23,7 @@ import os
 import re
 import sys
 
-from . import avoid_marks, flightvalue, guide_facts, guide_sizers, pricelevel
+from . import avoid_marks, flightvalue, guide_facts, guide_sizers, picks, pricelevel
 
 PUBLIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "public")
 SITE = "https://wandergrade.com"
@@ -221,8 +221,10 @@ def _mon_year(d, full=False):
 
 
 def _band_q(f):
-    """"Cheap" or "Expensive": which question the title asks."""
-    return "Cheap" if f.get("band") in ("cheap", "very cheap") else "Expensive"
+    """"Cheap" or "Expensive": which question the title asks. "a bit cheaper"
+    (75-90%, review #20) still asks "Cheap": whether those 16 titles should
+    stop asking it waits on Search Console (review #20 option b)."""
+    return "Cheap" if f.get("band") in ("cheap", "very cheap", "a bit cheaper") else "Expensive"
 
 
 def _months_ranges(best):
@@ -358,7 +360,14 @@ def _desc(iso, f, asof):
                    else (n, nt))
         P = None
         if has_p:
-            extra = ([f["band"]] if band and f.get("band") else []) + (
+            # A mandatory daily visitor fee (Bhutan's) in the band's place:
+            # "very cheap" beside US$100 a night misled, as on the 💰 line.
+            # In the 💰 line's words, and kept on every rung: a fact the price
+            # is wrong without, not a verdict to drop for room (Bhutan's
+            # curated months pushed the band rung, and the fee went with it).
+            fee = visitor_fee(iso)
+            word = fee_short(fee) if fee else (f.get("band") if band else None)
+            extra = ([word] if word else []) + (
                 ["%s-wide figure" % ("UK" if f.get("plof") == "GB" else d["names"].get(f["plof"], f["plof"]))]
                 if f.get("plof") else [])
             P = "%s: local prices ≈ %d%% of the US%s." % (
@@ -449,26 +458,92 @@ def meta_numberfree(iso):
     return _desc(iso, {}, None)
 
 
+def cost_lead(band):
+    """'Very cheap: local' — the 💰 line opens with its band word (review #11):
+    most guide titles ask "Is X Cheap to Visit?", and the page answered only
+    in numbers. Plain 'Local' with no band (a Level 4 guide gets none: no
+    bargain talk where a government says not to go). app.js costLead."""
+    return band[0].upper() + band[1:] + ": local" if band else "Local"
+
+
 def _cost_line(iso, f, asof):
-    """'Local prices ≈ 47% of the US (Sep 2026)' — the hydrated 💰 line's words."""
+    """'Very cheap: local prices ≈ 47% of the US (Sep 2026)' — the hydrated
+    💰 line's words when live rates didn't load (renderGuideCost), for a
+    reader from the US: the band is measured against the US, so app.js
+    drops it for any other reader. No band word at Level 4 nor beside a
+    mandatory visitor fee (Bhutan's)."""
     if f.get("pct") is None:
         return ""
     tag = _mon_year(asof)
     if f.get("plof"):
         tag = "%s figure, %s" % ("UK-wide" if f["plof"] == "GB" else
                                  _load()["names"].get(f["plof"], f["plof"]) + "-wide", tag)
-    return "Local prices ≈ %d%% of the US (%s)" % (f["pct"], tag)
+    return "%s prices ≈ %d%% of the US (%s)" % (
+        cost_lead(None if f.get("adv") == 4 or visitor_fee(iso) else f.get("band")), f["pct"], tag)
+
+
+def visitor_fee(iso):
+    """The mandatory daily fee a visitor from the US pays (visa.json's "fee":
+    Bhutan's Sustainable Development Fee) as {usd, per, name, until, local},
+    or None: the served pages are the US reader's (app.js visitorFee gives
+    an Indian reader their own rate). Not in the price level, which prices
+    what residents pay: said beside it on the guide and the list rows, and
+    it keeps a country off the lists' rules (render_lists.SAFE rule,
+    render_cheapest) and every best-value ranking (picks.fee_isos), and the
+    band word off its price line (no "Very cheap" beside US$100 a night).
+    picks.visitor_fee on this module's copy of visa.json."""
+    return picks.visitor_fee(iso, _load()["visa"])
+
+
+def fee_short(fee):
+    """'+ $100/night fee': the fee beside a price, in as few words as fit; a
+    nationals' own rate in its currency ('+ ₹1,200/night fee', picks.visitor_fee
+    with an origin). app.js feeShort."""
+    if fee.get("cur"):
+        return "+ %s%s/%s fee" % (fee["symbol"], picks.fee_amount(fee["amount"], fee["cur"]), fee.get("per") or "day")
+    return "+ $%s/%s fee" % (format(int(fee["usd"]), ","), fee.get("per") or "day")
+
+
+def fee_tip(fee):
+    """The fee in full, for a tooltip: who charges it, how much, until when,
+    and who pays a rate of their own instead (visa.json "local": "Indian
+    nationals pay ₹1,200 a night."). A nationals' own rate: its name, whose
+    and how much. app.js feeTip."""
+    per = fee.get("per") or "day"
+    if fee.get("cur"):
+        tip = "%s%s: %s%s per person per %s, on top of what you pay to stay" % (
+            fee.get("name") or "Mandatory visitor fee", " for " + fee["who"] if fee.get("who") else "",
+            fee["symbol"], picks.fee_amount(fee["amount"], fee["cur"]), per)
+    else:
+        tip = "%s: US$%s per person per %s, on top of what you pay to stay" % (
+            fee.get("name") or "Mandatory visitor fee", format(int(fee["usd"]), ","), per)
+    try:
+        u = datetime.date.fromisoformat(str(fee.get("until"))[:10])
+        tip += " (set until %d %s %d)" % (u.day, MON[u.month - 1], u.year)
+    except (TypeError, ValueError):
+        pass
+    tip += ". Not in the price level."
+    if not fee.get("cur"):
+        for loc in (fee.get("local") or {}).values():
+            if isinstance(loc, dict) and loc.get("who") and loc.get("amount"):
+                tip += " %s pay %s%s a %s." % (loc["who"], loc.get("symbol") or "%s " % loc.get("cur", ""),
+                                               picks.fee_amount(loc["amount"], loc.get("cur")), per)
+    if fee.get("note"):
+        tip += " " + fee["note"].rstrip(".") + "."
+    return tip
 
 
 def _safety_line(iso, f, asof):
-    """'Level 3 · Reconsider travel — Safety · per US State Dept (Sep 2026)' —
-    the hydrated 🛡️ badge, attributed to whoever set it."""
+    """'Level 3 · Reconsider travel — Safety · per US State Dept (checked Sep
+    2026)' — the hydrated 🛡️ badge, attributed to whoever set it. "checked":
+    the month is when the site last read the list, not when the government
+    issued the advisory (Thailand's is dated 7 Jul 2026)."""
     lvl, src = f.get("adv"), f.get("src")
     if not lvl:
         return ""
     badge = lvl_words(src, lvl) if src == "de" else "Level %d · %s" % (lvl, lvl_words(src, lvl))
     who = ADV_SRC_SHORT.get(src, ADV_SRC_SHORT["us"])
-    tag = _mon_year(asof)
+    tag = "checked " + _mon_year(asof)
     if f.get("advof"):
         tag = "%s advisory, %s" % (_load()["names"].get(f["advof"], f["advof"]), tag)
     return "%s — Safety · per %s (%s)" % (badge, who, tag)
@@ -551,11 +626,13 @@ def _insurance_link(slug):
 # their "best time to visit X" searches; the chart answers them only in bars
 # and hover titles. Its own host after #bestDetail (server.py GUIDE_MONTHS),
 # outside the blocks app.js rewrites; app.js hides it when another country is
-# opened in-app. Rolled out first to the guides with measured best-time
-# demand; MONTH_TABLE_ALL turns it on for every guide with the data.
+# opened in-app. Rolled out first (Oct 2026) to the 23 guides with measured
+# best-time demand (MONTH_TABLE); on every guide with the data since review
+# #19 (Doug, Nov 2026: MONTH_TABLE_ALL), each measured at a named place where
+# visitors spend their time (climate.json "at", review #1).
 MONTH_TABLE = {"PR", "DO", "CV", "LA", "IM", "MA", "CI", "TL", "GL", "AU", "SI", "OM", "PG", "AZ",
                "PT", "CL", "SE", "MU", "CH", "TG", "HT", "GG", "CM"}
-MONTH_TABLE_ALL = False
+MONTH_TABLE_ALL = True
 # Guides whose best-time readers are mostly in the UK (Search Console): a fare
 # from the US answers nobody there, so the table leaves that column out.
 UK_MARKET = {"CV", "IM", "GG", "LT"}
@@ -577,7 +654,10 @@ def _money(p):
 def month_table(iso, fv=None, fares_at=None, no_bookings=False):
     """The #when-to-go block for a guide, or "" (not rolled out to it, or
     climate.json lacks a month's temperature or rain, or its scores are flat:
-    Antarctica's are all 0). fv: flightvalue.build() for the US, from the
+    Antarctica's are all 0). Rain days are shown where the row has them (a
+    station's rain, build_climate.STATION_RAIN, has none when the station
+    counts days at another threshold: millimetres only), and a row whose
+    rain is a station's names it in the caption (climate.json "rain_src"). fv: flightvalue.build() for the US, from the
     caches; fares_at: the date of the fares it is built on. The fare column
     needs the country's typical range (median: MIN_MONTHS months of fares,
     the Flights tab's rule) and is left off for UK_MARKET guides and where
@@ -588,10 +668,12 @@ def month_table(iso, fv=None, fares_at=None, no_bookings=False):
         return ""
     d = _load()
     c = d["clim"].get(iso) or {}
-    cols = [c.get(k) or [] for k in ("scores", "temps", "rain_mm", "rain_days")]
-    if any(len(x) != 12 or None in x for x in cols) or len(set(cols[0])) < 2:
+    cols = [c.get(k) or [] for k in ("scores", "temps", "rain_mm")]
+    rain_days = c.get("rain_days")
+    if (any(len(x) != 12 or None in x for x in cols) or len(set(cols[0])) < 2
+            or (rain_days is not None and (len(rain_days) != 12 or None in rain_days))):
         return ""
-    scores, temps, rain_mm, rain_days = cols
+    scores, temps, rain_mm = cols
     best = set(c.get("best") or [])
     hazards = [h for h in (d["acts"].get(iso) or {}).get("hazards") or [] if isinstance(h, dict) and h.get("note")]
     fc = ((fv or {}).get("countries") or {}).get(iso) or {}
@@ -600,10 +682,11 @@ def month_table(iso, fv=None, fares_at=None, no_bookings=False):
         key = {int(k[5:7]): k for k in fv.get("months") or []}
         fares = {m: ((fc.get("curve") or {}).get(key.get(m)) or [None])[0] for m in range(1, 13)}
     e = lambda x: html.escape(str(x), quote=True)
-    head = ['<th scope="col">Month</th>', '<th scope="col">Avg temp</th>',
-            '<th scope="col" title="Monthly total, and the days with more than 1 mm">Rain</th>',
-            '<th scope="col" title="Weather comfort, 0–100; ★ = %s">Weather score</th>'
-            % ("the curated best months to visit" if c.get("curated") else "the best-weather months")]
+    head = ['<th scope="col">Month</th>', '<th scope="col">Avg temp</th>']
+    head.append('<th scope="col" title="Monthly total%s">Rain</th>'
+                % (", and the days with more than 1 mm" if rain_days else ""))
+    head.append('<th scope="col" title="Weather comfort, 0–100; ★ = %s">Weather score</th>'
+                % ("the curated best months to visit" if c.get("curated") else "the best-weather months"))
     if hazards:
         head.append('<th scope="col" title="A month-level hazard; see the notes under the table">⚠️</th>')
     if fares:
@@ -614,10 +697,11 @@ def month_table(iso, fv=None, fares_at=None, no_bookings=False):
     for m in range(1, 13):
         i, t = m - 1, temps[m - 1]
         cells = ['<th scope="row">%s</th>' % MON_FULL[i],
-                 '<td>%d°C<span class="wtg2"><span class="wtgsep"> / </span>%d°F</span></td>' % (t, pricelevel.js_round(t * 9 / 5 + 32)),
-                 '<td>%d mm<span class="wtg2"><span class="wtgsep"> · </span>%d %s</span></td>'
-                 % (rain_mm[i], rain_days[i], "day" if rain_days[i] == 1 else "days"),
-                 "<td>%d%s</td>" % (scores[i], " ★" if m in best else "")]
+                 '<td>%d°C<span class="wtg2"><span class="wtgsep"> / </span>%d°F</span></td>' % (t, pricelevel.js_round(t * 9 / 5 + 32))]
+        cells.append('<td>%d mm<span class="wtg2"><span class="wtgsep"> · </span>%d %s</span></td>'
+                     % (rain_mm[i], rain_days[i], "day" if rain_days[i] == 1 else "days")
+                     if rain_days else "<td>%d mm</td>" % rain_mm[i])
+        cells.append("<td>%d%s</td>" % (scores[i], " ★" if m in best else ""))
         if hazards:
             notes = [h["note"] for h in hazards if m in (h.get("months") or [])]
             cells.append('<td><span title="%s">⚠️</span></td>' % e("; ".join(notes)) if notes else "<td></td>")
@@ -628,7 +712,10 @@ def month_table(iso, fv=None, fares_at=None, no_bookings=False):
                                           '<span class="fvband %s">%s</span></span>' % (_money(p), b, b.capitalize())))
         rows.append('<tr id="%s"%s>%s</tr>' % (MONTH_IDS[i], ' class="best"' if m in best else "", "".join(cells)))
     where = c.get("at") or "one representative point in the country"
-    cap = "Measured at %s, Open-Meteo %s" % (where, c.get("window") or "")
+    cap = "%s at %s, Open-Meteo %s" % ("Temperatures measured" if c.get("rain_src") else "Measured", where,
+                                       c.get("window") or "")
+    if c.get("rain_src"):
+        cap += "; rain: %s" % c["rain_src"]
     if fares and fares_at:
         cap += "; fares as of %s" % _day(fares_at)
     lines = "".join('<div class="hazardline">⚠️ <b>%s:</b> %s</div>'
@@ -685,7 +772,10 @@ def render(iso, fv=None, fares_at=None, no_bookings=False, notes=None):
     # snapshot — and what the description claims, said on the page.
     cost = _cost_line(iso, f, asof)
     if cost:
-        p.append("<p>💰 %s</p>" % html.escape(cost))
+        # A mandatory daily visitor fee (Bhutan's) beside the figure, as the
+        # hydrated line has it (app.js renderGuideCost, review #10).
+        fee = visitor_fee(iso)
+        p.append("<p>💰 %s%s</p>" % (html.escape(cost), (" %s" % html.escape(fee_short(fee))) if fee else ""))
     safety = _safety_line(iso, f, asof)
     if safety:
         p.append("<p>🛡️ %s</p>" % html.escape(safety))
@@ -735,7 +825,10 @@ def render(iso, fv=None, fares_at=None, no_bookings=False, notes=None):
     vline = _visa_line(v, d["visa"].get("_verified"))
     if vline:
         p.append(vline)
-    p.append(_insurance_link(slug))
+    # No insurance under Level 4, as app.js renderGuideInsurance and
+    # styles.css (data-level) have it for the default US reader.
+    if _facts(iso, doc).get("adv") != 4:
+        p.append(_insurance_link(slug))
 
     return {
         "iso": iso,
@@ -771,9 +864,10 @@ def render(iso, fv=None, fares_at=None, no_bookings=False, notes=None):
         # The weather chart's month-hazard lines (monsoon, smoke season…):
         # 25px each at 768, the chart's whole spread between countries.
         "hz": len(a.get("hazards") or []),
-        # The snapshot's price figure: without one the guide's local-prices
-        # line has nothing to say either (Taiwan, Cuba), so its room isn't held.
-        "pct": _facts(iso, doc).get("pct"),
+        # The dated snapshot's 💰 line (the SSR block's), for server.py's
+        # #guideCost when its live rates aren't in: what renderGuideCost
+        # draws then too. "" past the staleness guard or with no figure.
+        "cost": cost,
     }
 
 

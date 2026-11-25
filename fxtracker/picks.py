@@ -3,8 +3,9 @@
 Generates the monthly newsletter's graded destination picks using the same
 data and formulas the website uses, so the email matches what users see:
 
-  Affordability = cheapness (PPP price level, carried forward for inflation)
-                  nudged by the REAL FX move vs the 1-yr average
+  Affordability = cheapness alone (PPP price level, carried forward for
+                  inflation); the REAL FX move vs the 1-yr average is reported
+                  beside it ("fx"), not graded (review #21, Nov 2026)
   Safety        = advisory level (1-3); unrated countries are not graded
   Weather       = Open-Meteo climate comfort score for the chosen month
                   (left out of the mean where a country has no climate data)
@@ -140,17 +141,50 @@ def clamp100(x):
     return max(0, min(100, js_round(x)))
 
 
+# app.js grade(): the lowest score each letter takes, best first; below the
+# last is F. /how-grades-work (fxtracker/render_methodology.py) prints this
+# table, so the page and the letters can't disagree.
+GRADE_BANDS = ((93, "A+"), (85, "A"), (78, "B+"), (68, "B"), (55, "C"), (42, "D"))
+
+
 def grade(score):
     if score is None:
         return "—"
-    return ("A+" if score >= 93 else "A" if score >= 85 else "B+" if score >= 78
-            else "B" if score >= 68 else "C" if score >= 55 else "D" if score >= 42
-            else "F")
+    return next((g for lo, g in GRADE_BANDS if score >= lo), "F")
 
 
 # Safety grade comes straight from the advisory tier (app.js SAFE_GRADE), so the
 # letter matches the advisory level exactly. No advisory => not graded at all.
 SAFE_GRADE = {1: "A", 2: "B", 3: "D"}
+# The Safety score behind that letter (app.js valueScores), what the Overall
+# averages. Level 4 is never scored: _score drops the country.
+SAFE_SCORE = {1: 100, 2: 70, 3: 35}
+
+# Affordability (app.js valueScores; scripts/parity holds the two equal) is
+# the price level alone since review #21 (Doug, Nov 2026):
+#   afford = (AFF_PL_ZERO - pl) / AFF_PL_SPAN x 100, clamped 0-100, so full
+#            marks at a price level of AFF_PL_ZERO - AFF_PL_SPAN (0.15: 15% of
+#            home prices) and none at AFF_PL_ZERO (130%).
+# It was 0.7 x a price part that maxed at 35% + 0.3 x the home currency's
+# real move against its 1-year average, so under 35% the move alone ordered
+# countries, and it was partly counted twice. The move is still reported
+# (the payload's "fx", the email's 💵 line, the site's currency chip), not
+# graded.
+AFF_PL_ZERO = 1.3
+AFF_PL_SPAN = 1.15
+# Flights: a fare at the route's (or the distance's) typical scores FLY_TYPICAL;
+# each 1% under or over moves it FLY_SLOPE / 100 points. An estimated fare
+# (no cached fare for the route) counts as typical.
+FLY_TYPICAL = 70
+FLY_SLOPE = 100
+
+
+def afford_score(pl):
+    """Affordability for a price level `pl` against the home (1.0 = the same
+    prices): app.js valueScores' afford. _score grades with it and
+    /how-grades-work prints its examples from it."""
+    return clamp100(((AFF_PL_ZERO - pl) / AFF_PL_SPAN) * 100)
+
 
 # The site's default priorities (app.js WEIGHT_DEFS/PRI_W: high 3, med 2):
 # every factor Med since 2026-10-14 (affordability was High, a leftover of
@@ -166,12 +200,82 @@ SITE = "https://wandergrade.com"
 NAME_FIX = {"US": "United States", "BA": "Bosnia and Herzegovina", "CD": "DR Congo",
             "CG": "Republic of the Congo", "CF": "Central African Republic",
             "DO": "Dominican Republic", "GQ": "Equatorial Guinea", "SS": "South Sudan",
-            "SB": "Solomon Islands", "EH": "Western Sahara", "TF": "French Southern Territories"}
+            "SB": "Solomon Islands", "EH": "Western Sahara", "TF": "French Southern Territories",
+            "MO": "Macau", "FM": "Micronesia"}
 
 
 def _load(name):
     with open(os.path.join(PUBLIC, name), encoding="utf-8") as f:
         return json.load(f)
+
+
+# Bhutan's fee in visa.json (checked 2026-11-24): US$100 a night until 31 Dec
+# 2029, the Department of Tourism's announcement of 1 Nov 2026 ("Royal
+# Government extends 50% SDF Waiver until December 2029", bhutan.travel/
+# announcements; the waiver halves the US$200 rate), as Wikipedia's "Visa
+# policy of Bhutan" and Daily Bhutan report it; it had been set to end on
+# 31 Aug 2027. Indian nationals pay Nu 1,200 (or the same in rupees) a night
+# (bhutan.travel/faqs): its "local" rate. Bangladesh's lower rate is for its
+# first 15,000 guests only and the Maldives' could not be found on an
+# official page, so both stay on the US-dollar rate here.
+def visitor_fee(iso, visa=None, origin=None):
+    """The mandatory daily fee a visitor pays (visa.json's "fee": Bhutan's
+    Sustainable Development Fee), or None. `visa`: visa.json as loaded, else
+    it is read here. `origin`: the reader's home country (the site takes it
+    as their passport too). Where the fee names a rate for that country's
+    own nationals ("local": Indian nationals' ₹1,200 a night) it is that
+    rate, {amount, cur, symbol, who, per, name}; else, and with no origin,
+    the US-dollar rate everyone else pays, visa.json's own {usd, per, name,
+    until, local}. No part of the price level, which prices what residents
+    pay: the guide says it beside the price (render_guide.visitor_fee) and
+    fee_isos keeps a country whose US-dollar rate applies out of every
+    ranking. app.js FEE_LOCAL holds each local rate as this returns it
+    (scripts/test_home_picks.py holds the two equal)."""
+    v = (visa if visa is not None else _load("visa.json")).get(iso) or {}
+    f = v.get("fee") if isinstance(v, dict) else None
+    if not (isinstance(f, dict) and isinstance(f.get("usd"), (int, float)) and f["usd"] > 0):
+        return None
+    loc = (f.get("local") or {}).get(origin) if origin and isinstance(f.get("local"), dict) else None
+    if isinstance(loc, dict) and isinstance(loc.get("amount"), (int, float)) and loc["amount"] > 0 and loc.get("cur"):
+        out = {"amount": loc["amount"], "cur": loc["cur"], "symbol": loc.get("symbol") or loc["cur"] + " ",
+               "who": loc.get("who") or "", "per": f.get("per") or "day",
+               "name": f.get("name") or "Mandatory visitor fee"}
+        if loc.get("until"):
+            out["until"] = loc["until"]
+        return out
+    return f
+
+
+def fee_amount(n, cur):
+    """A fee's figure with its digits grouped: 1200 -> '1,200', and rupees the
+    Indian way (150000 -> '1,50,000'). app.js feeAmount."""
+    s = str(int(round(n)))
+    if cur != "INR" or len(s) <= 3:
+        return format(int(round(n)), ",")
+    head, tail = s[:-3], s[-3:]
+    pairs = []
+    while len(head) > 2:
+        pairs.insert(0, head[-2:])
+        head = head[:-2]
+    return ",".join(([head] if head else []) + pairs + [tail])
+
+
+def fee_isos(visa=None, origin=None):
+    """The countries whose visitor_fee for a reader from `origin` is the
+    US-dollar rate (today Bhutan, for everyone but Indian readers; with no
+    origin, every fee country). No best-value ranking lists them: the
+    newsletter's picks and gems (build_variant, by each edition's home), the
+    homepage's served Top Picks (home_picks.rank, the US reader's) and
+    app.js renderValue's Top Picks, Hidden gems, ★ list and Full ranking
+    table (its feeUnranked: FEE_ISOS less the FEE_LOCAL rates for the
+    reader's home, which scripts/test_home_picks.py holds equal to this), as
+    the cheap lists don't (render_lists.safe_rows, render_cheapest). Their
+    grades stand everywhere else (the guide, the map, the Data tab): they
+    grade local prices, and US$100 a night on top of a 23% price level is no
+    bargain to rank on. A local rate (₹1,200 a night, a tourist tax's size)
+    is ranked like any other country, its band word kept."""
+    visa = visa if visa is not None else _load("visa.json")
+    return {iso for iso in visa if "usd" in (visitor_fee(iso, visa, origin) or {})}
 
 
 def flag(iso):
@@ -587,15 +691,16 @@ def _score(iso, month, ppp, climate, rate_by_code, strength_by_code, adv_by_iso,
     cur = CUR_BY_ISO.get(iso)
     cl = climate.get(iso)
 
-    aff = clamp100(((1.3 - pl) / 0.95) * 100)
     # The dollar's move vs its 1-yr average, net of the inflation gap: a steadily
     # depreciating high-inflation currency always sits above its own average.
+    # Not in any grade since review #21 (Nov 2026): it is the payload's "fx",
+    # the email's 💵 line and the site's currency chip.
     nominal = strength_by_code.get(cur) if cur and cur != home_cur else None
     real = pricelevel.real_fx_pct(nominal, iso, home_iso, ppp)
-    fx = clamp100(50 + real * 6.25) if real is not None else 50
     comps = {
-        "afford": clamp100(aff * 0.7 + fx * 0.3),
-        "safe": {1: 100, 2: 70, 3: 35}.get(adv, 70),
+        # Affordability is the price level alone (afford_score; review #21).
+        "afford": afford_score(pl),
+        "safe": SAFE_SCORE.get(adv, 70),
     }
     # No climate entry = no weather measure, averaged over the rest (app.js
     # wxKnown). A stand-in 50 put a D in the email that the site never shows.
@@ -614,7 +719,7 @@ def _score(iso, month, ppp, climate, rate_by_code, strength_by_code, adv_by_iso,
     mf = month_fare(fares.get("fv"), iso, month) if fares else None
     if mf:
         fare, dev = mf
-        comps["fly"] = clamp100(70 - dev * 100)
+        comps["fly"] = clamp100(FLY_TYPICAL - dev * FLY_SLOPE)
         fly_basis = "month"
     elif fares and fares["prices"].get(iso) is not None:
         fare = fares["prices"][iso]
@@ -627,8 +732,8 @@ def _score(iso, month, ppp, climate, rate_by_code, strength_by_code, adv_by_iso,
         # fares) Argentina, Chile and El Salvador got Flights A+ and filled the
         # CNY picks. Mirrors app.js valueScores; US-origin estimates already
         # sat at 70, so the USD digest is unchanged.
-        comps["fly"] = (70 if iso in fares["est"]
-                        else clamp100(70 + (1 - deal / base) * 100) if base
+        comps["fly"] = (FLY_TYPICAL if iso in fares["est"]
+                        else clamp100(FLY_TYPICAL + (1 - deal / base) * FLY_SLOPE) if base
                         else clamp100((fares["max"] - deal) / (fares["max"] - fares["min"]) * 100)
                         if fares["max"] > fares["min"] else 50)
         fly_basis = "distance"
@@ -931,9 +1036,12 @@ def build_variant(shared, v, n_picks=5, n_gems=3, cover_check=None):
 
     `picks` are the most-popular destinations (by tourism receipts) ranked by
     value; `gems` are off-the-beaten-path high-value ones. Both exclude Level 3
-    (Reconsider Travel) and Level 4, matching the site's default "safe" floor.
-    Picks are enriched with a cover photo + things-to-do; gems stay compact.
-    A non-USD edition leaves its own home country out (v.exclude_home).
+    (Reconsider Travel) and Level 4, matching the site's default "safe" floor,
+    and any country with a mandatory daily visitor fee in US dollars for the
+    edition's home (fee_isos: Bhutan, but not for the INR edition, whose
+    readers pay the Indian nationals' rate), as the site's Top Picks and
+    Hidden gems do. Picks are enriched with a cover photo + things-to-do;
+    gems stay compact. A non-USD edition leaves its own home country out (v.exclude_home).
 
     With gather_window()'s window, each country is scored in every window
     month and graded in its best (home_picks.best_of_window: the highest
@@ -962,6 +1070,7 @@ def build_variant(shared, v, n_picks=5, n_gems=3, cover_check=None):
 
     months = win or [month]
     scored = []
+    fee = fee_isos(origin=v.home_iso)
     for iso in CUR_BY_ISO:
         if v.exclude_home and iso == v.home_iso:
             continue
@@ -972,7 +1081,9 @@ def build_variant(shared, v, n_picks=5, n_gems=3, cover_check=None):
             if s:
                 by_month[m] = s
         best = best_of_window(by_month, months)
-        if not best or best["s"]["advLvl"] == 3:   # default "safe" floor: drop Level 3 (4 already gone)
+        # The default "safe" floor drops Level 3 (4 is already gone), and a
+        # mandatory daily visitor fee keeps a country out (fee_isos).
+        if not best or best["s"]["advLvl"] == 3 or iso in fee:
             continue
         s = best["s"]
         if win:
