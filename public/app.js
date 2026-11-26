@@ -537,6 +537,44 @@ function sortRows(rows, state, getters, nameOf) {
     return dir * (va - vb) || tie(a, b);
   });
 }
+// A sort button's accessible name: header words are drawn in capitals
+// (styles.css th { text-transform: uppercase }, which .sortbtn inherits) and
+// Chrome names a button from the drawn text, so screen readers met
+// "DESTINATION", "PRICE LEVEL", "VS 1-YR AVG Ⓘ" (the ⓘ capitalised too). The
+// label is the words as written: no aria-hidden emoji, no ⓘ tip ([data-tip])
+// and, of a long/short pair (.lbl-lg/.lbl-sm), only the half on screen now: a
+// phone's Currency header reads "VS AVG", so its name is "vs avg", not "vs
+// 1-yr avg" (a name must hold the words a reader sees, WCAG 2.5.3, so voice
+// control's "tap vs avg" finds it). sortLblWidth renames them when the width
+// swaps the pair. Set wherever a header's words are: markSort, wireSort at
+// boot, restoreShellText (a guide serves them as comments), and the headers
+// that rewrite theirs (renderRates, renderAfford, renderAdvisories,
+// renderFlights).
+function nameSortBtn(b) {
+  if (!b) return;
+  let s = "";
+  const shown = (c) => !(c.classList.contains("lbl-lg") || c.classList.contains("lbl-sm"))
+    || getComputedStyle(c).display !== "none";
+  const walk = (n) => n.childNodes.forEach((c) => {
+    if (c.nodeType === 3) s += c.nodeValue;
+    else if (c.nodeType === 1 && c.getAttribute("aria-hidden") !== "true" && !c.hasAttribute("data-tip")
+             && shown(c)) walk(c);
+  });
+  walk(b);
+  s = s.replace(/\s+/g, " ").trim();
+  if (s) b.setAttribute("aria-label", s); else b.removeAttribute("aria-label");
+}
+// styles.css swaps the .lbl pairs at 600/601 (375-600 everywhere, all of
+// 0-600 inside #tab-data) and at 374/375: rename every sort button when the
+// width crosses either.
+function sortLblWidth() {
+  document.querySelectorAll("th.sortable .sortbtn").forEach((b) => nameSortBtn(b));
+}
+if (window.matchMedia) for (const q of ["(max-width: 600px)", "(max-width: 374px)"]) {
+  const mq = matchMedia(q);
+  if (mq.addEventListener) mq.addEventListener("change", sortLblWidth);
+  else if (mq.addListener) mq.addListener(sortLblWidth);
+}
 // WAI-ARIA APG sortable table: the th keeps its columnheader role (a role on
 // the th itself would hide aria-sort and break header/cell association) and
 // a real <button> inside it is the control, so Enter/Space and focus come
@@ -545,18 +583,23 @@ function sortRows(rows, state, getters, nameOf) {
 // the tab order.
 function markSort(theadSel, state) {
   document.querySelectorAll(theadSel + " th.sortable").forEach((th) => {
-    if (!th.querySelector(".sortbtn")) {
-      const b = document.createElement("button");
+    let b = th.querySelector(".sortbtn");
+    if (!b) {
+      b = document.createElement("button");
       b.type = "button"; b.className = "sortbtn";
       while (th.firstChild) b.appendChild(th.firstChild);
       th.appendChild(b);
     }
+    nameSortBtn(b);
     const cur = th.dataset.sk === state.key;
     th.dataset.sortdir = cur ? (state.asc ? "asc" : "desc") : "";
     th.setAttribute("aria-sort", cur ? (state.asc ? "ascending" : "descending") : "none");
   });
 }
 function wireSort(theadSel, state, firstAsc, rerender) {
+  // Headers already on the page (the markup's, the served Top Picks) are
+  // named now, not at their table's first render.
+  document.querySelectorAll(theadSel + " th.sortable .sortbtn").forEach((b) => nameSortBtn(b));
   const act = (th) => {
     const sk = th.dataset.sk;
     if (state.key === sk) state.asc = !state.asc;
@@ -691,6 +734,7 @@ function renderRates(data) {
   // Into the sort button, not the th: textContent on the th would wipe it.
   const rch = $("rateColHead");
   (rch.querySelector(".sortbtn") || rch).textContent = `1 ${base} =`;
+  nameSortBtn(rch.querySelector(".sortbtn"));
   // Says "fixed at a year" on purpose: the chart's window toggle sits directly
   // above this column and looks like it drives it. It must not — this figure
   // is every currency chip on Top Picks and the guides (and the newsletter's
@@ -844,10 +888,30 @@ let _ratesSeq = 0, _ratesRiskWait = false, _ratesRiskDone = false;
 // Whether the Currency view knows which rows the risk filter hides: its
 // summary count and the map's gains list wait for it (the stand-ins hold).
 const ratesRiskKnown = () => showRisky || !!advisories || _ratesRiskDone;
-async function loadRates() {
+// The USD rates that failed (lastRates still null) are asked for again,
+// quietly: RATES_RETRY_MS[0] after the failure, then [1] after that one
+// fails, and so on. A dropped request or a Cloudflare or Render blip is over
+// in seconds. A cold server whose rate provider is down answers every
+// request with the same remembered error for 30 s (server.py FAIL_RETRY), so
+// the last try waits past that. Nothing says so until RATES_QUIET retries
+// have failed: Top Picks keeps its first paint (renderValue) and the Data
+// table its Loading row. Then Top Picks says the rates are out (ratesDown,
+// renderRatesDown) instead of ranking the few places priced in US dollars as
+// if they were the list, and a success after that draws everything that
+// waited on the rates (ratesLanded), whichever request brought them.
+// retry: "auto" (one of these tries) or "manual" (the notice's Try again).
+// Try again runs the pending try now; failing, it puts that try back, so a
+// press while the server still repeats its failure can't cancel the one try
+// that would get past it.
+const RATES_RETRY_MS = [2000, 6000, 30000], RATES_QUIET = 2;
+// _ratesTry: the quiet tries fired; _ratesOwed: drawn without the rates (a
+// USD fetch failed), so their landing draws again; _ratesSaid: the failure
+// said (once, with the Data table's Loading row let go).
+let _ratesTry = 0, _ratesRetryT = 0, _ratesOwed = false, _ratesSaid = false, ratesDown = false;
+async function loadRates(retry) {
   // Quiet: a polite live region would otherwise read this out on every load.
-  status("Fetching rates…", "", false, true);
-  const base = homeBase, seq = ++_ratesSeq;
+  if (!retry) status("Fetching rates…", "", false, true);
+  const base = homeBase, seq = ++_ratesSeq, had = !!lastRates;
   try {
     // Top Picks scoring always needs the USD dataset, even when the data tab
     // is viewing the world through another home currency.
@@ -857,12 +921,62 @@ async function loadRates() {
     if (seq !== _ratesSeq) return;
     // The currency moved without a newer request (setHomeCur skips its refetch
     // until the first rates land): fetch again for the current one.
-    if (base !== homeBase) return loadRates();
+    if (base !== homeBase) return loadRates(retry);
     renderRates(data);
-    status("");
+    if (!retry || /^Could not load rates/.test($("status").textContent)) status("");
   } catch (e) {
-    if (seq === _ratesSeq) { status("Could not load rates: " + e.message, "err"); dropLoadingRow("rows"); }
+    // The USD rates' failure is said once the quiet retries have failed, or
+    // at a Try again (each one: a sign it ran).
+    if (seq === _ratesSeq && (had || lastRates || retry === "manual" || (!_ratesSaid && _ratesTry >= RATES_QUIET))) {
+      _ratesSaid = true;
+      status("Could not load rates: " + e.message, "err"); dropLoadingRow("rows");
+    }
+  } finally {
+    // The newest request settles (_ratesSeq): one re-sent above, or sent by a
+    // currency switch, draws the landing this one brought (_ratesOwed).
+    if (seq === _ratesSeq && (!had || _ratesOwed)) ratesSettled(retry);
   }
+}
+function ratesSettled(retry) {
+  if (lastRates) {
+    clearTimeout(_ratesRetryT); _ratesRetryT = 0;
+    if (_ratesOwed) { _ratesOwed = false; ratesLanded(); }
+    return;
+  }
+  _ratesOwed = true;
+  if (!_ratesRetryT && _ratesTry < RATES_RETRY_MS.length) {
+    const n = _ratesTry;
+    _ratesRetryT = setTimeout(() => { _ratesRetryT = 0; _ratesTry = n + 1; loadRates("auto"); }, RATES_RETRY_MS[n]);
+  }
+  if (_ratesTry >= RATES_QUIET && !ratesDown) { ratesDown = true; if (loaded.value) renderValue(); }
+  else if (retry === "manual" && loaded.value) renderValue();   // Try again failed: its button back
+}
+// The notice's Try again. aria-disabled, not disabled, while it runs: a
+// disabled button drops the keyboard focus to <body>.
+function retryRates() {
+  const b = $("ratesRetry");
+  if (b) { if (b.getAttribute("aria-disabled") === "true") return; b.setAttribute("aria-disabled", "true"); }
+  clearTimeout(_ratesRetryT); _ratesRetryT = 0;
+  loadRates("manual");
+}
+// The rates in after a failure: whatever was drawn without them, again. The
+// keyboard focus on Try again (gone with the notice) goes to the list's first
+// country, as Help me choose's does (_returnTo), not to <body>: once the
+// redraws this sets off are done (setHomeCur's runs a microtask later).
+function ratesLanded() {
+  ratesDown = false;
+  const tv = $("tab-value"), b = $("ratesRetry"), focused = !!b && document.activeElement === b;
+  if (tv) tv.removeAttribute("data-ratesdown");
+  if (loaded.value) { initHomeCur(); renderValue(); }
+  if (focused) setTimeout(() => {
+    const a = document.querySelector("#topCards a.destlink"), f = document.activeElement;
+    if (a && (!f || f === document.body)) a.focus({ preventScroll: true });
+  }, 0);
+  if (loaded.afford) renderAfford();
+  if (loaded.flights && flightsData) renderFlights();
+  if (loaded.trip) { renderTripBar(); refreshTripPrompt(); }
+  if (ccCurrent) renderCountryCard();
+  if (ccGuideIso) { renderGuideCost(ccGuideIso); renderGuideGrades(ccGuideIso); renderGuideFares(ccGuideIso); refreshGuidePrompt(); }
 }
 
 // A Data table's "Loading…" row holds two screens of room for the rows on
@@ -2155,6 +2269,25 @@ function plAnchor(iso) {
 }
 // "home" in the copy, unless the comparison had to fall back to the US.
 function plHomeWord() { return plAnchor(guidePassport()).home ? "home" : "the US"; }
+// Why the US stands in for a home, when it does. Live rates out (lastRates
+// never came) with ppp.json in: a home priced in another currency has its
+// figure but no rate to bring it to today, so a German reader's Ecuador is
+// measured against the US. That is not "no figure for Germany", which is
+// said only where the home has none (no ppp.json row: Cuba, the Isle of
+// Man); the guide's ⓘ says live rates didn't load instead. Never a home
+// priced in US dollars, which needs no rate: Zimbabwe's broken factor is
+// "no figure" with rates out or in.
+function plRatesOut(iso) {
+  const e = ppp && ppp[iso], u = PPP_UNIT[iso], cur = u ? u[0] : CUR_BY_ISO[iso];
+  return !lastRates && !!e && e.ppp > 0 && !!cur && cur !== "USD" && !priceLevel(iso);
+}
+// A home priced in US dollars other than the US (Panama, Ecuador…) with live
+// rates out: guides priced in dollars still compare with it, the rest with
+// the US (the dated snapshot line).
+function plDollarHomeOut(iso) {
+  const u = PPP_UNIT[iso], cur = u ? u[0] : CUR_BY_ISO[iso];
+  return !lastRates && !!ppp && iso !== "US" && cur === "USD" && !!priceLevel(iso);
+}
 function plTag(pl) {
   const w = plWord(pl);
   const cls = plCls(pl);
@@ -2318,6 +2451,27 @@ const healthOf = (iso) => (!health ? undefined : (iso && health.c[iso]) || null)
 const wnOf = (iso) => (health && health.w && health.w.c && iso && health.w.c[iso]) || null;
 // A sentence closed with a full stop, unless it already ends one.
 const fullStop = (s) => String(s || "").trim().replace(/([^.!?])$/, "$1.");
+// Where quoted text's sentences end: the index just past each full stop, "!"
+// or "?" (and any closing quote or bracket) that a space and a capital, digit,
+// quote or bracket follow, in order. Never the stop of an abbreviation —
+// U.S., U.A.E., D.R., e.g., a.m., an initial (not the C of 40°C), St., Mt.,
+// No., Dr., Mrs., a month: Ukraine's State Department quote was cut to
+// "…assistance to U.S." at "U.S. citizens", the DRC's at "the U.S. Code",
+// the UAE's at "U.S. government". A sentence that really ends on one ("…in
+// the U.S. The Embassy…") reads like "the U.S. Embassy", so it isn't cut
+// there either: a quote a sentence longer beats one cut in the wrong place.
+// (The server's own cuts differ: advisories.py _summary's 280-character cut
+// skips only initials (U.S., D.C.), not St. or a.m.; watchouts.py
+// _sentences skips initials and its own _ABBR list.)
+const SENT_ABBR = /(?:^|[^\p{L}\p{N}.°])(?:(?:\p{L}\.){2,}|\p{Lu}\.|(?:St|Ste|Mt|Mts|Ft|Pt|No|Nos|Dr|Mr|Mrs|Ms|Jr|Sr|Gen|Gov|Lt|Col|Capt|Sgt|Rev|Prof|vs|approx|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.)$/u;
+function sentenceEnds(s) {
+  const t = String(s || ""), out = [];
+  for (const m of t.matchAll(/[.!?]["'”’)\]]*(?=\s+[\p{Lu}\p{N}"“'‘(\[])/gu)) {
+    if (m[0][0] === "." && SENT_ABBR.test(t.slice(0, m.index + 1))) continue;
+    out.push(m.index + m[0].length);
+  }
+  return out;
+}
 // Whose line it is. `w.source` names every agency in the build ("ECDC ·
 // CDC"), so printing it credited ECDC with the US's count and CDC with
 // Italy's; each entry's sentence opens with the one agency that made it
@@ -3252,7 +3406,8 @@ async function renderGuideFx(iso) {
 // decision engine must not export a figure its own page never shows. (The AI
 // prompts state the same level in plPhrase's framing, Top Picks' own:
 // aiPriceWords.) Against the traveller's home; the US only as a fallback,
-// and then the line says so.
+// and then the line says so: "no figure for" a home that has none, the ⓘ
+// alone when live rates didn't load (plRatesOut).
 // Why a price figure isn't a current World Bank household-spending one
 // (build_ppp.py), or "": Taiwan's hand-entered IMF figure (put on the
 // household footing with the Penn World Table's ratio, hh_ratio; GDP-wide as
@@ -3280,7 +3435,7 @@ function localPricesText(iso) {
   const pl = priceLevel(plIso);
   if (!pl) return null;
   return "≈ " + Math.round(100 * pl / A.pl) + "% of " + A.name
-    + (A.home ? "" : " (no figure for " + plAnchorName(originIso()) + ")")
+    + (A.home || plRatesOut(originIso()) ? "" : " (no figure for " + plAnchorName(originIso()) + ")")
     + (plIso !== iso ? " (" + parentWide(plIso) + " figure)" : "");
 }
 // A mandatory daily fee a visitor pays (visa.json "fee": Bhutan's
@@ -3368,11 +3523,21 @@ const COST_FEE_TIP = " The 💰 Affordability grade counts local prices only: th
 // tells them nothing: what every other guide's figure is measured against.
 // England, Scotland and Wales are a UK reader's own (the UK-wide figure is
 // home's). guide_lines.HOME_LINE / home_line are the server's copy: the
-// served US guide carries it, its reader being the US.
+// served US guide carries it, its reader being the US. With live rates out
+// (plRatesOut) the other guides compare with the US instead: the line is
+// just "Home prices" (same room) and its ⓘ says why. A dollar home
+// (plDollarHomeOut) keeps its words, dollar-priced guides still comparing
+// with it, and its ⓘ says the rest compare with the US.
 const COST_HOME = "Home prices: the 100% other guides compare to";
 function costHomeHtml(iso) {
   const plIso = GUIDE_PARENT[iso] || iso;
-  return `💰 <b>${esc(COST_HOME)}</b><span class="fxinfo" data-tip="${esc(plIso !== iso
+  const out = plRatesOut(plIso);
+  return `💰 <b>${esc(out ? "Home prices" : COST_HOME)}</b><span class="fxinfo" data-tip="${esc(out
+    ? "Other guides compare with the US for now, because live exchange rates didn't load."
+    : plDollarHomeOut(plIso)
+    ? "Guides priced in US dollars compare with prices here; the rest compare with the US for now, because live"
+      + " exchange rates didn't load."
+    : plIso !== iso
     ? "Every other guide's percentage is measured against " + parentWide(plIso) + " prices, which apply here too."
     : "Every other guide's percentage is measured against prices here.")}" title="">ⓘ</span>`;
 }
@@ -3449,17 +3614,24 @@ async function renderGuideCost(iso) {
       + feeTipTxt + snapTip)}" title="">ⓘ</span>`);
   }
   // Live rates out, a country priced in US dollars (Ecuador, Panama…) still
-  // has its figure while a home in another currency has none, so the US
-  // stands in (plAnchor: "≈ 43% of the US (no figure for Germany)") and the
-  // band word is the US's, as on the snapshot line: it goes the same way,
-  // with its grade note. With live data in and no figure for home at all,
-  // the US's word stands, as the line says. Either way the basket is the US's.
+  // has its figure while a home in another currency can't be priced today,
+  // so the US stands in ("≈ 43% of the US") and the band word is the US's,
+  // as on the snapshot line: it goes the same way, with its grade note, and
+  // the ⓘ says live rates didn't load (plRatesOut; "no figure for Cuba" on
+  // the line where the home has none). With live data in and no figure for
+  // home at all, the US's word stands, as the line says. Either way the
+  // basket is the US's.
+  // With live rates out for a home that has a figure (plRatesOut), the ⓘ
+  // leaves out "carried to today's exchange rate", which read against
+  // "live exchange rates didn't load" (a dollar price needs no rate).
   const A = plAnchor(originIso());
   const usStandIn = !A.home && !(ppp && lastRates);
+  const ratesOut = plRatesOut(originIso());
   const band = l4 || usdFee || usStandIn ? "" : plWord(priceLevel(plIso) / A.pl);
   show(`💰 <b>${esc(costLead(band))} prices ${esc(line)}</b>${feeHtml}<span class="fxinfo" data-tip="${esc(
-    srcName(GUIDE_PARENT[iso] || iso) + " price level for residents, carried to today's exchange rate — what a local basket"
-    + " costs here against the same basket " + (A.home ? "at home" : "in the US") + ". National averages: tourist areas and"
+    srcName(GUIDE_PARENT[iso] || iso) + " price level for residents" + (ratesOut ? "" : ", carried to today's exchange rate")
+    + " — what a local basket costs here against the same basket " + (A.home ? "at home" : "in the US")
+    + (ratesOut ? ", because live exchange rates didn't load" : "") + ". National averages: tourist areas and"
     + " foreigner rent run well above this." + (plBasisNote(iso) ? " " + plBasisNote(iso) : "")
     + feeTipTxt + (usStandIn && !usdFee ? "" : gradeTip))}" title="">ⓘ</span>`);
 }
@@ -5173,7 +5345,7 @@ function renderAdvisories() {
   // column is the US's, and says so, as with Germany.
   const caOwn = caMine && (advisories.items.some((it) => it._rkSrc === "ca") || (!health && !healthFailed));
   const rkLabel = $("riskLabel");
-  if (rkLabel) rkLabel.textContent = usMine || caOwn ? "Risks" : "Risks · US";
+  if (rkLabel) { rkLabel.textContent = usMine || caOwn ? "Risks" : "Risks · US"; nameSortBtn(rkLabel.closest(".sortbtn")); }
   const riskInfo = $("riskInfo");
   const usWhy = "the reasons the U.S. State Department gives for its level — its own “due to crime, terrorism…” line — "
     + "as short labels; “Other” is a reason no label fits (the tip quotes the sentence).";
@@ -5394,9 +5566,12 @@ async function renderGov(focus) {
         : src === "de" && !govGraded(src, it)
           ? `<div>${parseInt(it.level, 10) === 2 ? "A formal warning for some regions only" : "No formal warning from Germany"}</div>`
         : `<div>${pill(it, src)} ${esc(it.level_text || "")}</div>`;
-      // A long feed summary ends on its last full sentence, not mid-word.
+      // A long feed summary ends on its last full sentence, not mid-word (or
+      // inside "U.S.": sentenceEnds); with none past 40 characters it keeps
+      // its "…".
       let sum = it && it.summary ? String(it.summary) : "";
-      if (/\.\.\.$|…$/.test(sum)) { const k = sum.lastIndexOf(". ", sum.length - 4); if (k > 40) sum = sum.slice(0, k + 1); }
+      const ell = /(?:\.\.\.|…)$/.exec(sum);
+      if (ell) { const k = sentenceEnds(sum.slice(0, ell.index)).filter((e) => e > 41).pop(); if (k) sum = sum.slice(0, k); }
       return `<div class="govrow${src === mine ? " mine" : ""}"><div class="govname">${flag} ${esc(full)}</div>`
         + line
         + (meta.length ? `<div class="muted">${meta.map((m, i) => (i ? " · " : "") + m).join("")}</div>` : "")
@@ -5753,7 +5928,7 @@ function renderAfford() {
   // The header carries the currency ("€100 buys"), so the cells needn't
   // repeat "of at-home goods" 176 times — the th title still says it.
   const bth = document.querySelector('#affTable th[data-sk="buys"] .sortbtn');
-  if (bth) bth.textContent = hundred + " buys";
+  if (bth) { bth.textContent = hundred + " buys"; nameSortBtn(bth); }
   // The Currency tab's grammar: flag + name (the currency code under it), the
   // price level with its word, a move column against the country's own norm,
   // green rows where that move favours the reader, and a range bar.
@@ -7450,13 +7625,15 @@ function aiGather(isos, health) {
 const capWait = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(r, ms))]);
 
 // The price level in plPhrase's words, the one framing Top Picks and both
-// prompts use ("~39% cheaper than the US"). home names the yardstick.
+// prompts use ("~39% cheaper than the US"). home names the yardstick. With
+// live rates out (plRatesOut) a German reader's is plainly "than the US":
+// Germany has a figure, only today's rate is missing.
 function aiPriceWords(iso, home) {
   const A = plAnchor(originIso());
   const plIso = GUIDE_PARENT[iso] || iso;       // England etc: the UK's figure
   const pl = priceLevel(plIso);
   if (!pl || plIso === originIso()) return "";
-  return plPhrase(pl / A.pl, home) + (A.home ? "" : " (no figure for " + countryName(originIso()) + ")")
+  return plPhrase(pl / A.pl, home) + (A.home || plRatesOut(originIso()) ? "" : " (no figure for " + countryName(originIso()) + ")")
     + (plIso !== iso ? " (" + parentWide(plIso) + " figure)" : "");
 }
 // The exchange rate as the guide's own line (renderGuideFx) says it: within
@@ -9438,9 +9615,16 @@ function renderValue() {
   // Trip tab's month, a row with no month of its own).
   const flex = picksFlex();
   const win = flex ? flexWindow() : null;
+  // No USD rates: only places priced in US dollars could be graded, and that
+  // handful must never stand in for the ranking. While the quiet retries run
+  // (loadRates) the first paint stays, unless the visitor changed the ranking
+  // (endsFirstHold: a value, or a Top Picks control; opening the tab is not);
+  // after them, or then, the tables say the rates are out (renderRatesDown).
+  const down = !lastRates;
+  if (down && !ratesDown && firstPaintOnScreen() && !endsFirstHold(window.event)) return;
   // The served rows and note stay while held (holdServedPicks), and so does
   // the skeleton on a first paint whose data is still coming (holdFirstPicks).
-  const held = holdServedPicks(flex, win || []) || holdFirstPicks();
+  const held = !down && (holdServedPicks(flex, win || []) || holdFirstPicks());
   // win[0], not travelMonth(): that is the month of a row the reader opened
   // (flexFocusMonth), and the ranking is of the window, whichever row it was.
   const month = flex ? win[0] : travelMonth();
@@ -9466,7 +9650,7 @@ function renderValue() {
   // that moves banded routes only.
   const fits = flex && budgetOf().total ? passesBudget : null;
   const ownFare = (s) => s.flyBasis === "month";
-  for (const iso in CUR_BY_ISO) {
+  for (const iso in (down ? {} : CUR_BY_ISO)) {
     if (region !== "all" && ISO_REGION[iso] !== region) continue;
     if (!flex) {
       const s = valueScores(iso, month, advMap, fares, anchorPl);
@@ -9510,8 +9694,17 @@ function renderValue() {
   // says of what): the key then fits one row under the title in a half-width
   // card, where "Lower value … your top picks" wrapped to two.
   // The markup's invisible copy of this key (index.html) held its room until now.
-  if (vLeg) { vLeg.classList.remove("skel"); vLeg.removeAttribute("aria-hidden"); }
-  if (vLeg) vLeg.innerHTML = valueMapMode === "weather"
+  // Without the rates the value map isn't drawn (mapOut), and the copy stays.
+  // The weather map needs no rates: drawn as ever, its ranked countries' own
+  // months aside (there are none), each country on its comfiest month.
+  const mapOut = down && !(valueMapMode === "weather" && climate);
+  // Nor is there a map image to share then: its 📸 keeps its room unseen
+  // (styles.css #tab-value[data-mapout]), back the moment a map is drawn.
+  const tvEl = $("tab-value");
+  if (tvEl && mapOut) tvEl.setAttribute("data-mapout", "");
+  else if (tvEl) tvEl.removeAttribute("data-mapout");
+  if (vLeg && !mapOut) { vLeg.classList.remove("skel"); vLeg.removeAttribute("aria-hidden"); }
+  if (vLeg && !mapOut) vLeg.innerHTML = valueMapMode === "weather"
     ? '<span>Harsh</span><span class="scale"></span><span>Comfortable</span>'
       + '<span><span class="swatch"></span>No data</span>'
     : '<span>Lower</span><span class="scale"></span><span>Higher</span>'
@@ -9545,6 +9738,10 @@ function renderValue() {
         title: c ? `${c.name}: ${s == null ? "n/a" : s + "/100"} weather comfort in ${MONTHS[m - 1]}`
                  : f.properties.name + " — no data" };
     }, "Weather comfort by month");
+  } else if (mapOut) {
+    // As the Data tab's maps say it when their data failed (dropLoadingRow);
+    // the box keeps the map's shape (styles.css .map:not(:has(svg))).
+    $("valueMap").textContent = "Couldn't load";
   } else {
     drawMap("valueMap", (f) => {
       const s = scored[f.properties.iso];
@@ -9555,6 +9752,7 @@ function renderValue() {
       return { fill: NODATA, title: f.properties.name + " — " + notScoredReason(f.properties.iso) };
     }, "Best value destinations");
   }
+  if (down) { renderRatesDown(); return; }
 
   // The viewer's OWN been-list: while a shared map is open, `visited` holds the
   // sharer's countries, and Top Picks was hiding those as "you've been".
@@ -9768,13 +9966,63 @@ function renderValue() {
       ${td("safety", safe)}${td("weather", wx)}${td("flight", fly)}
       <td class="num ovcell${hot === "value" ? " sorted" : ""}"><span class="gr ${gradeCls(grade(s.value))}" title="${esc(`Overall ${grade(s.value)} · ${s.value}/100`)}">${s.value}</span></td></tr>`;
   }).join("") || '<tr><td colspan="7">No data for this region.</td></tr>';
-  // A factor Count leaves out weighs nothing; its row says so instead of
-  // showing a level the scorer isn't using.
+  markOffFactors(W);
+  syncURL();
+}
+// A factor Count leaves out weighs nothing; its row says so instead of
+// showing a level the scorer isn't using.
+function markOffFactors(W) {
   document.querySelectorAll("#weightRows .prirow").forEach((r) => {
     const off = !W[r.dataset.w];
     r.classList.toggle("off", off);
     r.title = off ? "Not counted — turn it back on under Count" : "";
   });
+}
+
+// Top Picks with the USD rates out after the quiet retries (loadRates,
+// renderValue): one line where the list goes, held at the height of what it
+// replaces (the skeleton or the served rows, which the list itself takes
+// too), so nothing under it moves now or when the list comes; a Try again;
+// the why in its ⓘ. The note above it and the share button keep their room
+// unseen (styles.css #tab-value[data-ratesdown]); the gems fold and the full
+// ranking say it in their own one line.
+const RATES_DOWN = "Live exchange rates didn't load.";
+const RATES_DOWN_TIP = "Every grade prices a country at today's exchange rate. Without it only places"
+  + " that use the US dollar could be priced, and a ranking of those few would leave out most of the world.";
+function renderRatesDown() {
+  const top = $("topCards"), tv = $("tab-value");
+  // A hidden tab has no height to hold: what is there stays until it shows
+  // (activateTab draws it then). The served rows' hold ends all the same:
+  // its 250 ms tick would otherwise draw again and again until then.
+  if (top && tv && tv.hidden && !top.querySelector(".ratesdown")) {
+    if (servedPicks) releaseServedPicks();
+    return;
+  }
+  if (top) {
+    const was = top.querySelector(".ratesdown"), wasBtn = was && $("ratesRetry");
+    servedOnScreen = false;
+    releaseServedPicks();
+    _firstHold.done = true;
+    // Already up (a Try again that failed, any other redraw): the same line
+    // stays, its button usable again, and the keyboard focus on it with it.
+    if (wasBtn) wasBtn.removeAttribute("aria-disabled");
+    else {
+      const h = was ? parseInt(was.style.minHeight, 10) : Math.round(top.getBoundingClientRect().height);
+      top.innerHTML = '<div class="ratesdown"' + (h > 0 ? ' style="min-height:' + h + 'px"' : "") + "><p>"
+        + esc(RATES_DOWN) + ' <button type="button" class="linkbtn" id="ratesRetry">Try again</button>'
+        + ' <span class="muted" data-tip="' + esc(RATES_DOWN_TIP) + '" title="">ⓘ</span></p></div>';
+      const b = $("ratesRetry");
+      if (b) b.onclick = retryRates;
+    }
+  }
+  if (tv) tv.setAttribute("data-ratesdown", "");
+  const sm = $("showMore");
+  if (sm) sm.hidden = true;
+  const gr = $("gemRows");
+  if (gr) gr.innerHTML = "<p class='hint'>" + esc(RATES_DOWN) + "</p>";
+  const vr = $("valueRows");
+  if (vr) vr.innerHTML = '<tr><td colspan="7">' + esc(RATES_DOWN) + "</td></tr>";
+  markOffFactors(loadWeights());
   syncURL();
 }
 
@@ -10206,7 +10454,7 @@ function renderFlights() {
 
   markSort("#flightTable", flightSort);
   const mth = document.querySelector('#flightTable th[data-sk="mfare"] .sortbtn');
-  if (mth) mth.textContent = MON_ABBR[m - 1] + " fare";
+  if (mth) { mth.textContent = MON_ABBR[m - 1] + " fare"; nameSortBtn(mth); }
   $("flightRows").innerHTML = sortRows(countries, flightSort, FLIGHT_GET, FLIGHT_GET.dest).map((c) => {
     const v = c._fv;
     const avg = avgFare(c);
@@ -11691,6 +11939,7 @@ function restoreShellText() {
     for (let n; (n = walk.nextNode());) if (/^t\d+$/.test(n.data)) marks.push(n);
     for (const n of marks) { const s = words[n.data.slice(1)]; if (s != null) n.replaceWith(s); }
   }
+  document.querySelectorAll("th.sortable .sortbtn").forEach((b) => nameSortBtn(b));   // their words are back
 }
 function promoteShellHeadings() {
   restoreShellText();
@@ -13502,19 +13751,23 @@ function openGuidedPicker() {
   let want = GUIDE_PRIORITY_LABEL.map(([k]) => k).find((k) =>
     Object.entries(GUIDE_PRIORITY[k]).every(([f, v]) => curPri[f] === v)) || null;
   const months = monthSel ? [...monthSel.options].map((o) => `<option value="${esc(o.value)}">${esc(o.textContent)}</option>`).join("") : "";
+  // The two .gqlabel labels are drawn in capitals, and Chrome names a
+  // control from its label as drawn: "WHEN ARE YOU GOING?". aria-label gives
+  // each the same words as written. The days box had only its placeholder
+  // ("10") for a name; it takes Top Picks' #budgetDays one.
   const m = acctModal(`
     <h3 class="gqh">Let's narrow it down</h3>
     <p class="gqsub">Three questions. Skip any of them.</p>
     <div class="gqrow">
       <label class="gqlabel" for="gqMonth">When are you going?</label>
-      <select id="gqMonth" class="gqinput">${months}</select>
+      <select id="gqMonth" class="gqinput" aria-label="When are you going?">${months}</select>
     </div>
     <div class="gqrow">
       <label class="gqlabel" for="gqBudget">What's your total budget?</label>
       <span class="gqbudget">
-        <input id="gqBudget" class="gqinput numin" type="number" min="0" step="100" placeholder="any" inputmode="numeric">
+        <input id="gqBudget" class="gqinput numin" type="number" min="0" step="100" placeholder="any" inputmode="numeric" aria-label="What's your total budget?">
         <span class="gqfor">for</span>
-        <input id="gqDays" class="gqinput numin" type="number" min="1" max="365" step="1" placeholder="10" inputmode="numeric">
+        <input id="gqDays" class="gqinput numin" type="number" min="1" max="365" step="1" placeholder="10" inputmode="numeric" aria-label="Trip length in days">
         <span class="gqfor">days</span>
       </span>
     </div>

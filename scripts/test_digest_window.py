@@ -37,11 +37,12 @@ its selection with it, untouched; since main's 1a1d75b was merged in, 2 and
 3 also hold its visitor-fee rule (item D), which build_variant applies to
 the window's best month as to a single month.
 
---wording-base <rev> (digest_snapshot.REDESIGN, 1a1d75b: the redesign the
+--wording-base <rev> (digest_snapshot.REDESIGN, 39aca9b: the redesign the
 window was ported onto, cut from 8587315 and merged up to cf43953, 140a733
 and 643835f on 2026-11-12, then main up to 1a1d75b on 2026-11-25 with the
-site reviews' scoring and wording) is the proof that the window is the only
-change to it: git archive <rev> into a temp dir and
+site reviews' scoring and wording, and up to 39aca9b on 2026-11-26, round
+10's site-only changes) is the proof that the window is the only change to
+it: git archive <rev> into a temp dir and
   a. hold picks.build_variant(picks.gather(m)) and picks.build(month=m) to
      <rev>'s, payload for payload (JSON), all ten editions x 12 months: the
      single-month build is as it was;

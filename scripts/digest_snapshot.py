@@ -95,9 +95,12 @@ BASE = "7a1491f"
 # the redesign shipped there with 643835f, then the site reviews' batch B
 # and rounds 6-8, whose review #21 Affordability, household prices, station
 # rain, Taiwan's price basis and visitor-fee rule change which countries,
-# grades and numbers the email shows). Move this with each later merge from
-# main, to the commit that ships.
-REDESIGN = "1a1d75b"
+# grades and numbers the email shows), and then main up to 39aca9b (round 10,
+# Nov 2026: the site's failed-live-rates lines, Top Picks with no partial
+# ranking, control names, quoted sentences cut at a word, all of which leave
+# every render as it was). Move this with each later merge from main, to the
+# commit that ships.
+REDESIGN = "39aca9b"
 # The window branch (dec/digest-window), on the old layout: its selection,
 # subject and hidden preheader are what the port keeps.
 WINDOW_REF = "59f69b7"
