@@ -2160,7 +2160,14 @@ def _guide_lines(iso):
         if not fares:
             return {}
         fv = _fv_build(fares)
-        row = next((r for r in fares.get("countries") or [] if r.get("iso") == iso), None)
+        # The country's row as /api/flight-months finds it, and as the strip's
+        # room is held (_fare_strip_known): by the first two letters of the
+        # code, England, Scotland and Wales on the UK's. Looked up whole they
+        # were served an empty, held room, which a reader with no curve of
+        # their own (a first visit from Britain) lost as the fare column
+        # settled, where a served strip stays (app.js renderGuideFares).
+        key = iso[:2]
+        row = next((r for r in fares.get("countries") or [] if r.get("iso") == key), None)
         curve = flights.get_country_monthly(flightvalue.DEFAULT_ORIGIN, row, lookup=flights.monthly_cached) \
             if row else None
     d = render_guide._load()

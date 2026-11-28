@@ -62,6 +62,12 @@ GUIDES = [iso for _s, iso in render_guide.all_slugs()]
 CURVES = {iso: {"origin": "US", "hub": FIX["flights"]["hub"],
                 "months": {k: {"price": v[0], "dest": v[1]} for k, v in c["curve"].items()}}
           for iso, c in FIX["fv"]["countries"].items() if isinstance(c, dict) and c.get("curve")}
+# /api/flight-months answers England, Scotland and Wales with the UK's row (by
+# the code's first two letters), and the server serves their strip from it too
+# (server._guide_lines): both sides draw theirs from the UK's curve.
+for _n in ("GB-ENG", "GB-SCT", "GB-WLS"):
+    if "GB" in CURVES:
+        CURVES[_n] = CURVES["GB"]
 TODAY = datetime.date.today()
 
 DRIVER = r"""
