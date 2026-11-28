@@ -8452,7 +8452,7 @@ function renderAIPanel(host, prompt, refresh) {
         : ' data-tip="' + esc("Too long for " + s.name + "'s link: this copies it and opens a new chat to paste into") + '" title="">Copy &amp; open ')
       + esc(s.name) + " ↗</a>";
   }).join("");
-  host.hidden = false;
+  host.hidden = false; host.removeAttribute("data-wait");
   host.innerHTML =
     '<div class="airow">'
     + '<button type="button" class="aiact" data-act="copy">📋 Copy prompt</button>' + links
@@ -8740,7 +8740,8 @@ function renderGuideAI(iso) {
     + '\'s season, visa rules and local prices already filled in.'
     + ' Copy it, or open it in ChatGPT, Claude, Grok or Perplexity.">'
     + '✨ Plan ' + esc(name) + ' with AI →</button>'
-    + '<div id="guideAIPanel" class="aipanel" hidden></div>';
+    + (_aiOpenFor === iso ? '<div id="guideAIPanel" class="aipanel" data-wait>' + aiPanelShape(iso) + "</div>"
+      : '<div id="guideAIPanel" class="aipanel" hidden></div>');
   $("guideAIBtn").onclick = () => openGuideAI(iso);
   $("guideTripBtn").onclick = () => {
     const had = document.activeElement === $("guideTripBtn");
@@ -8794,9 +8795,27 @@ function tripToastLink() {
 async function openGuideAI(iso) {
   const all = Promise.allSettled([aiGather([iso], true), faresLanded(3000)]);
   await capWait(all, 3000);
+  // The link's wait is over: a guide drawn from now on holds no room for it
+  // (one switched away from and back to would have kept an unseen panel).
+  if (_aiOpenFor === iso) _aiOpenFor = null;
   if (ccGuideIso !== iso) return;
   renderAIPanel($("guideAIPanel"), buildCountryAIPrompt(iso));
   all.then(refreshGuidePrompt);
+}
+// A "Plan with AI" link (?tab=guide&gc=XX&ai=1) opens the panel once its
+// prompt is gathered (openGuideAI waits up to 3 s). Until then the guide it
+// opens holds the panel's room, unseen ([data-wait], styles.css): the panel
+// as renderAIPanel draws it, its links and its nine-row box, without the
+// prompt. From 900px it opens under the "Things to do in X" line, and
+// arriving 0.6 s after the guide it took the whole list under it down 309px
+// (CLS 0.07 at 1280, a load).
+function aiPanelShape(iso) {
+  const prompt = buildCountryAIPrompt(iso);
+  return '<div class="airow"><button type="button" class="aiact" tabindex="-1">📋 Copy prompt</button>'
+    + AI_SITES.map((s) => '<a class="aiact">' + (aiLink(s, prompt).fits ? "Open in " : "Copy &amp; open ")
+      + esc(s.name) + " ↗</a>").join("")
+    + '</div><textarea class="aitext" readonly rows="9" tabindex="-1"></textarea>'
+    + '<p class="hint">Paste it into any AI, or open one above. <span class="muted">ⓘ</span></p>';
 }
 // An open guide panel drawn again from what has landed since (refresh: no
 // change, no redraw). loadValueFlights calls it as the fares and their
@@ -13630,6 +13649,9 @@ async function shareCurrent() {
 // (priorities + visited list); post-phase sets controls after tabs exist.
 const sharedQ = new URLSearchParams(location.search);
 const GC_RE = /^[A-Z]{2}(-[A-Z]{3})?$/;   // guide codes: JP, and GB-SCT-style home nations
+// The guide a "Plan with AI" link opens with its panel open (postApplyShared,
+// openGuideAI): renderGuideAI holds the panel's room for it until then.
+let _aiOpenFor = sharedQ.get("ai") && GC_RE.test(sharedQ.get("gc") || "") ? sharedQ.get("gc") : null;
 
 function preApplyShared() {
   if (![...sharedQ.keys()].length) return;

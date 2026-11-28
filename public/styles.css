@@ -1363,6 +1363,18 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
   .actwrap .actbody { grid-area: 3 / 1 / 4 / -1; }
   .actwrap :is(.tripbtn, .aibtn) { text-wrap: balance; }
 }
+/* A guide the page wasn't served for, painted before app.js draws it (the
+   homepage's guide tab: a ?tab=guide&gc= link, "Plan with AI"'s ai=1): no
+   stand-ins, so "Things to do in X" is empty right under the photos, and
+   everything under it stays unseen in its place until renderGuide fills
+   it, in the frame the rest of the guide is drawn in (appearing where it
+   lands is no move). Shown, it rode down the 600-700px the list fills
+   (CLS 0.54 at 390, 0.22 at 1280, where main's list at the card's foot
+   moved nothing). On /guide/<slug> the block has its stand-in. */
+#tab-guide:has(#actDetail:empty) :is(.actwrap, .guidejump, .guidegrid, .guidegrid + hr) { visibility: hidden; }
+/* A "Plan with AI" link's panel while its prompt is gathered: its room,
+   unseen (app.js aiPanelShape). */
+.aipanel[data-wait] { visibility: hidden; }
 
 /* The Overall grade is the verdict, not a fifth peer chip — a full step up in
    size, and the whole column sits on its own band so the eye lands there. */
