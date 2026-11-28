@@ -223,10 +223,12 @@ _HTML_DEFAULTS = {
     "GUIDE_AI": "",
     "GUIDE_STAY": "",
     "GUIDE_INSURANCE": "",
-    # "Things to do in X" right under the photos (guide_sizers.acts).
+    # "Things to do in X" right under the photos (guide_sizers.acts), then
+    # the script that gives its heading a visited reader's tag (_ACTS_VISITED).
     "GUIDE_ACTS": "",
-    # "What's in season" under the weather chart and month table
-    # (guide_sizers.season), for the month a first visit plans for.
+    "ACTS_VISITED": "",
+    # "What's in season" (guide_sizers.season), for the month a first visit
+    # plans for: after the month table on a phone, under the fares from 900px.
     "GUIDE_SEASON": "",
     "VALUE_ACTIVE": ' class="active"',
     "GUIDE_ACTIVE": "",
@@ -1974,6 +1976,34 @@ def _guide_sizers(iso, level, no_bookings=False):
     under "_ATTRS" (the per-source levels)."""
     out = {}
     attrs = ""
+    # The things to do and what's in season first, each on its own: the
+    # things to do are what styles.css waits for before it shows the guide
+    # under the photos (#tab-guide:has(#actDetail:empty)), so a stand-in
+    # that failed after them (the advisory's, the stays') emptied the block
+    # and hid the whole grid, the served month table with it, from readers
+    # and crawlers without JS. Its tours button by the stays' rule, from the
+    # US list as cached (us4, below).
+    lvl0 = level == 4
+    try:
+        hit = _adv_cache.get("us")
+        it0 = {it.get("iso"): it for it in ((hit[1] if hit else None) or {}).get("items") or []
+               if it.get("iso")}.get(iso) or {}
+        lvl0 = lvl0 or int(it0.get("level") or 0) == 4
+    except Exception as e:   # a hint only: never the page
+        print("[guide-sizers] %s: %s" % (iso, e), file=sys.stderr, flush=True)
+    try:
+        out["GUIDE_ACTS"] = guide_sizers.acts(iso, render_guide.name_in_text(iso), lvl0 or no_bookings)
+        out["ACTS_VISITED"] = _ACTS_VISITED
+    except Exception as e:   # a hint only: never the page
+        print("[guide-sizers] %s acts: %s" % (iso, e), file=sys.stderr, flush=True)
+    try:
+        # For the month a first visit's page plans for (the grades line's,
+        # guide_lines.guide_month); another month changes only its tags'
+        # words, which keep one width (styles.css).
+        today = datetime(*time.gmtime()[:3]).date()
+        out["GUIDE_SEASON"] = guide_sizers.season(iso, guide_lines.guide_month(today), today)
+    except Exception as e:   # a hint only: never the page
+        print("[guide-sizers] %s season: %s" % (iso, e), file=sys.stderr, flush=True)
     try:
         out["GUIDE_VISA"] = guide_sizers.visa(iso)
         out["GUIDE_AI"] = guide_sizers.ai(iso, render_guide.name_in_text(iso))
@@ -2028,15 +2058,6 @@ def _guide_sizers(iso, level, no_bookings=False):
         us4 = level == 4 or lvl_now == 4
         if not us4 and not no_bookings:
             out["GUIDE_STAY"] = guide_sizers.stay(iso)
-        # The things to do on every guide, its tours button by the stays'
-        # rule (app.js renderActivity holds its room while bookings aren't
-        # known only where this stand-in has it).
-        out["GUIDE_ACTS"] = guide_sizers.acts(iso, render_guide.name_in_text(iso), us4 or no_bookings)
-        # What's in season for the month a first visit's page plans for (the
-        # grades line's, guide_lines.guide_month); another month changes only
-        # its tags' words, which keep one width (styles.css).
-        today = datetime(*time.gmtime()[:3]).date()
-        out["GUIDE_SEASON"] = guide_sizers.season(iso, guide_lines.guide_month(today), today)
         if not us4 or any(guide_sizers.level_of(iso, its) != 4 for _p, its in others.values()):
             out["GUIDE_INSURANCE"] = guide_sizers.insurance(iso)
     except Exception as e:   # a hint only: never the page
@@ -2124,6 +2145,22 @@ _GUIDE_HOLD = (
     'if((s%12+1)+","+(m+1)!==w)off=true;'
     'if(off){g.removeAttribute("data-gssr");document.getElementById("guideGrades").innerHTML="";'
     'var f=document.getElementById("guideFares");f.hidden=true;f.innerHTML="";}})();</script>')
+
+
+# Right after "Things to do in X" and its stand-in (guide_sizers.acts):
+# before first paint, a reader who marked the guide's country visited (the
+# map's list, fx_visited) gets the "✓ visited" tag on the stand-in's heading,
+# as app.js renderActivity draws it. Without it the drawn heading wrapped a
+# line its stand-in hadn't on 9 guides at 390 (the Dominican Republic, the
+# UAE, the UK…: 26px) and took the whole guide under it down (CLS 0.022, a
+# reader scrolled to 1000). Not for a shared map's ?v= link (app.js then
+# reads the sharer's list), nor a guide with no activity profile (app.js
+# draws no tag there). ES5, like index.html's other inline scripts.
+_ACTS_VISITED = (
+    '<script>(function(){try{var g=window.__WGGC__,h=document.querySelector("#actDetail .gsizer .gh2"),z=h&&h.closest(".gsizer");'
+    'if(!g||!z||z.getAttribute("data-for")!==g||!z.querySelector(".actlist")||new URLSearchParams(location.search).has("v"))return;'
+    'if(JSON.parse(localStorage.getItem("fx_visited")||"[]").indexOf(g)<0)return;'
+    'h.insertAdjacentHTML("beforeend",\' <span class="visited-tag">\u2713 visited</span>\');}catch(e){}})();</script>')
 
 
 # Right after the folded month table (render_guide.month_table, a closed

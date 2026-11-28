@@ -187,6 +187,12 @@ select { padding: 7px 10px; border: 1px solid var(--border-input); border-radius
    tint (the postcard's flag fallback family); the photo fades in over it. */
 .actthumbslot { flex: none; margin-left: auto; width: 84px; height: 58px; border-radius: 8px;
   background: color-mix(in srgb, var(--green) 10%, var(--soft)); }
+/* A row with no photo (app.js loadActivityThumbs: none found, or the same
+   picture as a row above) shows its own emoji, faint, in the tint, the
+   slot's size unchanged: a plain box read as a photo that failed to load.
+   Drawing, not words: the row's emoji already leads it. */
+.actthumbslot.none { display: flex; align-items: center; justify-content: center; }
+.actthumbslot.none::after { content: attr(data-emo); content: attr(data-emo) / ""; font-size: 24px; line-height: 1; opacity: .45; }
 .actthumb { width: 84px; height: 58px; object-fit: cover; border-radius: 8px;
   cursor: zoom-in; display: block; opacity: 0; transition: opacity .25s; }
 .actthumb.in { opacity: 1; }
@@ -1375,8 +1381,11 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
    it, in the frame the rest of the guide is drawn in (appearing where it
    lands is no move). Shown, it rode down the 600-700px the list fills
    (CLS 0.54 at 390, 0.22 at 1280, where main's list at the card's foot
-   moved nothing). On /guide/<slug> the block has its stand-in. */
-#tab-guide:has(#actDetail:empty) :is(.actwrap, .guidejump, .guidegrid, .guidegrid + hr) { visibility: hidden; }
+   moved nothing). On /guide/<slug> the block has its stand-in, and never
+   this rule while the crawler block is there (#ssrGuide with its words):
+   a stand-in that failed on the server must not hide the guide, the served
+   month table with it, from a reader or crawler without JS. */
+#tab-guide:has(#actDetail:empty):not(:has(#ssrGuide:not(:empty))) :is(.actwrap, .guidejump, .guidegrid, .guidegrid + hr) { visibility: hidden; }
 /* A "Plan with AI" link's panel while its prompt is gathered: its room,
    unseen (app.js aiPanelShape). */
 .aipanel[data-wait] { visibility: hidden; }
@@ -3545,8 +3554,12 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
    its places is outside the zones Canada says to avoid (Ethiopia). */
 #tab-guide[data-nostay] #guideStay:empty { display: none; }
 /* …and no "Where to stay" jump chip pointing at it (it scrolled to the
-   newsletter box on Syria, Yemen, Antarctica). */
-#tab-guide[data-nostay] .guidejump [data-go="guideStay"] { display: none; }
+   newsletter box on Syria, Yemen, Antarctica): with only "When to go" left,
+   no jump bar at all (a lone chip under "Things to do in X" on 28 guides,
+   the 24 Level 4 ones among them). The server marks its own guide before
+   the first paint, and app.js keeps that mark for it (renderGuideStay), so
+   the bar is there or not from the first frame. */
+#tab-guide[data-nostay] .guidejump { display: none; }
 #tab-guide[data-level="4"] #guideSafety:is(:empty, .filling) { min-height: 243px; }
 @media (max-width: 560px) {
   #tab-guide[data-level="4"] #guideVisa:empty { min-height: 78px; }

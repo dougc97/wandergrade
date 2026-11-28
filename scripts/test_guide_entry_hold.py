@@ -22,7 +22,11 @@ What it holds the code to:
     the hint), and every other guide's panel hidden as before;
   * renderAIPanel shows it (drops data-wait), and openGuideAI lets the link
     go once its wait is over (drawn, or the reader switched away), so a guide
-    drawn later holds nothing.
+    drawn later holds nothing;
+  * on a served guide the rule never applies while the crawler block is
+    there, and a stand-in that fails on the server (the advisory's) leaves
+    the things to do and What's in season served: they are computed first,
+    each on its own.
 """
 import json, os, re, subprocess, sys, tempfile
 
@@ -38,10 +42,11 @@ SRV = open(P("server.py"), encoding="utf-8").read()
 HARNESS = open(P("scripts", "appjs_harness.js"), encoding="utf-8").read()
 
 # --- the page ---------------------------------------------------------------------------------
-results.append(ok("#tab-guide:has(#actDetail:empty) :is(.actwrap, .guidejump, .guidegrid, .guidegrid + hr) "
-                  "{ visibility: hidden; }" in CSS,
+results.append(ok("#tab-guide:has(#actDetail:empty):not(:has(#ssrGuide:not(:empty))) :is(.actwrap, .guidejump, "
+                  ".guidegrid, .guidegrid + hr) { visibility: hidden; }" in CSS,
                   "styles.css: while the things to do are empty, the block, the jump buttons, the grid and the "
-                  "rule after it stay unseen in their places"))
+                  "rule after it stay unseen in their places — never while the crawler block is there with its "
+                  "words (a served guide whose stand-in failed keeps its month table in view without JS)"))
 results.append(ok(".aipanel[data-wait] { visibility: hidden; }" in CSS,
                   "styles.css: the AI panel waiting for its prompt holds its room unseen"))
 results.append(ok('<div id="actDetail" class="bestdetail">{{GUIDE_ACTS}}</div>' in HTML
@@ -101,6 +106,39 @@ results.append(ok(fn and re.search(r"await capWait\(all, 3000\);\s*(//[^\n]*\n\s
                   "openGuideAI lets the link go once its wait is over, drawn or switched away from"))
 results.append(ok(re.search(r'let _aiOpenFor = sharedQ\.get\("ai"\) && GC_RE\.test\(sharedQ\.get\("gc"\) \|\| ""\)', APP),
                   "_aiOpenFor comes from the link's query, a guide code only (GC_RE)"))
+
+# --- a served guide whose other stand-ins fail ----------------------------------------------------
+# The things to do and What's in season are computed on their own (server.py
+# _guide_sizers): an exception in a stand-in after them (the advisory's, here)
+# emptied #actDetail, and the rule above then hid the whole guide under the
+# photos, the served month table with it, from readers and crawlers without
+# JS. Rendered by server.py as it serves /guide/japan, from the data files
+# only (Canada's notes stubbed, no fetch); the advisory's stand-in raises.
+import time  # noqa: E402
+sys.path.insert(0, ROOT)
+os.environ.pop("RENDER", None)
+import server  # noqa: E402
+server._warm_watchouts = lambda iso: None
+server.flights.is_configured = lambda: False
+server.watchouts.cached = lambda iso: {"iso": iso, "source": "Global Affairs Canada", "watchouts": [], "regional": []}
+server._adv_cache["us"] = (time.time(), {"source_name": "U.S. State Department", "items": [{"iso": "JP", "level": 1}]})
+_safety = server.guide_sizers.safety
+def _boom(*a, **k):
+    raise RuntimeError("simulated stand-in failure")
+server.guide_sizers.safety = _boom
+_err = sys.stderr
+try:
+    sys.stderr = open(os.devnull, "w")
+    jp = server._render_index("JP").decode("utf-8")
+finally:
+    sys.stderr.close(); sys.stderr = _err
+    server.guide_sizers.safety = _safety
+results.append(ok('<div id="actDetail" class="bestdetail"><div class="gsizer"' in jp
+                  and '<div id="guideSeason" class="guideseason"><div class="gsizer"' in jp
+                  and server._ACTS_VISITED in jp and 'id="when-to-go"' in jp
+                  and '<div id="guideSafety" class="guidevisa"></div>' in jp,
+                  "a guide whose advisory stand-in raises still serves the things to do and What's in season "
+                  "stand-ins (so the guide under the photos is never hidden), the month table with them"))
 
 print("\n%d/%d passed" % (sum(1 for x in results if x), len(results)))
 sys.exit(0 if all(results) else 1)

@@ -31,7 +31,13 @@ it is its own height from the first paint. What it holds the code to:
   * from 900px the rows run in two columns (row order left to right, top to
     bottom), the stand-in the same markup;
   * index.html: #actDetail right after the photos, with the token; the
-    homepage leaves it empty; every guide's page carries its stand-in there.
+    homepage leaves it empty; every guide's page carries its stand-in there,
+    then a pre-paint script that gives the stand-in's heading the "✓
+    visited" tag for a reader who marked the country (it wrapped the drawn
+    heading a line on 9 guides at 390);
+  * a row left without a photo (none found, or the same picture as a row
+    above) shows its own emoji, faint, in the slot, the slot's size
+    unchanged (Doug, 2026-11-28).
 """
 import html, json, os, re, subprocess, sys, tempfile, time
 
@@ -72,10 +78,12 @@ DRIVER = r"""
   const F = JSON.parse(readFile(FIX_PATH));
   activities = F.acts; avoidMarks = F.marks;
   countryName = (i) => F.names[i] || i;   // app.js's names == country-names.json (test_guide_meta)
-  isVisited = () => false;
+  let VIS = false;
+  isVisited = () => VIS;
   let NB = false, bk = [];
   guideNoBookings = () => NB;
   ensureBookingsKnown = () => new Promise((r) => bk.push(r));
+  const realThumbs = loadActivityThumbs;
   loadActivityThumbs = () => Promise.resolve("thumbs");
   // #actDetail: keeps what is written; finds its stand-in (.gsizer, with its data-for and
   // whether it holds a tours block) and the drawn tours block, whose changes it records.
@@ -120,6 +128,28 @@ DRIVER = r"""
   await run("noTours_dnt", "TH", F.sz.TH_none, true);
   await run("inApp_ok", "TH", F.sz.JP_drawn, false);
   await run("inApp_dnt", "TH", F.sz.JP_drawn, true);
+  // A reader who marked the country visited: the drawn heading carries the tag.
+  out.vis = {};
+  for (const iso of ["DO", "AE", "JP"]) { ccGuideIso = iso; NB = false; VIS = true; __els.actDetail = mkHost(""); renderActivity(iso); out.vis[iso] = __els.actDetail.innerHTML; }
+  VIS = false;
+  // The photos: a row whose subject has none, a second row with the first one's picture, and
+  // one of its own; the slots as loadActivityThumbs finds them.
+  const slot = (subj) => ({ dataset: { subj, place: subj + " place" }, childElementCount: 0, cls: [], attrs: {},
+    classList: { add(c) { this.o.cls.push(c); } }, setAttribute(k, v) { this.attrs[k] = v; },
+    appendChild(el) { this.childElementCount++; this.img = el; } });
+  const slots = [slot("none"), slot("dupA"), slot("dupB"), slot("own")];
+  slots.forEach((x) => { x.classList.o = x; });
+  const P = { none: null, dupA: { full: "f/A.jpg", thumb: "t/A", w: 900 }, dupB: { full: "f/A.jpg", thumb: "t/A", w: 900 },
+              own: { full: "f/B.jpg", thumb: "t/B", w: 900 } };
+  actPhoto = (s) => Promise.resolve(P[s]);   // fileKey (a const) keeps a non-Wikimedia URL as it is
+  wmThumbAt = (t) => t;
+  loadPhotoCredits = () => Promise.resolve();
+  const qsa = document.querySelectorAll;
+  document.querySelectorAll = (q) => (q === "#actDetail .actthumbslot[data-subj]" ? slots : qsa(q));
+  ccGuideIso = "JP";
+  await realThumbs("JP"); await settle();
+  document.querySelectorAll = qsa;
+  out.slots = slots.map((x) => ({ cls: x.cls, hid: x.attrs["aria-hidden"] || null, img: !!x.img }));
   print(JSON.stringify(out));
 })().catch((e) => print(JSON.stringify({ error: String(e && e.stack || e) })));
 """
@@ -151,7 +181,7 @@ def layout(h):
     alike (both take its room), the h2 and h3 as the stand-in's divs."""
     h = re.sub(r"\s+", " ", h).strip()
     h = re.sub(r"\s*(</?%s\b[^>]*>)\s*" % BLOCK, r"\1", h)
-    h = re.sub(r' (?:href|target|rel|title|data-subj|data-place|data-zm|data-tip|aria-hidden|tabindex)="[^"]*"', "", h)
+    h = re.sub(r' (?:href|target|rel|title|data-subj|data-place|data-emo|data-zm|data-tip|aria-hidden|tabindex)="[^"]*"', "", h)
     h = h.replace('class="muted zonemark stale"', 'class="muted zonemark"')
     h = re.sub(r"<h2>(.*?)</h2>", r'<div class="gh2">\1</div>', h)
     h = re.sub(r'<h3 class="acth3">(.*?)</h3>', r'<div class="acth3">\1</div>', h)
@@ -171,13 +201,24 @@ bad = [iso for iso in GUIDES if layout(unwrap(SZ_NOB[iso])[1]) != layout(js["nob
 results.append(ok(len(js["nob"]) == len(GUIDES) and not bad,
                   "and with no bookings (do not travel): no tours block in either, on all %d guides %s" % (len(GUIDES), bad[:4])))
 jp = js["drawn"].get("JP", "")
-results.append(ok(all(len(re.findall(r'<span class="actthumbslot" data-subj="[^"]+" data-place="[^"]+"></span>', js["drawn"].get(i, ""))) == 4
+results.append(ok(all(len(re.findall(r'<span class="actthumbslot" data-subj="[^"]+" data-place="[^"]+" data-emo="[^"]+"></span>', js["drawn"].get(i, ""))) == 4
                       for i in GUIDES)
                   and all(SZ[i].count('<span class="actthumbslot"></span>') == 4 for i in GUIDES)
                   and "data-subj" not in "".join(SZ.values()) and "data-tip" not in "".join(SZ.values())
                   and js.get("ret") == "thumbs",
-                  "every row has its photo slot, in both (the drawn one names its subject for the photo loader, the "
-                  "stand-in nothing a script could act on), and renderActivity hands back the photos' promise"))
+                  "every row has its photo slot, in both (the drawn one names its subject for the photo loader and "
+                  "its emoji for a slot left without a photo, the stand-in nothing a script could act on), and "
+                  "renderActivity hands back the photos' promise"))
+# A row left without a photo shows its own emoji, faint, in the slot (Doug,
+# 2026-11-28): a plain tinted box read as a photo that failed to load. None
+# found, or the same picture as a row above: the slot is marked .none and
+# hidden from screen readers (the emoji already leads the row); a row with a
+# picture of its own gets it, unmarked.
+sl = js.get("slots") or []
+results.append(ok(sl == [{"cls": ["none"], "hid": "true", "img": False}, {"cls": [], "hid": None, "img": True},
+                         {"cls": ["none"], "hid": "true", "img": False}, {"cls": [], "hid": None, "img": True}],
+                  "loadActivityThumbs: no photo, or the same picture as a row above, marks the slot to show its emoji "
+                  "(.none, aria-hidden); its own photo fills it (%s)" % sl))
 results.append(ok(all('class="guidetours"' in SZ[i] and "guidetours" not in SZ_NOB[i] for i in GUIDES)
                   and "What's in season" not in jp and "seasrow" not in jp and "actgrid" not in jp
                   and "What's in season" not in "".join(SZ.values()),
@@ -244,13 +285,58 @@ results.append(ok(server._HTML_DEFAULTS.get("GUIDE_ACTS") == "",
                   "the token is empty by default (the homepage, a render whose stand-ins failed)"))
 home = server._render_index(None).decode("utf-8")
 page = server._render_index("TH").decode("utf-8")
-m = re.search(r'<div id="actDetail" class="bestdetail">(.*?)</div>\s*<div id="guideAI" class="guideai">', page, re.S)
-results.append(ok('<div id="actDetail" class="bestdetail"></div>' in home and "{{GUIDE_ACTS}}" not in home + page
-                  and m is not None and m.group(1) == server._guide_sizers("TH", 1, False)["GUIDE_ACTS"],
-                  "Thailand's page carries its stand-in in #actDetail, right before the trip and AI buttons; the "
-                  "homepage's is empty"))
+m = re.search(r'<div id="actDetail" class="bestdetail">(.*?)</div>(<script>.*?</script>)?\s*<div id="guideAI" class="guideai">', page, re.S)
+results.append(ok('<div id="actDetail" class="bestdetail"></div>\n' in home and "{{GUIDE_ACTS}}" not in home + page
+                  and "{{ACTS_VISITED}}" not in home + page and server._ACTS_VISITED not in home
+                  and m is not None and m.group(1) == server._guide_sizers("TH", 1, False)["GUIDE_ACTS"]
+                  and m.group(2) == server._ACTS_VISITED,
+                  "Thailand's page carries its stand-in in #actDetail, then the visited-tag script, right before the "
+                  "trip and AI buttons; the homepage's is empty, with no script"))
+# A reader who marked the country visited: the drawn heading ends in "✓
+# visited", which wrapped a line the stand-in hadn't on 9 guides at 390 and
+# took the guide under it down (CLS 0.022). The script after the stand-in
+# adds the same tag to its heading before the first paint, from the map's
+# list (fx_visited), for the page's own guide only; run here under jsc on a
+# stand-in, as served.
+VJS = r"""
+var store = {}, H = {}, __out = [];
+var localStorage = { getItem: function (k) { return store[k] == null ? null : store[k]; } };
+var location = { search: "" };
+function URLSearchParams(q) { this.has = function (k) { return new RegExp("[?&]" + k + "=").test(q); }; }
+var gsizer = { getAttribute: function (k) { return k === "data-for" ? H.for : null; },
+  querySelector: function (q) { return q === ".actlist" && H.list !== false ? {} : null; } };
+var head = { html: "", closest: function () { return gsizer; }, insertAdjacentHTML: function (w, x) { this.html += "|" + w + "|" + x; } };
+var document = { querySelector: function (q) { return q === "#actDetail .gsizer .gh2" && H.has ? head : null; } };
+var window = {};
+function go(gc, forIso, has, visited, search, list) {
+  window.__WGGC__ = gc; H = { for: forIso, has: has, list: list }; head.html = ""; location.search = search || "";
+  store = { fx_visited: visited == null ? null : JSON.stringify(visited) };
+  SCRIPT
+  return head.html;
+}
+print(JSON.stringify([go("DO", "DO", true, ["FR", "DO"]), go("DO", "DO", true, ["FR"]), go("DO", "DO", true, null),
+  go("DO", "JP", true, ["DO"]), go("DO", "DO", false, ["DO"]), go("DO", "DO", true, ["DO"], "?v=abc"), go(null, "DO", true, ["DO"]),
+  go("DO", "DO", true, ["DO"], "", false)]));
+"""
+vsrc = re.sub(r"^<script>|</script>$", "", server._ACTS_VISITED)
+try:
+    vr = json.loads(subprocess.run([JSC, "-e", VJS.replace("SCRIPT", vsrc)], capture_output=True, text=True, timeout=30).stdout)
+except Exception:
+    vr = None
+TAG = '|beforeend| <span class="visited-tag">✓ visited</span>'
+results.append(ok(vr == [TAG, "", "", "", "", "", "", ""],
+                  "the visited-tag script tags the stand-in's heading for a reader whose list has the guide's country, "
+                  "and nothing for any other list, no list, another guide's stand-in, no stand-in, a shared map's ?v= "
+                  "link, a page that isn't a guide or a stand-in with no activity list (app.js draws no tag there) %s" % vr))
+vis_ok = []
+for iso in ("DO", "AE", "JP"):
+    fam, inner = unwrap(SZ[iso])
+    tagged = inner.replace("</div></div><div class=\"actbody\">", ' <span class="visited-tag">✓ visited</span></div></div><div class="actbody">', 1)
+    vis_ok.append(layout(tagged) == layout(js.get("vis", {}).get(iso, "-")))
+results.append(ok(all(vis_ok) and "visited-tag" in js.get("vis", {}).get("DO", ""),
+                  "with the tag, the stand-in is still the drawn block, word for word (DO, AE, JP: %s)" % vis_ok))
 results.append(ok(re.search(r'<div id="guideHero" class="guidehero loading"></div>\s*(?:<!--.*?-->\s*)*'
-                            r'<div class="actwrap">\s*<div id="actDetail" class="bestdetail">\{\{GUIDE_ACTS\}\}</div>\s*'
+                            r'<div class="actwrap">\s*<div id="actDetail" class="bestdetail">\{\{GUIDE_ACTS\}\}</div>\{\{ACTS_VISITED\}\}\s*'
                             r'<div id="guideAI" class="guideai">\{\{GUIDE_AI\}\}</div>\s*</div>', HTML, re.S) is not None,
                   "index.html: right after the photos, #actDetail holding its token, then the trip and AI buttons "
                   "(.actwrap)"))
@@ -292,6 +378,12 @@ cols = [d_ for m_, d_ in rules(".actlist") if m_ == "(min-width: 900px)"]
 results.append(ok(cols and cols[0].get("display") == "grid" and cols[0].get("grid-template-columns") == "1fr 1fr"
                   and not [m_ for m_, d_ in rules(".actlist") if m_ and m_ != "(min-width: 900px)" and "display" in d_],
                   "from 900px the rows run in two columns, in row order (%s)" % cols))
+none_rules = rules(".actthumbslot.none") + rules(".actthumbslot.none::after")
+results.append(ok(any(d_.get("content") == 'attr(data-emo) / ""' for m_, d_ in none_rules)
+                  and not any(k in d_ for m_, d_ in none_rules for k in ("width", "height", "padding", "margin", "border"))
+                  and "img.remove(); none(slot)" in APP,
+                  "styles.css: the empty slot shows the row's emoji (no alt text), its size untouched; a photo that "
+                  "fails twice leaves the emoji too %s" % none_rules))
 results.append(ok(not OUTSIDE, "nothing tried to reach another host %s" % OUTSIDE))
 
 print("%d/%d passed" % (sum(bool(r) for r in results), len(results)))

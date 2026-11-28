@@ -12025,12 +12025,13 @@ function renderActivity(iso) {
     // Photo subject via activitySubject() — the hero carousel de-dupes against
     // the same derivation, so each image appears exactly once on the page.
     // Thumb loads async into its slot, which has the photo's size already:
-    // a row whose subject has no clean photo keeps the slot's soft tint.
-    const subj = activitySubject(x);
-    return `<li><span class="actemoji">${activityEmoji(label)}</span><span class="actmain">`
+    // a row whose subject has no clean photo shows its own emoji, faint, in
+    // the slot's soft tint (data-emo, styles.css .actthumbslot.none).
+    const subj = activitySubject(x), emo = activityEmoji(label);
+    return `<li><span class="actemoji">${emo}</span><span class="actmain">`
       + `<span class="actlabel">${esc(label)}${zoneMarkHTML(iso, "activity", label, zw)}</span>`
       + (desc ? `<span class="actdesc">${esc(desc)}</span>` : "")
-      + `</span><span class="actthumbslot" data-subj="${esc(subj)}" data-place="${esc(label)}"></span></li>`;
+      + `</span><span class="actthumbslot" data-subj="${esc(subj)}" data-place="${esc(label)}" data-emo="${esc(emo)}"></span></li>`;
   }).join("");
   const vis = isVisited(iso) ? '<span class="visited-tag">✓ visited</span>' : "";
   // The one-line summary is BACK (it was dropped as restating the bullets):
@@ -12134,11 +12135,16 @@ function loadActivityThumbs(iso) {
   const country = countryName(iso);
   const used = new Set();   // two rows resolving to the same image: first one wins
   const shown = [];         // [img, photo] — credited in one batch once all land
+  // A row left without a photo (none found, or the same picture as a row
+  // above) shows its emoji in the slot instead: a plain tinted box read as a
+  // photo that failed to load, on 233 of 760 rows (136 guides).
+  const none = (slot) => { slot.classList.add("none"); slot.setAttribute("aria-hidden", "true"); };
   const rows = Promise.all([...document.querySelectorAll("#actDetail .actthumbslot[data-subj]")].map(async (slot) => {
     const p = await actPhoto(slot.dataset.subj, country);
-    if (!p || ccGuideIso !== iso || slot.childElementCount) return;
+    if (ccGuideIso !== iso || slot.childElementCount) return;
+    if (!p) { none(slot); return; }
     const k = fileKey(p.full);
-    if (used.has(k)) return;
+    if (used.has(k)) { none(slot); return; }
     used.add(k);
     // Derive a lightweight thumb from the API's URL (standard MediaWiki
     // size-in-path); fall back to the big one if that variant doesn't exist.
@@ -12159,7 +12165,7 @@ function loadActivityThumbs(iso) {
     img.alt = (place || "Photo") + " — open the photo viewer";
     img.title = "view photo";
     img.tabIndex = 0; img.setAttribute("role", "button");
-    img.onerror = () => { img.onerror = null; img.src = p.thumb; };
+    img.onerror = () => { img.onerror = () => { img.remove(); none(slot); }; img.src = p.thumb; };
     // It fades in over the slot's tint once it has loaded (styles.css).
     img.onload = () => img.classList.add("in");
     img.src = small;

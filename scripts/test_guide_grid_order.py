@@ -160,10 +160,11 @@ results.append(ok(cardkids == ["div.charthead", "#guideHero", "div.actwrap", "na
                   "the card: photos, things to do + buttons, jump buttons, the grid, ..., the crawler block last: %s" % cardkids))
 aw = find(card, lambda e: e[0] == "div" and "actwrap" in gcls(e)) if card else None
 awkids = [label(c) for c in aw[0][2]] if aw else []
-results.append(ok(awkids == ["#actDetail", "#guideAI"]
+results.append(ok(awkids == ["#actDetail", "{{ACTS_VISITED}}", "#guideAI"]
                   and [label(c) for c in find(aw[0], lambda e: e[1].get("id") == "actDetail")[0][2]] == ["{{GUIDE_ACTS}}"]
                   and [label(c) for c in find(aw[0], lambda e: e[1].get("id") == "guideAI")[0][2]] == ["{{GUIDE_AI}}"],
-                  "the things to do, then the trip and AI buttons, each with its stand-in's token: %s" % awkids))
+                  "the things to do (and the token of its visited-tag script), then the trip and AI buttons, each "
+                  "with its stand-in's token: %s" % awkids))
 results.append(ok(grid is not None and not find(grid, lambda e: e[1].get("id") == "guideAI"),
                   "the AI block left the grid"))
 navel = find(card, lambda e: e[0] == "nav") if card else None
@@ -361,7 +362,8 @@ results.append(ok(sum(1 for c in (pgrid[2] if pgrid else []) if "gcol" in gcls(c
 results.append(ok(sorted(placed) == ["bestDetail", "guideInsurance", "guideSafety", "guideSeason", "guideStay", "guideVisa"],
                   "every grid block the server stands in for has its stand-in (%s)" % sorted(placed)))
 paw = find(pt.root, lambda e: e[0] == "div" and "actwrap" in gcls(e))
-results.append(ok(paw is not None and [label(c) for c in paw[0][2]] == ["#actDetail", "#guideAI"]
+results.append(ok(paw is not None and [label(c) for c in paw[0][2] if c[0] not in INERT] == ["#actDetail", "#guideAI"]
+                  and [c[0] for c in paw[0][2]] == ["div", "script", "div"]
                   and sorted(sizers_in(paw[0])) == ["actDetail", "guideAI"],
                   "the rendered page: the things to do, then the trip and AI buttons, each with its stand-in (%s)"
                   % (sorted(sizers_in(paw[0])) if paw else None)))
