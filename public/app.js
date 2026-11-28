@@ -4176,14 +4176,19 @@ function renderGuideVisa(iso) {
     // can go too (data-fm), Chrome's scroll anchoring took up the line's
     // 19px, then scored it on top of the strip's 200px (CLS 0.183 against
     // 0.166 at 390 on Sweden for a first visit from Britain); on its own a
-    // change up there is taken up unscored. A line in view takes it at once.
+    // change up there is taken up unscored. A line in view takes it at once,
+    // but never shorter than this guide's line on screen (keepVisaRoom).
     const alt = visaStandIn(iso, passport), prev = host.style.minHeight;
+    const sz0 = host.querySelector(".gsizer");
+    const r0 = sz0 && sz0.dataset.for === iso && !host.hidden ? host.getBoundingClientRect() : null;
+    if (host.dataset.keep !== iso) delete host.dataset.keep;
     holdSizer(host, iso);
     const was = host.style.minHeight;
     if (alt && !(was && host.getBoundingClientRect().bottom <= 0)) {
       host.style.minHeight = prev;
       host.innerHTML = ""; host.appendChild(alt);
       holdSizer(host, iso);
+      keepVisaRoom(host, iso, r0);
     }
     host.innerHTML = ""; host.hidden = false;
     ensureVisaMatrix().then(() => { if (ccGuideIso === iso) renderGuideVisa(iso); })
@@ -4191,12 +4196,17 @@ function renderGuideVisa(iso) {
     return;
   }
   const held = host.dataset.for === iso ? host.style.minHeight : "";
+  // This guide's line as it was on screen, for a passport whose line came
+  // in shorter (keepVisaRoom): the room stays for the line drawn now too.
+  const kept = host.dataset.keep === iso ? held : "";
+  if (!kept) delete host.dataset.keep;
   host.style.minHeight = "";
   const info = visaInfo(iso, passport);
   if (info && info.home) {
     host.hidden = false;
     host.innerHTML = `<span class="visa vfree">🛂 Home</span>
       <span class="guidevisa-txt">Your home country — no visa needed.</span>`;
+    host.style.minHeight = kept;
     return;
   }
   if (!info) { host.hidden = true; return; }
@@ -4215,7 +4225,7 @@ function renderGuideVisa(iso) {
       linkWait = true;
       fetchAdv(src).then(() => {
         if (ccGuideIso === iso) renderGuideVisa(iso);
-      }).catch(() => { if (ccGuideIso === iso) host.style.minHeight = ""; });
+      }).catch(() => { if (ccGuideIso === iso) host.style.minHeight = kept; });
     }
   }
   const link = href ? ` <a href="${esc(href)}" target="_blank" rel="noopener">official details ↗</a>` : "";
@@ -4232,6 +4242,23 @@ function renderGuideVisa(iso) {
   // has the link) stays until the redraw, or the line, a line shorter without
   // the link for a moment, took the advisory and all under it up and back.
   if (linkWait && held) host.style.minHeight = held;
+  else if (kept) host.style.minHeight = kept;
+}
+// The visa line of the guide the page was served for, while its server
+// stand-in (the US passport's line) is on screen, in view (r0, its box then),
+// for a reader whose passport's line is shorter (a From the geo seed brought
+// after the first paint: a Briton on England, "Home", 22px under the US line's
+// 40 at 1280): the room on screen stays, here and for the line drawn when the
+// matrix lands (data-keep, renderGuideVisa), so nothing under the line moves.
+// Taken at once, it took its column up 18px under a reader at the stays: from
+// 900px the left column moves on its own (index.html .guidegrid), and the
+// whole of it from the advisory down was in view (CLS 0.005 against main's
+// 0.003, where the trip and AI buttons beside the line took up half). Above
+// the screen or below it the line takes its own height (renderGuideVisa).
+function keepVisaRoom(host, iso, r0) {
+  if (!r0 || r0.bottom <= 0 || r0.top >= window.innerHeight) return;
+  const h = r0.bottom - r0.top;
+  if (h > (parseFloat(host.style.minHeight) || 0) + 0.5) { host.style.minHeight = h + "px"; host.dataset.keep = iso; }
 }
 // This guide's visa line as another passport reads it, unseen: the server's
 // stand-in (guide_sizers.visa_passports, a <template> after #guideVisa, one

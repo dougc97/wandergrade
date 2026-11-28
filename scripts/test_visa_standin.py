@@ -173,11 +173,25 @@ const linkRun = async (p, iso, fail) => {
   };
   out.late = {
     gbAbove: lateRun("GB", -400), deAbove: lateRun("DE", -400), gbInView: lateRun("GB", 300),
+    // Below the screen (innerHeight 800) it takes the passport's stand-in at once; a German's
+    // longer one in view takes its own height (nothing can keep a line from growing).
+    gbBelow: lateRun("GB", 2000), deInView: lateRun("DE", 300),
     // The matrix drew the line before the frames came: what it drew stands.
     drawn: lateRun("GB", -400, null, (h) => { h.style.minHeight = ""; h.appendChild({ h: 59 }); }),
     // A saved From: the first-paint script already put the Briton's stand-in in place.
     saved: lateRun("GB", -400, { gsizer: 1, for: "TH", h: 59 }),
   };
+  // The matrix lands after the in-view hold: a Briton on Scotland ("Home", shorter than the
+  // served 78px) keeps the room; drawn for another guide, nothing is kept.
+  visaMatrix = FIX.matrix;
+  const keepRun = (iso, keepFor) => {
+    const k = { hidden: false, innerHTML: "", dataset: { for: "GB-SCT", keep: keepFor }, style: { minHeight: "78px" },
+      querySelector: () => null, getBoundingClientRect: () => ({ top: 100, bottom: 178 }) };
+    __els.guideVisa = k; ccGuideIso = iso; localStorage.setItem("fx_origin", "GB");
+    renderGuideVisa(iso);
+    return [k.style.minHeight, /Home/.test(k.innerHTML), k.dataset.keep || ""];
+  };
+  out.keep = { kept: keepRun("GB-SCT", "GB-SCT"), none: keepRun("GB-SCT", undefined), other: keepRun("GB-WLS", "GB-SCT") };
   print(JSON.stringify(out));
 })().catch((e) => print(JSON.stringify({ error: String(e && e.stack || e) })));
 """
@@ -337,12 +351,20 @@ results.append(ok(K["de"]["first"] == {"minH": "78px", "link": False, "asked": T
 # [held after the call, frames asked for, after one frame, after two]
 LT = js["late"]
 results.append(ok(LT == {"gbAbove": ["78px", 0, "78px", "78px"], "deAbove": ["78px", 0, "78px", "78px"],
-                         "gbInView": ["59px", 0, "59px", "59px"], "drawn": ["78px", 0, "", ""],
+                         "gbInView": ["78px", 0, "78px", "78px"], "gbBelow": ["59px", 0, "59px", "59px"],
+                         "deInView": ["97px", 0, "97px", "97px"], "drawn": ["78px", 0, "", ""],
                          "saved": ["59px", 0, "59px", "59px"]},
                   "a From set after the first paint (the geo seed): above a scrolled reader's screen the line "
                   "keeps the served 78px (the fares strip's room can go in the frame the guide draws in) and "
                   "nothing changes it before the matrix's line does; in view it takes the passport's stand-in "
-                  "at once (a Briton's 59); a saved From's stand-in is already in place %s" % LT))
+                  "at once but never shorter than the line on screen (a Briton's 59 keeps the 78: from 900px "
+                  "the line's column moves on its own, and a reader at the stays saw all of it go up), a "
+                  "German's 97 its own; below the screen a Briton's 59 at once; a saved From's stand-in is "
+                  "already in place %s" % LT))
+KP = js["keep"]
+results.append(ok(KP == {"kept": ["78px", True, "GB-SCT"], "none": ["", True, ""], "other": ["", True, ""]},
+                  "the matrix's line drawn after that hold keeps the room (a Briton's 'Home' on Scotland under "
+                  "the served 78px), and nothing is kept without the hold or for another guide %s" % KP))
 
 # --- the homepage and index.html ----------------------------------------------------------------
 idx = open(P("public", "index.html"), encoding="utf-8").read()
