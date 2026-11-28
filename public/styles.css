@@ -1942,10 +1942,14 @@ html[data-vb] #gemsBox, html[data-vb="empty"] #topCards > table.skeleton { displ
 .whentogo { margin-top: 14px; }
 .monthfold > summary { display: inline-flex; align-items: center; gap: 6px; list-style: none; cursor: pointer;
   border: 1px solid var(--line); background: var(--card2); border-radius: 999px;
-  padding: 6px 13px; font-size: 13px; font-weight: 600; color: var(--ink); }
+  padding: 6px 13px; font-size: 13px; font-weight: 600; color: var(--ink); line-height: normal; }
 .monthfold > summary::-webkit-details-marker { display: none; }
-.monthfold > summary::after { content: "▾"; font-size: 11px; color: var(--gray); }
-.monthfold[open] > summary::after { content: "▴"; }
+/* The arrow is drawing, not words: its alt text is empty (the summary's
+   role already says open or closed), where it was read out as part of the
+   button's name ("… data, down-pointing small triangle"). A browser without
+   the alt-text form keeps the first declaration. */
+.monthfold > summary::after { content: "▾"; content: "▾" / ""; font-size: 11px; color: var(--gray); }
+.monthfold[open] > summary::after { content: "▴"; content: "▴" / ""; }
 .monthfold > summary:hover { border-color: var(--green); color: var(--green); }
 .monthfold[open] > .wtgscroll { margin-top: 10px; }
 .wtgscroll { overflow-x: auto; }
@@ -2493,7 +2497,7 @@ button.chip2 { border: 0; }
      ~314, which clears 360 and 375 with room. Below ~340 they still take two
      rows, which is fine; nothing is hidden. */
   #tab-guide .guidejump { gap: 6px; }
-  #tab-guide .guidejump > * { white-space: nowrap; font-size: 12px; padding: 6px 7px; }
+  #tab-guide .guidejump > *, #tab-guide .monthfold > summary { white-space: nowrap; font-size: 12px; padding: 6px 7px; }
 }
 
 
