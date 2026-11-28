@@ -1402,6 +1402,11 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
    both themes: the pills carry their own background. */
 .grA, .grBp, .grB, .grC, .grD { color: #000; }
 .grx  { background: var(--soft); color: var(--gray); }
+/* A Level 4 guide's grades line is its warning (app.js renderGuideGrades,
+   guide_lines.L4_BADGE): the advisory block's red Level 4 badge, visible
+   under the title, where a grey "—" stood. */
+.ggl4 { display: inline-block; border-radius: 999px; padding: 3px 11px; font-size: 12px; font-weight: 700;
+  color: #fff; background: #b00020; white-space: nowrap; }
 /* The advisory's own words on the guide safety line. Quoted styling on
    purpose — it is the government speaking, not us. */
 .advwhy { display: block; margin: 4px 0 2px; font-style: italic; color: var(--ink); }

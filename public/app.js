@@ -2993,8 +2993,17 @@ async function renderGuideGrades(iso) {
   const grey = (txt, tip) => '<span class="gr grx" data-tip="' + esc(tip) + '" title="">' + txt + "</span>";
   if (!s) {
     const lvl = guideAdvLevel(iso);
-    const why = lvl === 4 ? "Level 4, do not travel: not graded"
-      : !lvl ? "No advisory from the governments we follow, so it isn't graded" : "Not enough data to grade it";
+    // Level 4 (by the reader's own source, the level the grades read): the
+    // warning itself, visible, where a grey "—" stood with its words for
+    // screen readers only. "Things to do" sits right under the photos, and
+    // the red advisory block started below the first screen (Doug,
+    // 2026-11-28). guide_lines.L4_BADGE serves the same; read once.
+    if (lvl === 4) {
+      setBlockHTML(host, '<span class="ggl4" data-tip="Not graded" title="">'
+        + '<span aria-hidden="true">⛔ </span>Level 4 · Do not travel</span>' + days);
+      return;
+    }
+    const why = !lvl ? "No advisory from the governments we follow, so it isn't graded" : "Not enough data to grade it";
     setBlockHTML(host, grey("—", why) + '<span class="vh"> ' + esc(why) + "</span>" + days);
     return;
   }
