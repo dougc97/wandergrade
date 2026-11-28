@@ -3106,8 +3106,9 @@ function renderGuide(iso) {
     ssr.style.height = ssrH + "px"; ssr.style.overflowAnchor = "none"; ssr.innerHTML = ""; ssr.id = ""; ssr.setAttribute("aria-hidden", "true");
     ssr.style.height = Math.max(0, ssrH + span0 - ssrSpan(ssr)) + "px";
   }
-  // The server's month table (#when-to-go, render_guide.month_table) stays:
-  // it is the page's own guide. Another country opened in-app hides it.
+  // The server's month table (#when-to-go, render_guide.month_table, folded
+  // under its "📊 Month-by-month data" button) stays: it is the page's own
+  // guide. Another country opened in-app hides it.
   const wtg = $("when-to-go");
   if (wtg) wtg.hidden = iso !== window.__WGGC__;
   // The advisory level, for styles.css's first-paint holds (the advisory
@@ -3240,6 +3241,19 @@ function releaseSsrRoom(ssr) {
   const d = ref.getBoundingClientRect().top - y0;
   if (Math.abs(d) >= 1) window.scrollBy(0, d);
 }
+
+// A link to the folded month table or a month row in it (#when-to-go,
+// #march) followed after the page loaded opens the fold first, so the row
+// is there to scroll to; server.py's pre-paint script (_FOLD_OPEN) does it
+// for a page that opens on such a link.
+window.addEventListener("hashchange", () => {
+  const f = $("when-to-go");
+  let e = null;
+  try { e = document.getElementById(decodeURIComponent(location.hash.slice(1))); } catch (x) { /* a malformed hash */ }
+  if (!f || !e || f.hidden || (e !== f && !f.contains(e)) || f.open) return;
+  f.open = true;
+  e.scrollIntoView();
+});
 
 // ---- Fare-by-month strip ----------------------------------------------------
 // The flights answer to "when should I go": /api/flight-months serves the

@@ -213,8 +213,9 @@ _HTML_DEFAULTS = {
     # picks the reader's (guide_sizers.visa_passports), right after #guideVisa.
     "GUIDE_VISA_ALT": "",
     "GUIDE_CHART": "Loading…",
-    # The guide's month-by-month table (render_guide.month_table, #when-to-go),
-    # its own block right after #bestDetail. In index.html with no bytes of its
+    # The guide's month-by-month table (render_guide.month_table, #when-to-go,
+    # folded under its "📊 Month-by-month data" button, then _FOLD_OPEN), its
+    # own block right after #bestDetail. In index.html with no bytes of its
     # own, so the homepage and every guide not rolled out to stay byte-identical.
     "GUIDE_MONTHS": "",
     "CHART_LOADING": " loading",
@@ -2125,6 +2126,19 @@ _GUIDE_HOLD = (
     'var f=document.getElementById("guideFares");f.hidden=true;f.innerHTML="";}})();</script>')
 
 
+# Right after the folded month table (render_guide.month_table, a closed
+# <details id="when-to-go">): before first paint, a link to it or to a month
+# row in it (/guide/x#march, the "best time to visit X" searches' jump links)
+# opens it, so the row is there for the browser to scroll to. By id (never a
+# selector built from the address); served with the table only. ES5, like
+# index.html's other inline scripts; app.js opens it for such a link
+# followed later (hashchange).
+_FOLD_OPEN = (
+    '<script>(function(){try{var f=document.getElementById("when-to-go"),'
+    'h=decodeURIComponent(location.hash.slice(1)),e=h&&document.getElementById(h);'
+    'if(f&&e&&(e===f||f.contains(e)))f.open=true;}catch(x){}})();</script>')
+
+
 def _guide_lines(iso):
     """A guide's grades line and fares strip for a first visit
     (fxtracker/guide_lines.py), as tokens, from the caches alone — the
@@ -2333,7 +2347,7 @@ def _render_index(gc_iso=None):
             GUIDE_H1_HIDDEN="",
             GUIDE_H1=r["h1_html"],                    # already-safe HTML
             SSR_BODY=r["body"],                       # already-safe HTML
-            GUIDE_MONTHS=("\n        " + r["months"]) if r["months"] else "",
+            GUIDE_MONTHS=("\n        " + r["months"] + _FOLD_OPEN) if r["months"] else "",
             GC_JS="<script>window.__WGGC__=%s;</script>" % json.dumps(gc_iso),
             # No JSON-LD: the WebSite block is the homepage's (Google reads the
             # site name from there only), and the guides' FAQPage went with
