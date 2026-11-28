@@ -2511,6 +2511,23 @@ button.chip2 { border: 0; }
 /* Fare-by-month strip (guide + trip). Same visual grammar as the season
    strip: cells across a year, colour carries the answer, tips carry numbers. */
 .guidefares { display: block; margin: 14px 0 4px; }
+/* [hidden] has to say so here, as for .guidecost: the display above outranks
+   the browser's own [hidden] rule. A strip renderGuideFares hid stayed on the
+   page once the column settled: the last guide's (Japan's "United States →
+   Japan" on Croatia's page after picking Croatia), or an empty block whose
+   14px margin came back as .loading went, dropping all under the column 4px
+   about 2.9 s into a slow load. The FX line likewise. */
+.guidefares[hidden], .guidefx[hidden] { display: none; }
+/* Where a strip's room was held (data-fm) and the strip didn't come, the
+   settled FX line keeps the strip's 14px gap, not its own 10: given back as
+   the column settled (a German reader whose fares the server hadn't cached
+   yet), the room's 196px went and the column rose 4px in the same frame, and
+   Chrome scored both. Only there: with no room held the line keeps its 10px
+   from the first paint on, as any 14 while loading made its own held room
+   4px taller and the fall where it never came 4px longer. data-fm changes
+   only while .loading is on. ~, not +: _GUIDE_HOLD's <script> can sit
+   between them. */
+#tab-guide[data-fm] .farecol:not(.loading) > #guideFares[hidden] ~ #guideFx { margin-top: 14px; }
 .fareshead { display: block; font-size: 13.5px; font-weight: 700; margin-bottom: 6px; }
 /* Under the bars, the chart's one booking link (renderGuideFares'
    guideFareLink, guide_lines.fares): one line, held empty where there is no
@@ -3368,14 +3385,13 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
    hold fits both, and held at either one the month table and all
    under it moved 18px on the others as it landed. So from 900px the line is
    86px held AND drawn, a one-line heading leaving 18px under its sparkline.
-   And a block that never comes takes no room once the column has settled
-   (.guidefares and .guidefx are display:block, which beat [hidden]: their
-   empty margins stayed in the column). Below 900px the column sits between
-   the chart and the stays as before, and is left as it was. */
+   (A block that never comes takes no room once the column has settled at
+   every width: .guidefares[hidden], .guidefx[hidden] above.) Below 900px the
+   column sits between the chart and the stays as before, and is left as it
+   was. */
 @media (min-width: 900px) {
   .farecol.loading > #guideFx[hidden] { min-height: 86px; }
   .farecol > #guideFx:not([hidden]) { min-height: 86px; }
-  .farecol:not(.loading) > [hidden] { display: none; }
 }
 /* From 900px each column stacks on its own (index.html .guidegrid): a held
    block moves only what is under it in its column — the visa line the

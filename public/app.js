@@ -689,9 +689,28 @@ wireSort("#flightTable", flightSort, {}, () => { if (flightsData) renderFlights(
 // A ranking tie (the same score shown) is broken on the unrounded score,
 // then the name: a tie used to keep list order, which is no reason at all
 // (Vietnam above Morocco at 86.75 each, by country-list position). The
-// Overall columns sort the same way. Mirrors picks.py build's sort.
+// Overall columns sort the same way. Mirrors picks.py build's sort, and the
+// name in it is compared as Python compares it (pyStrCmp), so an exact tie
+// lands the same way here, in the served Top Picks (home_picks), on
+// /cheapest (render_cheapest) and in the newsletter.
 function rankValue(a, b) {
-  return (b.value - a.value) || ((b.raw ?? b.value) - (a.raw ?? a.value)) || String(a.name).localeCompare(String(b.name));
+  return (b.value - a.value) || ((b.raw ?? b.value) - (a.raw ?? a.value)) || pyStrCmp(a.name, b.name);
+}
+// Python's string order, by Unicode code point: what picks.py, home_picks.py
+// and render_cheapest.py break a score tie on (s["name"] in the sort key).
+// localeCompare is a reader's A-Z and disagreed on exact ties: it put
+// "Côte d'Ivoire" before Croatia, "eSwatini" among the E's and "São Tomé"
+// before Saudi Arabia, where Python puts each after. UTF-16 order is
+// code-point order except for characters past U+FFFF, which codePointAt
+// reads whole. The A-Z lists (pickers, table columns) keep localeCompare.
+function pyStrCmp(a, b) {
+  a = String(a); b = String(b);
+  for (let i = 0, n = Math.min(a.length, b.length); i < n; i++) {
+    const x = a.codePointAt(i), y = b.codePointAt(i);
+    if (x !== y) return x < y ? -1 : 1;
+    if (x > 0xffff) i++;
+  }
+  return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
 }
 const PICK_GET = { dest: (s) => s.name, afford: (s) => s.afford, safety: (s) => s.advLvl,
                    weather: (s) => (s.wx == null ? null : s.wx), flights: (s) => (s.fly == null ? null : s.fly),
@@ -1978,6 +1997,13 @@ function renderCountryCard() {
   pcRefocus(card, focusKey);
 }
 
+// The list under the currency map, biggest real (after inflation) move
+// first; a tie (realFxPct is 2 decimals, so ties happen) goes by currency
+// code, as /dollar-strength ranks the same figure (render_strength.rank),
+// not by the rates feed's order.
+function rankRealGain(a, b) {
+  return (b.real - a.real) || pyStrCmp(a.r.code, b.r.code);
+}
 function renderMap(rows, base) {
   base = base || "USD";
   const byCode = {};
@@ -2022,7 +2048,7 @@ function renderMap(rows, base) {
       return { r, iso, real: iso ? realFxPct(iso, r.strength_pct) : null };
     })
     .filter((g) => g.real != null && g.real > 0 && fxInflBasis(g.iso).adj)
-    .sort((a, b) => b.real - a.real).slice(0, 8);
+    .sort(rankRealGain).slice(0, 8);
   // "Your dollar's", "Your euro's", "Your money's" — never a bare code.
   if (ratesRiskKnown()) renderDimPicks("map", baseWord(base).replace(/^(the|your) /, "Your ") + "'s biggest gains, after inflation",
     gains.map((g) => (g.r.code in PRIMARY_COUNTRY ? g.r.name : countryName(g.iso)) + " " + sgn(g.real)),
@@ -3076,8 +3102,11 @@ function renderGuide(iso) {
   // height (765px at 390 on Ethiopia) onto blank room and the newsletter box;
   // left out, the reader stays put and the activities fill in where the
   // crawler's words were.
+  // Measured as the span it and the activities fill (ssrSpan), not by their
+  // heights: the margins its first and last lines lent through its edges
+  // (an h2's 18px) went with its words, and the newsletter box rose 18px.
   const ssr = $("ssrGuide"), ssrH = ssr ? ssr.offsetHeight : 0;
-  const actH0 = ssr ? $("actDetail").offsetHeight : 0;
+  const span0 = ssr ? ssrSpan(ssr) : 0;
   if (ssr) { ssr.style.height = ssrH + "px"; ssr.style.overflowAnchor = "none"; ssr.innerHTML = ""; ssr.id = ""; ssr.setAttribute("aria-hidden", "true"); }
   // The server's month table (#when-to-go, render_guide.month_table) stays:
   // it is the page's own guide. Another country opened in-app hides it.
@@ -3100,10 +3129,20 @@ function renderGuide(iso) {
     // first visit learns its origin from location only after this runs),
     // and nothing is held for another guide (held and given back, the lines
     // under it jumped 154px). loadFlightValue settles it when the data lands.
+    // Where the server's caches know another origin's strip differs from its
+    // mark, that origin's reader gets theirs (servedFareMark): set before the
+    // first paint for a saved From or a link's, here when the guide is drawn
+    // again later (another guide and back) for one the picker set since. Not
+    // as the page's guide first draws: a From the geo seed brought after the
+    // first paint keeps the served room until the column settles, as before.
+    // Changed in that frame, the strip's room went with the FX line (a pound
+    // reader's, data-fx) in one 296px move on the UK's guide for a first
+    // visit from Britain, which Chrome scored above the two apart (CLS 0.216
+    // against 0.191 at 390, scrolled down).
     const fvC = flightValue && flightValue.origin === originIso() && flightValue.countries
       && flightValue.countries[iso];
     const fm = fvC && !fvC.pending ? (fvC.n_curve || 0) >= 3
-      : iso === window.__WGGC__ ? null : false;
+      : iso === window.__WGGC__ ? (ssr ? null : servedFareMark(gtab, originIso())) : false;
     if (fm) gtab.setAttribute("data-fm", "1");
     else if (fm === false) gtab.removeAttribute("data-fm");
     // The FX line likewise (data-fx): none for a currency the reader holds
@@ -3148,12 +3187,12 @@ function renderGuide(iso) {
     // Chrome had scored the drop: one frame logged the box 51px down and
     // 51px back up as two shifts (768, Puerto Rico).
     const act = $("actDetail");
-    let room = Math.max(0, ssrH - (act.offsetHeight - actH0));
-    ssr.style.height = room + "px";
+    let room = ssrH;
     const fit = () => {
-      const h = Math.max(0, ssrH - (act.offsetHeight - actH0));
+      const h = Math.max(0, room - (ssrSpan(ssr) - span0));
       if (h < room) { room = h; ssr.style.height = h + "px"; }
     };
+    fit();
     const mo = typeof MutationObserver === "function" ? new MutationObserver(fit) : null;
     if (mo) mo.observe(act, { childList: true, subtree: true, characterData: true, attributes: true });
     // Released two frames on, once the frame with the last photos is painted:
@@ -3180,6 +3219,27 @@ function renderGuide(iso) {
   syncURL();
 }
 let _fareColSeq = 0;
+// From the rule over the activities to the foot of the guide's card: the
+// activities, the crawler block's room and the margins between them, which
+// collapse through an empty block's edges (the activities before they draw,
+// the crawler block's first h2 and last list). renderGuide keeps it the
+// height it had with the crawler's words in, as the activities take room.
+function ssrSpan(ssr) {
+  const act = $("actDetail"), above = act && act.previousElementSibling;
+  return ssr.parentElement.getBoundingClientRect().bottom
+    - (above ? above.getBoundingClientRect().bottom : act ? act.getBoundingClientRect().top : 0);
+}
+// The server's fares-strip mark for its own guide, for a reader flying from o:
+// its caches list the origins whose strip differs from the default origin's
+// (server.py _fare_strip_others) — data-fmy, those that draw it where the
+// mark holds nothing; data-fmn, those that don't where it holds. Any other
+// origin reads the default's. null: no list, so the mark as it stands.
+function servedFareMark(gtab, o) {
+  const y = gtab.getAttribute("data-fmy"), n = gtab.getAttribute("data-fmn");
+  if (y) return y.includes("," + o + ",");
+  if (n) return !n.includes("," + o + ",");
+  return null;
+}
 // The crawler block's leftover room goes once the activities have settled.
 // The newsletter box and the footer under it stay where they are on screen
 // whenever the box is on screen or would come up into view as the room goes.
@@ -4102,13 +4162,31 @@ function renderGuideVisa(iso) {
     // Empty, not hidden, while it loads: empty it keeps the height styles.css
     // holds for it (or the served stand-in's, holdSizer), where hiding it
     // collapsed the line and the guide under it jumped twice. Hidden only if
-    // the matrix never comes.
+    // the matrix never comes. The stand-in held is this passport's own where
+    // the server sent one (visaStandIn): the US line it is served with is a
+    // line shorter than a German passport's at 390.
+    // A From set after the first paint (the geo seed before the guide drew,
+    // a pick) keeps the line on screen where it is above a scrolled reader's
+    // screen: the matrix's line settles it, as before. Swapped for its
+    // stand-in in the frame the guide draws in, where the fares strip's room
+    // can go too (data-fm), Chrome's scroll anchoring took up the line's
+    // 19px, then scored it on top of the strip's 200px (CLS 0.183 against
+    // 0.166 at 390 on Sweden for a first visit from Britain); on its own a
+    // change up there is taken up unscored. A line in view takes it at once.
+    const alt = visaStandIn(iso, passport), prev = host.style.minHeight;
     holdSizer(host, iso);
+    const was = host.style.minHeight;
+    if (alt && !(was && host.getBoundingClientRect().bottom <= 0)) {
+      host.style.minHeight = prev;
+      host.innerHTML = ""; host.appendChild(alt);
+      holdSizer(host, iso);
+    }
     host.innerHTML = ""; host.hidden = false;
     ensureVisaMatrix().then(() => { if (ccGuideIso === iso) renderGuideVisa(iso); })
       .catch(() => { if (ccGuideIso === iso && !host.firstChild) { host.hidden = true; host.style.minHeight = ""; } });
     return;
   }
+  const held = host.dataset.for === iso ? host.style.minHeight : "";
   host.style.minHeight = "";
   const info = visaInfo(iso, passport);
   if (info && info.home) {
@@ -4121,6 +4199,7 @@ function renderGuideVisa(iso) {
   host.hidden = false;
   const detail = info.meta.long + (info.note ? " · " + info.note : "");
   let href = /^https:\/\/travel\.state\.gov\//.test(info.link) ? info.link : "";
+  let linkWait = false;
   if (!href && (passport === "DE" || passport === "CA")) {
     const src = passport.toLowerCase();
     const viso = GUIDE_PARENT[iso] || ADV_PARENT[iso] || iso;
@@ -4128,9 +4207,12 @@ function renderGuideVisa(iso) {
     if (it && /^https:\/\/(www\.)?(auswaertiges-amt\.de|travel\.gc\.ca)\//.test(it.link || "")) href = it.link;
     // Not loaded yet (the safety row fetches the CHOSEN source, which need not
     // be this passport's): fetch it once and redraw, like the matrix above.
-    else if (!_advBySource[src]) fetchAdv(src).then(() => {
-      if (ccGuideIso === iso) renderGuideVisa(iso);
-    }).catch(() => {});
+    else if (!_advBySource[src]) {
+      linkWait = true;
+      fetchAdv(src).then(() => {
+        if (ccGuideIso === iso) renderGuideVisa(iso);
+      }).catch(() => { if (ccGuideIso === iso) host.style.minHeight = ""; });
+    }
   }
   const link = href ? ` <a href="${esc(href)}" target="_blank" rel="noopener">official details ↗</a>` : "";
   const checked = visaVerified(passport);
@@ -4142,6 +4224,20 @@ function renderGuideVisa(iso) {
   host.innerHTML = `<span class="visa ${info.meta.cls}">🛂 ${esc(info.meta.label)}</span>
     <span class="guidevisa-txt"><b>Visa · ${esc(passportLabel(passport))}:</b> ${esc(detail)}.${link}
     ${asOf}</span>`;
+  // The link's list still loading: the room held for the line (its stand-in
+  // has the link) stays until the redraw, or the line, a line shorter without
+  // the link for a moment, took the advisory and all under it up and back.
+  if (linkWait && held) host.style.minHeight = held;
+}
+// This guide's visa line as another passport reads it, unseen: the server's
+// stand-in (guide_sizers.visa_passports, a <template> after #guideVisa, one
+// per From the picker offers), or null for any other guide or passport. The
+// index.html script puts a saved From's in place before the first paint; this
+// is for a From set after it (the geo seed, a pick) before the matrix is in.
+function visaStandIn(iso, passport) {
+  const t = $("guideVisaAlt");
+  const n = t && t.content && /^[A-Z]{2}$/.test(passport || "") && t.content.querySelector(`[data-pp="${passport}"]`);
+  return n && n.dataset.for === iso ? n.cloneNode(true) : null;
 }
 
 // Safety advisory for this country, from the traveler's home-country source
@@ -4339,7 +4435,7 @@ function renderGuideSafety(iso) {
     const badgeCls = deCall && lvl === 1 ? "nowarn" : "advlvl" + lvl;
     // When the government issued it and when this site last read the list,
     // in the badge's tip, not a visible line (the list pages show the date:
-    // Thailand's is 7 Jul 2026). Canada's feed carries no date of its own.
+    // Thailand's is 7 Jul 2026). All three feeds date their advisories.
     const dated = [it.updated ? "Advisory dated " + fmtDay(String(it.updated).slice(0, 10)) : "",
       advisories.fetched ? (it.updated ? "fetched " : "Fetched ") + fmtDay(String(advisories.fetched).slice(0, 10)) : ""]
       .filter(Boolean).join(" · ");
@@ -5621,7 +5717,8 @@ function renderAdvisories() {
   const rkLabel = $("riskLabel");
   if (rkLabel) { rkLabel.textContent = usMine || caOwn ? "Risks" : "Risks · US"; nameSortBtn(rkLabel.closest(".sortbtn")); }
   const riskInfo = $("riskInfo");
-  const usWhy = "the reasons the U.S. State Department gives for its level — its own “due to crime, terrorism…” line — "
+  const usWhy = "the reasons the U.S. State Department gives for its level — its own “due to crime, terrorism…” line, "
+    + "or its section headings where it gives none — "
     + "as short labels; “Other” is a reason no label fits (the tip quotes the sentence).";
   if (riskInfo) riskInfo.dataset.tip = usMine ? "T" + usWhy.slice(1)
     : caOwn ? "The reasons Global Affairs Canada gives for its level — its own lead sentence on each country's page — "
@@ -5692,7 +5789,9 @@ function renderAdvisories() {
     // reasons, one quiet phrase: "normal precautions" at Level 1 (the
     // advisory's full phrase repeated the pill down 83 rows), the level's own
     // words above it, or "no US advisory" where the US rates none. Beside
-    // another government's pill, each says it's the US's.
+    // another government's pill, each says it's the US's. Reasons that are
+    // all section headings (Mali: risks_from) name where they come from
+    // instead: the summary names none of them.
     const u = usItem(it);
     const usPre = usMine ? "" : "US: ";
     const uTip = u && u.summary ? "Per the U.S. State Department: “" + u.summary + "”"
@@ -5703,7 +5802,8 @@ function renderAdvisories() {
       : caMine && !health && !healthFailed ? '<span class="muted">…</span>'
       : it._rk
       ? `<span class="rkwrap" data-tip="${esc(it._rk.join(" · ") + " — per the U.S. State Department"
-          + (u && u.summary ? ": “" + u.summary + "”" : ""))}" title="">${usMine ? "" : '<span class="rkus">US</span>'}${chipsHTML(it._rk, null, true)}</span>`
+          + (u && u.risks_from === "headings" ? ": the section headings of its advisory"
+            : u && u.summary ? ": “" + u.summary + "”" : ""))}" title="">${usMine ? "" : '<span class="rkus">US</span>'}${chipsHTML(it._rk, null, true)}</span>`
       : !usLoaded && _advWait.usFailed ? `<span class="sftext" data-tip="The U.S. reasons couldn't be loaded — try again later." title="">—</span>`
       : !usLoaded ? '<span class="muted">…</span>'
       : !u ? `<span class="sftext">${usMine ? "no US advisory" : "US: no advisory"}</span>`
@@ -6872,7 +6972,11 @@ function valueScores(iso, month, advMap, fares, anchorPl) {
   // raw: the score before rounding, for ties only (rankValue). Two countries
   // shown at 91 fell back to list order: Argentina (91.00) sat above Morocco
   // (91.25) in Any time. picks.py _score keeps it too.
-  return { iso, name: (cl && cl.name) || (ppp[iso] && ppp[iso].name) || iso, raw: den ? num / den : 0,
+  // name: picks.py _score's, NAME_FIX first. A tie breaks on it, and Top
+  // Picks named its rows from the map data ("Dominican Rep.", "Congo") where
+  // the served table, the newsletter and every guide say Dominican Republic
+  // and Republic of the Congo, so the Republic of the Congo tied among the C's.
+  return { iso, name: NAME_FIX[iso] || (cl && cl.name) || (ppp[iso] && ppp[iso].name) || iso, raw: den ? num / den : 0,
            afford: comps.afford, safe: comps.safe, wx: wxKnown ? comps.wx : null,
            fly: comps.fly, fare, fareEst, fareMin, fareBase, dealRatio, flyBasis, advLvl, value,
            // Which dimensions this score is actually built on. A country with
@@ -12384,10 +12488,14 @@ function renderVisitedStats() {
   // looked out of place, with blank space under it (Doug, 2026-11-13).
   // Written before the empty state returns, so clearing the lists takes it
   // away again; server.py VISITED_HOLD's "s" holds its phone line at first
-  // paint by the same rule.
+  // paint by the same rule. Until /api/auth/me answers, the head script's
+  // sign-in flag (html[data-acct], the one "s" reads) stands in for it: a
+  // signed-in phone reload drew the button, then took it away when the
+  // answer came, and the map jumped down and back up.
   const save = $("visitedSaveRow");
   if (save) {
-    save.innerHTML = (ACCT_ON && !acctSignedIn() && (n || m))
+    const hintIn = !acctKnown && document.documentElement.getAttribute("data-acct") === "in";
+    save.innerHTML = (ACCT_ON && !acctSignedIn() && !hintIn && (n || m))
       ? `<button type="button" id="visitedSave">👤 Save this map</button>`
         + `<span class="muted" data-tip="${esc(`Saved in this browser only. Sign in to keep your `
           + (n ? `${n} been` : "") + (n && m ? " + " : "") + (m ? `${m} want to go` : "")
@@ -15450,7 +15558,14 @@ let acctKnown = false;              // the server has answered (or a 401 has)
 function acctSignedIn() { return !!(acctState && acctState.email); }
 // A 401 means the session is gone: show it, instead of silently dropping
 // every later sync.
-function acctSignedOut() { acctState = null; acctKnown = true; acctPaintButton(); }
+function acctSignedOut() { acctState = null; acctKnown = true; acctPaintButton(); acctPaintSave(); }
+// The Wander List's "👤 Save this map" shows by the sign-in state too
+// (renderVisitedStats), so a change of state repaints it: signing out left
+// the button away, and a sign-in /api/auth/me reported after the tab was
+// drawn left it up, until something else redrew the tab. (Drawn before the
+// answer, the head script's flag stands in, so this repaint changes the row
+// only when the flag was wrong.)
+function acctPaintSave() { if (loaded.visited) renderVisitedStats(); }
 
 async function acctLoad() {
   if (!ACCT_ON) return;
@@ -15461,6 +15576,7 @@ async function acctLoad() {
     acctKnown = true;
   } catch (e) { acctState = null; }
   acctPaintButton();
+  acctPaintSave();
   if (acctSignedIn() && acctState.user) await acctMergeDown(acctState.user);
 }
 
@@ -15803,9 +15919,15 @@ function openAccount() {
       await acctPrefs({ currency: curSel.value });
     }
     if (_syncTimer) await acctSync();   // a pending edit reaches the account first
-    try { await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }); } catch (e) {}
+    // The page changes at the tap, the request runs behind it: on a phone
+    // the Save row's return moves the map down, and drawn after a slow
+    // logout's round trip (past the tap's 500 ms) that move counted as a
+    // layout shift. keepalive: a reload right after can't cut it off.
+    const out = fetch("/api/auth/logout", { method: "POST", credentials: "same-origin", keepalive: true })
+      .catch(() => {});
     acctSignedOut();
     m.close();
+    await out;
     status("Signed out — your map stays in this browser.", "ok");
   };
 }
