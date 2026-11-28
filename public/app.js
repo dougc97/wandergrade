@@ -3179,7 +3179,7 @@ function renderGuide(iso) {
   setGuideMeta(iso);
   renderGuideHero(iso);
   renderGuideVisa(iso);
-  renderGuideSafety(iso);
+  const safetyFilled = renderGuideSafety(iso);
   renderGuideAI(iso);
   guideMonthDrawn = travelMonth();   // the month parts (redrawGuideMonth) draw for it here
   renderCountryClimate(iso);
@@ -3191,8 +3191,9 @@ function renderGuide(iso) {
     // photos is painted: in that same frame, the room going (the newsletter
     // box coming up into view under a reader near it) made Chrome score
     // every other move in the frame at the box's distance (CLS 0.26 at 390
-    // on Ethiopia, 0.03 with the two apart).
-    Promise.race([Promise.allSettled([acts, ensureAdvisories()]), new Promise((r) => setTimeout(r, 8000))])
+    // on Ethiopia, 0.03 with the two apart). And on a page served without
+    // the advisory's stand-in, after that block has filled (renderGuideSafety).
+    Promise.race([Promise.allSettled([acts, ensureAdvisories(), safetyFilled]), new Promise((r) => setTimeout(r, 8000))])
       .then(() => requestAnimationFrame(() => requestAnimationFrame(() => releaseSsrRoom(ssr))));
   }
   renderGuideStay(iso);
@@ -4491,7 +4492,16 @@ function renderGuideSafety(iso) {
   const bare = iso === window.__WGGC__ && !host.dataset.drawn && !host.querySelector(".gsizer");
   holdSizer(host, iso);
   host.innerHTML = ""; host.hidden = false; host.classList.add("filling");
+  // Without its stand-in the block can grow as it fills (its level's usual
+  // height is a floor): renderGuide waits for that before it lets the
+  // crawler block's room go (releaseSsrRoom scrolls the guide's foot back
+  // into view, and a block growing over it then moved what was on screen:
+  // Ethiopia at 1000, the first render after a restart, scrolled 2000, CLS
+  // 0.102 against main's 0.003). With its stand-in it is its own height.
+  let filled = () => {};
+  const settled = bare ? new Promise((r) => { filled = r; }) : Promise.resolve();
   const done = () => {
+    filled();
     if (ccGuideIso !== iso) return;
     const r0 = bare && !host.hidden ? host.getBoundingClientRect() : null;
     host.classList.remove("filling"); host.style.minHeight = ""; host.dataset.drawn = iso;
@@ -4555,6 +4565,7 @@ function renderGuideSafety(iso) {
     Promise.resolve(renderWatchouts(iso)).then(() => renderGuideHealth(iso)).catch(() => {}).then(done);
   }, () => renderGuideSafetySnapshot(iso).then(() => { if (ccGuideIso === iso && !host.firstChild) host.hidden = true; done(); }))
     .catch(() => { if (ccGuideIso === iso && !host.firstChild) host.hidden = true; done(); });
+  return settled;
 }
 // Advisories didn't load: the dated badge the snippet and SSR state (the US
 // State Dept's level, or whoever filled its gap), attributed and dated, so

@@ -18,6 +18,11 @@ row with the stays moved nothing). What it holds the code to:
   * it takes its own height below the screen, when it comes in
     taller, where the server sent its stand-in (exact), for a guide opened
     in the app, and on the guide's next draw;
+  * the crawler block's room waits for a stand-in-less advisory to fill
+    (renderGuideSafety's promise, in renderGuide's release): released
+    first, its scroll brought the guide's foot back into view and the block
+    growing over it moved what was on screen (Ethiopia at 1000, the first
+    render after a restart, scrolled 2000: CLS 0.102 against main's 0.003);
   * the fare column likewise: when it settles on the page's own guide's
     first draw, and when the strip and FX marks change as the guide is drawn
     (a Briton on England: the FX line's room), a strip or FX line that
@@ -72,6 +77,23 @@ DRIVER = r"""
     for (let i = 0; i < 400 && __els.guideSafety.classList.contains("filling"); i++) await null;
     out[k] = __els.guideSafety.classList.contains("filling") ? "still filling" : (__els.guideSafety.style.minHeight || "");
   }
+  // What renderGuideSafety hands renderGuide for the crawler block's release: pending while a
+  // stand-in-less block fills (advisories never answer here), settled at once with the stand-in.
+  out.wait = {};
+  {
+    const ea = ensureAdvisories; ensureAdvisories = () => new Promise(() => {});
+    for (const [k, standin] of [["bare", 0], ["standin", 1]]) {
+      window.__WGGC__ = "CA"; ccGuideIso = "CA";
+      const h = __mkEl("guideSafety"); __els.guideSafety = h; let held = true;
+      h.querySelector = (q) => (q === ".gsizer" && standin && held ? { dataset: { for: "CA" } } : null);
+      Object.defineProperty(h, "innerHTML", { get: () => "", set: (v) => { if (v === "") held = false; } });
+      const p = renderGuideSafety("CA"); let st = "pending";
+      p.then(() => { st = "settled"; });
+      for (let i = 0; i < 20; i++) await null;
+      out.wait[k] = st;
+    }
+    ensureAdvisories = ea;
+  }
   // The fare column settling (settleFareCol): held at 272px (strip + FX), it comes in at `drawn`.
   out.fc = {};
   const fcRun = (first, top, drawn) => {
@@ -114,12 +136,19 @@ if "error" not in js:
     results.append(ok(F["below"] == ["", False, "EG"] and F["full"] == ["", False, "EG"] and F["notFirst"] == ["", False, "EG"],
                       "below the screen, with everything come, and on a later draw it takes its own height "
                       "(%s, %s, %s)" % (F["below"], F["full"], F["notFirst"])))
+if "error" not in js:
+    results.append(ok(js["wait"] == {"bare": "pending", "standin": "settled"},
+                      "renderGuideSafety's promise: pending while a block without its stand-in fills, settled at once "
+                      "with the stand-in %s" % js["wait"]))
 import re
 rg = re.search(r"^function renderGuide\(iso\) \{.*?^\}", APP, re.M | re.S)
 rg = rg.group(0) if rg else ""
 i0, i1, i2 = rg.find("const fr0 = fc0 && iso === window.__WGGC__ && !fc0.dataset.drawn ? fc0.getBoundingClientRect() : null;"), \
     rg.find('gtab.setAttribute("data-fm", "1")'), rg.find("if (fr0) keepRoomInView(fc0, fr0);")
 i3 = rg.find('gtab.setAttribute("data-fx", cur ? "home" : "0")')
+results.append(ok("const safetyFilled = renderGuideSafety(iso);" in rg
+                  and "Promise.allSettled([acts, ensureAdvisories(), safetyFilled])" in rg,
+                  "renderGuide lets the crawler block's room go only once that promise has settled too"))
 results.append(ok(0 <= i0 < i1 < i3 < i2 and 'if (fc) { fc.classList.add("loading"); if (!fcFirst) fc.style.minHeight = ""; }' in rg,
                   "renderGuide: on the page's own guide's first draw the fare column's box is taken before the strip "
                   "and FX marks change (data-fm, data-fx) and its room kept after them on screen or above it; the "

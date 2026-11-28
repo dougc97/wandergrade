@@ -454,6 +454,7 @@ function setTimeout() {}   // the 8 s cap: not reached here
 function releaseSsrRoom(s) { released.push([s === ssrEl, s.style.height]); }
 function ensureAdvisories() { return Promise.resolve(); }
 var acts = new Promise(function (r) { resolveActs = r; });
+var safetyFilled = Promise.resolve();   // renderGuideSafety's: a page with the advisory's stand-in
 var out = {};
 (function () {
 PIN
