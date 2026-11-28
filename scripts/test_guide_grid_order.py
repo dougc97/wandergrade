@@ -2,14 +2,15 @@
 layout shift goes (index.html .guidegrid, styles.css, app.js renderGuide):
 
   - the grid's blocks stay in the phone's (and a screen reader's) order —
-    visa, safety, chart, month table, fare column, rule, stays — the two
+    visa, safety, chart, month table, What's in season, fare column, rule,
+    stays — the two
     column wrappers only group neighbours (.lcol: visa, safety; .gcol:
     fares, rule, stays) and are display:contents below 900px, so a phone
     lays out the same boxes;
-  - from 900px each column stacks on its own: visa + safety (row 1) and the
-    chart (row 2) on the left, the stays above the fares on the right from
-    the top (rows 1-2, row 2 the grid's one flexible row), the month table
-    full width in row 3;
+  - from 900px each column stacks on its own: visa + safety (row 1), the
+    chart (row 2) and What's in season (row 3, the grid's one flexible row)
+    on the left, the stays above the fares on the right from the top (rows
+    1-3), the month table full width in row 4;
   - so until anything follows the grid (all of it has arrived), styles.css
     keeps every block but the visa line unseen in its place, and the grid is
     followed by an element in index.html, or the rule would never let go;
@@ -111,7 +112,7 @@ def flat(children):
     return out
 
 
-PHONE = ["#guideVisa", "#guideSafety", "#bestDetail", "{{GUIDE_MONTHS}}",
+PHONE = ["#guideVisa", "#guideSafety", "#bestDetail", "{{GUIDE_MONTHS}}", "#guideSeason",
          "div.farecol", "hr.softrule", "div.staycol"]
 t = Tree()
 t.feed(HTML)
@@ -132,7 +133,8 @@ results.append(ok(all(x in raw for x in INERT_TOKENS)
 top = [(label(c), [label(k) for k in c[2] if label(k) not in INERT_TOKENS] if {"gcol", "lcol"} & set(gcls(c)) else None)
        for c in grid[2]] if grid else []
 results.append(ok(top == [("div.lcol", ["#guideVisa", "#guideSafety"]), ("#bestDetail", None),
-                          ("{{GUIDE_MONTHS}}", None), ("div.gcol", ["div.farecol", "hr.softrule", "div.staycol"])],
+                          ("{{GUIDE_MONTHS}}", None), ("#guideSeason", None),
+                          ("div.gcol", ["div.farecol", "hr.softrule", "div.staycol"])],
                   "the two column wrappers group only neighbours, visa + safety and fares, rule, stays: %s" % top))
 inwrap = {label(c): [label(k) for k in c[2]] for c in (grid[2] if grid else []) if {"gcol", "lcol"} & set(gcls(c))}
 results.append(ok("{{GUIDE_VISA_ALT}}" in inwrap.get("div.lcol", []) and "{{FM_PICK}}" in inwrap.get("div.gcol", []),
@@ -167,8 +169,8 @@ results.append(ok(gos == ["bestDetail", "guideStay"],
 
 # styles.css: below 900px the wrappers are no box at all; from 900px each is
 # a flex column — visa + safety in row 1 on the left (the chart under them in
-# row 2), stays + fares in rows 1-2 on the right — so each side of the grid
-# stacks on its own.
+# row 2, What's in season in row 3), stays + fares in rows 1-3 on the right —
+# so each side of the grid stacks on its own.
 outside = re.sub(r"@media[^{]*\{(?:[^{}]|\{[^{}]*\})*\}", "", CSS)
 results.append(ok(re.search(r"^\.lcol, \.gcol \{ display: contents; \}$", outside, re.M)
                   and not re.search(r"\.[lg]col[^{]*\{[^}]*display: (?!contents)", outside),
@@ -176,20 +178,21 @@ results.append(ok(re.search(r"^\.lcol, \.gcol \{ display: contents; \}$", outsid
 m900 = [b for b in re.findall(r"@media \(min-width: 900px\) \{(.*?)\n\}", CSS, re.S) if ".guidegrid" in b]
 blk = m900[0] if m900 else ""
 results.append(ok(re.search(r"\.guidegrid \{ display: grid; grid-template-columns: 1fr 1fr; "
-                            r"grid-template-rows: auto 1fr auto;", blk)
-                  and ".gcol { display: flex; flex-direction: column; grid-row: 1 / 3; grid-column: 2; }" in blk
+                            r"grid-template-rows: auto auto 1fr auto;", blk)
+                  and ".gcol { display: flex; flex-direction: column; grid-row: 1 / 4; grid-column: 2; }" in blk
                   and ".lcol { display: flex; flex-direction: column; grid-row: 1; grid-column: 1; }" in blk,
-                  "from 900px: a 2-column grid of rows auto 1fr auto, visa + safety a flex column in row 1 on the "
-                  "left, stays + fares one in rows 1-2 on the right (from the top: no AI row over it)"))
+                  "from 900px: a 2-column grid of rows auto auto 1fr auto, visa + safety a flex column in row 1 on "
+                  "the left, stays + fares one in rows 1-3 on the right (from the top: no AI row over it)"))
 results.append(ok("#bestDetail { grid-row: 2; grid-column: 1; }" in blk and "#guideAI" not in blk
+                  and "#guideSeason { grid-row: 3; grid-column: 1; }" in blk
                   and not re.search(r"#guideAI\s*\{[^}]*grid-(?:row|column)", CSS)
                   and not re.search(r"#guide(?:Visa|Safety)\s*\{[^}]*grid-(?:row|column)", CSS),
-                  "from 900px: the chart row 2 on the left, nothing places an AI block on the grid; visa and "
-                  "safety placed by their wrapper only (no shared first row)"))
+                  "from 900px: the chart row 2 and What's in season row 3 (the flexible one) on the left, nothing "
+                  "places an AI block on the grid; visa and safety placed by their wrapper only (no shared first row)"))
 results.append(ok(".gcol > .staycol { order: -1; }" in blk and ".gcol > hr { display: none; }" in blk,
                   "from 900px the stays sit above the fares, and the phone's rule between them goes"))
-results.append(ok("@media (min-width: 900px) { #when-to-go { grid-row: 3; grid-column: 1 / -1; } }" in CSS,
-                  "the month table is row 3, full width under both columns"))
+results.append(ok("@media (min-width: 900px) { #when-to-go { grid-row: 4; grid-column: 1 / -1; } }" in CSS,
+                  "the month table is row 4, full width under both columns"))
 results.append(ok(not re.search(r"\.(?:staycol|farecol)\s*\{[^}]*grid-(?:row|column)", CSS),
                   "nothing places the stays or the fares on the grid themselves (their wrapper does)"))
 results.append(ok(".guidegrid:not(:has(+ *)) > :not(.lcol),\n"
@@ -322,8 +325,9 @@ results.append(ok(porder in (SERVED, SERVED[:i_m] + ["#when-to-go"] + SERVED[i_m
 results.append(ok(placed.get("guideVisa") == ("div.lcol", "left") and placed.get("guideSafety") == ("div.lcol", "left"),
                   "the visa and safety stand-ins are in the left column's wrapper (%s, %s)"
                   % (placed.get("guideVisa"), placed.get("guideSafety"))))
-results.append(ok(placed.get("bestDetail") == ("#bestDetail", None),
-                  "the chart stand-in is in its own grid cell (%s)" % (placed.get("bestDetail"),)))
+results.append(ok(placed.get("bestDetail") == ("#bestDetail", None) and placed.get("guideSeason") == ("#guideSeason", None),
+                  "the chart and What's in season stand-ins are in their own grid cells (%s, %s)"
+                  % (placed.get("bestDetail"), placed.get("guideSeason"))))
 results.append(ok(placed.get("guideStay") == ("div.gcol", "right") and placed.get("guideInsurance") == ("div.gcol", "right"),
                   "the stays and insurance stand-ins are in the right column's wrapper, in .staycol (%s, %s)"
                   % (placed.get("guideStay"), placed.get("guideInsurance"))))
@@ -337,7 +341,7 @@ results.append(ok(left is not None and [label(k) for k in left[2] if k[0] not in
 results.append(ok(sum(1 for c in (pgrid[2] if pgrid else []) if "gcol" in gcls(c)) == 1
                   and sum(1 for c in (pgrid[2] if pgrid else []) if "lcol" in gcls(c)) == 1,
                   "the rendered grid has the two wrappers, as index.html"))
-results.append(ok(sorted(placed) == ["bestDetail", "guideInsurance", "guideSafety", "guideStay", "guideVisa"],
+results.append(ok(sorted(placed) == ["bestDetail", "guideInsurance", "guideSafety", "guideSeason", "guideStay", "guideVisa"],
                   "every grid block the server stands in for has its stand-in (%s)" % sorted(placed)))
 paw = find(pt.root, lambda e: e[0] == "div" and "actwrap" in gcls(e))
 results.append(ok(paw is not None and [label(c) for c in paw[0][2]] == ["#actDetail", "#guideAI"]

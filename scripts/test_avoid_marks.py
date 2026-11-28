@@ -23,12 +23,12 @@ beside a place inside one of its "Avoid all travel" zones
   * public/avoid-marks.json is exactly what the table builds;
   * the wording: always "Global Affairs Canada: “…” (travel.gc.ca, checked
     YYYY-MM-DD)", Saudi Arabia's two blocks in one marker;
-  * the markup: render_guide's crawler block and app.js renderActivity (run
-    under jsc, scripts/appjs_harness.js) write the same markers, character
-    for character, for every marked guide (renderActivity the "Top things
-    to do" ones: What's in season left its block, round 15, and its one
-    marker, Ethiopia's, is the crawler block's until that block is drawn
-    under the weather chart) — with no Canada answer, with
+  * the markup: render_guide's crawler block and app.js renderActivity and
+    renderGuideSeason (run under jsc, scripts/appjs_harness.js) write the
+    same markers, character for character, for every marked guide
+    (renderActivity the "Top things to do" ones, renderGuideSeason the
+    "What's in season" ones: that block left the things to do for a place
+    under the weather chart, round 15) — with no Canada answer, with
     Canada's real answer of 2026-10-30, a failed answer, and answers showing
     the blocks reworded or gone (each marker then stays, invisible), Saudi
     Arabia with one of its two blocks reworded; when Canada's answer lands
@@ -323,31 +323,34 @@ def ssr(iso, notes):
 DRIVER = r"""
 const FIX = JSON.parse(read(FIX_PATH));
 activities = FIX.acts; avoidMarks = FIX.marks;
-const out = { snip: {}, act: {}, plain: "" };
+const out = { snip: {}, act: {}, seas: {}, plain: "" };
 for (const s in FIX.states) {
-  out.snip[s] = {}; out.act[s] = {};
+  out.snip[s] = {}; out.act[s] = {}; out.seas[s] = {};
   for (const iso of FIX.isos) {
     const w = FIX.states[s][iso];
     if (w) _watchoutCache[iso] = w; else delete _watchoutCache[iso];
     out.snip[s][iso] = avoidMarks.countries[iso].map((e) => zoneMarkHTML(iso, e.s, e.i, w));
     ccGuideIso = iso;
-    renderActivity(iso);
+    renderActivity(iso); renderGuideSeason(iso);
     out.act[s][iso] = $("actDetail").innerHTML;
+    out.seas[s][iso] = $("guideSeason").innerHTML;
   }
 }
-renderActivity("JP"); out.plain = $("actDetail").innerHTML;
+renderActivity("JP"); renderGuideSeason("JP"); out.plain = $("actDetail").innerHTML + $("guideSeason").innerHTML;
 
-// syncZoneMarks: Canada's answer lands after the list drew. The browser's view
-// of the drawn markers: each "#actDetail .zonemark[data-zm]" in the list's
-// markup, its data-zm and data-tip as the browser reads them (unescaped), and
-// an outerHTML that rewrites that one marker where it stands.
+// syncZoneMarks: Canada's answer lands after the lists drew. The browser's view
+// of the drawn markers: each "#actDetail .zonemark[data-zm]" in the things to
+// do's markup and each "#guideSeason .zonemark[data-zm]" in What's in season's,
+// its data-zm and data-tip as the browser reads them (unescaped), and an
+// outerHTML that rewrites that one marker where it stands.
 const __qsa = document.querySelectorAll;
 const __MK = () => /<span class="muted zonemark[^"]*" data-zm="(\d+)"[^>]*>&nbsp;ⓘ<\/span>/g;
 const __unesc = (s) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 let __writes = 0;
 document.querySelectorAll = function (q) {
-  if (q !== "#actDetail .zonemark[data-zm]") return __qsa.call(document, q);
-  const host = $("actDetail"), re = __MK(), els = [];
+  const hm = /^#(actDetail|guideSeason) \.zonemark\[data-zm\]$/.exec(q);
+  if (!hm) return __qsa.call(document, q);
+  const host = $(hm[1]), re = __MK(), els = [];
   let m, n = 0;
   while ((m = re.exec(host.innerHTML))) {
     const k = n++, tip = /data-tip="([^"]*)"/.exec(m[0]);
@@ -358,9 +361,9 @@ document.querySelectorAll = function (q) {
 };
 const draw = (iso, w) => {
   if (w) _watchoutCache[iso] = w; else delete _watchoutCache[iso];
-  ccGuideIso = iso; renderActivity(iso); return $("actDetail").innerHTML;
+  ccGuideIso = iso; renderActivity(iso); renderGuideSeason(iso); return $("actDetail").innerHTML + $("guideSeason").innerHTML;
 };
-const html = () => $("actDetail").innerHTML;
+const html = () => $("actDetail").innerHTML + $("guideSeason").innerHTML;
 const syncs = (iso) => { __writes = 0; syncZoneMarks(iso); return [html(), __writes]; };
 const S = FIX.states, sy = {};
 // Ethiopia drawn before Canada's answer, which shows its northern block reworded;
@@ -413,28 +416,31 @@ def run_jsc():
 
 js, err = run_jsc()
 results.append(ok(js is not None, "app.js runs under jsc with the harness (%s)" % ("ok" if js else err)))
-js = js or {"snip": {}, "act": {}, "plain": ""}
+js = js or {"snip": {}, "act": {}, "seas": {}, "plain": ""}
 same_snip, same_page, placed = [], [], []
 for s, notes in STATES.items():
     for iso in marked:
         py = [AM.html(iso, e["s"], e["i"], notes[iso], data) for e in data["countries"][iso]]
         same_snip.append(py == (js["snip"].get(s) or {}).get(iso))
         body, page = ssr(iso, notes[iso]), (js["act"].get(s) or {}).get(iso) or ""
+        seas = (js["seas"].get(s) or {}).get(iso) or ""
         acts_py = [m for e, m in zip(data["countries"][iso], py) if e["s"] == "activity"]
-        same_page.append(MARK.findall(body) == py and MARK.findall(page) == acts_py)
+        seas_py = [m for e, m in zip(data["countries"][iso], py) if e["s"] != "activity"]
+        same_page.append(MARK.findall(body) == py and MARK.findall(page) == acts_py and MARK.findall(seas) == seas_py)
         for e, m in zip(data["countries"][iso], py):
             if e["s"] == "activity":
                 placed.append("<strong>%s</strong>%s" % (html.escape(e["i"]), m) in body
                               and '<span class="actlabel">%s%s</span>' % (AM.esc(e["i"]), m) in page)
-            else:   # What's in season: no longer in renderActivity's block
+            else:   # What's in season: its own block under the weather chart
                 placed.append("<strong>%s</strong>%s" % (html.escape(e["i"]), m) in body
-                              and AM.esc(e["i"]) not in page)
+                              and "<span>%s%s</span>" % (AM.esc(e["i"]), m) in seas and AM.esc(e["i"]) not in page)
 results.append(ok(same_snip and all(same_snip),
                   "app.js zoneMarkHTML and avoid_marks.html write the same marker for every mark in every state"
                   " (%d of %d)" % (sum(same_snip), len(same_snip))))
 results.append(ok(same_page and all(same_page),
-                  "the crawler block (render_guide) carries exactly those markers, in order, and renderActivity the"
-                  " \"Top things to do\" ones, for all %d marked guides with no answer, the real one, a failed one,"
+                  "the crawler block (render_guide) carries exactly those markers, in order, renderActivity the"
+                  " \"Top things to do\" ones and renderGuideSeason the \"What's in season\" ones, for all %d marked"
+                  " guides with no answer, the real one, a failed one,"
                   " and the blocks reworded or gone"
                   % len(marked)))
 results.append(ok(placed and all(placed), "each marker sits right after its item's label on both (%d of %d)"
@@ -449,15 +455,16 @@ results.append(ok(fresh and stale, "every marker shows with no answer, the real 
                                    " unseen, when its blocks are reworded or gone"))
 sy = js.get("sync") or {}
 fr = sy.get("fresh") or {}
-n_et = sum(1 for e in data["countries"]["ET"] if e["s"] == "activity")   # renderActivity's (What's in season left it)
+n_et = len(data["countries"]["ET"])   # renderActivity's and renderGuideSeason's, together
 unmark = lambda h: MARK.sub("", h or "")
 results.append(ok(bool(sy) and sy["toStale"] == [fr["reworded"], n_et] and sy["toStale"][0] != sy["cold"]
                   and unmark(sy["toStale"][0]) == unmark(sy["cold"]) and len(MARK.findall(sy["toStale"][0])) == n_et
                   and sy["again"] == [sy["toStale"][0], 0] and sy["toLive"] == [fr["live"], n_et]
                   and sy["saSync"][0] == fr["sa"] and sy["saSync"][0] != sy["saCold"],
                   "when Canada's answer lands after the list drew (syncZoneMarks), each marker takes the tip a fresh"
-                  " draw would give it, in place, rewriting only the markers that changed: Ethiopia's four go stale"
-                  " and come back, Saudi Arabia's drops its reworded Yemen quote"))
+                  " draw would give it, in place, rewriting only the markers that changed: Ethiopia's five (four"
+                  " things to do, one season row under the chart) go stale and come back, Saudi Arabia's drops its"
+                  " reworded Yemen quote"))
 results.append(ok(bool(sy) and all(sy[k] == [sy["cold2"], 0] for k in ("other", "undrawn", "away"))
                   and sy["control"][0] == fr["reworded"],
                   "and touches nothing for another guide, with no list drawn, or once the page shows another guide"))

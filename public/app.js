@@ -3175,6 +3175,7 @@ function renderGuide(iso) {
   guideMonthDrawn = travelMonth();   // the month parts (redrawGuideMonth) draw for it here
   renderCountryClimate(iso);
   const acts = renderActivity(iso);
+  renderGuideSeason(iso);
   if (ssr) {
     // Released two frames after the activities settle (their photos in or
     // known missing, the tours button known), once the frame with the last
@@ -11825,8 +11826,11 @@ let zoneDrawnIso = null;
 function syncZoneMarks(iso) {
   if (zoneDrawnIso !== iso || ccGuideIso !== iso) return;
   const w = _watchoutCache[iso];
-  for (const el of document.querySelectorAll("#actDetail .zonemark[data-zm]")) {
-    if (zoneTipFor(iso, +el.dataset.zm, w) !== (el.dataset.tip || "")) el.outerHTML = zoneSpan(iso, +el.dataset.zm, w);
+  // The things to do's markers, and What's in season's under the chart.
+  for (const host of ["#actDetail", "#guideSeason"]) {
+    for (const el of document.querySelectorAll(host + " .zonemark[data-zm]")) {
+      if (zoneTipFor(iso, +el.dataset.zm, w) !== (el.dataset.tip || "")) el.outerHTML = zoneSpan(iso, +el.dataset.zm, w);
+    }
   }
 }
 
@@ -11899,6 +11903,40 @@ function renderActivity(iso) {
     ensureBookingsKnown().then(settle, settle);
   }
   return loadActivityThumbs(iso);   // settles once every row's photo is in or known missing
+}
+
+// "What's in season" under the weather chart and the month table
+// (index.html #guideSeason): what nature and the calendar are doing, row by
+// row, for the travel month the rest of the page plans for (?vmn=, a
+// month-bar click), not the calendar month. It was the second half of
+// "Things to do in X" and left it (round 15): it is about timing, and that
+// block now sits right under the photos. The server writes this block for
+// the month a first visit plans for (guide_sizers.season: the same markup,
+// unseen); another month changes only the tags' words, which keep one
+// width (styles.css), so it is as tall for any month. No seasonal list,
+// nothing: the block takes no room (styles.css).
+function renderGuideSeason(iso) {
+  const host = $("guideSeason");
+  if (!host) return;
+  const a = activities[iso], m = travelMonth();
+  // Canada's notes, if in hand: a marker never quotes a block they show changed.
+  const zw = _watchoutCache[iso];
+  const seas = ((a && a.seasonal) || []).map((s) => {
+    const on = s.months.includes(m);
+    // A marked row's words and ⓘ are one flex item, as an activity's label is.
+    const zm = zoneMarkHTML(iso, "seasonal", s.what, zw);
+    // "not in <month>", never "off season": that reads as the tourist low
+    // season, which this list (what nature and the calendar are doing) does
+    // not measure and must not claim.
+    return `<div class="seasrow">
+      <span class="what"><span class="actemoji">${activityEmoji(s.what)}</span>${zm ? `<span>${esc(s.what)}${zm}</span>` : esc(s.what)}</span>
+      <span class="months">${s.months.map((x) => MON_ABBR[x - 1]).join(", ")}</span>
+      <span class="${on ? "inseason" : "offseason"}">${on ? "in season" : "not in " + MON_ABBR[m - 1]}</span>
+      ${s.d ? `<span class="seasdesc">${esc(s.d)}</span>` : ""}
+    </div>`;
+  }).join("");
+  const head = m === curMonth() ? "🗓️ What's in season now" : `🗓️ What's in season in ${MONTHS[m - 1]}`;
+  host.innerHTML = seas ? `<h3 class="acth3">${head}</h3>${seas}` : "";
 }
 
 // ---- per-activity photo thumbnails ------------------------------------------
@@ -12789,7 +12827,7 @@ function setFlexFocus(m, guideDrawn) {
 let guideMonthDrawn = null;
 function redrawGuideMonth(iso) {
   guideMonthDrawn = travelMonth();
-  renderCountryClimate(iso); renderGuideStay(iso); renderGuideAI(iso); renderGuideFares(iso); renderGuideGrades(iso);
+  renderCountryClimate(iso); renderGuideSeason(iso); renderGuideStay(iso); renderGuideAI(iso); renderGuideFares(iso); renderGuideGrades(iso);
 }
 // A guide drawn behind its tab, brought to the travel month however that
 // moved. A month picked on Top Picks never redrew it: a Japan guide left on

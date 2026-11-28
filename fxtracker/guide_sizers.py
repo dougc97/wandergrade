@@ -24,11 +24,12 @@ blocks, to the pixel, on 20 guides at 390-1280). app.js replaces it, and
 where it empties a block before refilling it holds the wrapper's height
 until then (holdSizer). "Things to do in X" (acts) has one too since it
 moved right under the photos (round 15), where anything it gained as it
-filled moved the whole guide under it.
+filled moved the whole guide under it, and so has "What's in season"
+(season), which left that block for a place under the weather chart.
 
 The markup mirrors renderGuideVisa / renderGuideSafety / renderWatchouts /
 renderGuideHealth / renderGuideAI / renderCountryClimate / renderGuideStay /
-fillGuideInsurance / renderActivity in public/app.js — change them
+fillGuideInsurance / renderActivity / renderGuideSeason in public/app.js — change them
 together; it only has to wrap like them, so links have no targets and
 nothing in it can be focused, clicked or read aloud (aria-hidden,
 visibility:hidden, data-nosnippet for search). A block the server can't
@@ -609,3 +610,37 @@ def acts(iso, name_in_text, no_bookings=False):
                  + ('<p class="actsummary muted">' + esc(summary) + '</p>' if summary else "")
                  + '<div class="chips">' + chips + '</div>'
                  + '<div class="acth3">🎒 Top things to do</div><ul class="actlist">' + rows + '</ul>' + tours + '</div>')
+
+
+def season(iso, month, today=None):
+    """"What's in season" as renderGuideSeason draws it for the travel month
+    `month` (1-12), under the weather chart and the month table (round 15:
+    it was the second half of "Things to do in X", and it is about timing):
+    the heading ("now" for this month, else the month's name) and a row per
+    seasonal item — emoji, words, the avoid-zone ⓘ's room where Canada's
+    table marks the place, its months, the "in season" / "not in <month>"
+    tag and the one-line note. "" without a seasonal list (app.js leaves the
+    block empty). server.py writes the month a first visit's page plans for
+    (guide_lines.guide_month); a reader's other month changes only the tags'
+    words, which keep one width (styles.css), so the block is as tall for
+    any month. A div for its h3, as acts() has."""
+    a = _json("activities.json").get(iso)
+    rows = (a.get("seasonal") or []) if isinstance(a, dict) else []
+    if not rows:
+        return ""
+    today = today or datetime.date.today()
+    esc = avoid_marks.esc
+    marks = (avoid_marks.load().get("countries") or {}).get(iso) or []
+    out = ""
+    for s in rows:
+        what, months = s.get("what") or "", s.get("months") or []
+        zm = ('<span class="muted zonemark stale" aria-hidden="true">&nbsp;ⓘ</span>'
+              if any(e.get("s") == "seasonal" and e.get("i") == what for e in marks) else "")
+        on = month in months
+        out += ('<div class="seasrow"><span class="what"><span class="actemoji">' + activity_emoji(what) + '</span>'
+                + ('<span>' + esc(what) + zm + '</span>' if zm else esc(what)) + '</span>'
+                + '<span class="months">' + ", ".join(MON_ABBR[x - 1] for x in months) + '</span>'
+                + '<span class="%s">%s</span>' % (("inseason", "in season") if on else ("offseason", "not in " + MON_ABBR[month - 1]))
+                + ('<span class="seasdesc">' + esc(s["d"]) + '</span>' if s.get("d") else "") + '</div>')
+    head = "🗓️ What's in season now" if month == today.month else "🗓️ What's in season in " + MON_FULL[month - 1]
+    return _wrap(iso, '<div class="acth3">' + head + '</div>' + out)

@@ -224,6 +224,9 @@ _HTML_DEFAULTS = {
     "GUIDE_INSURANCE": "",
     # "Things to do in X" right under the photos (guide_sizers.acts).
     "GUIDE_ACTS": "",
+    # "What's in season" under the weather chart and month table
+    # (guide_sizers.season), for the month a first visit plans for.
+    "GUIDE_SEASON": "",
     "VALUE_ACTIVE": ' class="active"',
     "GUIDE_ACTIVE": "",
     "JSONLD": _WEBSITE_JSONLD,
@@ -1960,7 +1963,8 @@ def _fare_col_hints(iso):
 def _guide_sizers(iso, level, no_bookings=False):
     """Invisible stand-ins for the guide blocks app.js fills (the visa line,
     the advisory, the AI buttons, the weather chart, the stays, the
-    insurance line and the things to do; fxtracker/guide_sizers.py),
+    insurance line, the things to do and what's in season;
+    fxtracker/guide_sizers.py),
     from the data files and what the caches hold right now — never an
     upstream call. Nothing for a block whose content isn't cached yet: it
     keeps its per-level height (styles.css). No stays, and no tours button
@@ -2027,6 +2031,11 @@ def _guide_sizers(iso, level, no_bookings=False):
         # rule (app.js renderActivity holds its room while bookings aren't
         # known only where this stand-in has it).
         out["GUIDE_ACTS"] = guide_sizers.acts(iso, render_guide.name_in_text(iso), us4 or no_bookings)
+        # What's in season for the month a first visit's page plans for (the
+        # grades line's, guide_lines.guide_month); another month changes only
+        # its tags' words, which keep one width (styles.css).
+        today = datetime(*time.gmtime()[:3]).date()
+        out["GUIDE_SEASON"] = guide_sizers.season(iso, guide_lines.guide_month(today), today)
         if not us4 or any(guide_sizers.level_of(iso, its) != 4 for _p, its in others.values()):
             out["GUIDE_INSURANCE"] = guide_sizers.insurance(iso)
     except Exception as e:   # a hint only: never the page

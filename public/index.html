@@ -547,8 +547,9 @@
            fares + FX. -->
       <div class="guidegrid">
         <div class="lcol">
-        <!-- Visa, safety, the weather chart, the stays and the insurance
-             line are filled by app.js: arriving one by one, they
+        <!-- Visa, safety, the weather chart, what's in season (under the
+             chart and month table: it is about timing), the stays and the
+             insurance line are filled by app.js: arriving one by one, they
              pushed everything under them down 600px in one frame on a tablet
              (CLS 0.45). On /guide/<slug> the server writes each one's
              invisible stand-in (the GUIDE_* tokens, fxtracker/guide_sizers.py), so
@@ -560,6 +561,7 @@
         <div id="guideSafety" class="guidevisa">{{GUIDE_SAFETY}}</div>
         </div>
         <div id="bestDetail" class="bestdetail{{CHART_LOADING}}">{{GUIDE_CHART}}</div>{{GUIDE_MONTHS}}
+        <div id="guideSeason" class="guideseason">{{GUIDE_SEASON}}</div>
         <div class="gcol">
         <!-- .loading: its blocks hold their places until renderGuide's two
              fills have settled (styles.css). FM_PICK: the strip's room for
