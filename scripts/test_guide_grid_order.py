@@ -1,13 +1,26 @@
-"""The guide's two-column grid and the crawler block's hand-off, as far as
+"""The guide's two columns and the crawler block's hand-off, as far as
 layout shift goes (index.html .guidegrid, styles.css, app.js renderGuide):
 
   - the grid's blocks stay in the phone's (and a screen reader's) order —
-    visa, safety, AI, chart, month table, fare column, rule, stays — and from
-    900px the stays are placed in row 2, above blocks the HTML sends first;
+    visa, safety, AI, chart, month table, fare column, rule, stays — the two
+    column wrappers only group neighbours (.lcol: visa, safety; .gcol:
+    fares, rule, stays) and are display:contents below 900px, so a phone
+    lays out the same boxes;
+  - from 900px each column stacks on its own: visa + safety (rows 1-2) and
+    the chart (row 3) on the left, the AI block (row 1) and the stays above
+    the fares (rows 2-3, row 3 the grid's one flexible row) on the right, the
+    month table full width in row 4;
   - so until anything follows the grid (all of it has arrived), styles.css
-    keeps every row under the first unseen in its place, and the grid is
-    followed by an element in index.html, or the rule would never let go;
-  - nothing in styles.css or app.js un-hides those rows before that;
+    keeps every block but the visa line and the AI block unseen in its
+    place, and the grid is followed by an element in index.html, or the rule
+    would never let go;
+  - nothing in styles.css or app.js un-hides them before that;
+  - from 900px the fare column (the right column's foot) holds its FX line
+    at 86px and draws it at 86px too, drops a block that never came once it
+    settles, and the advisory is held at its own per-level heights, not the
+    rows';
+  - the stand-ins the server writes (fxtracker/guide_sizers.py) land inside
+    their own blocks, in the columns they stand in for, on a rendered guide;
   - renderGuide's hand-off of #ssrGuide, run under jsc as written: its height
     is pinned and it leaves scroll anchoring before its words go, the room
     gives up what the activities take as they grow (never taking any back),
@@ -72,14 +85,33 @@ def label(el):
     return "#" + a["id"] if a.get("id") else el[0] + "." + (a.get("class") or "").split(" ")[0]
 
 
+def gcls(el):
+    return (el[1].get("class") or "").split()
+
+
+def flat(children):
+    """The blocks as a phone lays them out: the .lcol and .gcol wrappers are display:contents there."""
+    out = []
+    for c in children:
+        if c[0] == "div" and ("gcol" in gcls(c) or "lcol" in gcls(c)):
+            out += flat(c[2])
+        else:
+            out.append(c)
+    return out
+
+
+PHONE = ["#guideVisa", "#guideSafety", "#guideAI", "#bestDetail", "{{GUIDE_MONTHS}}",
+         "div.farecol", "hr.softrule", "div.staycol"]
 t = Tree()
 t.feed(HTML)
 hit = find(t.root, lambda e: e[0] == "div" and (e[1].get("class") or "").split(" ")[0] == "guidegrid")
 grid, card = hit if hit else (None, None)
-order = [label(c) for c in grid[2]] if grid else []
-results.append(ok(order == ["#guideVisa", "#guideSafety", "#guideAI", "#bestDetail", "{{GUIDE_MONTHS}}",
-                            "div.farecol", "hr.softrule", "div.staycol"],
-                  "the grid's blocks are in the phone's reading order: %s" % order))
+order = [label(c) for c in flat(grid[2])] if grid else []
+results.append(ok(order == PHONE, "the grid's blocks are in the phone's reading order: %s" % order))
+top = [(label(c), [label(k) for k in c[2]] if {"gcol", "lcol"} & set(gcls(c)) else None) for c in grid[2]] if grid else []
+results.append(ok(top == [("div.lcol", ["#guideVisa", "#guideSafety"]), ("#guideAI", None), ("#bestDetail", None),
+                          ("{{GUIDE_MONTHS}}", None), ("div.gcol", ["div.farecol", "hr.softrule", "div.staycol"])],
+                  "the two column wrappers group only neighbours, visa + safety and fares, rule, stays: %s" % top))
 after = []
 if card:
     i = next(k for k, c in enumerate(card[2]) if c is grid)
@@ -87,23 +119,157 @@ if card:
 results.append(ok(len(after) > 0 and after[0] == "hr.softrule" and "#actDetail" in after,
                   "an element follows the grid in its card (what lets styles.css show it): %s" % after[:3]))
 
-# styles.css: from 900px the stays sit in row 2, the chart and fare column in
-# row 3 — so the rows under the first wait for the whole grid.
+# styles.css: below 900px the wrappers are no box at all; from 900px each is
+# a flex column — visa + safety in rows 1-2 on the left, stays + fares in rows
+# 2-3 on the right, beside the AI block in row 1 — so each side of the grid
+# stacks on its own.
+outside = re.sub(r"@media[^{]*\{(?:[^{}]|\{[^{}]*\})*\}", "", CSS)
+results.append(ok(re.search(r"^\.lcol, \.gcol \{ display: contents; \}$", outside, re.M)
+                  and not re.search(r"\.[lg]col[^{]*\{[^}]*display: (?!contents)", outside),
+                  "below 900px .lcol and .gcol are display:contents (outside every media query), and nothing else sets their display"))
 m900 = [b for b in re.findall(r"@media \(min-width: 900px\) \{(.*?)\n\}", CSS, re.S) if ".guidegrid" in b]
 blk = m900[0] if m900 else ""
-results.append(ok(re.search(r"\.guidegrid \.staycol \{ grid-row: 2; grid-column: 2; \}", blk)
-                  and re.search(r"#bestDetail \{ grid-row: 3; grid-column: 1; \}", blk)
-                  and re.search(r"\.guidegrid \.farecol \{ grid-row: 3; grid-column: 2; \}", blk),
-                  "from 900px: stays in row 2, chart and fare column in row 3"))
-results.append(ok(".guidegrid:not(:has(+ *)) > :not(#guideVisa, #guideAI) { visibility: hidden; }" in blk,
-                  "from 900px, until anything follows the grid, its rows under the first are unseen"))
-results.append(ok(CSS.count(".guidegrid:not(:has(+ *))") == 1,
-                  "that rule exists once, in the 900px block only (below it the grid is a plain block in DOM order)"))
+results.append(ok(re.search(r"\.guidegrid \{ display: grid; grid-template-columns: 1fr 1fr; "
+                            r"grid-template-rows: auto auto 1fr auto;", blk)
+                  and ".gcol { display: flex; flex-direction: column; grid-row: 2 / 4; grid-column: 2; }" in blk
+                  and ".lcol { display: flex; flex-direction: column; grid-row: 1 / 3; grid-column: 1; }" in blk,
+                  "from 900px: a 2-column grid of rows auto auto 1fr auto, visa + safety a flex column in rows 1-2 "
+                  "on the left, stays + fares one in rows 2-3 on the right"))
+results.append(ok("#guideAI { grid-row: 1; grid-column: 2; margin-top: 0; }" in blk
+                  and "#bestDetail { grid-row: 3; grid-column: 1; }" in blk
+                  and not re.search(r"#guide(?:Visa|Safety)\s*\{[^}]*grid-(?:row|column)", CSS),
+                  "from 900px: the AI block row 1 on the right, the chart row 3 on the left; visa and safety "
+                  "placed by their wrapper only (no shared first row)"))
+results.append(ok(".gcol > .staycol { order: -1; }" in blk and ".gcol > hr { display: none; }" in blk,
+                  "from 900px the stays sit above the fares, and the phone's rule between them goes"))
+results.append(ok("@media (min-width: 900px) { #when-to-go { grid-row: 4; grid-column: 1 / -1; } }" in CSS,
+                  "the month table is row 4, full width under both columns"))
+results.append(ok(not re.search(r"\.(?:staycol|farecol)\s*\{[^}]*grid-(?:row|column)", CSS),
+                  "nothing places the stays or the fares on the grid themselves (their wrapper does)"))
+results.append(ok(".guidegrid:not(:has(+ *)) > :not(.lcol, #guideAI),\n"
+                  "  .guidegrid:not(:has(+ *)) > .lcol > :not(#guideVisa) { visibility: hidden; }" in blk,
+                  "from 900px, until anything follows the grid, every block but the visa line and the AI block is unseen"))
+results.append(ok(CSS.count(".guidegrid:not(:has(+ *))") == 2,
+                  "that rule (its two selectors) is in the 900px block only (below it the grid is a plain block in DOM order)"))
 
-# Nothing un-hides the grid's rows early: no rule sets them visible again and
-# app.js never sets an element's visibility.
+# The fare column ends the right-hand column from 900px, so what it holds
+# sets the month table's top where that column is the longer: its FX line is
+# held at the half-width column's 86px, and once the column has settled a
+# block that never came takes no room (.guidefares / .guidefx are
+# display:block, which beat [hidden]) — and only once it has settled: while
+# .loading the two are held, and nothing else hides them. Below 900px both
+# rules are absent (phones unchanged).
+fare900 = re.findall(r"@media \(min-width: 900px\) \{\n((?:  [^\n]*\n)+)\}", CSS)
+fblk = next((b for b in fare900 if ".farecol" in b), "")
+results.append(ok(".farecol.loading > #guideFx[hidden] { min-height: 86px; }" in fblk
+                  and ".farecol:not(.loading) > [hidden] { display: none; }" in fblk,
+                  "from 900px: the FX line held at 86px, and a settled fare column's hidden blocks take no room"))
+# Its heading takes one line or two in the column above ~1150px, by the
+# country: drawn at 86px too, it lands in exactly the room held for it.
+results.append(ok(".farecol > #guideFx:not([hidden]) { min-height: 86px; }" in fblk
+                  and CSS.count("#guideFx:not([hidden])") == 1,
+                  "from 900px the drawn FX line is 86px as held (a one-line heading no longer lifts the month table 18px)"))
+results.append(ok(".farecol.loading > [hidden] { display: block; visibility: hidden; }" in outside
+                  and CSS.count(".farecol:not(.loading)") == 1 and ".farecol:not(.loading)" not in outside,
+                  "the loading hold still applies at every width; the settled rule is in that 900px block only"))
+# The advisory's held heights from 900px are its own (in the half-width
+# column it moves only the chart under it), not the old rows' (228 / 284px:
+# the stays + insurance beside it), rising with the level as on a phone
+# (1 < 2 < 4 < 3).
+def held(sel, media):
+    m = re.search(re.escape(media) + r" \{\n(?:  [^\n]*\n)*?  " + re.escape(sel) + r" \{ min-height: (\d+)px; \}", CSS)
+    return int(m.group(1)) if m else None
+SAFE = "#guideSafety:is(:empty, .filling)"
+lv = lambda n: '#tab-guide[data-level="%d"] ' % n + SAFE
+for media in ("@media (min-width: 900px)", "@media (min-width: 900px) and (max-width: 1149px)"):
+    hs = [held(lv(1), media), held(SAFE, media), held(lv(4), media), held(lv(3), media)]
+    results.append(ok(None not in hs and hs == sorted(hs) and hs[1] not in (228, 284),
+                      "%s: the advisory held per level in the column, rising with it (L1, L2, L4, L3 = %s)" % (media, hs)))
+
+# Nothing un-hides them early: no rule sets them visible again and app.js
+# never sets an element's visibility.
 results.append(ok(not re.search(r"visibility\s*:\s*visible", CSS) and "style.visibility" not in APP,
-                  "nothing un-hides those rows early (no visibility: visible in styles.css, no style.visibility in app.js)"))
+                  "nothing un-hides those blocks early (no visibility: visible in styles.css, no style.visibility in app.js)"))
+
+# The served page: each block's stand-in inside its own block, in the column
+# it stands in for, and the rendered grid in the phone's order. Rendered by
+# server.py as it serves /guide/egypt (Egypt: the long advisory), from the
+# data files only — Canada's notes stubbed, no fetch.
+import sys
+sys.path.insert(0, ROOT)
+os.environ.pop("RENDER", None)
+import server  # noqa: E402
+server._warm_watchouts = lambda iso: None
+server.flights.is_configured = lambda: False
+_now = __import__("time").time()
+server._adv_cache["us"] = (_now, {"source_name": "U.S. State Department", "items": [
+    {"iso": "EG", "level": "2", "summary": "Exercise increased caution."}]})
+server.watchouts.cached = lambda iso: {"iso": iso, "source": "Global Affairs Canada", "watchouts": [], "regional": []}
+try:
+    page = server._render_index("EG").decode("utf-8")
+except Exception as e:   # noqa: BLE001
+    page = ""
+    print("  render failed:", e)
+pt = Tree()
+pt.feed(page)
+phit = find(pt.root, lambda e: e[0] == "div" and "guidegrid" in gcls(e))
+pgrid = phit[0] if phit else None
+
+
+# What lays nothing out — a <template> (its content is inert) or a <script>
+# — is no block of the grid, wherever the server puts one.
+INERT = ("template", "script")
+
+
+def sizers_in(el):
+    """The ids of the blocks holding a stand-in (.gsizer) directly."""
+    out = []
+    for c in el[2]:
+        if c[0] in INERT:
+            continue
+        if c[0] == "div" and "gsizer" in gcls(c) and el[1].get("id"):
+            out.append(el[1]["id"])
+        out += sizers_in(c)
+    return out
+
+
+def col_of(el):
+    return "right" if "gcol" in gcls(el) else "left" if "lcol" in gcls(el) else None
+
+
+placed = {}
+for c in (pgrid[2] if pgrid else []):
+    if c[0] in INERT:
+        continue
+    for i in sizers_in(c):
+        placed.setdefault(i, (label(c), col_of(c)))
+porder = [label(c) for c in flat(pgrid[2]) if c[0] not in INERT] if pgrid else []
+# index.html's tokens are a block (GUIDE_MONTHS: #when-to-go, when the guide
+# has one) or nothing that lays out.
+SERVED = [x for x in PHONE if not x.startswith("{{")]
+i_m = SERVED.index("#bestDetail") + 1
+results.append(ok(porder in (SERVED, SERVED[:i_m] + ["#when-to-go"] + SERVED[i_m:]),
+                  "the rendered guide's grid is in the phone's order too: %s" % porder))
+results.append(ok(placed.get("guideVisa") == ("div.lcol", "left") and placed.get("guideSafety") == ("div.lcol", "left"),
+                  "the visa and safety stand-ins are in the left column's wrapper (%s, %s)"
+                  % (placed.get("guideVisa"), placed.get("guideSafety"))))
+results.append(ok(placed.get("guideAI") == ("#guideAI", None) and placed.get("bestDetail") == ("#bestDetail", None),
+                  "the AI and chart stand-ins are in their own grid cells (%s, %s)" % (placed.get("guideAI"), placed.get("bestDetail"))))
+results.append(ok(placed.get("guideStay") == ("div.gcol", "right") and placed.get("guideInsurance") == ("div.gcol", "right"),
+                  "the stays and insurance stand-ins are in the right column's wrapper, in .staycol (%s, %s)"
+                  % (placed.get("guideStay"), placed.get("guideInsurance"))))
+book = next((c for c in (pgrid[2] if pgrid else []) if "gcol" in gcls(c)), None)
+results.append(ok(book is not None and [label(k) for k in book[2] if k[0] not in INERT] == ["div.farecol", "hr.softrule", "div.staycol"]
+                  and find(book, lambda e: e[1].get("id") == "guideStay") and find(book, lambda e: e[1].get("id") == "guideFares"),
+                  "the rendered right-column wrapper holds the fare column, the rule and the stays, in that order"))
+left = next((c for c in (pgrid[2] if pgrid else []) if "lcol" in gcls(c)), None)
+results.append(ok(left is not None and [label(k) for k in left[2] if k[0] not in INERT] == ["#guideVisa", "#guideSafety"],
+                  "the rendered left-column wrapper holds the visa line and the advisory, in that order"))
+results.append(ok(sum(1 for c in (pgrid[2] if pgrid else []) if "gcol" in gcls(c)) == 1
+                  and sum(1 for c in (pgrid[2] if pgrid else []) if "lcol" in gcls(c)) == 1,
+                  "the rendered grid has the two wrappers, as index.html"))
+results.append(ok(sorted(placed) == ["bestDetail", "guideAI", "guideInsurance", "guideSafety", "guideStay", "guideVisa"],
+                  "every block the server stands in for has its stand-in (%s)" % sorted(placed)))
 
 # renderGuide's hand-off of the crawler block, run under jsc as written: its
 # first lines (find, measure, pin, empty) and the block after renderActivity.

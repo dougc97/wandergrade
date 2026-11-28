@@ -518,15 +518,20 @@
         <button type="button" data-go="guideStay">🏨 Where to stay</button>
         <button type="button" data-go="actDetail">🎒 What to do</button>
       </nav>
-      <!-- Two columns from 900px up (styles.css .guidegrid): visa + safety +
-           weather chart on the left, trip/AI + stays + fares + FX on the right.
-           Each block used to sit alone on a 1158px row with two thirds of it
-           empty. The DOM order is the phone order and is unchanged — below
-           900px this wrapper is a plain block. The two column-pair wrappers
-           (staycol, farecol) exist only so that a pair is ONE grid cell:
-           spanning a tall left-hand block across two rows would have spread its
-           height between them and opened a gap between stays and insurance. -->
+      <!-- Two columns from 900px up (styles.css .guidegrid), each stacking on
+           its own: visa, safety, weather chart on the left; trip/AI, stays +
+           insurance, fares + FX on the right. They used to be three shared
+           rows (visa | AI, safety | stays, chart | fares), each as tall as its
+           taller side, and a long advisory (Egypt's three "avoid" areas) left
+           a blank band under the stays. The DOM order is the phone order and a
+           screen reader's, and is unchanged: the two column wrappers only
+           group neighbours that already sit together in it (.lcol: visa,
+           safety; .gcol: fares, rule, stays) and are display:contents below
+           900px, so a phone lays out exactly the boxes it did before. The
+           pair wrappers (staycol, farecol) keep each pair one box: stays +
+           insurance, and fares + FX. -->
       <div class="guidegrid">
+        <div class="lcol">
         <!-- Visa, safety, the AI block, the weather chart, the stays and the
              insurance line are filled by app.js: arriving one by one, they
              pushed everything under them down 600px in one frame on a tablet
@@ -538,8 +543,10 @@
              reason; renderGuideSafety hides it when there is no advisory. -->
         <div id="guideVisa" class="guidevisa">{{GUIDE_VISA}}</div>
         <div id="guideSafety" class="guidevisa">{{GUIDE_SAFETY}}</div>
+        </div>
         <div id="guideAI" class="guideai">{{GUIDE_AI}}</div>
         <div id="bestDetail" class="bestdetail{{CHART_LOADING}}">{{GUIDE_CHART}}</div>{{GUIDE_MONTHS}}
+        <div class="gcol">
         <!-- .loading: its blocks hold their places until renderGuide's two
              fills have settled (styles.css). -->
         <div class="farecol loading">
@@ -560,6 +567,7 @@
                when a country has no stays to show. -->
           <div id="guideStay" class="guidestay">{{GUIDE_STAY}}</div>
           <div id="guideInsurance" class="afflink">{{GUIDE_INSURANCE}}</div>
+        </div>
         </div>
       </div>
       <hr class="softrule">
