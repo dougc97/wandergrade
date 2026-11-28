@@ -3231,15 +3231,19 @@ function servedFareMark(gtab, o) {
 // so it is zero where anchoring or the clamp at the page's foot already did
 // it. Nothing moves for a reader the box wouldn't reach: the room wholly
 // below their screen, or only peeking in at its foot.
+// Whether it reaches the screen is where it lands, measured once the room
+// is gone, and its shadow with it (box-shadow 0 1px 3px: 2px above its
+// border): judged by the room's own height, the box came up with its
+// border at the foot of a phone's screen and its shadow 2px into view,
+// unheld (390, Portugal, scrolled 2000: CLS 0.0024 where main has none).
 function releaseSsrRoom(ssr) {
-  const r = ssr.getBoundingClientRect(), vh = window.innerHeight;
+  const vh = window.innerHeight, INK = 4;   // what the box draws above its border
   const ref = $("subscribe") || document.querySelector("footer");
-  const top = ref ? ref.getBoundingClientRect().top : 0;
-  const y0 = ref && top - (r.bottom - r.top) < vh ? top : null;
+  const y0 = ref ? ref.getBoundingClientRect().top : 0;
   ssr.remove();
-  if (y0 === null) return;
-  const d = ref.getBoundingClientRect().top - y0;
-  if (Math.abs(d) >= 1) window.scrollBy(0, d);
+  if (!ref) return;
+  const y1 = ref.getBoundingClientRect().top;
+  if (y1 - INK < vh && Math.abs(y1 - y0) >= 1) window.scrollBy(0, y1 - y0);
 }
 
 // A link to the folded month table or a month row in it (#when-to-go,

@@ -40,7 +40,8 @@ layout shift goes (index.html .guidegrid, styles.css, app.js renderGuide):
     two frames after the activities settle, once;
   - releaseSsrRoom (run under jsc) keeps the newsletter box where a reader
     at, over or past the leftover room sees it, scrolling only by what it
-    measures, and moves nothing for a reader above the room.
+    measures, and moves nothing for a reader above the room; whether the box
+    reaches the screen is where it lands, its shadow and all.
 
     /usr/bin/python3 scripts/test_guide_grid_order.py
 """
@@ -526,6 +527,8 @@ CASES = [
      {"top": 600, "bottom": 888}, 927, 639, [-288]),
     ("room only peeking in at the screen's foot, the box would stay below it: nothing held",
      {"top": 830, "bottom": 1118}, 1157, 869, []),
+    ("the box landing with its border at the screen's foot and its shadow 2px into view (390, Portugal): held",
+     {"top": 800, "bottom": 2017.8}, 2064, 844, [-1220]),
     ("guide tab hidden (all zeros): no scroll", {"top": 0, "bottom": 0}, 0, 0, []),
 ]
 prog = STUB + (fn.group(0) if fn else "") + "\nprint(JSON.stringify([" + ",".join(
