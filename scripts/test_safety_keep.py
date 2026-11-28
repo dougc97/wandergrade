@@ -13,8 +13,9 @@ that came in shorter took the chart, the month fold and What's in season up
 under a reader at the stays (Canada at 1000: 78px, CLS 0.029; main's shared
 row with the stays moved nothing). What it holds the code to:
   * on the page's own guide with no stand-in, a block that comes in shorter
-    than the room it was held at keeps that room while it is on screen;
-  * it takes its own height above the screen or below it, when it comes in
+    than the room it was held at keeps that room on screen or above it
+    (above, Chrome's scroll anchoring can't be counted on from 900px);
+  * it takes its own height below the screen, when it comes in
     taller, where the server sent its stand-in (exact), for a guide opened
     in the app, and on the guide's next draw.
 """
@@ -80,7 +81,8 @@ results.append(ok("error" not in js, "app.js ran under jsc %s" % js.get("error",
 if "error" not in js:
     results.append(ok(js["inView"] == "166px", "the page's own guide without its stand-in: a block that comes in "
                       "shorter keeps the 166px it was held at while on screen (%r)" % js["inView"]))
-    for k, what in (("below", "below the screen"), ("above", "above the screen"), ("taller", "coming in taller"),
+    results.append(ok(js["above"] == "166px", "and above a scrolled reader's screen (%r)" % js["above"]))
+    for k, what in (("below", "below the screen"), ("taller", "coming in taller"),
                     ("standin", "with the server's stand-in"), ("inApp", "a guide opened in the app"),
                     ("again", "the guide's next draw")):
         results.append(ok(js[k] == "", "%s it takes its own height (%r)" % (what, js[k])))

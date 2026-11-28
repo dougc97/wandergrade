@@ -4204,6 +4204,10 @@ function renderGuideVisa(iso) {
   // in shorter (keepVisaRoom): the room stays for the line drawn now too.
   const kept = host.dataset.keep === iso ? held : "";
   if (!kept) delete host.dataset.keep;
+  // The room this guide's line was held at while the matrix loaded (the
+  // served line kept above a scrolled reader's screen): a shorter line keeps
+  // it there too (keepVisaRoom).
+  const r0 = held && !kept && !host.hidden ? host.getBoundingClientRect() : null;
   host.style.minHeight = "";
   const info = visaInfo(iso, passport);
   if (info && info.home) {
@@ -4211,6 +4215,7 @@ function renderGuideVisa(iso) {
     host.innerHTML = `<span class="visa vfree">🛂 Home</span>
       <span class="guidevisa-txt">Your home country — no visa needed.</span>`;
     host.style.minHeight = kept;
+    if (!kept) keepVisaRoom(host, iso, r0);
     return;
   }
   if (!info) { host.hidden = true; return; }
@@ -4247,6 +4252,7 @@ function renderGuideVisa(iso) {
   // the link for a moment, took the advisory and all under it up and back.
   if (linkWait && held) host.style.minHeight = held;
   else if (kept) host.style.minHeight = kept;
+  else keepVisaRoom(host, iso, r0);
 }
 // The visa line of the guide the page was served for, while its server
 // stand-in (the US passport's line) is on screen, in view (r0, its box then),
@@ -4257,16 +4263,24 @@ function renderGuideVisa(iso) {
 // Taken at once, it took its column up 18px under a reader at the stays: from
 // 900px the left column moves on its own (index.html .guidegrid), and the
 // whole of it from the advisory down was in view (CLS 0.005 against main's
-// 0.003, where the trip and AI buttons beside the line took up half). Above
-// the screen or below it the line takes its own height (renderGuideVisa).
+// 0.003, where the trip and AI buttons beside the line took up half). The
+// served line kept above a scrolled reader's screen keeps its room too when
+// the matrix's line comes in shorter (keepRoomInView). Below the screen the
+// line takes its own height.
 function keepVisaRoom(host, iso, r0) {
   if (keepRoomInView(host, r0)) host.dataset.keep = iso;
 }
-// A block that was on screen (r0, its box as painted) and comes in shorter
-// keeps that room, so nothing under it moves under the reader; true when it
-// does. Above the screen or below it, or no shorter, it takes its own height.
+// A block that was on screen or above it (r0, its box as painted) and comes
+// in shorter keeps that room, so nothing under it moves under the reader;
+// true when it does. Above the screen Chrome's scroll anchoring was to take
+// it up, but from 900px the anchor can sit in the other column, and a script
+// scroll in the same frame (releaseSsrRoom) cancels it: a Briton's visa line
+// on England (60px to 22 at 900) took the left column 38px up under a reader
+// at the page's foot, scored with the newsletter box (CLS 0.49 in 1 load of
+// 2; 768: 0.0089 against main's 0.0046). Below the screen, or no shorter,
+// it takes its own height.
 function keepRoomInView(host, r0) {
-  if (!r0 || r0.bottom <= 0 || r0.top >= window.innerHeight) return false;
+  if (!r0 || r0.bottom - r0.top <= 0 || r0.top >= window.innerHeight) return false;
   const h = r0.bottom - r0.top;
   if (h <= Math.max(parseFloat(host.style.minHeight) || 0, host.offsetHeight || 0) + 0.5) return false;
   host.style.minHeight = h + "px";
@@ -4443,7 +4457,7 @@ function renderGuideSafety(iso) {
   // cached when it was rendered: the first render after a restart, which the
   // edge then serves for 5 minutes; a country Canada doesn't write about)
   // is held at its level's usual height, and a block that comes in shorter
-  // keeps that room while it is on screen (keepRoomInView): from 900px the
+  // keeps that room on screen or above it (keepRoomInView): from 900px the
   // advisory heads the left column, which moves on its own, and the chart,
   // the month fold and What's in season went up under a reader at the stays
   // (Canada at 1000: 78px, CLS 0.029, where main's shared row with the stays

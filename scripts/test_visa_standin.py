@@ -184,14 +184,16 @@ const linkRun = async (p, iso, fail) => {
   // The matrix lands after the in-view hold: a Briton on Scotland ("Home", shorter than the
   // served 78px) keeps the room; drawn for another guide, nothing is kept.
   visaMatrix = FIX.matrix;
-  const keepRun = (iso, keepFor) => {
+  const keepRun = (iso, keepFor, top) => {
+    const t0 = top === undefined ? 100 : top;
     const k = { hidden: false, innerHTML: "", dataset: { for: "GB-SCT", keep: keepFor }, style: { minHeight: "78px" },
-      querySelector: () => null, getBoundingClientRect: () => ({ top: 100, bottom: 178 }) };
+      querySelector: () => null, getBoundingClientRect: () => ({ top: t0, bottom: t0 + 78 }) };
     __els.guideVisa = k; ccGuideIso = iso; localStorage.setItem("fx_origin", "GB");
     renderGuideVisa(iso);
     return [k.style.minHeight, /Home/.test(k.innerHTML), k.dataset.keep || ""];
   };
-  out.keep = { kept: keepRun("GB-SCT", "GB-SCT"), none: keepRun("GB-SCT", undefined), other: keepRun("GB-WLS", "GB-SCT") };
+  out.keep = { kept: keepRun("GB-SCT", "GB-SCT"), held: keepRun("GB-SCT", undefined), above: keepRun("GB-SCT", undefined, -400),
+               below: keepRun("GB-SCT", undefined, 900), other: keepRun("GB-WLS", "GB-SCT") };
   print(JSON.stringify(out));
 })().catch((e) => print(JSON.stringify({ error: String(e && e.stack || e) })));
 """
@@ -362,9 +364,12 @@ results.append(ok(LT == {"gbAbove": ["78px", 0, "78px", "78px"], "deAbove": ["78
                   "German's 97 its own; below the screen a Briton's 59 at once; a saved From's stand-in is "
                   "already in place %s" % LT))
 KP = js["keep"]
-results.append(ok(KP == {"kept": ["78px", True, "GB-SCT"], "none": ["", True, ""], "other": ["", True, ""]},
+results.append(ok(KP == {"kept": ["78px", True, "GB-SCT"], "held": ["78px", True, "GB-SCT"], "above": ["78px", True, "GB-SCT"],
+                         "below": ["", True, ""], "other": ["", True, ""]},
                   "the matrix's line drawn after that hold keeps the room (a Briton's 'Home' on Scotland under "
-                  "the served 78px), and nothing is kept without the hold or for another guide %s" % KP))
+                  "the served 78px), and so does the line held while the matrix loaded, on screen or above a "
+                  "scrolled reader's screen (from 900px Chrome's scroll anchoring can't be counted on to take it "
+                  "up); below the screen, or for another guide, nothing is kept %s" % KP))
 
 # --- the homepage and index.html ----------------------------------------------------------------
 idx = open(P("public", "index.html"), encoding="utf-8").read()
