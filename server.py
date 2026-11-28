@@ -1696,7 +1696,12 @@ def _fare_strip_hint(iso):
             return False
         hit = _flights_cache.get(flightvalue.DEFAULT_ORIGIN)
         rows = (hit[1].get("countries") or []) if hit else []
-        row = next((r for r in rows if r.get("iso") == iso), None)
+        # The country's row as /api/flight-months finds it, by the first two
+        # letters of the guide's code: England, Scotland and Wales (GB-ENG,
+        # GB-SCT, GB-WLS) draw the UK's strip, and looked up whole they got no
+        # hold, the strip landing late and taking what was under it down.
+        key = (iso or "").strip().upper()[:2]
+        row = next((r for r in rows if r.get("iso") == key), None)
         if not row:
             return False
         m = flights.get_country_monthly(flightvalue.DEFAULT_ORIGIN, row, lookup=flights.monthly_cached)

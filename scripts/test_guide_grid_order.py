@@ -21,6 +21,8 @@ layout shift goes (index.html .guidegrid, styles.css, app.js renderGuide):
     rows';
   - the stand-ins the server writes (fxtracker/guide_sizers.py) land inside
     their own blocks, in the columns they stand in for, on a rendered guide;
+  - the server holds the fares strip for England, Scotland and Wales, which
+    draw the UK's (server._fare_strip_hint);
   - renderGuide's hand-off of #ssrGuide, run under jsc as written: its height
     is pinned and it leaves scroll anchoring before its words go, the room
     gives up what the activities take as they grow (never taking any back),
@@ -270,6 +272,32 @@ results.append(ok(sum(1 for c in (pgrid[2] if pgrid else []) if "gcol" in gcls(c
                   "the rendered grid has the two wrappers, as index.html"))
 results.append(ok(sorted(placed) == ["bestDetail", "guideAI", "guideInsurance", "guideSafety", "guideStay", "guideVisa"],
                   "every block the server stands in for has its stand-in (%s)" % sorted(placed)))
+
+# The fares strip's hold (data-fm, server._fare_strip_hint) finds the
+# country's row as /api/flight-months does, by the code's first two letters:
+# England, Scotland and Wales draw the UK's strip. Looked up whole they got no
+# hold, and the strip landed late and took all under it down (on main, the
+# rule over "What to do" 45px at 1280 and 1000 for England and Wales, 20 for
+# Scotland); from 900px it ends the right-hand column, the longer one on all
+# three. Cached fares and a cached curve with 3 months of the window, stubbed
+# (no fetch).
+_conf, _gcm = server.flights.is_configured, server.flights.get_country_monthly
+_hit = server._flights_cache.get(server.flightvalue.DEFAULT_ORIGIN)
+try:
+    server.flights.is_configured = lambda: True
+    server._flights_cache[server.flightvalue.DEFAULT_ORIGIN] = (_now, {"countries": [{"iso": "GB"}, {"iso": "JP"}]})
+    win = server.flightvalue.window_months()
+    server.flights.get_country_monthly = lambda o, row, lookup=None: (
+        {"months": {m: {"price": 500} for m in win[:3]}} if row.get("iso") == "GB" else {"months": {}})
+    hints = {c: server._fare_strip_hint(c) for c in ("GB", "GB-ENG", "GB-SCT", "GB-WLS", "JP", "PT")}
+finally:
+    server.flights.is_configured, server.flights.get_country_monthly = _conf, _gcm
+    if _hit is None:
+        server._flights_cache.pop(server.flightvalue.DEFAULT_ORIGIN, None)
+    else:
+        server._flights_cache[server.flightvalue.DEFAULT_ORIGIN] = _hit
+results.append(ok(hints == {"GB": True, "GB-ENG": True, "GB-SCT": True, "GB-WLS": True, "JP": False, "PT": False},
+                  "the fares strip is held for England, Scotland and Wales as for the UK, whose strip they draw (%s)" % hints))
 
 # renderGuide's hand-off of the crawler block, run under jsc as written: its
 # first lines (find, measure, pin, empty) and the block after renderActivity.
