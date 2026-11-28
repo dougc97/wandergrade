@@ -1001,7 +1001,7 @@ function ratesLanded() {
   if (loaded.flights && flightsData) renderFlights();
   if (loaded.trip) { renderTripBar(); refreshTripPrompt(); }
   if (ccCurrent) renderCountryCard();
-  if (ccGuideIso) { renderGuideCost(ccGuideIso); renderGuideGrades(ccGuideIso); renderGuideFares(ccGuideIso); refreshGuidePrompt(); }
+  if (ccGuideIso) { renderGuideCost(ccGuideIso); renderGuideGrades(ccGuideIso); guideFareRedraw(ccGuideIso); refreshGuidePrompt(); }
 }
 
 // A Data table's "Loading…" row holds two screens of room for the rows on
@@ -2907,7 +2907,7 @@ if (servedGuide) {
     if (servedGuideReady() || Date.now() - t0 > SERVED_HOLD_MS) {
       const iso = servedGuide.iso;
       releaseServedGuide();
-      if (ccGuideIso === iso) { renderGuideGrades(iso); renderGuideFares(iso); }
+      if (ccGuideIso === iso) { renderGuideGrades(iso); guideFareRedraw(iso); }
     }
   }, 250);
 }
@@ -3216,11 +3216,43 @@ function renderGuide(iso) {
   const fcSeq = ++_fareColSeq;
   const fcFirst = !!fc && iso === window.__WGGC__ && !fc.dataset.drawn;
   if (fc) { fc.classList.add("loading"); if (!fcFirst) fc.style.minHeight = ""; }
+  _fareHold = null;   // a redraw's hold of the last guide's column (guideFareRedraw) lets go
   Promise.allSettled([renderGuideFares(iso), renderGuideFx(iso)])
     .then(() => { if (fc && fcSeq === _fareColSeq) settleFareCol(fc, iso, fcFirst); });
   syncURL();
 }
 let _fareColSeq = 0;
+// The fare column drawn again for the guide it already shows, once settled:
+// the reader's From or home currency learned or changed (a first visit's
+// /api/geo answering late), the fares or their month curves landing, the
+// served line let go, the rates back, another travel month. Its strip and
+// FX line hide while they are fetched again, and the column went with them:
+// from 900px What's in season sits under it (Doug, 2026-11-28), and a late
+// German answer took it 282px up and 105px back down under a reader at the
+// stays (Japan at 1000, CLS 0.14 where main, with the column at the foot of
+// the right one, moved nothing). So the column keeps its height until every
+// redraw under way has settled, then takes its own, keeping the room on
+// screen or above it (keepRoomInView), as when it first settles.
+let _fareHold = null;   // {iso, n}: the redraws under way and the column they hold
+function guideFareRedraw(iso, fx) {
+  const jobs = () => (fx ? [renderGuideFares(iso), renderGuideFx(iso)] : [renderGuideFares(iso)]);
+  const fc = document.querySelector("#tab-guide .farecol");
+  if (!fc || fc.classList.contains("loading") || fc.dataset.drawn !== iso || ccGuideIso !== iso) { jobs(); return; }
+  if (!_fareHold || _fareHold.iso !== iso) {
+    const h = fc.getBoundingClientRect().height;
+    _fareHold = { iso, n: 0 };
+    if (h > (parseFloat(fc.style.minHeight) || 0)) fc.style.minHeight = h + "px";
+  }
+  const hold = _fareHold;
+  hold.n++;
+  Promise.allSettled(jobs()).then(() => {
+    if (--hold.n || _fareHold !== hold) return;
+    _fareHold = null;
+    const r0 = fc.getBoundingClientRect();
+    fc.style.minHeight = "";
+    if (ccGuideIso === iso) keepRoomInView(fc, r0);
+  });
+}
 // The fare column has settled: a block that didn't come goes (the holds of
 // .farecol.loading, styles.css). On the page's own guide drawn the first
 // time, the room it was held at stays on screen or above it when the column
@@ -7008,7 +7040,7 @@ function setHomeCur(code, manual, viewOnly) {
   // an open guide must not keep showing the previous one (the fare chart's
   // display currency falls back to homeBase when unpinned; its fetch is
   // cached, so this only re-runs the conversion).
-  if (changed && ccGuideIso) { renderGuideFx(ccGuideIso); renderGuideFares(ccGuideIso); }
+  if (changed && ccGuideIso) guideFareRedraw(ccGuideIso, true);
   syncSubCur();   // newsletter currency pickers the reader hasn't touched follow it
 }
 
@@ -7345,7 +7377,7 @@ function askValueFlightValue(origin, seq, attempt) {
     refreshGuidePrompt();
     // A guide on screen grades and colours its fares by these ranges: it
     // waited for them (renderGuideGrades) and is drawn with them now.
-    if (seq === _vfSeq && ccGuideIso) { renderGuideGrades(ccGuideIso); renderGuideFares(ccGuideIso); }
+    if (seq === _vfSeq && ccGuideIso) { renderGuideGrades(ccGuideIso); guideFareRedraw(ccGuideIso); }
   });
 }
 document.addEventListener("visibilitychange", () => {
@@ -7388,7 +7420,7 @@ async function loadValueFlights(silent) {
       if (!(flightValue && flightValue.origin === origin) || flightValue.filling) askValueFlightValue(origin, seq, 0);
       // A guide opened before fares arrived rendered its fare strip against
       // nothing and stayed hidden — give it its data now, its AI panel too.
-      if (ccGuideIso) { renderGuideFares(ccGuideIso); renderGuideGrades(ccGuideIso); refreshGuidePrompt(); }
+      if (ccGuideIso) { guideFareRedraw(ccGuideIso); renderGuideGrades(ccGuideIso); refreshGuidePrompt(); }
     }
   } catch (e) {
     if (seq !== _vfSeq) return;
@@ -13001,7 +13033,7 @@ function setFlexFocus(m, guideDrawn) {
 let guideMonthDrawn = null;
 function redrawGuideMonth(iso) {
   guideMonthDrawn = travelMonth();
-  renderCountryClimate(iso); renderGuideSeason(iso); renderGuideStay(iso); renderGuideAI(iso); renderGuideFares(iso); renderGuideGrades(iso);
+  renderCountryClimate(iso); renderGuideSeason(iso); renderGuideStay(iso); renderGuideAI(iso); guideFareRedraw(iso); renderGuideGrades(iso);
 }
 // A guide drawn behind its tab, brought to the travel month however that
 // moved. A month picked on Top Picks never redrew it: a Japan guide left on

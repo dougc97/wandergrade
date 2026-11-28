@@ -588,5 +588,68 @@ results.append(ok(fn is not None and "INK" in fn.group(0) and "window.scrollBy(0
                   "releaseSsrRoom never scrolls by the whole room to hold the box (only dropSsrRoom does, for a room "
                   "wholly off screen)"))
 
+# guideFareRedraw (run under jsc with app.js's keepRoomInView): the fare
+# column drawn again for the guide it shows, once settled (a first visit's
+# From learned late, the fares landing, another month), keeps its height
+# while its strip and FX line are fetched again, then takes its own, keeping
+# the room on screen or above it. From 900px What's in season sits under it:
+# a late German answer took it 282px up and 105px down (Japan at 1000, at
+# the stays, CLS 0.14; main 0).
+gfr = re.search(r"^let _fareHold = null;.*?^function guideFareRedraw\(iso, fx\) \{.*?^\}\n", APP, re.M | re.S)
+krv = re.search(r"^function keepRoomInView\(host, r0\) \{.*?^\}\n", APP, re.M | re.S)
+results.append(ok(gfr and krv and "guideFareRedraw(ccGuideIso, true)" in APP
+                  and "renderGuideFx(ccGuideIso)" not in APP and APP.count("renderGuideFares(") == 4
+                  and APP.count("renderGuideFx(") == 3,
+                  "found guideFareRedraw; every later redraw of the guide's fare column goes through it (renderGuide's "
+                  "first draw and the helper itself are the only direct calls)"))
+FR = r"""
+var window = { innerHeight: 900 }, ccGuideIso = "JP", NAT = 253, TOP = 300, res = [];
+var fc = { dataset: { drawn: "JP" }, style: { minHeight: "" }, loading: false,
+  classList: { contains: function (c) { return c === "loading" && fc.loading; } },
+  get offsetHeight() { return NAT; },
+  getBoundingClientRect: function () { var h = Math.max(NAT, parseFloat(fc.style.minHeight) || 0); return { top: TOP, bottom: TOP + h, height: h }; } };
+var document = { querySelector: function (q) { return q === "#tab-guide .farecol" ? fc : null; } };
+function renderGuideFares() { return new Promise(function (r) { res.push(r); }); }
+function renderGuideFx() { return new Promise(function (r) { res.push(r); }); }
+function settle() { var p = Promise.resolve(); for (var i = 0; i < 8; i++) p = p.then(function () {}); return p; }
+KRV
+GFR
+var out = {};
+(async function () {
+  // on screen: pinned while fetched; the strip doesn't come (253 -> 86): the room stays
+  guideFareRedraw("JP", true); out.pinned = fc.style.minHeight; out.jobs = res.length;
+  NAT = 86; res.forEach(function (r) { r(); }); res = []; await settle(); out.kept = fc.style.minHeight;
+  // below the screen: its own height
+  fc.style.minHeight = ""; NAT = 253; TOP = 1000;
+  guideFareRedraw("JP"); out.pinned2 = fc.style.minHeight; NAT = 86; res.forEach(function (r) { r(); }); res = []; await settle();
+  out.below = fc.style.minHeight;
+  // two redraws under way: let go once both have settled
+  fc.style.minHeight = ""; NAT = 253; TOP = 300;
+  guideFareRedraw("JP"); guideFareRedraw("JP", true); var first = res.shift(); NAT = 86; first(); await settle();
+  out.mid = fc.style.minHeight; res.forEach(function (r) { r(); }); res = []; await settle(); out.both = fc.style.minHeight;
+  // a column still loading (its first draw), or drawn for another guide: no hold
+  fc.style.minHeight = ""; NAT = 253; fc.loading = true; guideFareRedraw("JP"); out.loading = fc.style.minHeight;
+  res.forEach(function (r) { r(); }); res = []; fc.loading = false;
+  fc.dataset.drawn = "FR"; guideFareRedraw("JP"); out.other = fc.style.minHeight; res.forEach(function (r) { r(); }); res = [];
+  await settle();
+  print(JSON.stringify(out));
+})();
+"""
+try:
+    r = subprocess.run([JSC, "-e", FR.replace("KRV", krv.group(0) if krv else "").replace("GFR", gfr.group(0) if gfr else "")],
+                       capture_output=True, text=True, timeout=30)
+    fr = json.loads(r.stdout)
+except Exception:
+    fr = {}
+results.append(ok(fr.get("pinned") == "253px" and fr.get("jobs") == 2 and fr.get("kept") == "253px",
+                  "on screen, the column keeps its 253px while its strip and FX line are fetched again, and keeps "
+                  "that room when the strip doesn't come back (%s)" % fr))
+results.append(ok(fr.get("pinned2") == "253px" and fr.get("below") == "",
+                  "below the screen it takes its own height once settled"))
+results.append(ok(fr.get("mid") == "253px" and fr.get("both") == "253px",
+                  "two redraws under way: held until both have settled"))
+results.append(ok(fr.get("loading") == "" and fr.get("other") == "",
+                  "a column still in its first draw (.loading holds it), or drawn for another guide: no hold"))
+
 print("%d/%d passed" % (sum(bool(r) for r in results), len(results)))
 raise SystemExit(0 if all(results) else 1)
