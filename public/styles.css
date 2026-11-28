@@ -3357,9 +3357,10 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
    the picker wraps or not from the first frame as it will after. On a phone
    the block always fills the row (the grades wrap to two lines), so the
    picker always starts on its own row. Not on a Level 4 guide (data-level,
-   from the server): its line is a lone "—", and held at 440px the picker
+   from the server): its line was a lone "—", and held at 440px the picker
    sat under the title and then rose beside it, taking the hero and grid up
-   49px (CLS 0.32 at 768-785). */
+   49px (CLS 0.32 at 768-785). It is the red Level 4 badge and the days now
+   (380-421px drawn from 900px, under the 440 a graded line is held at). */
 @media (min-width: 561px) { #tab-guide:not([data-level="4"]) #guideGrades:empty { min-width: 440px; } }
 /* Below 820px the title takes its own row and the picker sits under it, always.
    Beside it or not used to depend on the grades line's width: held at 440px
