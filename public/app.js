@@ -3196,12 +3196,30 @@ function renderGuide(iso) {
   renderGuideCost(iso);
   const fc = document.querySelector("#tab-guide .farecol");
   const fcSeq = ++_fareColSeq;
-  if (fc) fc.classList.add("loading");
+  const fcFirst = !!fc && iso === window.__WGGC__ && !fc.dataset.drawn;
+  if (fc) { fc.classList.add("loading"); fc.style.minHeight = ""; }
   Promise.allSettled([renderGuideFares(iso), renderGuideFx(iso)])
-    .then(() => { if (fc && fcSeq === _fareColSeq) fc.classList.remove("loading"); });
+    .then(() => { if (fc && fcSeq === _fareColSeq) settleFareCol(fc, iso, fcFirst); });
   syncURL();
 }
 let _fareColSeq = 0;
+// The fare column has settled: a block that didn't come goes (the holds of
+// .farecol.loading, styles.css). On the page's own guide drawn the first
+// time, the room it was held at stays on screen or above it when the column
+// comes in shorter (keepRoomInView): the strip's room a reader whose origin
+// has no curve yet doesn't get (the first German reader after a restart, or
+// one served before the fares warm-up), the FX line's for a reader who holds
+// the currency (a Briton on England), each went from under a reader at the
+// stays or below them. Egypt at 390 for a returning German reader, the
+// first after a restart, scrolled 2000: CLS 0.0811 against main's 0.0282
+// (there the stays weren't in view); England at 390 for a first visit
+// located in Britain, at the stays: 0.1852 against 0.0580, the strip's room
+// that main doesn't hold for England (d592971) among it.
+function settleFareCol(fc, iso, first) {
+  const r0 = first ? fc.getBoundingClientRect() : null;
+  fc.classList.remove("loading"); fc.dataset.drawn = iso;
+  keepRoomInView(fc, r0);
+}
 // From the element over the crawler block (the rule after the grid) to the
 // foot of the guide's card: the block and the margins its first h2 and last
 // list lend through its edges. renderGuide keeps it what it was with the

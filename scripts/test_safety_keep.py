@@ -1,6 +1,6 @@
 """The guide's advisory block on the page's own guide served without its
-stand-in (public/app.js renderGuideSafety, keepRoomInView), run under jsc
-(scripts/appjs_harness.js).
+stand-in (public/app.js renderGuideSafety, keepRoomInView), and its fare
+column settling (settleFareCol), run under jsc (scripts/appjs_harness.js).
 
     /usr/bin/python3 scripts/test_safety_keep.py
 
@@ -17,7 +17,13 @@ row with the stays moved nothing). What it holds the code to:
     (above, Chrome's scroll anchoring can't be counted on from 900px);
   * it takes its own height below the screen, when it comes in
     taller, where the server sent its stand-in (exact), for a guide opened
-    in the app, and on the guide's next draw.
+    in the app, and on the guide's next draw;
+  * the fare column likewise: when it settles on the page's own guide's
+    first draw, a strip or FX line that didn't come keeps its room on screen
+    or above it (a returning German reader on Egypt, the first after a
+    restart: the strip's room went from under a reader at the stays, CLS
+    0.081 against main's 0.028); below the screen, with everything come, or
+    on a later draw, it takes its own height.
 """
 import json, os, subprocess, sys, tempfile
 
@@ -65,6 +71,18 @@ DRIVER = r"""
     for (let i = 0; i < 400 && __els.guideSafety.classList.contains("filling"); i++) await null;
     out[k] = __els.guideSafety.classList.contains("filling") ? "still filling" : (__els.guideSafety.style.minHeight || "");
   }
+  // The fare column settling (settleFareCol): held at 272px (strip + FX), it comes in at `drawn`.
+  out.fc = {};
+  const fcRun = (first, top, drawn) => {
+    let loading = true; const fc = __mkEl();
+    fc.classList.contains = (c) => c === "loading" && loading; fc.classList.remove = (c) => { if (c === "loading") loading = false; };
+    Object.defineProperty(fc, "offsetHeight", { get: () => (loading ? 272 : Math.max(parseFloat(fc.style.minHeight) || 0, drawn)) });
+    fc.getBoundingClientRect = () => ({ top: top, bottom: top + fc.offsetHeight, height: fc.offsetHeight });
+    settleFareCol(fc, "EG", first);
+    return [fc.style.minHeight || "", loading, fc.dataset.drawn || ""];
+  };
+  out.fc.inView = fcRun(true, 300, 86); out.fc.above = fcRun(true, -500, 86); out.fc.below = fcRun(true, 900, 86);
+  out.fc.full = fcRun(true, 300, 272); out.fc.notFirst = fcRun(false, 300, 86);
   print(JSON.stringify(out));
 })().catch((e) => print(JSON.stringify({ error: String(e && e.stack || e) })));
 """
@@ -87,5 +105,13 @@ if "error" not in js:
                     ("again", "the guide's next draw")):
         results.append(ok(js[k] == "", "%s it takes its own height (%r)" % (what, js[k])))
 
+if "error" not in js:
+    F = js["fc"]
+    results.append(ok(F["inView"] == ["272px", False, "EG"] and F["above"] == ["272px", False, "EG"],
+                      "the fare column settling on the page's own guide's first draw: what didn't come keeps its "
+                      "room on screen and above it (%s, %s)" % (F["inView"], F["above"])))
+    results.append(ok(F["below"] == ["", False, "EG"] and F["full"] == ["", False, "EG"] and F["notFirst"] == ["", False, "EG"],
+                      "below the screen, with everything come, and on a later draw it takes its own height "
+                      "(%s, %s, %s)" % (F["below"], F["full"], F["notFirst"])))
 print("\n%d/%d passed" % (sum(1 for x in results if x), len(results)))
 sys.exit(0 if all(results) else 1)
