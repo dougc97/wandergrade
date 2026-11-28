@@ -65,3 +65,32 @@ season under it.
 Exact stand-in markup, photo-slot sizes, heading-line wrapping of the buttons at 900-1000px,
 the in-season block's spacing under the month table, tests (grid order, stand-in == drawn,
 jump buttons).
+
+## Owner's change, 2026-11-28 (replaces the 900px+ placement of What's in season above)
+The build measured that from 900px the right column (Where to stay + insurance → fares + FX) was
+the shorter one on all 190 guides (blank under it up 51% at 1280). Doug picked "Move season right":
+- **From 900px**, 🗓️ What's in season sits at the **foot of the RIGHT column, under fares + FX**
+  (right: Where to stay + insurance → fares + FX → What's in season). Left column: visa → safety →
+  weather chart → 📊 month-by-month fold.
+- **Phones (below 900px) are unchanged:** chart → fold → What's in season → fares + FX → Where to
+  stay (DOM order = reading order).
+- Same constraints as above: its stand-in must sit where the drawn block lands at every width
+  (stand-in == drawn), CLS never worse than main, the 12 month-row ids and `#month` deep links keep
+  working. Left to the builder: how the grid places it (keep DOM order for phones), its spacing
+  under the fares, and whether its rows stay one column in the narrower right column.
+
+## Owner's change, 2026-11-28 (2): Level 4 guides keep a visible warning at the top
+The visual review found that on the 24 Level 4 ("do not travel") guides the red advisory block
+now starts below the first screen, and the grades line shows only a grey "—" (the words "Level 4,
+do not travel: not graded" are in a visually hidden span). Doug picked "Red badge at top":
+- On a Level 4 guide, the grades line under the title shows a **visible red "⛔ Level 4 · Do not
+  travel" badge** in place of the grey "—", served in the HTML (guide_lines) and drawn the same by
+  app.js renderGuideGrades, for whichever advisory source the guide's level comes from (the same
+  level the grade already uses, incl. non-US readers' home-country source). Screen readers hear it
+  once (no duplicate hidden text).
+- Everything else keeps the new order (Things to do right after the photos). No layout jump: the
+  served badge must match the drawn one at every width.
+
+Builder's calls approved with it (2026-11-28): a row with no photo shows its own emoji, faint, in
+the tinted 84x58 slot (same size, no shift) instead of a blank box; the jump bar is hidden when only
+one of its buttons would show (e.g. no-stays / Level 4 guides).

@@ -179,9 +179,15 @@ results.append(ok(".actgrid" not in CSS and "actgrid" not in APP,
                   "the things-to-do / in-season two-up layout (.actgrid) is gone with it"))
 
 # --- index.html and the server ------------------------------------------------------------------
-results.append(ok(re.search(r"\{\{GUIDE_MONTHS\}\}\n\s*<div id=\"guideSeason\" class=\"guideseason\">\{\{GUIDE_SEASON\}\}</div>\n", HTML)
+# A phone reads it after the month table and before the fares; from 900px it
+# ends the right column, under the fares and FX (Doug, 2026-11-28): it is the
+# first child of the right column's wrapper (.gcol, no box below 900px), so
+# the DOM order, and a phone's, is unchanged.
+results.append(ok(re.search(r"\{\{GUIDE_MONTHS\}\}\n\s*<div class=\"gcol\">\n(?:\s*<!--.*?-->\n)?"
+                            r"\s*<div id=\"guideSeason\" class=\"guideseason\">\{\{GUIDE_SEASON\}\}</div>\n", HTML, re.S)
                   is not None and HTML.count("{{GUIDE_SEASON}}") == 1,
-                  "index.html: #guideSeason right after the month table's token, holding its own"))
+                  "index.html: #guideSeason right after the month table's token, first in the right column's wrapper, "
+                  "holding its own"))
 import server  # noqa: E402
 server._warm_watchouts = lambda iso: None
 server._warm_popularity = lambda: None
@@ -202,6 +208,15 @@ results.append(ok('<div id="guideSeason" class="guideseason"></div>' in home and
                   and page.index('id="guideSeason"') > page.index('id="bestDetail"')
                   and page.index('id="guideSeason"') < page.index('class="farecol'),
                   "Thailand's page carries it after the chart and month table, before the fares; the homepage's is empty"))
+# From 900px: at the foot of the right column, under the fares and FX (styles.css
+# .gcol order), its rows one column there as they were in the left column, which
+# is as wide.
+m900 = "".join(b for b in re.findall(r"@media \(min-width: 900px\) \{(.*?)\n\}", CSS, re.S) if ".guidegrid" in b)
+results.append(ok(".gcol > #guideSeason { order: 1; }" in m900 and ".gcol > .staycol { order: -1; }" in m900
+                  and not re.search(r"#guideSeason\s*\{[^}]*grid-(?:row|column)", CSS)
+                  and not re.search(r"\.seasrow[^{]*\{[^}]*grid", CSS),
+                  "from 900px it ends the right column (stays, fares, then What's in season), placed by order, not on "
+                  "the grid; its rows stay one column"))
 results.append(ok(not OUTSIDE, "nothing tried to reach another host %s" % OUTSIDE))
 
 print("%d/%d passed" % (sum(bool(r) for r in results), len(results)))
