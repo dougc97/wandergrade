@@ -222,6 +222,8 @@ _HTML_DEFAULTS = {
     "GUIDE_AI": "",
     "GUIDE_STAY": "",
     "GUIDE_INSURANCE": "",
+    # "Things to do in X" right under the photos (guide_sizers.acts).
+    "GUIDE_ACTS": "",
     "VALUE_ACTIVE": ' class="active"',
     "GUIDE_ACTIVE": "",
     "JSONLD": _WEBSITE_JSONLD,
@@ -1957,13 +1959,14 @@ def _fare_col_hints(iso):
 
 def _guide_sizers(iso, level, no_bookings=False):
     """Invisible stand-ins for the guide blocks app.js fills (the visa line,
-    the advisory, the AI buttons, the weather chart, the stays and the
-    insurance line; fxtracker/guide_sizers.py),
+    the advisory, the AI buttons, the weather chart, the stays, the
+    insurance line and the things to do; fxtracker/guide_sizers.py),
     from the data files and what the caches hold right now — never an
     upstream call. Nothing for a block whose content isn't cached yet: it
-    keeps its per-level height (styles.css). No stays where a government
-    says not to travel at all (no_bookings, _guide_no_bookings). The
-    attributes for #tab-guide go under "_ATTRS" (the per-source levels)."""
+    keeps its per-level height (styles.css). No stays, and no tours button
+    in the things to do, where a government says not to travel at all
+    (no_bookings, _guide_no_bookings). The attributes for #tab-guide go
+    under "_ATTRS" (the per-source levels)."""
     out = {}
     attrs = ""
     try:
@@ -2020,6 +2023,10 @@ def _guide_sizers(iso, level, no_bookings=False):
         us4 = level == 4 or lvl_now == 4
         if not us4 and not no_bookings:
             out["GUIDE_STAY"] = guide_sizers.stay(iso)
+        # The things to do on every guide, its tours button by the stays'
+        # rule (app.js renderActivity holds its room while bookings aren't
+        # known only where this stand-in has it).
+        out["GUIDE_ACTS"] = guide_sizers.acts(iso, render_guide.name_in_text(iso), us4 or no_bookings)
         if not us4 or any(guide_sizers.level_of(iso, its) != 4 for _p, its in others.values()):
             out["GUIDE_INSURANCE"] = guide_sizers.insurance(iso)
     except Exception as e:   # a hint only: never the page

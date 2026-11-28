@@ -25,7 +25,10 @@ beside a place inside one of its "Avoid all travel" zones
     YYYY-MM-DD)", Saudi Arabia's two blocks in one marker;
   * the markup: render_guide's crawler block and app.js renderActivity (run
     under jsc, scripts/appjs_harness.js) write the same markers, character
-    for character, for every marked guide — with no Canada answer, with
+    for character, for every marked guide (renderActivity the "Top things
+    to do" ones: What's in season left its block, round 15, and its one
+    marker, Ethiopia's, is the crawler block's until that block is drawn
+    under the weather chart) — with no Canada answer, with
     Canada's real answer of 2026-10-30, a failed answer, and answers showing
     the blocks reworded or gone (each marker then stays, invisible), Saudi
     Arabia with one of its two blocks reworded; when Canada's answer lands
@@ -417,20 +420,22 @@ for s, notes in STATES.items():
         py = [AM.html(iso, e["s"], e["i"], notes[iso], data) for e in data["countries"][iso]]
         same_snip.append(py == (js["snip"].get(s) or {}).get(iso))
         body, page = ssr(iso, notes[iso]), (js["act"].get(s) or {}).get(iso) or ""
-        same_page.append(MARK.findall(body) == MARK.findall(page) == py)
+        acts_py = [m for e, m in zip(data["countries"][iso], py) if e["s"] == "activity"]
+        same_page.append(MARK.findall(body) == py and MARK.findall(page) == acts_py)
         for e, m in zip(data["countries"][iso], py):
             if e["s"] == "activity":
                 placed.append("<strong>%s</strong>%s" % (html.escape(e["i"]), m) in body
                               and '<span class="actlabel">%s%s</span>' % (AM.esc(e["i"]), m) in page)
-            else:
+            else:   # What's in season: no longer in renderActivity's block
                 placed.append("<strong>%s</strong>%s" % (html.escape(e["i"]), m) in body
-                              and "<span>%s%s</span>" % (AM.esc(e["i"]), m) in page)
+                              and AM.esc(e["i"]) not in page)
 results.append(ok(same_snip and all(same_snip),
                   "app.js zoneMarkHTML and avoid_marks.html write the same marker for every mark in every state"
                   " (%d of %d)" % (sum(same_snip), len(same_snip))))
 results.append(ok(same_page and all(same_page),
-                  "the crawler block (render_guide) and renderActivity carry exactly those markers, in order, for all %d"
-                  " marked guides with no answer, the real one, a failed one, and the blocks reworded or gone"
+                  "the crawler block (render_guide) carries exactly those markers, in order, and renderActivity the"
+                  " \"Top things to do\" ones, for all %d marked guides with no answer, the real one, a failed one,"
+                  " and the blocks reworded or gone"
                   % len(marked)))
 results.append(ok(placed and all(placed), "each marker sits right after its item's label on both (%d of %d)"
                   % (sum(placed), len(placed))))
@@ -444,14 +449,14 @@ results.append(ok(fresh and stale, "every marker shows with no answer, the real 
                                    " unseen, when its blocks are reworded or gone"))
 sy = js.get("sync") or {}
 fr = sy.get("fresh") or {}
-n_et = len(data["countries"]["ET"])
+n_et = sum(1 for e in data["countries"]["ET"] if e["s"] == "activity")   # renderActivity's (What's in season left it)
 unmark = lambda h: MARK.sub("", h or "")
 results.append(ok(bool(sy) and sy["toStale"] == [fr["reworded"], n_et] and sy["toStale"][0] != sy["cold"]
                   and unmark(sy["toStale"][0]) == unmark(sy["cold"]) and len(MARK.findall(sy["toStale"][0])) == n_et
                   and sy["again"] == [sy["toStale"][0], 0] and sy["toLive"] == [fr["live"], n_et]
                   and sy["saSync"][0] == fr["sa"] and sy["saSync"][0] != sy["saCold"],
                   "when Canada's answer lands after the list drew (syncZoneMarks), each marker takes the tip a fresh"
-                  " draw would give it, in place, rewriting only the markers that changed: Ethiopia's five go stale"
+                  " draw would give it, in place, rewriting only the markers that changed: Ethiopia's four go stale"
                   " and come back, Saudi Arabia's drops its reworded Yemen quote"))
 results.append(ok(bool(sy) and all(sy[k] == [sy["cold2"], 0] for k in ("other", "undrawn", "away"))
                   and sy["control"][0] == fr["reworded"],

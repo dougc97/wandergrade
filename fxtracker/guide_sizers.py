@@ -22,15 +22,18 @@ hidden wrapper (.gsizer): the browser wraps that at the reader's real width,
 which no per-level or per-band number could (measured equal to the drawn
 blocks, to the pixel, on 20 guides at 390-1280). app.js replaces it, and
 where it empties a block before refilling it holds the wrapper's height
-until then (holdSizer).
+until then (holdSizer). "Things to do in X" (acts) has one too since it
+moved right under the photos (round 15), where anything it gained as it
+filled moved the whole guide under it.
 
 The markup mirrors renderGuideVisa / renderGuideSafety / renderWatchouts /
 renderGuideHealth / renderGuideAI / renderCountryClimate / renderGuideStay /
-fillGuideInsurance in public/app.js — change them together; it only has to
-wrap like them, so links have no targets and nothing in it can be focused,
-clicked or read aloud (aria-hidden, visibility:hidden, data-nosnippet for
-search). A block the server can't see the content of yet (cold caches) gets
-no stand-in and keeps the stylesheet's median.
+fillGuideInsurance / renderActivity in public/app.js — change them
+together; it only has to wrap like them, so links have no targets and
+nothing in it can be focused, clicked or read aloud (aria-hidden,
+visibility:hidden, data-nosnippet for search). A block the server can't
+see the content of yet (cold caches) gets no stand-in and keeps the
+stylesheet's median.
 """
 
 import datetime
@@ -38,6 +41,8 @@ import html
 import json
 import os
 import re
+
+from . import avoid_marks
 
 PUBLIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "public")
 _files = {}
@@ -508,3 +513,94 @@ def ai(iso, name):
     long name wraps inside its button instead (61px, styles.css .guideai)."""
     return _wrap(iso, '<button type="button" class="tripbtn" tabindex="-1">🧳 Add %s to my trip</button>'
                  '<button type="button" class="aibtn" tabindex="-1">✨ Plan %s with AI →</button>' % (_e(name), _e(name)))
+
+
+# app.js PROFILE_EMOJI and ACT_EMOJI (activityEmoji): a profile chip's emoji,
+# and the first keyword match of an activity's label (lower case) or 📍. JS
+# regexes, \b and \s as JS reads them (ASCII).
+PROFILE_EMOJI = {
+    "Nature": "🌿", "Culture": "🏛️", "Beach & islands": "🏖️", "Adventure": "🥾",
+    "City": "🏙️", "Food": "🍴", "Shopping": "🛍️",
+}
+ACT_EMOJI = [(re.compile(rx, re.ASCII), em) for rx, em in (
+    (r"aurora|northern lights|white nights", "🌌"), (r"whale|dolphin", "🐋"),
+    (r"cherry blossom|sakura|blossom", "🌸"), (r"autumn leaves|foliage|fall colou?r|autumn colou?r", "🍁"),
+    (r"migration", "🦓"), (r"garden|tulip|flower|keukenhof", "🌷"),
+    (r"railway|train|trans-?siberian|metro|tram", "🚆"), (r"\bice\b|frozen|glacier", "🧊"),
+    (r"opera|ballet|theat", "🎭"), (r"hermitage|museum|galler|\bart\b", "🖼️"), (r"red square", "🏛️"),
+    (r"cheese", "🧀"), (r"rice terrace|paddy", "🌾"), (r"tulip", "🌷"), (r"beer|oktoberfest|brewery|pub", "🍺"),
+    (r"flamenco|tango|salsa|dance", "💃"), (r"tapas|hawker|food|cuisine|street\s?food|culinary|dining", "🍜"),
+    (r"architecture|skyline|gardens?", "🏛️"), (r"reef|snorkel|manta|coral|marine|lagoon|\bray", "🐠"),
+    (r"turtle", "🐢"), (r"penguin", "🐧"), (r"bird|flamingo", "🦤"), (r"outback|savanna", "🐪"),
+    (r"resort", "🏝️"), (r"cathedral|basilica", "⛪"), (r"canal", "🛶"), (r"lighthouse", "🗼"),
+    (r"petra|nabataean|pyramid|ruins|ancient|archaeolog", "🏺"), (r"dead sea|salt flat|salar|uyuni", "🧂"),
+    (r"crater|caldera", "🌋"), (r"canyon|gorge", "🏜️"), (r"baobab", "🌳"),
+    (r"gorilla|chimp|lemur|monkey", "🐒"), (r"moai|easter island|statue", "🗿"),
+    (r"gobi|kalahari|atacama|sahara|desert|dune", "🏜️"), (r"whale shark|diving|scuba|snorkel", "🤿"),
+    (r"festival|naadam|carnival", "🎉"), (r"geothermal|hot spring|onsen|thermal|spa", "♨️"),
+    (r"zip-?lin|bungee|adventure sport", "🪂"), (r"fjord", "🏔️"), (r"wine|vineyard|port wine", "🍷"),
+    (r"div(e|ing)|snorkel|scuba", "🤿"), (r"surf", "🏄"), (r"ski|snowboard|\bsnow\b", "🎿"), (r"balloon", "🎈"),
+    (r"shrine|pagoda", "⛩️"), (r"temple", "🛕"), (r"mosque", "🕌"),
+    (r"church|cathedral|basilica|monaster", "⛪"), (r"ruins|ancient|archaeolog", "🏺"),
+    (r"castle|palace|kremlin|\bfort\b|citadel", "🏰"), (r"safari|wildlife|gorilla|big five|game drive", "🦁"),
+    (r"hik|trek|trail", "🥾"), (r"volcano", "🌋"), (r"mountain|peak|everest|kilimanjaro|alps|valley", "⛰️"),
+    (r"desert|dune|sahara", "🏜️"), (r"waterfall|falls", "💦"), (r"lake", "🏞️"),
+    (r"cruise|boat|sail|kayak|raft|river", "⛵"), (r"rainforest|jungle|forest", "🌴"), (r"wine|vineyard", "🍷"),
+    (r"coffee|\btea\b", "☕"), (r"food|cuisine|cooking|culinary|dining|street\s?food", "🍜"),
+    (r"market|bazaar|souk", "🛍️"), (r"museum|galler|\bart\b", "🖼️"),
+    (r"festival|carnival|songkran|christmas", "🎉"), (r"nightlife|\bbar\b|\bclub\b|party", "🍸"),
+    (r"spa|onsen|hot spring|thermal|wellness", "♨️"), (r"beach|coast|island", "🏖️"), (r"village", "🏘️"),
+    (r"cit(y|ies)|town|skyline|metropolis", "🏙️"), (r"square|plaza|registan", "🏛️"), (r"steppe|nomad", "🐪"),
+    (r"space|cosmodrome|baikonur", "🚀"), (r"histor|heritage", "🏛️"), (r"road trip|\broad\b", "🚗"),
+    (r"bike|cycl", "🚲"),
+)]
+
+
+def activity_emoji(text):
+    t = str(text or "").lower()
+    return next((em for rx, em in ACT_EMOJI if rx.search(t)), "📍")
+
+
+def acts(iso, name_in_text, no_bookings=False):
+    """"Things to do in X" as renderActivity draws it, right under the photos:
+    the heading, the one-line summary, the profile chips, "🎒 Top things to
+    do" and its rows (emoji, label, the avoid-zone ⓘ's room where Canada's
+    table marks the place, the one-line insight, and the photo's slot, which
+    styles.css sizes like the photo, so the row is as tall with it as
+    without), then the tours button unless no_bookings (the stays' rule:
+    server.py serves neither under a government's "do not travel"). In
+    app.js's markup with app.js's escaping, less what can't change its size:
+    the links' targets and titles, the photo subjects, the ⓘ's words (its
+    room only: avoid_marks' stale form). Divs for its h2 and h3 (.gh2,
+    .acth3 lay them out the same): no heading in the served outline for a
+    block that isn't drawn yet. `name_in_text` is "the Bahamas"-style."""
+    a = _json("activities.json").get(iso)
+    esc = avoid_marks.esc
+    name = esc(name_in_text)
+    head = '<div class="besthead"><div class="gh2">Things to do in ' + name + '</div></div>'
+    if not isinstance(a, dict):
+        return _wrap(iso, head + '<p class="hint">No curated activity profile yet.</p>')
+    marks = (avoid_marks.load().get("countries") or {}).get(iso) or []
+
+    def mark(label):
+        return ('<span class="muted zonemark stale" aria-hidden="true">&nbsp;ⓘ</span>'
+                if any(e.get("s") == "activity" and e.get("i") == label for e in marks) else "")
+
+    rows = ""
+    for x in a.get("activities") or []:
+        label = (x if isinstance(x, str) else (x or {}).get("t")) or ""
+        desc = x.get("d") if isinstance(x, dict) and x.get("d") else ""
+        rows += ('<li><span class="actemoji">' + activity_emoji(label) + '</span><span class="actmain">'
+                 '<span class="actlabel">' + esc(label) + mark(label) + '</span>'
+                 + ('<span class="actdesc">' + esc(desc) + '</span>' if desc else "")
+                 + '</span><span class="actthumbslot"></span></li>')
+    summary = (a.get("summary") or "").strip()
+    chips = "".join('<span class="chip2">' + (PROFILE_EMOJI[p] + " " if p in PROFILE_EMOJI else "") + esc(p) + '</span>'
+                    for p in a.get("profile") or [])
+    tours = "" if no_bookings else (
+        '<div class="guidetours"><a class="viatorbtn">🎟️ Book tours &amp; activities in ' + name
+        + ' <span class="muted">on Viator</span> <span class="ext">↗</span></a>'
+        '<p class="affnote">Affiliate link — we may earn a commission, at no extra cost to you.</p></div>')
+    return _wrap(iso, head + ('<p class="actsummary muted">' + esc(summary) + '</p>' if summary else "")
+                 + '<div class="chips">' + chips + '</div>'
+                 + '<div class="acth3">🎒 Top things to do</div><ul class="actlist">' + rows + '</ul>' + tours)

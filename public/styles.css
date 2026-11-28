@@ -179,11 +179,26 @@ select { padding: 7px 10px; border: 1px solid var(--border-input); border-radius
 .actdesc { color: var(--gray); font-size: 13px; line-height: 1.45; margin-top: 2px; }
 .seasdesc { flex-basis: 100%; color: var(--gray); font-size: 13px; line-height: 1.45; margin-top: 3px; }
 .actemoji { flex: none; width: 1.3em; text-align: center; }
-/* Per-activity photo thumbnail (right edge of the row, click to enlarge). */
-.actthumbslot { flex: none; margin-left: auto; }
+/* Per-activity photo thumbnail (right edge of the row, click to enlarge).
+   Its slot is the photo's size from the first paint (and on a phone, below),
+   so a row is as tall before its photo lands, without one, or when it fails
+   as with it: "Things to do" sits right under the photos, and a row growing
+   as its photo landed took the whole guide under it down. Empty, a soft
+   tint (the postcard's flag fallback family); the photo fades in over it. */
+.actthumbslot { flex: none; margin-left: auto; width: 84px; height: 58px; border-radius: 8px;
+  background: color-mix(in srgb, var(--green) 10%, var(--soft)); }
 .actthumb { width: 84px; height: 58px; object-fit: cover; border-radius: 8px;
-  cursor: zoom-in; display: block; }
+  cursor: zoom-in; display: block; opacity: 0; transition: opacity .25s; }
+.actthumb.in { opacity: 1; }
 .actthumb:hover { filter: brightness(1.12); }
+@media (prefers-reduced-motion: reduce) { .actthumb { transition: none; } }
+/* "🎒 Top things to do" (renderActivity's h3, its stand-in's div): the h4's size. */
+.acth3 { font-size: 1em; margin: .6em 0 .2em; font-weight: 800; }
+/* The things-to-do stand-in's heading (guide_sizers.acts) is the h2's weight. */
+#actDetail .besthead .gh2 { font-weight: 800; }
+/* The tours button while bookings aren't known (renderActivity): its room
+   kept, unseen, until it shows or goes. */
+.guidetours[data-wait] { visibility: hidden; }
 
 .seasrow { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; flex-wrap: wrap; }
 .seasrow:last-child { border-bottom: none; }
@@ -1312,6 +1327,12 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
   .actgrid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 28px; align-items: start; }
   .actgrid > div { min-width: 0; }
 }
+/* From 900px the "Top things to do" rows run in two columns (row order left
+   to right, then down), so a row isn't stretched across the card with its
+   photo far from its words; the stand-in is the same markup. */
+@media (min-width: 900px) {
+  .actlist { display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px; }
+}
 
 /* The Overall grade is the verdict, not a fifth peer chip — a full step up in
    size, and the whole column sits on its own band so the eye lands there. */
@@ -2194,7 +2215,10 @@ button.chip2 { border: 0; }
   .lbl-tab-sm { display: inline; }
 }
 
-@media (max-width: 560px) { .actthumb { width: 68px; height: 50px; } }
+@media (max-width: 560px) {
+  .actthumb { width: 68px; height: 50px; }
+  .actthumbslot { width: 68px; height: 50px; }
+}
 
 @media (max-width: 760px) {
   .toprow { grid-template-columns: 1fr; }

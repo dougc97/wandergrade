@@ -23,12 +23,15 @@ layout shift goes (index.html .guidegrid, styles.css, app.js renderGuide):
     their own blocks, in the columns they stand in for, on a rendered guide;
   - the server holds the fares strip for England, Scotland and Wales, which
     draw the UK's (server._fare_strip_hint);
-  - renderGuide's hand-off of #ssrGuide, run under jsc as written: its height
-    is pinned and it leaves scroll anchoring before its words go, the room
-    gives up what the activities take as they grow (never taking any back),
-    measured as the span under the rule over them, so the margins the
-    crawler block's words lent through its edges stay in it, and
-    releaseSsrRoom gets it two frames after the activities settle, once;
+  - the card: the photos, "Things to do in X", the jump buttons (When to go,
+    Where to stay), the grid, a rule, the crawler block last;
+  - renderGuide's hand-off of #ssrGuide, run under jsc as written: its
+    height is pinned and it leaves scroll anchoring before its words go,
+    then set so the span under the rule over it (to the card's foot) is what
+    it was with its words in, so the margins they lent through its edges
+    stay in it; the activities, held by their own stand-in at the top, are
+    no longer its neighbour and change nothing in it; releaseSsrRoom gets it
+    two frames after the activities settle, once;
   - releaseSsrRoom (run under jsc) keeps the newsletter box where a reader
     at, over or past the leftover room sees it, scrolling only by what it
     measures, and moves nothing for a reader above the room.
@@ -134,8 +137,20 @@ after = []
 if card:
     i = next(k for k, c in enumerate(card[2]) if c is grid)
     after = [label(c) for c in card[2][i + 1:] if c[0] != "#token"]
-results.append(ok(len(after) > 0 and after[0] == "hr.softrule" and "#actDetail" in after,
-                  "an element follows the grid in its card (what lets styles.css show it): %s" % after[:3]))
+results.append(ok(len(after) > 0 and after[0] == "hr.softrule" and after[-1] == "#ssrGuide",
+                  "an element follows the grid in its card (what lets styles.css show it), the crawler block last: %s" % after))
+# The card: "Things to do in X" right under the photos (Doug, 2026-11-27: a
+# reader first decides whether they want to go), then the jump buttons, the
+# two columns, and the crawler block last. The jump buttons no longer offer
+# "What to do": it is right above them.
+cardkids = [label(c) for c in card[2] if c[0] != "#token"] if card else []
+results.append(ok(cardkids == ["div.charthead", "#guideHero", "#actDetail", "nav.guidejump", "div.guidegrid",
+                               "hr.softrule", "#ssrGuide"],
+                  "the card: photos, things to do, jump buttons, the grid, ..., the crawler block last: %s" % cardkids))
+navel = find(card, lambda e: e[0] == "nav") if card else None
+gos = [k[1].get("data-go") for k in navel[0][2]] if navel else []
+results.append(ok(gos == ["bestDetail", "guideStay"],
+                  "the jump buttons: When to go and Where to stay only (%s)" % gos))
 
 # styles.css: below 900px the wrappers are no box at all; from 900px each is
 # a flex column — visa + safety in rows 1-2 on the left, stays + fares in rows
@@ -349,50 +364,57 @@ results.append(ok(fares_top is not None and fx_gap is not None and fx_gap.group(
                   % (fx_gap and fx_gap.group(1), fares_top and fares_top.group(1))))
 
 # renderGuide's hand-off of the crawler block, run under jsc as written: its
-# first lines (find, measure, pin, empty) and the block after renderActivity.
-pin = re.search(r'^  const ssr = \$\("ssrGuide"\)[^\n]*\n  const span0[^\n]*\n  if \(ssr\) \{[^\n]*\}\n', APP, re.M)
+# first lines (find, measure, pin, empty, keep the span) and the block after
+# renderActivity.
+pin = re.search(r'^  const ssr = \$\("ssrGuide"\)[^\n]*\n  const span0[^\n]*\n  if \(ssr\) \{\n.*?\n  \}\n', APP, re.M | re.S)
 span_fn = re.search(r"^function ssrSpan\(ssr\) \{.*?^\}\n", APP, re.M | re.S)
-hand = re.search(r"^  if \(ssr\) \{\n    // Only what.*?^  \}\n(?=  renderGuideStay\(iso\);)", APP, re.M | re.S)
+hand = re.search(r"^  if \(ssr\) \{\n    // Released.*?^  \}\n(?=  renderGuideStay\(iso\);)", APP, re.M | re.S)
 results.append(ok(pin and hand and span_fn, "found renderGuide's crawler-block lines and ssrSpan"))
+results.append(ok(span_fn and "previousElementSibling" in span_fn.group(0) and "actDetail" not in span_fn.group(0)
+                  and "MutationObserver" not in (hand.group(0) if hand else "x"),
+                  "the span is measured under the element right above the crawler block (the rule after the grid), "
+                  "not the activities, and nothing watches the activities for it"))
 HAND = r"""
-var log = [], released = [], rafQ = [], moCb = null, moOn = null, moOff = 0, resolveActs;
-// The card from the rule over the activities down: the activities, the crawler
-// block (1103px with its words, then its pinned height) and the margins between
-// them; LENT of those go with the crawler's words (its first h2's, its last
-// list's, collapsing through its edges), 8px stay (the activities' own).
-var LENT = LENT_PX;
-var ssrEl = { offsetHeight: 1103, style: {}, id: "ssrGuide", _w: "words", setAttribute: function (k, v) { this[k] = v; } };
+var log = [], released = [], rafQ = [], resolveActs;
+// The card from the rule over the crawler block down: the block (1103px with its
+// words, then its pinned height) and the card's foot (8px); LENT px of margins go
+// with its words (its first h2's, its last list's, collapsing through its edges).
+// The activities sit far above, and what they do moves the rule and the card's
+// foot alike.
+var LENT = LENT_PX, actH = 40;
+var hrEl = { getBoundingClientRect: function () { return { bottom: 500 + actH }; } };
+var ssrEl = { offsetHeight: 1103, style: {}, id: "ssrGuide", _w: "words", previousElementSibling: hrEl,
+  setAttribute: function (k, v) { this[k] = v; } };
 Object.defineProperty(ssrEl, "innerHTML", { get: function () { return this._w; },
   set: function (v) { log.push([this.style.height, this.style.overflowAnchor]); this._w = v; } });
-var actEl = { offsetHeight: 40, previousElementSibling: { getBoundingClientRect: function () { return { bottom: 500 }; } } };
 ssrEl.parentElement = { getBoundingClientRect: function () {
   var room = ssrEl._w ? 1103 + LENT : parseFloat(ssrEl.style.height);
-  return { bottom: 500 + actEl.offsetHeight + room + 8 }; } };
-function $(id) { return id === "ssrGuide" ? ssrEl : id === "actDetail" ? actEl : null; }
+  return { bottom: 500 + actH + room + 8 }; } };
+function $(id) { return id === "ssrGuide" ? ssrEl : null; }
 SPANFN
-function MutationObserver(cb) { moCb = cb; this.observe = function (t) { moOn = t; }; this.disconnect = function () { moOff++; }; }
+function MutationObserver() { throw new Error("nothing is watched"); }
 function requestAnimationFrame(f) { rafQ.push(f); }
 function frame() { var q = rafQ; rafQ = []; q.forEach(function (f) { f(); }); }
 function setTimeout() {}   // the 8 s cap: not reached here
-function releaseSsrRoom(s) { released.push([s === ssrEl, s.style.height, moOff]); }
+function releaseSsrRoom(s) { released.push([s === ssrEl, s.style.height]); }
 function ensureAdvisories() { return Promise.resolve(); }
 var acts = new Promise(function (r) { resolveActs = r; });
 var out = {};
 (function () {
 PIN
-  actEl.offsetHeight = 805;   // renderActivity drew the rows: +765
-HAND
   out.pinned = log;
-  out.room = [ssrEl.style.height, moOn === actEl];
-  actEl.offsetHeight = 824; moCb(); out.grew = ssrEl.style.height;     // a photo lands: +19
-  actEl.offsetHeight = 810; moCb(); out.shrank = ssrEl.style.height;   // shorter again: nothing taken back
+  out.room = ssrEl.style.height;
+  actH = 805;   // renderActivity drew the rows: +765, far above
+HAND
+  out.drawn = ssrEl.style.height;
+  actH = 824; out.grew = ssrEl.style.height;     // a photo lands (its slot is held; and if it weren't)
 })();
 resolveActs();
 var p = Promise.resolve();
 for (var i = 0; i < 12; i++) p = p.then(function () {});
 p.then(function () {
   out.settled = released.length; frame();
-  out.oneFrame = released.length; actEl.offsetHeight = 830; frame();   // grew once more before the release
+  out.oneFrame = released.length; frame();
   out.release = released; frame(); out.after = released.length;
   print(JSON.stringify(out));
 });
@@ -401,32 +423,27 @@ def hand_off(lent):
     try:
         prog = (HAND.replace("PIN", pin.group(0)).replace("HAND", hand.group(0)).replace("SPANFN", span_fn.group(0))
                 .replace("LENT_PX", str(lent)))
-        return json.loads(subprocess.run([JSC, "-e", prog], capture_output=True, text=True, timeout=30).stdout)
-    except Exception:
-        return None
+        r = subprocess.run([JSC, "-e", prog], capture_output=True, text=True, timeout=30)
+        return json.loads(r.stdout) if r.stdout.strip() else {"error": r.stderr[:300]}
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)}
 
 
-h = hand_off(0)
-h18 = hand_off(18)
-results.append(ok(h and h["pinned"] == [["1103px", "none"]],
-                  "the crawler block's height is pinned and it leaves scroll anchoring before its words go (%s)" % (h and h["pinned"])))
-results.append(ok(h and h["room"] == ["338px", True],
-                  "what the activities didn't take is left as room, and the activities are watched (%s)" % (h and h["room"])))
-results.append(ok(h and h["grew"] == "319px" and h["shrank"] == "319px",
-                  "the room gives up what the activities take as they grow, never taking any back (%s, %s)"
-                  % (h and h["grew"], h and h["shrank"])))
-results.append(ok(h and h["settled"] == 0 and h["oneFrame"] == 0,
+h = hand_off(0) if pin and hand and span_fn else {}
+h18 = hand_off(18) if pin and hand and span_fn else {}
+results.append(ok(h.get("pinned") == [["1103px", "none"]],
+                  "the crawler block's height is pinned and it leaves scroll anchoring before its words go (%s)" % h))
+results.append(ok(h.get("room") == "1103px" and h.get("drawn") == "1103px" and h.get("grew") == "1103px",
+                  "its room is its height, and what the activities do far above changes nothing in it (%s)"
+                  % [h.get("room"), h.get("drawn"), h.get("grew")]))
+results.append(ok(h18.get("pinned") == [["1103px", "none"]] and h18.get("room") == "1121px"
+                  and h18.get("grew") == "1121px" and h18.get("release") == [[True, "1121px"]],
+                  "the margins its words lent through its edges (18px) stay in the room: 1121px, the span under the "
+                  "rule over it what it was with the words in (%s)" % [h18.get("room"), h18.get("release")]))
+results.append(ok(h.get("settled") == 0 and h.get("oneFrame") == 0,
                   "nothing is released in the frame the activities settle in, nor the next one's callbacks"))
-results.append(ok(h and h["release"] == [[True, "313px", 1]] and h["after"] == 1,
-                  "two frames on: the watch stops, the room fits once more, releaseSsrRoom gets it once (%s)"
-                  % (h and h["release"])))
-# The margins the crawler's first and last lines lent through its edges (18px)
-# go with its words: the room keeps them, so the newsletter box doesn't rise.
-results.append(ok(h18 and h18["pinned"] == [["1103px", "none"]] and h18["room"] == ["356px", True]
-                  and h18["grew"] == "337px" and h18["shrank"] == "337px" and h18["release"] == [[True, "331px", 1]],
-                  "the margins the crawler block's words lent (18px) stay in the room: 356px left, then 337 and 331 "
-                  "as the activities grow, the span under the rule unchanged (%s)"
-                  % (h18 and [h18["room"], h18["grew"], h18["shrank"], h18["release"]])))
+results.append(ok(h.get("release") == [[True, "1103px"]] and h.get("after") == 1,
+                  "two frames on, releaseSsrRoom gets it once (%s)" % h.get("release")))
 
 fn = re.search(r"^function releaseSsrRoom\(ssr\) \{.*?^\}", APP, re.M | re.S)
 results.append(ok(fn, "found releaseSsrRoom"))

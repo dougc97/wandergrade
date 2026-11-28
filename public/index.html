@@ -513,10 +513,18 @@
       <!-- Loading from the first frame: the hero's 300px is reserved before
            app.js runs (renderGuideHero keeps or clears the class). -->
       <div id="guideHero" class="guidehero loading"></div>
+      <!-- Things to do right under the photos (Doug, 2026-11-27): a reader
+           first decides whether they want to go, and the photos and these
+           give the country's feel; the logistics come after. Up here what it
+           gains as it fills moves the whole guide under it, so on
+           /guide/<slug> the server writes its invisible stand-in (GUIDE_ACTS,
+           fxtracker/guide_sizers.acts) and each row's photo has a fixed slot:
+           it is its own height from the first paint. -->
+      <div id="actDetail" class="bestdetail">{{GUIDE_ACTS}}</div>
+      <!-- No "What to do" jump: it is right above. -->
       <nav class="guidejump" aria-label="jump to a guide section">
         <button type="button" data-go="bestDetail">🌤️ When to go</button>
         <button type="button" data-go="guideStay">🏨 Where to stay</button>
-        <button type="button" data-go="actDetail">🎒 What to do</button>
       </nav>
       <!-- Two columns from 900px up (styles.css .guidegrid), each stacking on
            its own: visa, safety, weather chart on the left; trip/AI, stays +
@@ -572,8 +580,10 @@
         </div>
         </div>
       </div>
+      <!-- The rule stays after the grid: from 900px styles.css shows the
+           grid's blocks once anything follows it (.guidegrid:not(:has(+ *))),
+           and the crawler block below goes on hydration. -->
       <hr class="softrule">
-      <div id="actDetail" class="bestdetail"></div>
       <!-- Server-rendered guide content for crawlers and readers without JS.
            Last in the card, not above the hero: app.js removes it on hydration,
            and above it that removal pulled the whole page up 365px on desktop
