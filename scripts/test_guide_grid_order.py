@@ -38,10 +38,11 @@ layout shift goes (index.html .guidegrid, styles.css, app.js renderGuide):
     stay in it; the activities, held by their own stand-in at the top, are
     no longer its neighbour and change nothing in it; releaseSsrRoom gets it
     two frames after the activities settle, once;
-  - releaseSsrRoom (run under jsc) keeps the newsletter box where a reader
-    at, over or past the leftover room sees it, scrolling only by what it
-    measures, and moves nothing for a reader above the room; whether the box
-    reaches the screen is where it lands, its shadow and all.
+  - releaseSsrRoom (run under jsc) moves nothing on the reader's screen
+    and never their place: the room's parts off screen go at once (the part
+    above with a scroll of that much, measured), the part on screen stays
+    blank until it has left the screen (an IntersectionObserver), then goes
+    the same way; the newsletter box stays below the screen, its shadow too.
 
     /usr/bin/python3 scripts/test_guide_grid_order.py
 """
@@ -508,47 +509,82 @@ results.append(ok(h.get("settled") == 0 and h.get("oneFrame") == 0,
 results.append(ok(h.get("release") == [[True, "1103px"]] and h.get("after") == 1,
                   "two frames on, releaseSsrRoom gets it once (%s)" % h.get("release")))
 
-fn = re.search(r"^function releaseSsrRoom\(ssr\) \{.*?^\}", APP, re.M | re.S)
-results.append(ok(fn, "found releaseSsrRoom"))
-# A page as releaseSsrRoom sees it: the room's rect, the newsletter box's top
-# before and after the room goes (anchoring may already have held it), and the
-# scrolls it asks for.
+fn = re.search(r"^function releaseSsrRoom\(ssr\) \{.*?^\}\n", APP, re.M | re.S)
+drop = re.search(r"^function dropSsrRoom\(ssr\) \{.*?^\}\n", APP, re.M | re.S)
+results.append(ok(fn and drop, "found releaseSsrRoom and dropSsrRoom"))
+# A page as releaseSsrRoom sees it, in one dimension: the reader's scroll,
+# the room (its top in the page and its height) and the newsletter box under
+# it (GAP px below the room); anchoring, where a case has it, keeps the box
+# where it is on screen when the room changes. The scrolls it asks for are
+# logged; an IntersectionObserver is handed back for the test to fire after
+# the reader scrolls.
 STUB = r"""
-var calls = [], gone = false, R, B0, B1;
-var ssr = { getBoundingClientRect: function () { return R; }, remove: function () { gone = true; } };
-var sub = { getBoundingClientRect: function () { return { top: gone ? B1 : B0 }; } };
-var window = { innerHeight: 844, scrollBy: function (x, y) { calls.push(y); } };
+var calls, sy, RT, RH, GAP = 40, gone, ANCHOR, io, ioOpts, VH = 844;
+var ssr = { style: {}, remove: function () { var b = RT + RH + GAP - sy; RH = 0; gone = true; if (ANCHOR) sy = RT + RH + GAP - b; },
+  getBoundingClientRect: function () { return { top: RT - sy, bottom: RT + RH - sy }; } };
+Object.defineProperty(ssr.style, "height", { set: function (v) { var b = RT + RH + GAP - sy; RH = parseFloat(v); if (ANCHOR) sy = RT + RH + GAP - b; },
+  get: function () { return RH + "px"; } });
+var sub = { getBoundingClientRect: function () { return { top: RT + RH + GAP - sy }; } };
+var window = { innerHeight: VH, scrollBy: function (x, y) { calls.push(y); sy += y; } };
 var document = { querySelector: function () { return null; } };
+function IntersectionObserver(cb, opts) { io = { cb: cb, on: false, off: false }; ioOpts = opts;
+  this.observe = function (el) { io.on = el === ssr; }; this.disconnect = function () { io.off = true; }; }
 function $(id) { return id === "subscribe" ? sub : null; }
-function run(r, b0, b1) { calls = []; gone = false; R = r; B0 = b0; B1 = b1; releaseSsrRoom(ssr); return { gone: gone, scrolls: calls }; }
+function run(c) { calls = []; gone = false; io = null; ioOpts = null; sy = c.sy; RT = c.rt; RH = c.rh; ANCHOR = !!c.anchor;
+  releaseSsrRoom(ssr);
+  var r = { gone: gone, scrolls: calls.slice(), kept: gone ? 0 : RH, box: Math.round(RT + RH + GAP - sy), watched: !!(io && io.on),
+            margin: ioOpts && ioOpts.rootMargin };
+  if (c.then != null && io && io.on) { sy = c.then; io.cb([]); r.thenGone = gone; r.thenScrolls = calls.slice(r.scrolls.length);
+    r.thenBox = Math.round(RT + RH + GAP - sy); r.off = io.off; }
+  return r; }
 """
 CASES = [
-    # (what, room rect, box top before, box top after removal, expected scrolls)
-    ("room below the screen: removed, no scroll", {"top": 900, "bottom": 1188}, 1200, 912, []),
-    ("room above the screen, no anchoring: the box is held", {"top": -400, "bottom": -112}, 300, 12, [-288]),
-    ("room above the screen, anchoring held it: no scroll", {"top": -400, "bottom": -112}, 300, 300, []),
-    ("reader at the bottom, a sliver of activities above the room: the box is held",
-     {"top": 6, "bottom": 294}, 294, 6, [-288]),
-    ("box half on screen under activities: the box is held (the activities slide down)",
-     {"top": 321, "bottom": 640}, 677, 358, [-319]),
-    ("box below the screen that would come up into view: held (the activities slide down)",
-     {"top": 600, "bottom": 888}, 927, 639, [-288]),
-    ("room only peeking in at the screen's foot, the box would stay below it: nothing held",
-     {"top": 830, "bottom": 1118}, 1157, 869, []),
-    ("the box landing with its border at the screen's foot and its shadow 2px into view (390, Portugal): held",
-     {"top": 800, "bottom": 2017.8}, 2064, 844, [-1220]),
-    ("guide tab hidden (all zeros): no scroll", {"top": 0, "bottom": 0}, 0, 0, []),
+    # (what, page {sy, rt, rh, anchor?, then: the reader's scroll later}, expected subset)
+    ("the room wholly below the screen: it goes, nothing scrolls",
+     {"sy": 0, "rt": 1000, "rh": 1200}, {"gone": True, "scrolls": []}),
+    ("wholly above the screen, no anchoring: it goes, the box held by a scroll of its height",
+     {"sy": 400, "rt": 0, "rh": 288}, {"gone": True, "scrolls": [-288], "box": -72}),
+    ("wholly above, anchoring already held the box: no scroll",
+     {"sy": 400, "rt": 0, "rh": 288, "anchor": 1}, {"gone": True, "scrolls": [], "box": -72}),
+    ("starting on screen under what the reader is reading (at the stays; a month row a link opened): only the "
+     "part below the screen goes, no scroll; the rest stays blank until it is off screen, then goes with no scroll "
+     "(the reader scrolled back up)",
+     {"sy": 1000, "rt": 1700, "rh": 1218, "then": 0},
+     {"gone": False, "scrolls": [], "kept": 148, "box": 888, "watched": True, "margin": "0px 0px 4px 0px",
+      "thenGone": True, "thenScrolls": [], "off": True}),
+    ("… and when the reader scrolls on past it: it goes, the box held where it is on screen",
+     {"sy": 1000, "rt": 1700, "rh": 1218, "then": 1900},
+     {"gone": False, "scrolls": [], "kept": 148, "thenGone": True, "thenScrolls": [-148], "thenBox": -12}),
+    ("the box would land with its border at the screen's foot and its shadow 2px into view (390, Portugal, "
+     "scrolled 2000, a scroll of 1218px on round 15's first cut): the room keeps the screen's part, no scroll",
+     {"sy": 1000, "rt": 1800, "rh": 1217.8}, {"gone": False, "scrolls": [], "kept": 48, "box": 888}),
+    ("the room only peeking in at the screen's foot: its sliver stays, nothing scrolls",
+     {"sy": 0, "rt": 830, "rh": 288}, {"gone": False, "scrolls": [], "kept": 18}),
+    ("the reader's screen inside the room: the part above goes with a scroll of that much (what is on screen "
+     "stays put), the part below goes, the screen's part stays",
+     {"sy": 500, "rt": 0, "rh": 2000}, {"gone": False, "scrolls": [-500], "kept": 848, "box": 888}),
+    ("the box on screen under the room's foot, the room starting above the screen, no anchoring: held by a "
+     "scroll of the part above",
+     {"sy": 500, "rt": 0, "rh": 1000}, {"gone": False, "scrolls": [-500], "kept": 500, "box": 540}),
+    ("… with anchoring that already held it: no scroll",
+     {"sy": 500, "rt": 0, "rh": 1000, "anchor": 1}, {"gone": False, "scrolls": [], "kept": 500, "box": 540}),
+    ("guide tab hidden (all zeros): it goes, no scroll", {"sy": 0, "rt": 0, "rh": 0}, {"gone": True, "scrolls": []}),
 ]
-prog = STUB + (fn.group(0) if fn else "") + "\nprint(JSON.stringify([" + ",".join(
-    "run(%s,%d,%d)" % (json.dumps(r), b0, b1) for _w, r, b0, b1, _e in CASES) + "]));"
+prog = STUB + (fn.group(0) if fn else "") + (drop.group(0) if drop else "") + "\nprint(JSON.stringify([" + ",".join(
+    "run(%s)" % json.dumps(c) for _w, c, _e in CASES) + "]));"
 try:
-    out = json.loads(subprocess.run([JSC, "-e", prog], capture_output=True, text=True, timeout=30).stdout)
+    r = subprocess.run([JSC, "-e", prog], capture_output=True, text=True, timeout=30)
+    out = json.loads(r.stdout)
 except Exception:
     out = None
-for k, (what, _r, _b0, _b1, exp) in enumerate(CASES):
+    print("        jsc:", (r.stderr or r.stdout)[:400] if "r" in dir() else "")
+for k, (what, _c, exp) in enumerate(CASES):
     got = out[k] if out else None
-    results.append(ok(got is not None and got["gone"] and got["scrolls"] == exp,
-                      "%s (scrolls %s)" % (what, got and got["scrolls"])))
+    results.append(ok(got is not None and all(got.get(x) == v for x, v in exp.items()),
+                      "%s (%s)" % (what, got)))
+results.append(ok(fn is not None and "INK" in fn.group(0) and "window.scrollBy(0, y1 - y0)" not in fn.group(0),
+                  "releaseSsrRoom never scrolls by the whole room to hold the box (only dropSsrRoom does, for a room "
+                  "wholly off screen)"))
 
 print("%d/%d passed" % (sum(bool(r) for r in results), len(results)))
 raise SystemExit(0 if all(results) else 1)

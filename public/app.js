@@ -3248,29 +3248,50 @@ function servedFareMark(gtab, o) {
   if (n) return !n.includes("," + o + ",");
   return null;
 }
-// The crawler block's leftover room goes once the activities have settled.
-// The newsletter box and the footer under it stay where they are on screen
-// whenever the box is on screen or would come up into view as the room goes.
-// Left to rise by the room's height (338px at 390 on Ethiopia) the box was
-// scored 0.21-0.26 on screen and about 0.1 coming up into view, while what
-// moves instead, the activities above sliding down into the room, is a
-// scroll, which Chrome doesn't score. The scroll that holds it is measured,
-// so it is zero where anchoring or the clamp at the page's foot already did
-// it. Nothing moves for a reader the box wouldn't reach: the room wholly
-// below their screen, or only peeking in at its foot.
-// Whether it reaches the screen is where it lands, measured once the room
-// is gone, and its shadow with it (box-shadow 0 1px 3px: 2px above its
-// border): judged by the room's own height, the box came up with its
-// border at the foot of a phone's screen and its shadow 2px into view,
-// unheld (390, Portugal, scrolled 2000: CLS 0.0024 where main has none).
+// The crawler block's leftover room goes once the activities have settled,
+// and nothing on the reader's screen moves for it, nor does their place in
+// the guide. What lies off their screen goes at once: the part below it
+// (the newsletter box under it stays below the screen, its shadow too: box-
+// shadow 0 1px 3px draws 2px above its border, INK), and the part above it,
+// with a scroll of just that much so what is on screen stays put (measured,
+// so zero where anchoring already did it). The part on their screen stays,
+// blank, until it has left the screen (IntersectionObserver), then goes the
+// same way (dropSsrRoom). Removed whole, with a scroll of its whole height
+// to hold the box, it took the reader 600-1,400px from what they were
+// reading: the room sits right under the grid now, where the activities
+// used to fill most of it first (Japan at 390, a reader at the stays:
+// scrollY 2706 to 1288; /guide/japan#october at 1280x900: the opened row
+// from the top of the screen to 763px). Left to rise by its height (338px at
+// 390 on Ethiopia), the box was scored 0.21-0.26 on screen.
 function releaseSsrRoom(ssr) {
-  const vh = window.innerHeight, INK = 4;   // what the box draws above its border
+  const vh = window.innerHeight, INK = 4;
+  const r = ssr.getBoundingClientRect(), h = r.bottom - r.top;
+  const above = Math.max(0, Math.min(h, -r.top));
+  const below = Math.max(0, Math.min(h - above, r.bottom - vh - INK));
+  const keep = h - above - below;
+  if (keep < 1 || typeof IntersectionObserver !== "function") { dropSsrRoom(ssr); return; }
+  ssr.style.height = keep + "px";
+  const dy = ssr.getBoundingClientRect().top - (r.top + above);
+  if (Math.abs(dy) >= 1) window.scrollBy(0, dy);
+  const io = new IntersectionObserver(() => {
+    const q = ssr.getBoundingClientRect();
+    if (q.bottom > 0 && q.top < window.innerHeight + INK) return;   // still on screen
+    io.disconnect();
+    dropSsrRoom(ssr);
+  }, { rootMargin: "0px 0px " + INK + "px 0px" });
+  io.observe(ssr);
+}
+// The room, off the reader's screen, goes: wholly below it, as it is; above
+// it, the newsletter box (or the footer) held where it was by a measured
+// scroll, so what is on screen stays put.
+function dropSsrRoom(ssr) {
+  const below = ssr.getBoundingClientRect().top >= window.innerHeight;
   const ref = $("subscribe") || document.querySelector("footer");
   const y0 = ref ? ref.getBoundingClientRect().top : 0;
   ssr.remove();
-  if (!ref) return;
+  if (!ref || below) return;
   const y1 = ref.getBoundingClientRect().top;
-  if (y1 - INK < vh && Math.abs(y1 - y0) >= 1) window.scrollBy(0, y1 - y0);
+  if (Math.abs(y1 - y0) >= 1) window.scrollBy(0, y1 - y0);
 }
 
 // A link to the folded month table or a month row in it (#when-to-go,
