@@ -3120,6 +3120,13 @@ function renderGuide(iso) {
     const lvl = advisories ? guideAdvLevel(iso) : 0;
     if (lvl) gtab.setAttribute("data-level", lvl);
     else if (advisories || iso !== window.__WGGC__) gtab.removeAttribute("data-level");
+    // The page's own guide drawn the first time: a strip or FX line its
+    // reader won't get gives up its room here (the FX line's for a reader who
+    // holds the currency: a first visit from Britain on England, 86px from
+    // under a reader at the stays at 390, CLS 0.055, as on main), and keeps
+    // it on screen or above it, as when the column settles (settleFareCol).
+    const fc0 = gtab.querySelector(".farecol");
+    const fr0 = fc0 && iso === window.__WGGC__ && !fc0.dataset.drawn ? fc0.getBoundingClientRect() : null;
     // Whether the fares strip will come, so its room is held only then
     // (data-fm, styles.css): the Flights data says, once it is in for this
     // origin (renderGuideFares draws from 3 months of the same curve); before
@@ -3152,6 +3159,7 @@ function renderGuide(iso) {
     const fxIso = GUIDE_PARENT[iso] || iso, cur = CUR_BY_ISO[fxIso];
     if (!cur || cur === (homeBase || "USD")) gtab.setAttribute("data-fx", cur ? "home" : "0");
     else if (iso !== window.__WGGC__ || gtab.getAttribute("data-fx") === "home") gtab.removeAttribute("data-fx");
+    if (fr0) keepRoomInView(fc0, fr0);
   }
   // The page's one h1. On /guide/<slug> the server already sent this exact
   // markup (render_guide.h1_html), so hydration writes nothing and nothing
@@ -3197,7 +3205,7 @@ function renderGuide(iso) {
   const fc = document.querySelector("#tab-guide .farecol");
   const fcSeq = ++_fareColSeq;
   const fcFirst = !!fc && iso === window.__WGGC__ && !fc.dataset.drawn;
-  if (fc) { fc.classList.add("loading"); fc.style.minHeight = ""; }
+  if (fc) { fc.classList.add("loading"); if (!fcFirst) fc.style.minHeight = ""; }
   Promise.allSettled([renderGuideFares(iso), renderGuideFx(iso)])
     .then(() => { if (fc && fcSeq === _fareColSeq) settleFareCol(fc, iso, fcFirst); });
   syncURL();

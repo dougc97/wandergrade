@@ -19,8 +19,9 @@ row with the stays moved nothing). What it holds the code to:
     taller, where the server sent its stand-in (exact), for a guide opened
     in the app, and on the guide's next draw;
   * the fare column likewise: when it settles on the page's own guide's
-    first draw, a strip or FX line that didn't come keeps its room on screen
-    or above it (a returning German reader on Egypt, the first after a
+    first draw, and when the strip and FX marks change as the guide is drawn
+    (a Briton on England: the FX line's room), a strip or FX line that
+    didn't come keeps its room on screen or above it (a returning German reader on Egypt, the first after a
     restart: the strip's room went from under a reader at the stays, CLS
     0.081 against main's 0.028); below the screen, with everything come, or
     on a later draw, it takes its own height.
@@ -113,5 +114,15 @@ if "error" not in js:
     results.append(ok(F["below"] == ["", False, "EG"] and F["full"] == ["", False, "EG"] and F["notFirst"] == ["", False, "EG"],
                       "below the screen, with everything come, and on a later draw it takes its own height "
                       "(%s, %s, %s)" % (F["below"], F["full"], F["notFirst"])))
+import re
+rg = re.search(r"^function renderGuide\(iso\) \{.*?^\}", APP, re.M | re.S)
+rg = rg.group(0) if rg else ""
+i0, i1, i2 = rg.find("const fr0 = fc0 && iso === window.__WGGC__ && !fc0.dataset.drawn ? fc0.getBoundingClientRect() : null;"), \
+    rg.find('gtab.setAttribute("data-fm", "1")'), rg.find("if (fr0) keepRoomInView(fc0, fr0);")
+i3 = rg.find('gtab.setAttribute("data-fx", cur ? "home" : "0")')
+results.append(ok(0 <= i0 < i1 < i3 < i2 and 'if (fc) { fc.classList.add("loading"); if (!fcFirst) fc.style.minHeight = ""; }' in rg,
+                  "renderGuide: on the page's own guide's first draw the fare column's box is taken before the strip "
+                  "and FX marks change (data-fm, data-fx) and its room kept after them on screen or above it; the "
+                  "column's loading start doesn't drop that room on the first draw"))
 print("\n%d/%d passed" % (sum(1 for x in results if x), len(results)))
 sys.exit(0 if all(results) else 1)
