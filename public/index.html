@@ -519,29 +519,36 @@
            gains as it fills moves the whole guide under it, so on
            /guide/<slug> the server writes its invisible stand-in (GUIDE_ACTS,
            fxtracker/guide_sizers.acts) and each row's photo has a fixed slot:
-           it is its own height from the first paint. -->
-      <div id="actDetail" class="bestdetail">{{GUIDE_ACTS}}</div>
+           it is its own height from the first paint.
+           The trip and AI buttons come with it (.actwrap): after the list on
+           a phone (see the things, then add the country), and from 900px at
+           the right end of the "Things to do in X" heading line (styles.css),
+           with their own stand-in (GUIDE_AI, guide_sizers.ai). -->
+      <div class="actwrap">
+        <div id="actDetail" class="bestdetail">{{GUIDE_ACTS}}</div>
+        <div id="guideAI" class="guideai">{{GUIDE_AI}}</div>
+      </div>
       <!-- No "What to do" jump: it is right above. -->
       <nav class="guidejump" aria-label="jump to a guide section">
         <button type="button" data-go="bestDetail">🌤️ When to go</button>
         <button type="button" data-go="guideStay">🏨 Where to stay</button>
       </nav>
       <!-- Two columns from 900px up (styles.css .guidegrid), each stacking on
-           its own: visa, safety, weather chart on the left; trip/AI, stays +
+           its own: visa, safety, weather chart on the left; stays +
            insurance, fares + FX on the right. They used to be three shared
            rows (visa | AI, safety | stays, chart | fares), each as tall as its
            taller side, and a long advisory (Egypt's three "avoid" areas) left
            a blank band under the stays. The DOM order is the phone order and a
-           screen reader's, and is unchanged: the two column wrappers only
-           group neighbours that already sit together in it (.lcol: visa,
-           safety; .gcol: fares, rule, stays) and are display:contents below
-           900px, so a phone lays out exactly the boxes it did before. The
-           pair wrappers (staycol, farecol) keep each pair one box: stays +
-           insurance, and fares + FX. -->
+           screen reader's: the two column wrappers only group neighbours
+           that already sit together in it (.lcol: visa, safety; .gcol: fares,
+           rule, stays) and are display:contents below 900px, so a phone lays
+           out exactly the boxes it would without them. The pair wrappers
+           (staycol, farecol) keep each pair one box: stays + insurance, and
+           fares + FX. -->
       <div class="guidegrid">
         <div class="lcol">
-        <!-- Visa, safety, the AI block, the weather chart, the stays and the
-             insurance line are filled by app.js: arriving one by one, they
+        <!-- Visa, safety, the weather chart, the stays and the insurance
+             line are filled by app.js: arriving one by one, they
              pushed everything under them down 600px in one frame on a tablet
              (CLS 0.45). On /guide/<slug> the server writes each one's
              invisible stand-in (the GUIDE_* tokens, fxtracker/guide_sizers.py), so
@@ -552,7 +559,6 @@
         <div id="guideVisa" class="guidevisa">{{GUIDE_VISA}}</div>{{GUIDE_VISA_ALT}}
         <div id="guideSafety" class="guidevisa">{{GUIDE_SAFETY}}</div>
         </div>
-        <div id="guideAI" class="guideai">{{GUIDE_AI}}</div>
         <div id="bestDetail" class="bestdetail{{CHART_LOADING}}">{{GUIDE_CHART}}</div>{{GUIDE_MONTHS}}
         <div class="gcol">
         <!-- .loading: its blocks hold their places until renderGuide's two

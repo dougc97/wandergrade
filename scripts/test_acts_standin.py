@@ -182,6 +182,13 @@ results.append(ok(all('class="guidetours"' in SZ[i] and "guidetours" not in SZ_N
                   and "What's in season" not in jp and "seasrow" not in jp and "actgrid" not in jp
                   and "What's in season" not in "".join(SZ.values()),
                   "the block is the things to do alone: What's in season left it (it goes under the weather chart)"))
+# The heading alone at the top, the rest in .actbody: from 900px the heading
+# shares its line with the trip and AI buttons (.actwrap's grid), the body
+# runs full width under them; the stand-in the same.
+TOP = re.compile(r'^<div class="besthead"><(?:h2|div class="gh2")>.*?</(?:h2|div)></div><div class="actbody">.*</div>$', re.S)
+results.append(ok(all(TOP.match(layout(js["drawn"].get(i, ""))) and TOP.match(layout(unwrap(SZ[i])[1])) for i in GUIDES),
+                  "both are the heading, then the rest of the block in .actbody (summary, chips, list, tours), on "
+                  "all %d guides" % len(GUIDES)))
 et = layout(unwrap(SZ["ET"])[1])
 results.append(ok(et.count('<span class="muted zonemark">&nbsp;ⓘ</span>') >= 1
                   and '<h2>' not in SZ["JP"] and '<h3' not in SZ["JP"]
@@ -237,13 +244,16 @@ results.append(ok(server._HTML_DEFAULTS.get("GUIDE_ACTS") == "",
                   "the token is empty by default (the homepage, a render whose stand-ins failed)"))
 home = server._render_index(None).decode("utf-8")
 page = server._render_index("TH").decode("utf-8")
-m = re.search(r'<div id="actDetail" class="bestdetail">(.*?)</div>\s*<nav class="guidejump"', page, re.S)
+m = re.search(r'<div id="actDetail" class="bestdetail">(.*?)</div>\s*<div id="guideAI" class="guideai">', page, re.S)
 results.append(ok('<div id="actDetail" class="bestdetail"></div>' in home and "{{GUIDE_ACTS}}" not in home + page
                   and m is not None and m.group(1) == server._guide_sizers("TH", 1, False)["GUIDE_ACTS"],
-                  "Thailand's page carries its stand-in in #actDetail, right before the jump buttons; the homepage's is empty"))
+                  "Thailand's page carries its stand-in in #actDetail, right before the trip and AI buttons; the "
+                  "homepage's is empty"))
 results.append(ok(re.search(r'<div id="guideHero" class="guidehero loading"></div>\s*(?:<!--.*?-->\s*)*'
-                            r'<div id="actDetail" class="bestdetail">\{\{GUIDE_ACTS\}\}</div>', HTML, re.S) is not None,
-                  "index.html: #actDetail right after the photos, holding the token"))
+                            r'<div class="actwrap">\s*<div id="actDetail" class="bestdetail">\{\{GUIDE_ACTS\}\}</div>\s*'
+                            r'<div id="guideAI" class="guideai">\{\{GUIDE_AI\}\}</div>\s*</div>', HTML, re.S) is not None,
+                  "index.html: right after the photos, #actDetail holding its token, then the trip and AI buttons "
+                  "(.actwrap)"))
 
 # --- styles.css: the photo slot, the two columns -------------------------------------------
 CSS_NC = re.sub(r"/\*.*?\*/", "", CSS, flags=re.S)   # comments out

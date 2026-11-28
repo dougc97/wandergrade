@@ -508,9 +508,11 @@ def insurance(iso):
 
 def ai(iso, name):
     """The trip and AI buttons as renderGuideAI draws them for a country not
-    on the reader's trip: one row or two by the length of the name (45px or
-    100 on a phone — Italy one, Thailand two). From 900px always one row: a
-    long name wraps inside its button instead (61px, styles.css .guideai)."""
+    on the reader's trip, after "Things to do in X" (index.html .actwrap):
+    below 900px one row or two by the length of the name (45px or 100 on a
+    phone — Italy one, Thailand two); from 900px at the right end of that
+    block's heading line, each at most 30% of it, a long name wrapping
+    inside its button (styles.css .actwrap)."""
     return _wrap(iso, '<button type="button" class="tripbtn" tabindex="-1">🧳 Add %s to my trip</button>'
                  '<button type="button" class="aibtn" tabindex="-1">✨ Plan %s with AI →</button>' % (_e(name), _e(name)))
 
@@ -568,7 +570,9 @@ def acts(iso, name_in_text, no_bookings=False):
     table marks the place, the one-line insight, and the photo's slot, which
     styles.css sizes like the photo, so the row is as tall with it as
     without), then the tours button unless no_bookings (the stays' rule:
-    server.py serves neither under a government's "do not travel"). In
+    server.py serves neither under a government's "do not travel"); all but
+    the heading in .actbody (from 900px the heading shares its line with the
+    trip and AI buttons, index.html .actwrap). In
     app.js's markup with app.js's escaping, less what can't change its size:
     the links' targets and titles, the photo subjects, the ⓘ's words (its
     room only: avoid_marks' stale form). Divs for its h2 and h3 (.gh2,
@@ -579,7 +583,7 @@ def acts(iso, name_in_text, no_bookings=False):
     name = esc(name_in_text)
     head = '<div class="besthead"><div class="gh2">Things to do in ' + name + '</div></div>'
     if not isinstance(a, dict):
-        return _wrap(iso, head + '<p class="hint">No curated activity profile yet.</p>')
+        return _wrap(iso, head + '<div class="actbody"><p class="hint">No curated activity profile yet.</p></div>')
     marks = (avoid_marks.load().get("countries") or {}).get(iso) or []
 
     def mark(label):
@@ -601,6 +605,7 @@ def acts(iso, name_in_text, no_bookings=False):
         '<div class="guidetours"><a class="viatorbtn">🎟️ Book tours &amp; activities in ' + name
         + ' <span class="muted">on Viator</span> <span class="ext">↗</span></a>'
         '<p class="affnote">Affiliate link — we may earn a commission, at no extra cost to you.</p></div>')
-    return _wrap(iso, head + ('<p class="actsummary muted">' + esc(summary) + '</p>' if summary else "")
+    return _wrap(iso, head + '<div class="actbody">'
+                 + ('<p class="actsummary muted">' + esc(summary) + '</p>' if summary else "")
                  + '<div class="chips">' + chips + '</div>'
-                 + '<div class="acth3">🎒 Top things to do</div><ul class="actlist">' + rows + '</ul>' + tours)
+                 + '<div class="acth3">🎒 Top things to do</div><ul class="actlist">' + rows + '</ul>' + tours + '</div>')

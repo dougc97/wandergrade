@@ -11839,7 +11839,9 @@ function renderActivity(iso) {
   // server's stand-in (guide_sizers.acts: the same markup) held from the
   // first paint: each row's photo slot is the photo's size (styles.css), and
   // the tours button keeps its room while it waits (below).
-  if (!a) { host.innerHTML = `<div class="besthead"><h2>Things to do in ${esc(nameT)}</h2></div><p class="hint">No curated activity profile yet.</p>`; return; }
+  // The heading alone, the rest in .actbody: from 900px the heading shares
+  // its line with the trip and AI buttons (index.html .actwrap, styles.css).
+  if (!a) { host.innerHTML = `<div class="besthead"><h2>Things to do in ${esc(nameT)}</h2></div><div class="actbody"><p class="hint">No curated activity profile yet.</p></div>`; return; }
   const tags = a.profile.map((p) =>
     `<span class="chip2">${PROFILE_EMOJI[p] ? PROFILE_EMOJI[p] + " " : ""}${esc(p)}</span>`).join("");
   // Canada's notes, if in hand: a marker never quotes a block they show changed.
@@ -11883,11 +11885,11 @@ function renderActivity(iso) {
   // weather chart.
   // No "· Asia" on this heading: the weather heading already says it.
   host.innerHTML = `
-    <div class="besthead"><h2>Things to do in ${esc(nameT)} ${vis}</h2></div>
+    <div class="besthead"><h2>Things to do in ${esc(nameT)} ${vis}</h2></div><div class="actbody">
     ${summary ? `<p class="actsummary muted">${esc(summary)}</p>` : ""}
     <div class="chips">${tags}</div>
     <h3 class="acth3">🎒 Top things to do</h3>
-    <ul class="actlist">${acts}</ul>${tours}`;
+    <ul class="actlist">${acts}</ul>${tours}</div>`;
   if (nb == null) {
     const settle = () => {
       const t = host.querySelector(".guidetours");
