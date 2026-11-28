@@ -4260,9 +4260,17 @@ function renderGuideVisa(iso) {
 // 0.003, where the trip and AI buttons beside the line took up half). Above
 // the screen or below it the line takes its own height (renderGuideVisa).
 function keepVisaRoom(host, iso, r0) {
-  if (!r0 || r0.bottom <= 0 || r0.top >= window.innerHeight) return;
+  if (keepRoomInView(host, r0)) host.dataset.keep = iso;
+}
+// A block that was on screen (r0, its box as painted) and comes in shorter
+// keeps that room, so nothing under it moves under the reader; true when it
+// does. Above the screen or below it, or no shorter, it takes its own height.
+function keepRoomInView(host, r0) {
+  if (!r0 || r0.bottom <= 0 || r0.top >= window.innerHeight) return false;
   const h = r0.bottom - r0.top;
-  if (h > (parseFloat(host.style.minHeight) || 0) + 0.5) { host.style.minHeight = h + "px"; host.dataset.keep = iso; }
+  if (h <= Math.max(parseFloat(host.style.minHeight) || 0, host.offsetHeight || 0) + 0.5) return false;
+  host.style.minHeight = h + "px";
+  return true;
 }
 // This guide's visa line as another passport reads it, unseen: the server's
 // stand-in (guide_sizers.visa_passports, a <template> after #guideVisa, one
@@ -4431,9 +4439,24 @@ function renderGuideSafety(iso) {
   // fetch — so .filling keeps that height until the last has landed: the
   // first step alone is ~70px, and the guide under it rode up 100px and back
   // down a frame later (768 and phones).
+  // The page's own guide served without its stand-in (Canada's notes not
+  // cached when it was rendered: the first render after a restart, which the
+  // edge then serves for 5 minutes; a country Canada doesn't write about)
+  // is held at its level's usual height, and a block that comes in shorter
+  // keeps that room while it is on screen (keepRoomInView): from 900px the
+  // advisory heads the left column, which moves on its own, and the chart,
+  // the month fold and What's in season went up under a reader at the stays
+  // (Canada at 1000: 78px, CLS 0.029, where main's shared row with the stays
+  // moved nothing).
+  const bare = iso === window.__WGGC__ && !host.dataset.drawn && !host.querySelector(".gsizer");
   holdSizer(host, iso);
   host.innerHTML = ""; host.hidden = false; host.classList.add("filling");
-  const done = () => { if (ccGuideIso === iso) { host.classList.remove("filling"); host.style.minHeight = ""; } };
+  const done = () => {
+    if (ccGuideIso !== iso) return;
+    const r0 = bare && !host.hidden ? host.getBoundingClientRect() : null;
+    host.classList.remove("filling"); host.style.minHeight = ""; host.dataset.drawn = iso;
+    keepRoomInView(host, r0);
+  };
   ensureAdvisories().then(() => {
     if (ccGuideIso !== iso) return;
     const meta = advisoryMetaByIso();

@@ -1,0 +1,89 @@
+"""The guide's advisory block on the page's own guide served without its
+stand-in (public/app.js renderGuideSafety, keepRoomInView), run under jsc
+(scripts/appjs_harness.js).
+
+    /usr/bin/python3 scripts/test_safety_keep.py
+
+The server writes the advisory's stand-in only with Canada's notes in hand
+(server.py _guide_sizers): the first render after a restart, which the edge
+serves for 5 minutes, and a country Canada doesn't write about get none, and
+the block is held at its level's usual height (styles.css). From 900px the
+advisory heads the left column, which moves on its own (round 15), so a block
+that came in shorter took the chart, the month fold and What's in season up
+under a reader at the stays (Canada at 1000: 78px, CLS 0.029; main's shared
+row with the stays moved nothing). What it holds the code to:
+  * on the page's own guide with no stand-in, a block that comes in shorter
+    than the room it was held at keeps that room while it is on screen;
+  * it takes its own height above the screen or below it, when it comes in
+    taller, where the server sent its stand-in (exact), for a guide opened
+    in the app, and on the guide's next draw.
+"""
+import json, os, subprocess, sys, tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ok = lambda c, m: print(("  PASS  " if c else "  FAIL  ") + m) or c
+results = []
+JSC = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc"
+P = lambda *a: os.path.join(ROOT, *a)
+APP = open(P("public", "app.js"), encoding="utf-8").read()
+HARNESS = open(P("scripts", "appjs_harness.js"), encoding="utf-8").read()
+
+DRIVER = r"""
+(async () => {
+  advisories = { source: "us", items: [{ iso: "CA", level: 1, link: "https://travel.state.gov/x", summary: "Exercise normal precaution." },
+                                       { iso: "JP", level: 1, link: "https://travel.state.gov/y", summary: "Exercise normal precaution." }] };
+  renderWatchouts = () => Promise.resolve(); renderGuideHealth = () => Promise.resolve();
+  ensureAdvisories = () => Promise.resolve(advisories);
+  // A block held at 166px (styles.css, or its stand-in) that draws `drawn` px, its top at `top`.
+  const run = (o) => {
+    window.__WGGC__ = o.served; ccGuideIso = o.iso;
+    let held = true;
+    const h = __mkEl("guideSafety"); __els.guideSafety = h;
+    if (o.drawnBefore) h.dataset.drawn = o.iso;
+    h.querySelector = (q) => (q === ".gsizer" && o.standin && held ? { dataset: { for: o.iso } } : null);
+    Object.defineProperty(h, "offsetHeight", { get: () => (held || h.classList.contains("filling") ? 166
+      : Math.max(parseFloat(h.style.minHeight) || 0, o.drawn)) });
+    h.getBoundingClientRect = () => { const x = h.offsetHeight; return { top: o.top, bottom: o.top + x, height: x }; };
+    let html = ""; Object.defineProperty(h, "innerHTML", { get: () => html, set: (v) => { html = v; if (v === "") held = false; } });
+    h.firstChild = {};
+    renderGuideSafety(o.iso);
+    return new Promise((r) => setTimeout(r, 0)).then(() => null).then(() => null).then(() => h.style.minHeight || "");
+  };
+  const out = {};
+  const cases = {
+    inView: { served: "CA", iso: "CA", top: 300, drawn: 88 },
+    below: { served: "CA", iso: "CA", top: 900, drawn: 88 },
+    above: { served: "CA", iso: "CA", top: -400, drawn: 88 },
+    taller: { served: "CA", iso: "CA", top: 300, drawn: 230 },
+    standin: { served: "CA", iso: "CA", top: 300, drawn: 88, standin: 1 },
+    inApp: { served: "JP", iso: "CA", top: 300, drawn: 88 },
+    again: { served: "CA", iso: "CA", top: 300, drawn: 88, drawnBefore: 1 },
+  };
+  for (const k in cases) {
+    await run(cases[k]);
+    for (let i = 0; i < 400 && __els.guideSafety.classList.contains("filling"); i++) await null;
+    out[k] = __els.guideSafety.classList.contains("filling") ? "still filling" : (__els.guideSafety.style.minHeight || "");
+  }
+  print(JSON.stringify(out));
+})().catch((e) => print(JSON.stringify({ error: String(e && e.stack || e) })));
+"""
+with tempfile.TemporaryDirectory() as d:
+    sp = os.path.join(d, "run.js")
+    open(sp, "w", encoding="utf-8").write(HARNESS + "\nvar setTimeout = function (f) { Promise.resolve().then(f); return 0; };\n"
+                                         + APP + "\n" + DRIVER)
+    r = subprocess.run([JSC, sp], capture_output=True, text=True, timeout=120)
+try:
+    js = json.loads(r.stdout.strip().splitlines()[-1])
+except Exception:
+    js = {"error": (r.stderr or r.stdout)[-800:]}
+results.append(ok("error" not in js, "app.js ran under jsc %s" % js.get("error", "")))
+if "error" not in js:
+    results.append(ok(js["inView"] == "166px", "the page's own guide without its stand-in: a block that comes in "
+                      "shorter keeps the 166px it was held at while on screen (%r)" % js["inView"]))
+    for k, what in (("below", "below the screen"), ("above", "above the screen"), ("taller", "coming in taller"),
+                    ("standin", "with the server's stand-in"), ("inApp", "a guide opened in the app"),
+                    ("again", "the guide's next draw")):
+        results.append(ok(js[k] == "", "%s it takes its own height (%r)" % (what, js[k])))
+
+print("\n%d/%d passed" % (sum(1 for x in results if x), len(results)))
+sys.exit(0 if all(results) else 1)
