@@ -260,11 +260,12 @@ results.append(ok(o.get("subjects") == GALLERY, "photoSubjects hands the gallery
 results.append(ok((o.get("title") or {}).get("file") == "Bintumani_lead.jpg" and "titles=Mount%20Bintumani" in o.get("titleUrl", ""),
                   "a title still resolves through pageimages"))
 UTM = "?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content="
-# ar: the file's shape (4000x2248), so a box asks for the width it fills (photoAt).
+# ar: the file's shape (4000x2248), so a box asks for the width it fills (photoAt);
+# ow: the original's width, up to which it asks (scripts/test_photo_sizes.py).
 want = {"thumb": UP + "thumb/a/ab/Beach_in_Freetown.jpg/1920px-Beach_in_Freetown.jpg" + UTM + "thumbnail",
         "full": UP + "a/ab/Beach_in_Freetown.jpg" + UTM + "original", "file": "Beach_in_Freetown.jpg",
-        "ar": 4000 / 2248}
-results.append(ok(o.get("ok") == want, "a file entry gives {thumb, full original, file canonical, ar its shape} (%s)"
+        "ar": 4000 / 2248, "ow": 4000}
+results.append(ok(o.get("ok") == want, "a file entry gives {thumb, full original, file canonical, ar its shape, ow its width} (%s)"
                   % o.get("ok")))
 results.append(ok(o.get("keys") == ["Beach_in_Freetown.jpg", "Beach_in_Freetown.jpg", "Bintumani_lead.jpg", "Beach_in_Freetown.jpg"],
                   "fileKey names the file from a thumb or an original, whatever utm tail (the hero/activity de-dupe) (%s)" % o.get("keys")))
@@ -325,7 +326,7 @@ results.append(ok(sorted(verdicts.get("skip") or []) == sorted(files) and not (s
                   "photo_verdicts.json mirrors the skip list and keeps nothing it rejects (%d keep)" % len(verdicts.get("keep") or [])))
 
 # --- the sizes the guide's photos are asked at (review #12) and their names (#39) ---
-size_parts = [js_block("function wmThumbAt("), js_line("const PHOTO_STEPS = "), js_block("function photoAt("),
+size_parts = [js_block("function wmThumbAt("), js_line("const photoOW = "), js_line("const PHOTO_STEPS = "), js_block("function photoAt("),
               js_block("function viewerSrc("), js_block("function photoPlace("), js_block("function photoWhere(")]
 T = UP + "thumb/a/ab/Beach.jpg/1920px-Beach.jpg?utm_source=x"
 O = UP + "a/ab/Small.jpg"
@@ -350,11 +351,15 @@ def run_sizes(dpr):
         return {"error": str(e)[:200]}
 s3, s1 = (run_sizes(3), run_sizes(1)) if all(size_parts) else ({}, {})
 px = lambda u: (re.search(r"/(\d+)px-", u or "") or [None, "orig"])[1]
-results.append(ok(px(s3.get("phone")) == "960" and px(s3.get("desk")) == "1920" and px(s3.get("big")) == "1920"
+# Doug, 2026-11-29 (soft photos on a Retina laptop): the 2x and 1920px caps went;
+# scripts/test_photo_sizes.py holds the rest (3840, the first paint, the viewer).
+results.append(ok(px(s3.get("phone")) == "1280" and px(s3.get("desk")) == "1920" and px(s3.get("big")) == "1920"
                   and px(s3.get("none")) == "500" and px(s1.get("phone")) == "500" and px(s1.get("desk")) == "1280"
-                  and px(s1.get("orig")) == "orig" and px(s1.get("origSmall")) == "500" and px(s3.get("viewer")) == "960",
-                  "a photo is asked at its box's width x at most 2 device pixels, rounded up to 500/960/1280/1920 "
-                  "(a 360px phone hero: 960, not the 1920 thumb; an original never upscaled) %s"
+                  and s1.get("orig") == UP + "thumb/a/ab/Small.jpg/1280px-Small.jpg" and px(s1.get("origSmall")) == "500"
+                  and px(s3.get("viewer")) == "1280",
+                  "a photo is asked at its box's width x up to 3 device pixels, rounded up to a step (a 360px 3x phone hero: "
+                  "1280, not the 1920 thumb; with no known original never past the API's thumb; an 1100px original at 1x: "
+                  "its 1280 step, never the original or an off-step width) %s"
                   % ({k: px(v) for k, v in s3.items() if isinstance(v, str)} if s3 else size_parts.count("") or "")))
 results.append(ok(s1.get("places") == ["Golden Circle", "Lumley Beach", "Wat Arun"]
                   and s1.get("where") == ["Wat Arun, Thailand", "Ella, Sri Lanka", "Thailand"],

@@ -134,7 +134,7 @@ def file_key(u):
 
 def wm_thumb_at(url, w, orig_w):
     """app.js wmThumbAt() (the 330px thumb loadActivityThumbs hotlinks)."""
-    t = re.match(r"^(.*/thumb/.+/)(\d+)(px-[^/?]+(?:\?.*)?)$", url or "")
+    t = re.match(r"^(.*/thumb/.+/(?:lossy-|lossless-)?(?:page\d+-)?)(\d+)(px-[^/?]+(?:\?.*)?)$", url or "")
     if t:
         return t.group(1) + str(w) + t.group(3) if w < int(t.group(2)) else url
     o = re.match(r"^(https://(?:upload|thumb)\.wikimedia\.org/wikipedia/[^/]+/)([0-9a-f]/[0-9a-f]{2}/)"
