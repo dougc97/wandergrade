@@ -370,9 +370,10 @@ activities = JSON.parse(read(ACTS_PATH));
 ccGuideIso = "IS";
 renderActivity("IS");
 const html = $("actDetail").innerHTML, slots = [], made = [], opened = [];
-html.replace(/<span class="actthumbslot" data-subj="([^"]*)" data-place="([^"]*)"><\/span>/g, (m, subj, place) => {
+html.replace(/<span class="actthumbslot" data-subj="([^"]*)" data-place="([^"]*)" data-emo="[^"]*"><\/span>/g, (m, subj, place) => {
   const kids = [];
   slots.push({ dataset: { subj: unesc(subj), place: unesc(place) }, childElementCount: 0, isConnected: true,
+               classList: { add() {} }, setAttribute() {},
                appendChild(c) { kids.push(c); this.childElementCount = kids.length; return c; } });
 });
 function unesc(s) { return s.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"); }

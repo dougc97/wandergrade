@@ -213,8 +213,9 @@ _HTML_DEFAULTS = {
     # picks the reader's (guide_sizers.visa_passports), right after #guideVisa.
     "GUIDE_VISA_ALT": "",
     "GUIDE_CHART": "Loading…",
-    # The guide's month-by-month table (render_guide.month_table, #when-to-go),
-    # its own block right after #bestDetail. In index.html with no bytes of its
+    # The guide's month-by-month table (render_guide.month_table, #when-to-go,
+    # folded under its "📊 Month-by-month data" button, then _FOLD_OPEN), its
+    # own block right after #bestDetail. In index.html with no bytes of its
     # own, so the homepage and every guide not rolled out to stay byte-identical.
     "GUIDE_MONTHS": "",
     "CHART_LOADING": " loading",
@@ -222,6 +223,13 @@ _HTML_DEFAULTS = {
     "GUIDE_AI": "",
     "GUIDE_STAY": "",
     "GUIDE_INSURANCE": "",
+    # "Things to do in X" right under the photos (guide_sizers.acts), then
+    # the script that gives its heading a visited reader's tag (_ACTS_VISITED).
+    "GUIDE_ACTS": "",
+    "ACTS_VISITED": "",
+    # "What's in season" (guide_sizers.season), for the month a first visit
+    # plans for: after the month table on a phone, under the fares from 900px.
+    "GUIDE_SEASON": "",
     "VALUE_ACTIVE": ' class="active"',
     "GUIDE_ACTIVE": "",
     "JSONLD": _WEBSITE_JSONLD,
@@ -1833,7 +1841,12 @@ def _fare_strip_known(origin, iso):
     hit = _flights_cache.get(origin)
     if not hit:
         return None
-    row = next((r for r in hit[1].get("countries") or [] if r.get("iso") == iso), None)
+    # The country's row as /api/flight-months finds it, by the first two
+    # letters of the guide's code: England, Scotland and Wales (GB-ENG,
+    # GB-SCT, GB-WLS) draw the UK's strip, and looked up whole they got no
+    # hold, the strip landing late and taking what was under it down.
+    key = (iso or "").strip().upper()[:2]
+    row = next((r for r in hit[1].get("countries") or [] if r.get("iso") == key), None)
     if not row:
         return False
     m = flights.get_country_monthly(origin, row, lookup=flights.monthly_cached)
@@ -1952,15 +1965,45 @@ def _fare_col_hints(iso):
 
 def _guide_sizers(iso, level, no_bookings=False):
     """Invisible stand-ins for the guide blocks app.js fills (the visa line,
-    the advisory, the AI buttons, the weather chart, the stays and the
-    insurance line; fxtracker/guide_sizers.py),
+    the advisory, the AI buttons, the weather chart, the stays, the
+    insurance line, the things to do and what's in season;
+    fxtracker/guide_sizers.py),
     from the data files and what the caches hold right now — never an
     upstream call. Nothing for a block whose content isn't cached yet: it
-    keeps its per-level height (styles.css). No stays where a government
-    says not to travel at all (no_bookings, _guide_no_bookings). The
-    attributes for #tab-guide go under "_ATTRS" (the per-source levels)."""
+    keeps its per-level height (styles.css). No stays, and no tours button
+    in the things to do, where a government says not to travel at all
+    (no_bookings, _guide_no_bookings). The attributes for #tab-guide go
+    under "_ATTRS" (the per-source levels)."""
     out = {}
     attrs = ""
+    # The things to do and what's in season first, each on its own: the
+    # things to do are what styles.css waits for before it shows the guide
+    # under the photos (#tab-guide:has(#actDetail:empty)), so a stand-in
+    # that failed after them (the advisory's, the stays') emptied the block
+    # and hid the whole grid, the served month table with it, from readers
+    # and crawlers without JS. Its tours button by the stays' rule, from the
+    # US list as cached (us4, below).
+    lvl0 = level == 4
+    try:
+        hit = _adv_cache.get("us")
+        it0 = {it.get("iso"): it for it in ((hit[1] if hit else None) or {}).get("items") or []
+               if it.get("iso")}.get(iso) or {}
+        lvl0 = lvl0 or int(it0.get("level") or 0) == 4
+    except Exception as e:   # a hint only: never the page
+        print("[guide-sizers] %s: %s" % (iso, e), file=sys.stderr, flush=True)
+    try:
+        out["GUIDE_ACTS"] = guide_sizers.acts(iso, render_guide.name_in_text(iso), lvl0 or no_bookings)
+        out["ACTS_VISITED"] = _ACTS_VISITED
+    except Exception as e:   # a hint only: never the page
+        print("[guide-sizers] %s acts: %s" % (iso, e), file=sys.stderr, flush=True)
+    try:
+        # For the month a first visit's page plans for (the grades line's,
+        # guide_lines.guide_month); another month changes only its tags'
+        # words, which keep one width (styles.css).
+        today = datetime(*time.gmtime()[:3]).date()
+        out["GUIDE_SEASON"] = guide_sizers.season(iso, guide_lines.guide_month(today), today)
+    except Exception as e:   # a hint only: never the page
+        print("[guide-sizers] %s season: %s" % (iso, e), file=sys.stderr, flush=True)
     try:
         out["GUIDE_VISA"] = guide_sizers.visa(iso)
         out["GUIDE_AI"] = guide_sizers.ai(iso, render_guide.name_in_text(iso))
@@ -2104,6 +2147,35 @@ _GUIDE_HOLD = (
     'var f=document.getElementById("guideFares");f.hidden=true;f.innerHTML="";}})();</script>')
 
 
+# Right after "Things to do in X" and its stand-in (guide_sizers.acts):
+# before first paint, a reader who marked the guide's country visited (the
+# map's list, fx_visited) gets the "✓ visited" tag on the stand-in's heading,
+# as app.js renderActivity draws it. Without it the drawn heading wrapped a
+# line its stand-in hadn't on 9 guides at 390 (the Dominican Republic, the
+# UAE, the UK…: 26px) and took the whole guide under it down (CLS 0.022, a
+# reader scrolled to 1000). Not for a shared map's ?v= link (app.js then
+# reads the sharer's list), nor a guide with no activity profile (app.js
+# draws no tag there). ES5, like index.html's other inline scripts.
+_ACTS_VISITED = (
+    '<script>(function(){try{var g=window.__WGGC__,h=document.querySelector("#actDetail .gsizer .gh2"),z=h&&h.closest(".gsizer");'
+    'if(!g||!z||z.getAttribute("data-for")!==g||!z.querySelector(".actlist")||new URLSearchParams(location.search).has("v"))return;'
+    'if(JSON.parse(localStorage.getItem("fx_visited")||"[]").indexOf(g)<0)return;'
+    'h.insertAdjacentHTML("beforeend",\' <span class="visited-tag">\u2713 visited</span>\');}catch(e){}})();</script>')
+
+
+# Right after the folded month table (render_guide.month_table, a closed
+# <details id="when-to-go">): before first paint, a link to it or to a month
+# row in it (/guide/x#march, the "best time to visit X" searches' jump links)
+# opens it, so the row is there for the browser to scroll to. By id (never a
+# selector built from the address); served with the table only. ES5, like
+# index.html's other inline scripts; app.js opens it for such a link
+# followed later (hashchange).
+_FOLD_OPEN = (
+    '<script>(function(){try{var f=document.getElementById("when-to-go"),'
+    'h=decodeURIComponent(location.hash.slice(1)),e=h&&document.getElementById(h);'
+    'if(f&&e&&(e===f||f.contains(e)))f.open=true;}catch(x){}})();</script>')
+
+
 def _guide_lines(iso):
     """A guide's grades line and fares strip for a first visit
     (fxtracker/guide_lines.py), as tokens, from the caches alone — the
@@ -2125,7 +2197,14 @@ def _guide_lines(iso):
         if not fares:
             return {}
         fv = _fv_build(fares)
-        row = next((r for r in fares.get("countries") or [] if r.get("iso") == iso), None)
+        # The country's row as /api/flight-months finds it, and as the strip's
+        # room is held (_fare_strip_known): by the first two letters of the
+        # code, England, Scotland and Wales on the UK's. Looked up whole they
+        # were served an empty, held room, which a reader with no curve of
+        # their own (a first visit from Britain) lost as the fare column
+        # settled, where a served strip stays (app.js renderGuideFares).
+        key = iso[:2]
+        row = next((r for r in fares.get("countries") or [] if r.get("iso") == key), None)
         curve = flights.get_country_monthly(flightvalue.DEFAULT_ORIGIN, row, lookup=flights.monthly_cached) \
             if row else None
     d = render_guide._load()
@@ -2312,7 +2391,7 @@ def _render_index(gc_iso=None):
             GUIDE_H1_HIDDEN="",
             GUIDE_H1=r["h1_html"],                    # already-safe HTML
             SSR_BODY=r["body"],                       # already-safe HTML
-            GUIDE_MONTHS=("\n        " + r["months"]) if r["months"] else "",
+            GUIDE_MONTHS=("\n        " + r["months"] + _FOLD_OPEN) if r["months"] else "",
             GC_JS="<script>window.__WGGC__=%s;</script>" % json.dumps(gc_iso),
             # No JSON-LD: the WebSite block is the homepage's (Google reads the
             # site name from there only), and the guides' FAQPage went with

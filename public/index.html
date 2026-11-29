@@ -513,22 +513,46 @@
       <!-- Loading from the first frame: the hero's 300px is reserved before
            app.js runs (renderGuideHero keeps or clears the class). -->
       <div id="guideHero" class="guidehero loading"></div>
+      <!-- Things to do right under the photos (Doug, 2026-11-27): a reader
+           first decides whether they want to go, and the photos and these
+           give the country's feel; the logistics come after. Up here what it
+           gains as it fills moves the whole guide under it, so on
+           /guide/<slug> the server writes its invisible stand-in (GUIDE_ACTS,
+           fxtracker/guide_sizers.acts) and each row's photo has a fixed slot:
+           it is its own height from the first paint.
+           The trip and AI buttons come with it (.actwrap): after the list on
+           a phone (see the things, then add the country), and from 900px at
+           the right end of the "Things to do in X" heading line (styles.css),
+           with their own stand-in (GUIDE_AI, guide_sizers.ai). -->
+      <div class="actwrap">
+        <div id="actDetail" class="bestdetail">{{GUIDE_ACTS}}</div>{{ACTS_VISITED}}
+        <div id="guideAI" class="guideai">{{GUIDE_AI}}</div>
+      </div>
+      <!-- No "What to do" jump: it is right above. -->
       <nav class="guidejump" aria-label="jump to a guide section">
         <button type="button" data-go="bestDetail">🌤️ When to go</button>
         <button type="button" data-go="guideStay">🏨 Where to stay</button>
-        <button type="button" data-go="actDetail">🎒 What to do</button>
       </nav>
-      <!-- Two columns from 900px up (styles.css .guidegrid): visa + safety +
-           weather chart on the left, trip/AI + stays + fares + FX on the right.
-           Each block used to sit alone on a 1158px row with two thirds of it
-           empty. The DOM order is the phone order and is unchanged — below
-           900px this wrapper is a plain block. The two column-pair wrappers
-           (staycol, farecol) exist only so that a pair is ONE grid cell:
-           spanning a tall left-hand block across two rows would have spread its
-           height between them and opened a gap between stays and insurance. -->
+      <!-- Two columns from 900px up (styles.css .guidegrid), each stacking on
+           its own: visa, safety, weather chart and the month table folded
+           under its button (GUIDE_MONTHS) on the left; stays + insurance,
+           fares + FX and what's in season on the right. They used to be
+           three shared rows (visa | AI, safety | stays, chart | fares), each
+           as tall as its taller side, and a long advisory (Egypt's three
+           "avoid" areas) left
+           a blank band under the stays. The DOM order is the phone order and a
+           screen reader's: the two column wrappers only group neighbours
+           that already sit together in it (.lcol: visa, safety; .gcol: fares,
+           rule, stays, with what's in season right before the fares) and
+           are display:contents below 900px, so a phone lays out exactly the
+           boxes it would without them. The pair wrappers
+           (staycol, farecol) keep each pair one box: stays + insurance, and
+           fares + FX. -->
       <div class="guidegrid">
-        <!-- Visa, safety, the AI block, the weather chart, the stays and the
-             insurance line are filled by app.js: arriving one by one, they
+        <div class="lcol">
+        <!-- Visa, safety, the weather chart, what's in season (it is about
+             timing), the stays and the insurance line are filled by app.js:
+             arriving one by one, they
              pushed everything under them down 600px in one frame on a tablet
              (CLS 0.45). On /guide/<slug> the server writes each one's
              invisible stand-in (the GUIDE_* tokens, fxtracker/guide_sizers.py), so
@@ -538,8 +562,14 @@
              reason; renderGuideSafety hides it when there is no advisory. -->
         <div id="guideVisa" class="guidevisa">{{GUIDE_VISA}}</div>{{GUIDE_VISA_ALT}}
         <div id="guideSafety" class="guidevisa">{{GUIDE_SAFETY}}</div>
-        <div id="guideAI" class="guideai">{{GUIDE_AI}}</div>
+        </div>
         <div id="bestDetail" class="bestdetail{{CHART_LOADING}}">{{GUIDE_CHART}}</div>{{GUIDE_MONTHS}}
+        <div class="gcol">
+        <!-- What's in season: a phone reads it after the month table and
+             before the fares (this wrapper is no box there); from 900px it
+             ends the right column, under the fares and FX (Doug, 2026-11-28:
+             the right column was the shorter on every guide). -->
+        <div id="guideSeason" class="guideseason">{{GUIDE_SEASON}}</div>
         <!-- .loading: its blocks hold their places until renderGuide's two
              fills have settled (styles.css). FM_PICK: the strip's room for
              the reader's From, set before the column is parsed (server.py
@@ -563,9 +593,12 @@
           <div id="guideStay" class="guidestay">{{GUIDE_STAY}}</div>
           <div id="guideInsurance" class="afflink">{{GUIDE_INSURANCE}}</div>
         </div>
+        </div>
       </div>
+      <!-- The rule stays after the grid: from 900px styles.css shows the
+           grid's blocks once anything follows it (.guidegrid:not(:has(+ *))),
+           and the crawler block below goes on hydration. -->
       <hr class="softrule">
-      <div id="actDetail" class="bestdetail"></div>
       <!-- Server-rendered guide content for crawlers and readers without JS.
            Last in the card, not above the hero: app.js removes it on hydration,
            and above it that removal pulled the whole page up 365px on desktop

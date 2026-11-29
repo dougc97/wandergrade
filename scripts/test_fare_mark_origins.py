@@ -119,7 +119,9 @@ def reader_sees(o, iso):
     cached fares' row, the country's curve), counted as the browser counts
     it — the 12 months from this one, at least 3 with a fare."""
     payload = server._fares(o)
-    row = next((r for r in payload.get("countries", []) if r.get("iso") == iso), None)
+    # by the code's first two letters, as the handler reads ?iso= (England,
+    # Scotland and Wales draw the UK's strip)
+    row = next((r for r in payload.get("countries", []) if r.get("iso") == iso[:2]), None)
     data = flights.get_country_monthly(o, row) if row else flights.get_monthly(o, "")
     months = data.get("months") or {}
     t = datetime.date.today()
@@ -136,10 +138,16 @@ results.append(ok(all(server._fare_strip_known(o, "TH") is None for o in ("US", 
 
 # --- the default origin's mark, and each origin's answer ------------------------------------
 seed()
-same = [g for g in GUIDES if server._fare_strip_hint(g) == old_hint(g)]
-results.append(ok(len(same) == len(GUIDES) and sum(old_hint(g) for g in GUIDES) > 40,
-                  "the default origin's mark (data-fm) is what it was on all %d guides (%d hold the strip)"
-                  % (len(GUIDES), sum(old_hint(g) for g in GUIDES))))
+# England, Scotland and Wales (GB-ENG, GB-SCT, GB-WLS) draw the UK's strip and
+# now hold it as the UK does (r15/guide-columns d592971); every other guide's
+# mark is what it was.
+NATIONS = [g for g in GUIDES if g.startswith("GB-")]
+same = [g for g in GUIDES if g not in NATIONS and server._fare_strip_hint(g) == old_hint(g)]
+results.append(ok(len(same) == len(GUIDES) - len(NATIONS) and sum(old_hint(g) for g in GUIDES) > 40,
+                  "the default origin's mark (data-fm) is what it was on all %d other guides (%d hold the strip)"
+                  % (len(same), sum(old_hint(g) for g in GUIDES))))
+results.append(ok(len(NATIONS) == 3 and old_hint("GB") and all(server._fare_strip_hint(g) == old_hint("GB") for g in NATIONS),
+                  "England, Scotland and Wales hold the strip as the UK does (%s)" % {g: server._fare_strip_hint(g) for g in NATIONS}))
 known = {(o, g): server._fare_strip_known(o, g) for o in ("US", "GB") for g in GUIDES}
 seen = {(o, g): reader_sees(o, g) for o in ("US", "GB") for g in GUIDES}
 bad = [k for k in known if known[k] != seen[k]]
@@ -332,6 +340,40 @@ results.append(ok(rg == RG,
                   "first-paint script set; drawn again later, the listed origins get theirs (gone for a Briton "
                   "under data-fmn, there under data-fmy), a US reader and a guide with no list keep the mark; "
                   "another guide holds nothing; the Flights data, once in, decides %s" % ("" if rg == RG else rg)))
+
+# --- England, Scotland and Wales are served the UK's strip ----------------------------------------
+# Their room is held by the UK's row (_fare_strip_known, by the code's first two
+# letters, as /api/flight-months answers them); the strip itself is served from
+# that row too (_guide_lines), as the UK's is. Served empty into a held room, a
+# reader with no curve of their own (a first visit located in Britain) had the
+# room given back as the fare column settled, where a served strip stays on
+# screen for them (renderGuideFares): England at 390, scrolled to the stays,
+# CLS 0.154 against main's 0.060, the stays 200px up.
+seed()
+_fx, _hw, _adv = server._fx_inputs, server.flightvalue.has_warmed, server._adv_cache.get("us")
+server._fx_inputs = lambda: (jl("scripts", "parity", "fixture_rates.json"), jl("public", "ppp.json"))
+server.flightvalue.has_warmed = lambda o: True
+server._adv_cache["us"] = (time.time(), jl("scripts", "parity", "fixture_advisories.json"))
+try:
+    GL = ("GB", "GB-ENG", "GB-SCT", "GB-WLS", "HR", "SE", "JP")
+    lines = {g: server._guide_lines(g) for g in GL}
+    hints = {g: server._fare_strip_hint(g) for g in GL}
+finally:
+    server._fx_inputs, server.flightvalue.has_warmed = _fx, _hw
+    if _adv is None:
+        server._adv_cache.pop("us", None)
+    else:
+        server._adv_cache["us"] = _adv
+served = {g: bool(v.get("GUIDE_FARES")) and v.get("FARES_HIDDEN") == "" for g, v in lines.items()}
+# The UK's fares month by month (the bars' colours and heights are the curve's
+# own for them: the Flights tab's typical range is the UK's, keyed "GB", and
+# app.js reads it by the guide's code as the server does).
+fares_of = lambda h: re.findall(r'<span class="mfull">([^<]*)</span>', h or "")
+results.append(ok(served == hints and hints["GB-ENG"] is True and len(fares_of(lines["GB"].get("GUIDE_FARES"))) >= 3
+                  and all(fares_of(lines[g].get("GUIDE_FARES")) == fares_of(lines["GB"].get("GUIDE_FARES")) for g in GL[1:4])
+                  and "United States → England · round-trip" in lines["GB-ENG"].get("GUIDE_FARES", ""),
+                  "a guide whose strip's room is held is served the strip: England, Scotland and Wales the UK's fares "
+                  "under their own name, as /api/flight-months draws them (%s; held %s)" % (served, hints)))
 
 results.append(ok(not OUTSIDE, "nothing tried to reach another host %s" % sorted(set(OUTSIDE))))
 

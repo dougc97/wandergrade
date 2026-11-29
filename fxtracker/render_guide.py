@@ -624,7 +624,11 @@ def _insurance_link(slug):
 # temperature, rain, weather score (best months starred), hazard and US fare
 # with its Low/Typical/High band, in the page's own HTML. The guides earned
 # their "best time to visit X" searches; the chart answers them only in bars
-# and hover titles. Its own host after #bestDetail (server.py GUIDE_MONTHS),
+# and hover titles. Folded away under one "📊 Month-by-month data" button
+# (Doug, 2026-11-27: the guide should be pleasant to scroll for ideas; the
+# bare table is data for those who want it), a closed <details>, so its rows
+# stay in the HTML Google reads; server.py's pre-paint script (_FOLD_OPEN)
+# opens it for /guide/x#march. Its own host after #bestDetail (server.py GUIDE_MONTHS),
 # outside the blocks app.js rewrites; app.js hides it when another country is
 # opened in-app. Rolled out first (Oct 2026) to the 23 guides with measured
 # best-time demand (MONTH_TABLE); on every guide with the data since review
@@ -652,7 +656,8 @@ def _money(p):
 
 
 def month_table(iso, fv=None, fares_at=None, no_bookings=False):
-    """The #when-to-go block for a guide, or "" (not rolled out to it, or
+    """The #when-to-go block for a guide, folded (a closed <details> whose
+    summary is the one line drawn), or "" (not rolled out to it, or
     climate.json lacks a month's temperature or rain, or its scores are flat:
     Antarctica's are all 0). Rain days are shown where the row has them (a
     station's rain, build_climate.STATION_RAIN, has none when the station
@@ -720,10 +725,11 @@ def month_table(iso, fv=None, fares_at=None, no_bookings=False):
         cap += "; fares as of %s" % _day(fares_at)
     lines = "".join('<div class="hazardline">⚠️ <b>%s:</b> %s</div>'
                     % (e(guide_sizers.month_span(h.get("months"))), e(h["note"])) for h in hazards)
-    return ('<div id="when-to-go" class="whentogo"><div class="wtgscroll"><table>'
+    return ('<details id="when-to-go" class="monthfold whentogo"><summary>📊 Month-by-month data</summary>'
+            '<div class="wtgscroll"><table>'
             "<caption>%s</caption><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>%s"
             '<p class="wtgnote">How we grade: comfort peaks at 18–26°C, hot months lose points faster than '
-            "cold ones, and rain lowers the score.</p></div>"
+            "cold ones, and rain lowers the score.</p></details>"
             % (e(cap), "".join(head), "".join(rows), lines))
 
 

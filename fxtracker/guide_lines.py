@@ -108,6 +108,14 @@ def _ggf(emo, word, pill_html):
             % (emo, word, pill_html))
 
 
+# A Level 4 guide's line (app.js renderGuideGrades draws the same): the
+# warning itself, visible, where a grey "—" stood with the words hidden for
+# screen readers only — "Things to do" sits right under the photos, and the
+# red advisory block started below the first screen (Doug, 2026-11-28). Read
+# once: the ⛔ is drawing, the words are the badge.
+L4_BADGE = '<span class="ggl4"><span aria-hidden="true">⛔ </span>Level 4 · Do not travel</span>'
+
+
 def grades(iso, inputs, today):
     """renderGuideGrades' line for the guide's own country."""
     month = guide_month(today)
@@ -118,8 +126,9 @@ def grades(iso, inputs, today):
     grey = lambda txt: '<span class="gr grx">%s</span>' % txt
     if not s:
         lvl = adv_level(iso, inputs["advisories"])
-        why = ("Level 4, do not travel: not graded" if lvl == 4
-               else "No advisory from the governments we follow, so it isn't graded" if not lvl
+        if str(lvl) == "4":
+            return L4_BADGE + days
+        why = ("No advisory from the governments we follow, so it isn't graded" if not lvl
                else "Not enough data to grade it")
         return grey("—") + '<span class="vh"> %s</span>' % esc(why) + days
     if s.get("fare") is None:

@@ -1001,7 +1001,7 @@ function ratesLanded() {
   if (loaded.flights && flightsData) renderFlights();
   if (loaded.trip) { renderTripBar(); refreshTripPrompt(); }
   if (ccCurrent) renderCountryCard();
-  if (ccGuideIso) { renderGuideCost(ccGuideIso); renderGuideGrades(ccGuideIso); renderGuideFares(ccGuideIso); refreshGuidePrompt(); }
+  if (ccGuideIso) { renderGuideCost(ccGuideIso); renderGuideGrades(ccGuideIso); guideFareRedraw(ccGuideIso); refreshGuidePrompt(); }
 }
 
 // A Data table's "Loading…" row holds two screens of room for the rows on
@@ -2911,7 +2911,7 @@ if (servedGuide) {
     if (servedGuideReady() || Date.now() - t0 > SERVED_HOLD_MS) {
       const iso = servedGuide.iso;
       releaseServedGuide();
-      if (ccGuideIso === iso) { renderGuideGrades(iso); renderGuideFares(iso); }
+      if (ccGuideIso === iso) { renderGuideGrades(iso); guideFareRedraw(iso); }
     }
   }, 250);
 }
@@ -2997,8 +2997,17 @@ async function renderGuideGrades(iso) {
   const grey = (txt, tip) => '<span class="gr grx" data-tip="' + esc(tip) + '" title="">' + txt + "</span>";
   if (!s) {
     const lvl = guideAdvLevel(iso);
-    const why = lvl === 4 ? "Level 4, do not travel: not graded"
-      : !lvl ? "No advisory from the governments we follow, so it isn't graded" : "Not enough data to grade it";
+    // Level 4 (by the reader's own source, the level the grades read): the
+    // warning itself, visible, where a grey "—" stood with its words for
+    // screen readers only. "Things to do" sits right under the photos, and
+    // the red advisory block started below the first screen (Doug,
+    // 2026-11-28). guide_lines.L4_BADGE serves the same; read once.
+    if (lvl === 4) {
+      setBlockHTML(host, '<span class="ggl4" data-tip="Not graded" title="">'
+        + '<span aria-hidden="true">⛔ </span>Level 4 · Do not travel</span>' + days);
+      return;
+    }
+    const why = !lvl ? "No advisory from the governments we follow, so it isn't graded" : "Not enough data to grade it";
     setBlockHTML(host, grey("—", why) + '<span class="vh"> ' + esc(why) + "</span>" + days);
     return;
   }
@@ -3086,34 +3095,33 @@ function fillGuideInsurance(host, iso) {
 // -- Tab: country guide (best time + things to do, one picker) ---------------
 function renderGuide(iso) {
   // Drop the server-rendered crawler block now that we're rendering the real,
-  // interactive guide (prevents duplicate content). Its words go now; what is
-  // left of its room after the activities above it fill (below) stays, blank,
-  // until they have settled — their photos add 17-19px a row, the tours
-  // button its line once the level is known. Removed outright, a guide whose
-  // activities fill shorter than this block ended inside a 1280px screen
-  // scrolled 700px down: the newsletter box rose into view, then the photos
-  // pushed it back out, an 864px move that made Chrome score every 12px move
-  // in that frame at full distance (CLS 0.044 on Iceland).
+  // interactive guide (prevents duplicate content). Its words go now; its
+  // room stays, blank, until the activities have settled, then goes once
+  // (releaseSsrRoom, below). It sits last in the card, under the rule after
+  // the grid; the activities it used to sit under (and give its room up to
+  // as they filled) are right under the photos now, held from the first
+  // paint by their own stand-in, so nothing next to it fills in.
   // Its height is pinned before its words go: emptied, it was 0px tall for
-  // every layout this function forces before the line below sets what is left
-  // of it, and a reader already at the bottom of the page (on a slow phone
-  // the guide is readable seconds before app.js runs) was scrolled up by it,
-  // the newsletter box dropping 288px down the screen at 390 on Puerto Rico,
-  // 338 on Ethiopia — a scroll, so no CLS figure ever showed it.
+  // every layout this function forces, and a reader already at the bottom
+  // of the page (on a slow phone the guide is readable seconds before
+  // app.js runs) was scrolled up by it, the newsletter box dropping 288px
+  // down the screen at 390 on Puerto Rico — a scroll, so no CLS figure ever
+  // showed it.
   // Emptied, it is no scroll anchor (overflow-anchor): pinned, it was the one
-  // Chrome picked for a reader whose screen started inside it, and the
-  // activities filling above then carried that reader down by their whole
-  // height (765px at 390 on Ethiopia) onto blank room and the newsletter box;
-  // left out, the reader stays put and the activities fill in where the
-  // crawler's words were.
-  // Measured as the span it and the activities fill (ssrSpan), not by their
-  // heights: the margins its first and last lines lent through its edges
-  // (an h2's 18px) went with its words, and the newsletter box rose 18px.
+  // Chrome picked for a reader whose screen started inside it.
+  // Kept to the span it filled with its words in (ssrSpan: from the rule over
+  // it to the card's foot), not its height: the margins its first and last
+  // lines lent through its edges (an h2's 18px) went with its words, and the
+  // newsletter box rose 18px.
   const ssr = $("ssrGuide"), ssrH = ssr ? ssr.offsetHeight : 0;
   const span0 = ssr ? ssrSpan(ssr) : 0;
-  if (ssr) { ssr.style.height = ssrH + "px"; ssr.style.overflowAnchor = "none"; ssr.innerHTML = ""; ssr.id = ""; ssr.setAttribute("aria-hidden", "true"); }
-  // The server's month table (#when-to-go, render_guide.month_table) stays:
-  // it is the page's own guide. Another country opened in-app hides it.
+  if (ssr) {
+    ssr.style.height = ssrH + "px"; ssr.style.overflowAnchor = "none"; ssr.innerHTML = ""; ssr.id = ""; ssr.setAttribute("aria-hidden", "true");
+    ssr.style.height = Math.max(0, ssrH + span0 - ssrSpan(ssr)) + "px";
+  }
+  // The server's month table (#when-to-go, render_guide.month_table, folded
+  // under its "📊 Month-by-month data" button) stays: it is the page's own
+  // guide. Another country opened in-app hides it.
   const wtg = $("when-to-go");
   if (wtg) wtg.hidden = iso !== window.__WGGC__;
   // The advisory level, for styles.css's first-paint holds (the advisory
@@ -3125,6 +3133,13 @@ function renderGuide(iso) {
     const lvl = advisories ? guideAdvLevel(iso) : 0;
     if (lvl) gtab.setAttribute("data-level", lvl);
     else if (advisories || iso !== window.__WGGC__) gtab.removeAttribute("data-level");
+    // The page's own guide drawn the first time: a strip or FX line its
+    // reader won't get gives up its room here (the FX line's for a reader who
+    // holds the currency: a first visit from Britain on England, 86px from
+    // under a reader at the stays at 390, CLS 0.055, as on main), and keeps
+    // it on screen or above it, as when the column settles (settleFareCol).
+    const fc0 = gtab.querySelector(".farecol");
+    const fr0 = fc0 && iso === window.__WGGC__ && !fc0.dataset.drawn ? fc0.getBoundingClientRect() : null;
     // Whether the fares strip will come, so its room is held only then
     // (data-fm, styles.css): the Flights data says, once it is in for this
     // origin (renderGuideFares draws from 3 months of the same curve); before
@@ -3157,6 +3172,7 @@ function renderGuide(iso) {
     const fxIso = GUIDE_PARENT[iso] || iso, cur = CUR_BY_ISO[fxIso];
     if (!cur || cur === (homeBase || "USD")) gtab.setAttribute("data-fx", cur ? "home" : "0");
     else if (iso !== window.__WGGC__ || gtab.getAttribute("data-fx") === "home") gtab.removeAttribute("data-fx");
+    if (fr0) keepRoomInView(fc0, fr0);
   }
   // The page's one h1. On /guide/<slug> the server already sent this exact
   // markup (render_guide.h1_html), so hydration writes nothing and nothing
@@ -3176,37 +3192,22 @@ function renderGuide(iso) {
   setGuideMeta(iso);
   renderGuideHero(iso);
   renderGuideVisa(iso);
-  renderGuideSafety(iso);
+  const safetyFilled = renderGuideSafety(iso);
   renderGuideAI(iso);
   guideMonthDrawn = travelMonth();   // the month parts (redrawGuideMonth) draw for it here
   renderCountryClimate(iso);
   const acts = renderActivity(iso);
+  renderGuideSeason(iso);
   if (ssr) {
-    // Only what the activities didn't take: held whole, the newsletter box
-    // and the footer would drop by the activities' full height instead. It
-    // goes on giving up what they take as their photos and tours line land
-    // (never taking any back), so a reader already down at the newsletter
-    // box doesn't see it pushed down a row at a time either: in the same
-    // task, from a MutationObserver. A ResizeObserver corrected it only after
-    // Chrome had scored the drop: one frame logged the box 51px down and
-    // 51px back up as two shifts (768, Puerto Rico).
-    const act = $("actDetail");
-    let room = ssrH;
-    const fit = () => {
-      const h = Math.max(0, room - (ssrSpan(ssr) - span0));
-      if (h < room) { room = h; ssr.style.height = h + "px"; }
-    };
-    fit();
-    const mo = typeof MutationObserver === "function" ? new MutationObserver(fit) : null;
-    if (mo) mo.observe(act, { childList: true, subtree: true, characterData: true, attributes: true });
-    // Released two frames on, once the frame with the last photos is painted:
-    // in that same frame, the room going (the newsletter box coming up into
-    // view under a reader in the activities) made Chrome score every photo
-    // row's 19px move at the box's 319px (CLS 0.26 at 390 on Ethiopia, 0.03
-    // with the two apart).
-    const release = () => { if (mo) mo.disconnect(); fit(); releaseSsrRoom(ssr); };
-    Promise.race([Promise.allSettled([acts, ensureAdvisories()]), new Promise((r) => setTimeout(r, 8000))])
-      .then(() => requestAnimationFrame(() => requestAnimationFrame(release)));
+    // Released two frames after the activities settle (their photos in or
+    // known missing, the tours button known), once the frame with the last
+    // photos is painted: in that same frame, the room going (the newsletter
+    // box coming up into view under a reader near it) made Chrome score
+    // every other move in the frame at the box's distance (CLS 0.26 at 390
+    // on Ethiopia, 0.03 with the two apart). And on a page served without
+    // the advisory's stand-in, after that block has filled (renderGuideSafety).
+    Promise.race([Promise.allSettled([acts, ensureAdvisories(), safetyFilled]), new Promise((r) => setTimeout(r, 8000))])
+      .then(() => requestAnimationFrame(() => requestAnimationFrame(() => releaseSsrRoom(ssr))));
   }
   renderGuideStay(iso);
   // The fare column (fares by month, FX) fills in two fetches: each block
@@ -3217,21 +3218,69 @@ function renderGuide(iso) {
   renderGuideCost(iso);
   const fc = document.querySelector("#tab-guide .farecol");
   const fcSeq = ++_fareColSeq;
-  if (fc) fc.classList.add("loading");
+  const fcFirst = !!fc && iso === window.__WGGC__ && !fc.dataset.drawn;
+  if (fc) { fc.classList.add("loading"); if (!fcFirst) fc.style.minHeight = ""; }
+  _fareHold = null;   // a redraw's hold of the last guide's column (guideFareRedraw) lets go
   Promise.allSettled([renderGuideFares(iso), renderGuideFx(iso)])
-    .then(() => { if (fc && fcSeq === _fareColSeq) fc.classList.remove("loading"); });
+    .then(() => { if (fc && fcSeq === _fareColSeq) settleFareCol(fc, iso, fcFirst); });
   syncURL();
 }
 let _fareColSeq = 0;
-// From the rule over the activities to the foot of the guide's card: the
-// activities, the crawler block's room and the margins between them, which
-// collapse through an empty block's edges (the activities before they draw,
-// the crawler block's first h2 and last list). renderGuide keeps it the
-// height it had with the crawler's words in, as the activities take room.
+// The fare column drawn again for the guide it already shows, once settled:
+// the reader's From or home currency learned or changed (a first visit's
+// /api/geo answering late), the fares or their month curves landing, the
+// served line let go, the rates back, another travel month. Its strip and
+// FX line hide while they are fetched again, and the column went with them:
+// from 900px What's in season sits under it (Doug, 2026-11-28), and a late
+// German answer took it 282px up and 105px back down under a reader at the
+// stays (Japan at 1000, CLS 0.14 where main, with the column at the foot of
+// the right one, moved nothing). So the column keeps its height until every
+// redraw under way has settled, then takes its own, keeping the room on
+// screen or above it (keepRoomInView), as when it first settles.
+let _fareHold = null;   // {iso, n}: the redraws under way and the column they hold
+function guideFareRedraw(iso, fx) {
+  const jobs = () => (fx ? [renderGuideFares(iso), renderGuideFx(iso)] : [renderGuideFares(iso)]);
+  const fc = document.querySelector("#tab-guide .farecol");
+  if (!fc || fc.classList.contains("loading") || fc.dataset.drawn !== iso || ccGuideIso !== iso) { jobs(); return; }
+  if (!_fareHold || _fareHold.iso !== iso) {
+    const h = fc.getBoundingClientRect().height;
+    _fareHold = { iso, n: 0 };
+    if (h > (parseFloat(fc.style.minHeight) || 0)) fc.style.minHeight = h + "px";
+  }
+  const hold = _fareHold;
+  hold.n++;
+  Promise.allSettled(jobs()).then(() => {
+    if (--hold.n || _fareHold !== hold) return;
+    _fareHold = null;
+    const r0 = fc.getBoundingClientRect();
+    fc.style.minHeight = "";
+    if (ccGuideIso === iso) keepRoomInView(fc, r0);
+  });
+}
+// The fare column has settled: a block that didn't come goes (the holds of
+// .farecol.loading, styles.css). On the page's own guide drawn the first
+// time, the room it was held at stays on screen or above it when the column
+// comes in shorter (keepRoomInView): the strip's room a reader whose origin
+// has no curve yet doesn't get (the first German reader after a restart, or
+// one served before the fares warm-up), the FX line's for a reader who holds
+// the currency (a Briton on England), each went from under a reader at the
+// stays or below them. Egypt at 390 for a returning German reader, the
+// first after a restart, scrolled 2000: CLS 0.0811 against main's 0.0282
+// (there the stays weren't in view); England at 390 for a first visit
+// located in Britain, at the stays: 0.1852 against 0.0580, the strip's room
+// that main doesn't hold for England (d592971) among it.
+function settleFareCol(fc, iso, first) {
+  const r0 = first ? fc.getBoundingClientRect() : null;
+  fc.classList.remove("loading"); fc.dataset.drawn = iso;
+  keepRoomInView(fc, r0);
+}
+// From the element over the crawler block (the rule after the grid) to the
+// foot of the guide's card: the block and the margins its first h2 and last
+// list lend through its edges. renderGuide keeps it what it was with the
+// crawler's words in.
 function ssrSpan(ssr) {
-  const act = $("actDetail"), above = act && act.previousElementSibling;
-  return ssr.parentElement.getBoundingClientRect().bottom
-    - (above ? above.getBoundingClientRect().bottom : act ? act.getBoundingClientRect().top : 0);
+  const above = ssr.previousElementSibling, card = ssr.parentElement.getBoundingClientRect();
+  return card.bottom - (above ? above.getBoundingClientRect().bottom : card.top);
 }
 // The server's fares-strip mark for its own guide, for a reader flying from o:
 // its caches list the origins whose strip differs from the default origin's
@@ -3244,26 +3293,64 @@ function servedFareMark(gtab, o) {
   if (n) return !n.includes("," + o + ",");
   return null;
 }
-// The crawler block's leftover room goes once the activities have settled.
-// The newsletter box and the footer under it stay where they are on screen
-// whenever the box is on screen or would come up into view as the room goes.
-// Left to rise by the room's height (338px at 390 on Ethiopia) the box was
-// scored 0.21-0.26 on screen and about 0.1 coming up into view, while what
-// moves instead, the activities above sliding down into the room, is a
-// scroll, which Chrome doesn't score. The scroll that holds it is measured,
-// so it is zero where anchoring or the clamp at the page's foot already did
-// it. Nothing moves for a reader the box wouldn't reach: the room wholly
-// below their screen, or only peeking in at its foot.
+// The crawler block's leftover room goes once the activities have settled,
+// and nothing on the reader's screen moves for it, nor does their place in
+// the guide. What lies off their screen goes at once: the part below it
+// (the newsletter box under it stays below the screen, its shadow too: box-
+// shadow 0 1px 3px draws 2px above its border, INK), and the part above it,
+// with a scroll of just that much so what is on screen stays put (measured,
+// so zero where anchoring already did it). The part on their screen stays,
+// blank, until it has left the screen (IntersectionObserver), then goes the
+// same way (dropSsrRoom). Removed whole, with a scroll of its whole height
+// to hold the box, it took the reader 600-1,400px from what they were
+// reading: the room sits right under the grid now, where the activities
+// used to fill most of it first (Japan at 390, a reader at the stays:
+// scrollY 2706 to 1288; /guide/japan#october at 1280x900: the opened row
+// from the top of the screen to 763px). Left to rise by its height (338px at
+// 390 on Ethiopia), the box was scored 0.21-0.26 on screen.
 function releaseSsrRoom(ssr) {
-  const r = ssr.getBoundingClientRect(), vh = window.innerHeight;
-  const ref = $("subscribe") || document.querySelector("footer");
-  const top = ref ? ref.getBoundingClientRect().top : 0;
-  const y0 = ref && top - (r.bottom - r.top) < vh ? top : null;
-  ssr.remove();
-  if (y0 === null) return;
-  const d = ref.getBoundingClientRect().top - y0;
-  if (Math.abs(d) >= 1) window.scrollBy(0, d);
+  const vh = window.innerHeight, INK = 4;
+  const r = ssr.getBoundingClientRect(), h = r.bottom - r.top;
+  const above = Math.max(0, Math.min(h, -r.top));
+  const below = Math.max(0, Math.min(h - above, r.bottom - vh - INK));
+  const keep = h - above - below;
+  if (keep < 1 || typeof IntersectionObserver !== "function") { dropSsrRoom(ssr); return; }
+  ssr.style.height = keep + "px";
+  const dy = ssr.getBoundingClientRect().top - (r.top + above);
+  if (Math.abs(dy) >= 1) window.scrollBy(0, dy);
+  const io = new IntersectionObserver(() => {
+    const q = ssr.getBoundingClientRect();
+    if (q.bottom > 0 && q.top < window.innerHeight + INK) return;   // still on screen
+    io.disconnect();
+    dropSsrRoom(ssr);
+  }, { rootMargin: "0px 0px " + INK + "px 0px" });
+  io.observe(ssr);
 }
+// The room, off the reader's screen, goes: wholly below it, as it is; above
+// it, the newsletter box (or the footer) held where it was by a measured
+// scroll, so what is on screen stays put.
+function dropSsrRoom(ssr) {
+  const below = ssr.getBoundingClientRect().top >= window.innerHeight;
+  const ref = $("subscribe") || document.querySelector("footer");
+  const y0 = ref ? ref.getBoundingClientRect().top : 0;
+  ssr.remove();
+  if (!ref || below) return;
+  const y1 = ref.getBoundingClientRect().top;
+  if (Math.abs(y1 - y0) >= 1) window.scrollBy(0, y1 - y0);
+}
+
+// A link to the folded month table or a month row in it (#when-to-go,
+// #march) followed after the page loaded opens the fold first, so the row
+// is there to scroll to; server.py's pre-paint script (_FOLD_OPEN) does it
+// for a page that opens on such a link.
+window.addEventListener("hashchange", () => {
+  const f = $("when-to-go");
+  let e = null;
+  try { e = document.getElementById(decodeURIComponent(location.hash.slice(1))); } catch (x) { /* a malformed hash */ }
+  if (!f || !e || f.hidden || (e !== f && !f.contains(e)) || f.open) return;
+  f.open = true;
+  e.scrollIntoView();
+});
 
 // ---- Fare-by-month strip ----------------------------------------------------
 // The flights answer to "when should I go": /api/flight-months serves the
@@ -4186,14 +4273,19 @@ function renderGuideVisa(iso) {
     // can go too (data-fm), Chrome's scroll anchoring took up the line's
     // 19px, then scored it on top of the strip's 200px (CLS 0.183 against
     // 0.166 at 390 on Sweden for a first visit from Britain); on its own a
-    // change up there is taken up unscored. A line in view takes it at once.
+    // change up there is taken up unscored. A line in view takes it at once,
+    // but never shorter than this guide's line on screen (keepVisaRoom).
     const alt = visaStandIn(iso, passport), prev = host.style.minHeight;
+    const sz0 = host.querySelector(".gsizer");
+    const r0 = sz0 && sz0.dataset.for === iso && !host.hidden ? host.getBoundingClientRect() : null;
+    if (host.dataset.keep !== iso) delete host.dataset.keep;
     holdSizer(host, iso);
     const was = host.style.minHeight;
     if (alt && !(was && host.getBoundingClientRect().bottom <= 0)) {
       host.style.minHeight = prev;
       host.innerHTML = ""; host.appendChild(alt);
       holdSizer(host, iso);
+      keepVisaRoom(host, iso, r0);
     }
     host.innerHTML = ""; host.hidden = false;
     ensureVisaMatrix().then(() => { if (ccGuideIso === iso) renderGuideVisa(iso); })
@@ -4201,12 +4293,22 @@ function renderGuideVisa(iso) {
     return;
   }
   const held = host.dataset.for === iso ? host.style.minHeight : "";
+  // This guide's line as it was on screen, for a passport whose line came
+  // in shorter (keepVisaRoom): the room stays for the line drawn now too.
+  const kept = host.dataset.keep === iso ? held : "";
+  if (!kept) delete host.dataset.keep;
+  // The room this guide's line was held at while the matrix loaded (the
+  // served line kept above a scrolled reader's screen): a shorter line keeps
+  // it there too (keepVisaRoom).
+  const r0 = held && !kept && !host.hidden ? host.getBoundingClientRect() : null;
   host.style.minHeight = "";
   const info = visaInfo(iso, passport);
   if (info && info.home) {
     host.hidden = false;
     host.innerHTML = `<span class="visa vfree">🛂 Home</span>
       <span class="guidevisa-txt">Your home country — no visa needed.</span>`;
+    host.style.minHeight = kept;
+    if (!kept) keepVisaRoom(host, iso, r0);
     return;
   }
   if (!info) { host.hidden = true; return; }
@@ -4225,7 +4327,7 @@ function renderGuideVisa(iso) {
       linkWait = true;
       fetchAdv(src).then(() => {
         if (ccGuideIso === iso) renderGuideVisa(iso);
-      }).catch(() => { if (ccGuideIso === iso) host.style.minHeight = ""; });
+      }).catch(() => { if (ccGuideIso === iso) host.style.minHeight = kept; });
     }
   }
   const link = href ? ` <a href="${esc(href)}" target="_blank" rel="noopener">official details ↗</a>` : "";
@@ -4242,6 +4344,40 @@ function renderGuideVisa(iso) {
   // has the link) stays until the redraw, or the line, a line shorter without
   // the link for a moment, took the advisory and all under it up and back.
   if (linkWait && held) host.style.minHeight = held;
+  else if (kept) host.style.minHeight = kept;
+  else keepVisaRoom(host, iso, r0);
+}
+// The visa line of the guide the page was served for, while its server
+// stand-in (the US passport's line) is on screen, in view (r0, its box then),
+// for a reader whose passport's line is shorter (a From the geo seed brought
+// after the first paint: a Briton on England, "Home", 22px under the US line's
+// 40 at 1280): the room on screen stays, here and for the line drawn when the
+// matrix lands (data-keep, renderGuideVisa), so nothing under the line moves.
+// Taken at once, it took its column up 18px under a reader at the stays: from
+// 900px the left column moves on its own (index.html .guidegrid), and the
+// whole of it from the advisory down was in view (CLS 0.005 against main's
+// 0.003, where the trip and AI buttons beside the line took up half). The
+// served line kept above a scrolled reader's screen keeps its room too when
+// the matrix's line comes in shorter (keepRoomInView). Below the screen the
+// line takes its own height.
+function keepVisaRoom(host, iso, r0) {
+  if (keepRoomInView(host, r0)) host.dataset.keep = iso;
+}
+// A block that was on screen or above it (r0, its box as painted) and comes
+// in shorter keeps that room, so nothing under it moves under the reader;
+// true when it does. Above the screen Chrome's scroll anchoring was to take
+// it up, but from 900px the anchor can sit in the other column, and a script
+// scroll in the same frame (releaseSsrRoom) cancels it: a Briton's visa line
+// on England (60px to 22 at 900) took the left column 38px up under a reader
+// at the page's foot, scored with the newsletter box (CLS 0.49 in 1 load of
+// 2; 768: 0.0089 against main's 0.0046). Below the screen, or no shorter,
+// it takes its own height.
+function keepRoomInView(host, r0) {
+  if (!r0 || r0.bottom - r0.top <= 0 || r0.top >= window.innerHeight) return false;
+  const h = r0.bottom - r0.top;
+  if (h <= Math.max(parseFloat(host.style.minHeight) || 0, host.offsetHeight || 0) + 0.5) return false;
+  host.style.minHeight = h + "px";
+  return true;
 }
 // This guide's visa line as another passport reads it, unseen: the server's
 // stand-in (guide_sizers.visa_passports, a <template> after #guideVisa, one
@@ -4410,9 +4546,33 @@ function renderGuideSafety(iso) {
   // fetch — so .filling keeps that height until the last has landed: the
   // first step alone is ~70px, and the guide under it rode up 100px and back
   // down a frame later (768 and phones).
+  // The page's own guide served without its stand-in (Canada's notes not
+  // cached when it was rendered: the first render after a restart, which the
+  // edge then serves for 5 minutes; a country Canada doesn't write about)
+  // is held at its level's usual height, and a block that comes in shorter
+  // keeps that room on screen or above it (keepRoomInView): from 900px the
+  // advisory heads the left column, which moves on its own, and the chart,
+  // the month fold and What's in season went up under a reader at the stays
+  // (Canada at 1000: 78px, CLS 0.029, where main's shared row with the stays
+  // moved nothing).
+  const bare = iso === window.__WGGC__ && !host.dataset.drawn && !host.querySelector(".gsizer");
   holdSizer(host, iso);
   host.innerHTML = ""; host.hidden = false; host.classList.add("filling");
-  const done = () => { if (ccGuideIso === iso) { host.classList.remove("filling"); host.style.minHeight = ""; } };
+  // Without its stand-in the block can grow as it fills (its level's usual
+  // height is a floor): renderGuide waits for that before it lets the
+  // crawler block's room go (releaseSsrRoom scrolls the guide's foot back
+  // into view, and a block growing over it then moved what was on screen:
+  // Ethiopia at 1000, the first render after a restart, scrolled 2000, CLS
+  // 0.102 against main's 0.003). With its stand-in it is its own height.
+  let filled = () => {};
+  const settled = bare ? new Promise((r) => { filled = r; }) : Promise.resolve();
+  const done = () => {
+    filled();
+    if (ccGuideIso !== iso) return;
+    const r0 = bare && !host.hidden ? host.getBoundingClientRect() : null;
+    host.classList.remove("filling"); host.style.minHeight = ""; host.dataset.drawn = iso;
+    keepRoomInView(host, r0);
+  };
   ensureAdvisories().then(() => {
     if (ccGuideIso !== iso) return;
     const meta = advisoryMetaByIso();
@@ -4471,6 +4631,7 @@ function renderGuideSafety(iso) {
     Promise.resolve(renderWatchouts(iso)).then(() => renderGuideHealth(iso)).catch(() => {}).then(done);
   }, () => renderGuideSafetySnapshot(iso).then(() => { if (ccGuideIso === iso && !host.firstChild) host.hidden = true; done(); }))
     .catch(() => { if (ccGuideIso === iso && !host.firstChild) host.hidden = true; done(); });
+  return settled;
 }
 // Advisories didn't load: the dated badge the snippet and SSR state (the US
 // State Dept's level, or whoever filled its gap), attributed and dated, so
@@ -6883,7 +7044,7 @@ function setHomeCur(code, manual, viewOnly) {
   // an open guide must not keep showing the previous one (the fare chart's
   // display currency falls back to homeBase when unpinned; its fetch is
   // cached, so this only re-runs the conversion).
-  if (changed && ccGuideIso) { renderGuideFx(ccGuideIso); renderGuideFares(ccGuideIso); }
+  if (changed && ccGuideIso) guideFareRedraw(ccGuideIso, true);
   syncSubCur();   // newsletter currency pickers the reader hasn't touched follow it
 }
 
@@ -7553,7 +7714,7 @@ function askValueFlightValue(origin, seq, attempt) {
     refreshGuidePrompt();
     // A guide on screen grades and colours its fares by these ranges: it
     // waited for them (renderGuideGrades) and is drawn with them now.
-    if (seq === _vfSeq && ccGuideIso) { renderGuideGrades(ccGuideIso); renderGuideFares(ccGuideIso); }
+    if (seq === _vfSeq && ccGuideIso) { renderGuideGrades(ccGuideIso); guideFareRedraw(ccGuideIso); }
   });
 }
 document.addEventListener("visibilitychange", () => {
@@ -7596,7 +7757,7 @@ async function loadValueFlights(silent) {
       if (!(flightValue && flightValue.origin === origin) || flightValue.filling) askValueFlightValue(origin, seq, 0);
       // A guide opened before fares arrived rendered its fare strip against
       // nothing and stayed hidden — give it its data now, its AI panel too.
-      if (ccGuideIso) { renderGuideFares(ccGuideIso); renderGuideGrades(ccGuideIso); refreshGuidePrompt(); }
+      if (ccGuideIso) { guideFareRedraw(ccGuideIso); renderGuideGrades(ccGuideIso); refreshGuidePrompt(); }
     }
   } catch (e) {
     if (seq !== _vfSeq) return;
@@ -9728,7 +9889,7 @@ function renderAIPanel(host, prompt, refresh) {
         : ' data-tip="' + esc("Too long for " + s.name + "'s link: this copies it and opens a new chat to paste into") + '" title="">Copy &amp; open ')
       + esc(s.name) + " ↗</a>";
   }).join("");
-  host.hidden = false;
+  host.hidden = false; host.removeAttribute("data-wait");
   host.innerHTML =
     '<div class="airow">'
     + '<button type="button" class="aiact" data-act="copy">📋 Copy prompt</button>' + links
@@ -10016,7 +10177,8 @@ function renderGuideAI(iso) {
     + '\'s season, visa rules and local prices already filled in.'
     + ' Copy it, or open it in ChatGPT, Claude, Grok or Perplexity.">'
     + '✨ Plan ' + esc(name) + ' with AI →</button>'
-    + '<div id="guideAIPanel" class="aipanel" hidden></div>';
+    + (_aiOpenFor === iso ? '<div id="guideAIPanel" class="aipanel" data-wait>' + aiPanelShape(iso) + "</div>"
+      : '<div id="guideAIPanel" class="aipanel" hidden></div>');
   $("guideAIBtn").onclick = () => openGuideAI(iso);
   $("guideTripBtn").onclick = () => {
     const had = document.activeElement === $("guideTripBtn");
@@ -10070,9 +10232,27 @@ function tripToastLink() {
 async function openGuideAI(iso) {
   const all = Promise.allSettled([aiGather([iso], true), faresLanded(3000)]);
   await capWait(all, 3000);
+  // The link's wait is over: a guide drawn from now on holds no room for it
+  // (one switched away from and back to would have kept an unseen panel).
+  if (_aiOpenFor === iso) _aiOpenFor = null;
   if (ccGuideIso !== iso) return;
   renderAIPanel($("guideAIPanel"), buildCountryAIPrompt(iso));
   all.then(refreshGuidePrompt);
+}
+// A "Plan with AI" link (?tab=guide&gc=XX&ai=1) opens the panel once its
+// prompt is gathered (openGuideAI waits up to 3 s). Until then the guide it
+// opens holds the panel's room, unseen ([data-wait], styles.css): the panel
+// as renderAIPanel draws it, its links and its nine-row box, without the
+// prompt. From 900px it opens under the "Things to do in X" line, and
+// arriving 0.6 s after the guide it took the whole list under it down 309px
+// (CLS 0.07 at 1280, a load).
+function aiPanelShape(iso) {
+  const prompt = buildCountryAIPrompt(iso);
+  return '<div class="airow"><button type="button" class="aiact" tabindex="-1">📋 Copy prompt</button>'
+    + AI_SITES.map((s) => '<a class="aiact">' + (aiLink(s, prompt).fits ? "Open in " : "Copy &amp; open ")
+      + esc(s.name) + " ↗</a>").join("")
+    + '</div><textarea class="aitext" readonly rows="9" tabindex="-1"></textarea>'
+    + '<p class="hint">Paste it into any AI, or open one above. <span class="muted">ⓘ</span></p>';
 }
 // An open guide panel drawn again from what has landed since (refresh: no
 // change, no redraw). loadValueFlights calls it as the fares and their
@@ -13169,20 +13349,26 @@ let zoneDrawnIso = null;
 function syncZoneMarks(iso) {
   if (zoneDrawnIso !== iso || ccGuideIso !== iso) return;
   const w = _watchoutCache[iso];
-  for (const el of document.querySelectorAll("#actDetail .zonemark[data-zm]")) {
-    if (zoneTipFor(iso, +el.dataset.zm, w) !== (el.dataset.tip || "")) el.outerHTML = zoneSpan(iso, +el.dataset.zm, w);
+  // The things to do's markers, and What's in season's under the chart.
+  for (const host of ["#actDetail", "#guideSeason"]) {
+    for (const el of document.querySelectorAll(host + " .zonemark[data-zm]")) {
+      if (zoneTipFor(iso, +el.dataset.zm, w) !== (el.dataset.tip || "")) el.outerHTML = zoneSpan(iso, +el.dataset.zm, w);
+    }
   }
 }
 
 function renderActivity(iso) {
+  const host = $("actDetail");
   const a = activities[iso];
   const name = countryName(iso), nameT = countryNameInText(iso);   // nameT: "in the Bahamas"
   zoneDrawnIso = iso;   // its markers, drawn below, are the ones syncZoneMarks may touch
-  if (!a) { $("actDetail").innerHTML = `<div class="besthead"><h2>Things to do in ${esc(nameT)}</h2></div><p class="hint">No curated activity profile yet.</p>`; return; }
-  // The travel month the rest of the page plans for (?vmn=, a month-bar
-  // click), not the calendar month: stays and the AI prompt already followed
-  // it, and this list was the one block still saying "now".
-  const m = travelMonth();
+  // Right under the photos (index.html), so it is drawn to the height the
+  // server's stand-in (guide_sizers.acts: the same markup) held from the
+  // first paint: each row's photo slot is the photo's size (styles.css), and
+  // the tours button keeps its room while it waits (below).
+  // The heading alone, the rest in .actbody: from 900px the heading shares
+  // its line with the trip and AI buttons (index.html .actwrap, styles.css).
+  if (!a) { host.innerHTML = `<div class="besthead"><h2>Things to do in ${esc(nameT)}</h2></div><div class="actbody"><p class="hint">No curated activity profile yet.</p></div>`; return; }
   const tags = a.profile.map((p) =>
     `<span class="chip2">${PROFILE_EMOJI[p] ? PROFILE_EMOJI[p] + " " : ""}${esc(p)}</span>`).join("");
   // Canada's notes, if in hand: a marker never quotes a block they show changed.
@@ -13193,14 +13379,73 @@ function renderActivity(iso) {
     const desc = (typeof x === "object" && x.d) ? x.d : "";
     // Photo subject via activitySubject() — the hero carousel de-dupes against
     // the same derivation, so each image appears exactly once on the page.
-    // Thumb loads async; rows without a clean photo just stay text-only.
-    const subj = activitySubject(x);
-    return `<li><span class="actemoji">${activityEmoji(label)}</span><span class="actmain">`
+    // Thumb loads async into its slot, which has the photo's size already:
+    // a row whose subject has no clean photo shows its own emoji, faint, in
+    // the slot's soft tint (data-emo, styles.css .actthumbslot.none).
+    const subj = activitySubject(x), emo = activityEmoji(label);
+    return `<li><span class="actemoji">${emo}</span><span class="actmain">`
       + `<span class="actlabel">${esc(label)}${zoneMarkHTML(iso, "activity", label, zw)}</span>`
       + (desc ? `<span class="actdesc">${esc(desc)}</span>` : "")
-      + `</span><span class="actthumbslot" data-subj="${esc(subj)}" data-place="${esc(label)}"></span></li>`;
+      + `</span><span class="actthumbslot" data-subj="${esc(subj)}" data-place="${esc(label)}" data-emo="${esc(emo)}"></span></li>`;
   }).join("");
-  const seas = (a.seasonal || []).map((s) => {
+  const vis = isVisited(iso) ? '<span class="visited-tag">✓ visited</span>' : "";
+  // The one-line summary is BACK (it was dropped as restating the bullets):
+  // the SSR body and the meta description are built from it, and hydration
+  // deleting it meant the rendered DOM Google indexes no longer contained the
+  // sentence the snippet promises. One muted line is the honest price.
+  const summary = (a.summary || "").trim();
+  // The tours button waits like the stays do: none where any government
+  // says "do not travel" (guideNoBookings). Until that is known it keeps its
+  // room, unseen (data-wait), where this guide's stand-in has it (the server
+  // knew of no "do not travel") or where there is no stand-in (a guide
+  // opened in the app: most countries get it); hidden, taking none, where
+  // the stand-in has none. Hidden while waiting as it was, the button came
+  // a line later and took the whole guide under it down.
+  const nb = guideNoBookings(iso);
+  const sz = nb == null ? host.querySelector(".gsizer") : null;
+  const wait = nb == null && !(sz && sz.dataset.for === iso && !sz.querySelector(".guidetours"));
+  const tours = nb === true ? "" : `<div class="guidetours"${nb === false ? "" : wait ? " data-wait" : " hidden"}>
+    <a class="viatorbtn" href="${viatorURL(name)}" target="_blank" rel="sponsored nofollow noopener"
+       title="Browse bookable tours & experiences in ${esc(nameT)} on Viator">🎟️ Book tours &amp; activities in ${esc(nameT)} <span class="muted">on Viator</span> <span class="ext">↗</span></a>
+    <p class="affnote">Affiliate link — we may earn a commission, at no extra cost to you.</p></div>`;
+  // h3 under the h2 (an h4 skipped a level); .acth3 keeps the h4's size.
+  // What's in season left this block: it is about timing, and sits under the
+  // weather chart.
+  // No "· Asia" on this heading: the weather heading already says it.
+  host.innerHTML = `
+    <div class="besthead"><h2>Things to do in ${esc(nameT)} ${vis}</h2></div><div class="actbody">
+    ${summary ? `<p class="actsummary muted">${esc(summary)}</p>` : ""}
+    <div class="chips">${tags}</div>
+    <h3 class="acth3">🎒 Top things to do</h3>
+    <ul class="actlist">${acts}</ul>${tours}</div>`;
+  if (nb == null) {
+    const settle = () => {
+      const t = host.querySelector(".guidetours");
+      if (!t || ccGuideIso !== iso) return;
+      if (guideNoBookings(iso) !== false) t.remove(); else { t.hidden = false; t.removeAttribute("data-wait"); }
+    };
+    ensureBookingsKnown().then(settle, settle);
+  }
+  return loadActivityThumbs(iso);   // settles once every row's photo is in or known missing
+}
+
+// "What's in season" under the weather chart and the month table
+// (index.html #guideSeason): what nature and the calendar are doing, row by
+// row, for the travel month the rest of the page plans for (?vmn=, a
+// month-bar click), not the calendar month. It was the second half of
+// "Things to do in X" and left it (round 15): it is about timing, and that
+// block now sits right under the photos. The server writes this block for
+// the month a first visit plans for (guide_sizers.season: the same markup,
+// unseen); another month changes only the tags' words, which keep one
+// width (styles.css), so it is as tall for any month. No seasonal list,
+// nothing: the block takes no room (styles.css).
+function renderGuideSeason(iso) {
+  const host = $("guideSeason");
+  if (!host) return;
+  const a = activities[iso], m = travelMonth();
+  // Canada's notes, if in hand: a marker never quotes a block they show changed.
+  const zw = _watchoutCache[iso];
+  const seas = ((a && a.seasonal) || []).map((s) => {
     const on = s.months.includes(m);
     // A marked row's words and ⓘ are one flex item, as an activity's label is.
     const zm = zoneMarkHTML(iso, "seasonal", s.what, zw);
@@ -13214,48 +13459,17 @@ function renderActivity(iso) {
       ${s.d ? `<span class="seasdesc">${esc(s.d)}</span>` : ""}
     </div>`;
   }).join("");
-  const vis = isVisited(iso) ? '<span class="visited-tag">✓ visited</span>' : "";
-  // The one-line summary is BACK (it was dropped as restating the bullets):
-  // the SSR body and the meta description are built from it, and hydration
-  // deleting it meant the rendered DOM Google indexes no longer contained the
-  // sentence the snippet promises. One muted line is the honest price.
-  const summary = (a.summary || "").trim();
-  // The tours button waits like the stays do: none where any government
-  // says "do not travel" (guideNoBookings), hidden until that is known.
-  const nb = guideNoBookings(iso);
-  const tours = nb === true ? "" : `<div class="guidetours"${nb === false ? "" : " hidden"}>
-    <a class="viatorbtn" href="${viatorURL(name)}" target="_blank" rel="sponsored nofollow noopener"
-       title="Browse bookable tours & experiences in ${esc(nameT)} on Viator">🎟️ Book tours &amp; activities in ${esc(nameT)} <span class="muted">on Viator</span> <span class="ext">↗</span></a>
-    <p class="affnote">Affiliate link — we may earn a commission, at no extra cost to you.</p></div>`;
-  // h3 under the h2 (an h4 skipped a level); 1em keeps the h4's size.
-  const todo = `<h3 style="font-size:1em;margin:.6em 0 .2em">🎒 Top things to do</h3>
-    <ul class="actlist">${acts}</ul>${tours}`;
-  // Things to do beside what's in season on a desktop (.actgrid, styles.css);
-  // the season rows were each a card-wide line with the months a thousand
-  // pixels from their label. Phones stack them as before.
-  const seasHead = m === curMonth() ? "🗓️ What's in season now" : `🗓️ What's in season in ${MONTHS[m - 1]}`;
-  // No "· Asia" on this heading: the weather heading just above already says it.
-  $("actDetail").innerHTML = `
-    <div class="besthead"><h2>Things to do in ${esc(nameT)} ${vis}</h2></div>
-    ${summary ? `<p class="actsummary muted">${esc(summary)}</p>` : ""}
-    <div class="chips">${tags}</div>
-    ${seas ? `<div class="actgrid"><div>${todo}</div><div><h3 style="font-size:1em;margin:.6em 0 .2em">${seasHead}</h3>${seas}</div></div>` : todo}`;
-  if (nb == null) {
-    const settle = () => {
-      const t = $("actDetail").querySelector(".guidetours");
-      if (!t || ccGuideIso !== iso) return;
-      if (guideNoBookings(iso) !== false) t.remove(); else t.hidden = false;
-    };
-    ensureBookingsKnown().then(settle, settle);
-  }
-  return loadActivityThumbs(iso);   // settles once every row's photo is in or known missing
+  const head = m === curMonth() ? "🗓️ What's in season now" : `🗓️ What's in season in ${MONTHS[m - 1]}`;
+  host.innerHTML = seas ? `<h3 class="acth3">${head}</h3>${seas}` : "";
 }
 
 // ---- per-activity photo thumbnails ------------------------------------------
 // Each "top things to do" row gets a small photo of its place (same Wikipedia
 // pageimages source as the hero carousel), clickable to a full-screen view —
-// visualize on-page instead of clicking out. Rows whose subject doesn't
-// resolve to a clean photo silently stay text-only.
+// visualize on-page instead of clicking out. Each photo fills a slot that
+// already has its size (styles.css .actthumbslot), so a row is as tall from
+// the first paint as with its photo; a row whose subject doesn't resolve to
+// a clean photo keeps the slot's soft tint.
 const _actPhotoCache = {};
 async function actPhoto(subject, country) {
   const key = subject + "|" + country;
@@ -13276,11 +13490,16 @@ function loadActivityThumbs(iso) {
   const country = countryName(iso);
   const used = new Set();   // two rows resolving to the same image: first one wins
   const shown = [];         // [img, photo] — credited in one batch once all land
+  // A row left without a photo (none found, or the same picture as a row
+  // above) shows its emoji in the slot instead: a plain tinted box read as a
+  // photo that failed to load, on 233 of 760 rows (136 guides).
+  const none = (slot) => { slot.classList.add("none"); slot.setAttribute("aria-hidden", "true"); };
   const rows = Promise.all([...document.querySelectorAll("#actDetail .actthumbslot[data-subj]")].map(async (slot) => {
     const p = await actPhoto(slot.dataset.subj, country);
-    if (!p || ccGuideIso !== iso || slot.childElementCount) return;
+    if (ccGuideIso !== iso || slot.childElementCount) return;
+    if (!p) { none(slot); return; }
     const k = fileKey(p.full);
-    if (used.has(k)) return;
+    if (used.has(k)) { none(slot); return; }
     used.add(k);
     // Derive a lightweight thumb from the API's URL (standard MediaWiki
     // size-in-path); fall back to the big one if that variant doesn't exist.
@@ -13301,7 +13520,9 @@ function loadActivityThumbs(iso) {
     img.alt = (place || "Photo") + " — open the photo viewer";
     img.title = "view photo";
     img.tabIndex = 0; img.setAttribute("role", "button");
-    img.onerror = () => { img.onerror = null; img.src = p.thumb; };
+    img.onerror = () => { img.onerror = () => { img.remove(); none(slot); }; img.src = p.thumb; };
+    // It fades in over the slot's tint once it has loaded (styles.css).
+    img.onload = () => img.classList.add("in");
     img.src = small;
     const open = () => openLightboxSingle({ ...p, place });
     img.addEventListener("click", open);
@@ -14130,10 +14351,12 @@ function setFlexFocus(m, guideDrawn) {
   if (loaded.flights && flightsData && flightsData.configured) renderFlights();
 }
 // The guide's parts that read the travel month, and the month they last drew.
+// (Not the things to do: they read no month since What's in season left
+// them, and drawn again their photos went back to the tint and faded in.)
 let guideMonthDrawn = null;
 function redrawGuideMonth(iso) {
   guideMonthDrawn = travelMonth();
-  renderCountryClimate(iso); renderGuideStay(iso); renderGuideAI(iso); renderActivity(iso); renderGuideFares(iso); renderGuideGrades(iso);
+  renderCountryClimate(iso); renderGuideSeason(iso); renderGuideStay(iso); renderGuideAI(iso); guideFareRedraw(iso); renderGuideGrades(iso);
 }
 // A guide drawn behind its tab, brought to the travel month however that
 // moved. A month picked on Top Picks never redrew it: a Japan guide left on
@@ -14891,6 +15114,9 @@ async function shareCurrent() {
 // (priorities + visited list); post-phase sets controls after tabs exist.
 const sharedQ = new URLSearchParams(location.search);
 const GC_RE = /^[A-Z]{2}(-[A-Z]{3})?$/;   // guide codes: JP, and GB-SCT-style home nations
+// The guide a "Plan with AI" link opens with its panel open (postApplyShared,
+// openGuideAI): renderGuideAI holds the panel's room for it until then.
+let _aiOpenFor = sharedQ.get("ai") && GC_RE.test(sharedQ.get("gc") || "") ? sharedQ.get("gc") : null;
 
 function preApplyShared() {
   if (![...sharedQ.keys()].length) return;

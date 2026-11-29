@@ -1,22 +1,48 @@
-"""The guide's two-column grid and the crawler block's hand-off, as far as
+"""The guide's two columns and the crawler block's hand-off, as far as
 layout shift goes (index.html .guidegrid, styles.css, app.js renderGuide):
 
   - the grid's blocks stay in the phone's (and a screen reader's) order —
-    visa, safety, AI, chart, month table, fare column, rule, stays — and from
-    900px the stays are placed in row 2, above blocks the HTML sends first;
+    visa, safety, chart, month table, What's in season, fare column, rule,
+    stays — the two
+    column wrappers only group neighbours (.lcol: visa, safety; .gcol:
+    What's in season, fares, rule, stays) and are display:contents below
+    900px, so a phone lays out the same boxes;
+  - from 900px each column stacks on its own: visa + safety (row 1), the
+    chart (row 2) and the folded month table (row 3, the grid's one
+    flexible row) on the left; the stays, then the fares, then What's in
+    season on the right from the top (rows 1-3; Doug, 2026-11-28); the month
+    table, opened, fits the left column as it fits a phone;
   - so until anything follows the grid (all of it has arrived), styles.css
-    keeps every row under the first unseen in its place, and the grid is
+    keeps every block but the visa line unseen in its place, and the grid is
     followed by an element in index.html, or the rule would never let go;
-  - nothing in styles.css or app.js un-hides those rows before that;
-  - renderGuide's hand-off of #ssrGuide, run under jsc as written: its height
-    is pinned and it leaves scroll anchoring before its words go, the room
-    gives up what the activities take as they grow (never taking any back),
-    measured as the span under the rule over them, so the margins the
-    crawler block's words lent through its edges stay in it, and
-    releaseSsrRoom gets it two frames after the activities settle, once;
-  - releaseSsrRoom (run under jsc) keeps the newsletter box where a reader
-    at, over or past the leftover room sees it, scrolling only by what it
-    measures, and moves nothing for a reader above the room.
+  - nothing in styles.css or app.js un-hides them before that;
+  - from 900px the fare column (over What's in season) holds its FX line
+    at 86px and draws it at 86px too, drops a block that never came once it
+    settles, and the advisory is held at its own per-level heights, not the
+    rows';
+  - the stand-ins the server writes (fxtracker/guide_sizers.py) land inside
+    their own blocks, in the columns they stand in for, on a rendered guide;
+  - the server holds the fares strip for England, Scotland and Wales, which
+    draw the UK's (server._fare_strip_hint);
+  - the card: the photos, "Things to do in X" with the trip and AI buttons
+    (.actwrap: the block, then the buttons), the jump buttons (When to go,
+    Where to stay), the grid, a rule, the crawler block last; from 900px the
+    buttons sit at the right end of the "Things to do in X" heading line
+    (.actwrap a grid: the heading, the two buttons, the AI panel under that
+    line, then the rest of the block, .actbody), below it they follow the
+    list;
+  - renderGuide's hand-off of #ssrGuide, run under jsc as written: its
+    height is pinned and it leaves scroll anchoring before its words go,
+    then set so the span under the rule over it (to the card's foot) is what
+    it was with its words in, so the margins they lent through its edges
+    stay in it; the activities, held by their own stand-in at the top, are
+    no longer its neighbour and change nothing in it; releaseSsrRoom gets it
+    two frames after the activities settle, once;
+  - releaseSsrRoom (run under jsc) moves nothing on the reader's screen
+    and never their place: the room's parts off screen go at once (the part
+    above with a scroll of that much, measured), the part on screen stays
+    blank until it has left the screen (an IntersectionObserver), then goes
+    the same way; the newsletter box stays below the screen, its shadow too.
 
     /usr/bin/python3 scripts/test_guide_grid_order.py
 """
@@ -74,42 +100,299 @@ def label(el):
     return "#" + a["id"] if a.get("id") else el[0] + "." + (a.get("class") or "").split(" ")[0]
 
 
+def gcls(el):
+    return (el[1].get("class") or "").split()
+
+
+def flat(children):
+    """The blocks as a phone lays them out: the .lcol and .gcol wrappers are display:contents there."""
+    out = []
+    for c in children:
+        if c[0] == "div" and ("gcol" in gcls(c) or "lcol" in gcls(c)):
+            out += flat(c[2])
+        else:
+            out.append(c)
+    return out
+
+
+PHONE = ["#guideVisa", "#guideSafety", "#bestDetail", "{{GUIDE_MONTHS}}", "#guideSeason",
+         "div.farecol", "hr.softrule", "div.staycol"]
 t = Tree()
 t.feed(HTML)
 hit = find(t.root, lambda e: e[0] == "div" and (e[1].get("class") or "").split(" ")[0] == "guidegrid")
 grid, card = hit if hit else (None, None)
-order = [label(c) for c in grid[2]] if grid else []
 # {{GUIDE_VISA_ALT}}: the visa line's stand-ins for other passports, a <template>
 # and a script (guide_sizers.visa_passports); {{FM_PICK}}: a script that sets
 # the fares strip's room for the reader's From (server.py _FM_PICK) — nothing
-# that lays out.
-results.append(ok(order == ["#guideVisa", "{{GUIDE_VISA_ALT}}", "#guideSafety", "#guideAI", "#bestDetail",
-                            "{{GUIDE_MONTHS}}", "{{FM_PICK}}", "div.farecol", "hr.softrule", "div.staycol"],
-                  "the grid's blocks are in the phone's reading order: %s" % order))
+# that lays out, so no block of the grid; each sits right beside what it acts on.
+INERT_TOKENS = ("{{GUIDE_VISA_ALT}}", "{{FM_PICK}}")
+raw = [label(c) for c in flat(grid[2])] if grid else []
+order = [x for x in raw if x not in INERT_TOKENS]
+results.append(ok(order == PHONE, "the grid's blocks are in the phone's reading order: %s" % order))
+results.append(ok(all(x in raw for x in INERT_TOKENS)
+                  and raw.index("{{GUIDE_VISA_ALT}}") == raw.index("#guideVisa") + 1
+                  and raw.index("{{FM_PICK}}") + 1 == raw.index("div.farecol"),
+                  "the visa line's other stand-ins follow it, the strip's script comes right before the fare column: %s" % raw))
+top = [(label(c), [label(k) for k in c[2] if label(k) not in INERT_TOKENS] if {"gcol", "lcol"} & set(gcls(c)) else None)
+       for c in grid[2]] if grid else []
+results.append(ok(top == [("div.lcol", ["#guideVisa", "#guideSafety"]), ("#bestDetail", None),
+                          ("{{GUIDE_MONTHS}}", None),
+                          ("div.gcol", ["#guideSeason", "div.farecol", "hr.softrule", "div.staycol"])],
+                  "the two column wrappers group only neighbours, visa + safety and What's in season, fares, rule, "
+                  "stays: %s" % top))
+inwrap = {label(c): [label(k) for k in c[2]] for c in (grid[2] if grid else []) if {"gcol", "lcol"} & set(gcls(c))}
+results.append(ok("{{GUIDE_VISA_ALT}}" in inwrap.get("div.lcol", []) and "{{FM_PICK}}" in inwrap.get("div.gcol", []),
+                  "the visa stand-ins sit in the left wrapper with the visa line, the strip's script in the right one with the fares"))
 after = []
 if card:
     i = next(k for k, c in enumerate(card[2]) if c is grid)
     after = [label(c) for c in card[2][i + 1:] if c[0] != "#token"]
-results.append(ok(len(after) > 0 and after[0] == "hr.softrule" and "#actDetail" in after,
-                  "an element follows the grid in its card (what lets styles.css show it): %s" % after[:3]))
+results.append(ok(len(after) > 0 and after[0] == "hr.softrule" and after[-1] == "#ssrGuide",
+                  "an element follows the grid in its card (what lets styles.css show it), the crawler block last: %s" % after))
+# The card: "Things to do in X" right under the photos (Doug, 2026-11-27: a
+# reader first decides whether they want to go) with the trip and AI buttons
+# (.actwrap: the block, then the buttons, so a phone reads the list first),
+# then the jump buttons, the two columns, and the crawler block last. The jump
+# buttons no longer offer "What to do": it is right above them.
+cardkids = [label(c) for c in card[2] if c[0] != "#token"] if card else []
+results.append(ok(cardkids == ["div.charthead", "#guideHero", "div.actwrap", "nav.guidejump", "div.guidegrid",
+                               "hr.softrule", "#ssrGuide"],
+                  "the card: photos, things to do + buttons, jump buttons, the grid, ..., the crawler block last: %s" % cardkids))
+aw = find(card, lambda e: e[0] == "div" and "actwrap" in gcls(e)) if card else None
+awkids = [label(c) for c in aw[0][2]] if aw else []
+results.append(ok(awkids == ["#actDetail", "{{ACTS_VISITED}}", "#guideAI"]
+                  and [label(c) for c in find(aw[0], lambda e: e[1].get("id") == "actDetail")[0][2]] == ["{{GUIDE_ACTS}}"]
+                  and [label(c) for c in find(aw[0], lambda e: e[1].get("id") == "guideAI")[0][2]] == ["{{GUIDE_AI}}"],
+                  "the things to do (and the token of its visited-tag script), then the trip and AI buttons, each "
+                  "with its stand-in's token: %s" % awkids))
+results.append(ok(grid is not None and not find(grid, lambda e: e[1].get("id") == "guideAI"),
+                  "the AI block left the grid"))
+navel = find(card, lambda e: e[0] == "nav") if card else None
+gos = [k[1].get("data-go") for k in navel[0][2]] if navel else []
+results.append(ok(gos == ["bestDetail", "guideStay"],
+                  "the jump buttons: When to go and Where to stay only (%s)" % gos))
 
-# styles.css: from 900px the stays sit in row 2, the chart and fare column in
-# row 3 — so the rows under the first wait for the whole grid.
+# styles.css: below 900px the wrappers are no box at all; from 900px each is
+# a flex column — visa + safety in row 1 on the left (the chart under them in
+# row 2, the folded month table in row 3, the flexible one), stays + fares +
+# What's in season in rows 1-3 on the right (Doug, 2026-11-28: the right
+# column was the shorter on every guide) — so each side stacks on its own.
+outside = re.sub(r"@media[^{]*\{(?:[^{}]|\{[^{}]*\})*\}", "", CSS)
+results.append(ok(re.search(r"^\.lcol, \.gcol \{ display: contents; \}$", outside, re.M)
+                  and not re.search(r"\.[lg]col[^{]*\{[^}]*display: (?!contents)", outside),
+                  "below 900px .lcol and .gcol are display:contents (outside every media query), and nothing else sets their display"))
 m900 = [b for b in re.findall(r"@media \(min-width: 900px\) \{(.*?)\n\}", CSS, re.S) if ".guidegrid" in b]
 blk = m900[0] if m900 else ""
-results.append(ok(re.search(r"\.guidegrid \.staycol \{ grid-row: 2; grid-column: 2; \}", blk)
-                  and re.search(r"#bestDetail \{ grid-row: 3; grid-column: 1; \}", blk)
-                  and re.search(r"\.guidegrid \.farecol \{ grid-row: 3; grid-column: 2; \}", blk),
-                  "from 900px: stays in row 2, chart and fare column in row 3"))
-results.append(ok(".guidegrid:not(:has(+ *)) > :not(#guideVisa, #guideAI) { visibility: hidden; }" in blk,
-                  "from 900px, until anything follows the grid, its rows under the first are unseen"))
-results.append(ok(CSS.count(".guidegrid:not(:has(+ *))") == 1,
-                  "that rule exists once, in the 900px block only (below it the grid is a plain block in DOM order)"))
+results.append(ok(re.search(r"\.guidegrid \{ display: grid; grid-template-columns: 1fr 1fr; "
+                            r"grid-template-rows: auto auto 1fr;", blk)
+                  and ".gcol { display: flex; flex-direction: column; grid-row: 1 / 4; grid-column: 2; }" in blk
+                  and ".lcol { display: flex; flex-direction: column; grid-row: 1; grid-column: 1; }" in blk,
+                  "from 900px: a 2-column grid of rows auto auto 1fr, visa + safety a flex column in row 1 on "
+                  "the left, stays + fares + What's in season one in rows 1-3 on the right (from the top: no AI row "
+                  "over it)"))
+results.append(ok("#bestDetail { grid-row: 2; grid-column: 1; }" in blk and "#guideAI" not in blk
+                  and "#when-to-go { grid-row: 3; grid-column: 1; }" in blk
+                  and not re.search(r"#guideAI\s*\{[^}]*grid-(?:row|column)", CSS)
+                  and not re.search(r"#guide(?:Visa|Safety|Season)\s*\{[^}]*grid-(?:row|column)", CSS),
+                  "from 900px: the chart row 2 and the folded month table row 3 (the flexible one) on the left; "
+                  "nothing places an AI block or What's in season on the grid; visa and safety placed by their "
+                  "wrapper only (no shared first row)"))
+results.append(ok(".gcol > .staycol { order: -1; }" in blk and ".gcol > hr { display: none; }" in blk
+                  and ".gcol > #guideSeason { order: 1; }" in blk
+                  and not re.search(r"\.(?:farecol|staycol)[^{]*\{[^}]*order:", CSS.replace(".gcol > .staycol { order: -1; }", "")),
+                  "from 900px the right column reads stays, fares, What's in season (placed by order: the DOM keeps "
+                  "the phone's), and the phone's rule between the fares and the stays goes"))
+results.append(ok(re.findall(r"#when-to-go \{[^}]*\}", CSS) == ["#when-to-go { grid-row: 3; grid-column: 1; }"],
+                  "the month table is no longer a full-width row under both columns"))
+fit = re.search(r"@media \(max-width: 560px\), \(min-width: 900px\) \{\n((?:  [^\n]*\n)+)\}", CSS)
+results.append(ok(fit is not None and ".whentogo .wtg2 { display: block;" in fit.group(1)
+                  and ".whentogo th, .whentogo td { padding: 6px 5px; }" in fit.group(1),
+                  "the opened month table stacks each cell's second unit from 900px as on a phone, so it fits the left "
+                  "column as it fits 360px"))
+results.append(ok(not re.search(r"\.(?:staycol|farecol)\s*\{[^}]*grid-(?:row|column)", CSS),
+                  "nothing places the stays or the fares on the grid themselves (their wrapper does)"))
+results.append(ok(".guidegrid:not(:has(+ *)) > :not(.lcol),\n"
+                  "  .guidegrid:not(:has(+ *)) > .lcol > :not(#guideVisa) { visibility: hidden; }" in blk,
+                  "from 900px, until anything follows the grid, every block but the visa line is unseen"))
+results.append(ok(CSS.count(".guidegrid:not(:has(+ *))") == 2,
+                  "that rule (its two selectors) is in the 900px block only (below it the grid is a plain block in DOM order)"))
 
-# Nothing un-hides the grid's rows early: no rule sets them visible again and
-# app.js never sets an element's visibility.
+# The trip and AI buttons beside "Things to do in X" (.actwrap). From 900px a
+# grid whose items are the two blocks' own children (#actDetail and #guideAI
+# display: contents, their stand-ins' children the same): the heading line
+# (the heading, then each button at most 30% of it, a long name wrapping
+# inside it, so it is the heading that wraps, never the buttons onto a line of
+# their own), the AI panel under that line when opened, then the rest of the
+# block (.actbody: summary, chips, the list, the tours button) full width.
+# Below 900px nothing: the block, then the buttons after the list.
+aw900 = "".join(b for b in re.findall(r"@media \(min-width: 900px\) \{(.*?)\n\}", CSS, re.S) if ".actwrap" in b)
+results.append(ok(re.search(r"\.actwrap \{ display: grid; grid-template-columns: minmax\(0, 1fr\) "
+                            r"fit-content\(30%\) fit-content\(30%\);", aw900) is not None
+                  and ".actwrap > :is(#actDetail, #guideAI) { display: contents; }" in aw900
+                  and ".actwrap .besthead { grid-area: 1 / 1; }" in aw900
+                  and ".actwrap .tripbtn { grid-area: 1 / 2; }" in aw900
+                  and ".actwrap .aibtn { grid-area: 1 / 3; }" in aw900
+                  and ".actwrap .aipanel { grid-area: 2 / 1 / 3 / -1; }" in aw900
+                  and ".actwrap .actbody { grid-area: 3 / 1 / 4 / -1; }" in aw900,
+                  "from 900px .actwrap is a grid: the heading and the two buttons on one line, the AI panel under "
+                  "it, the rest of the block under that, full width"))
+results.append(ok(not re.search(r"\.actwrap[^{]*\{[^}]*display", re.sub(r"/\*.*?\*/", "", outside, flags=re.S))
+                  and "calc(50% - 6px)" not in CSS and "#guideAI { grid-row" not in CSS,
+                  "below 900px .actwrap is a plain block (the buttons follow the list); the grid's AI cell and its "
+                  "half-width buttons are gone"))
+
+# The fare column ends the right-hand column from 900px, so what it holds
+# sets the month table's top where that column is the longer: its FX line is
+# held at the half-width column's 86px. (Once the column has settled a block
+# that never came takes no room at every width: .guidefares[hidden],
+# .guidefx[hidden], checked below.) Below 900px the 86px rules are absent
+# (phones unchanged).
+fare900 = re.findall(r"@media \(min-width: 900px\) \{\n((?:  [^\n]*\n)+)\}", CSS)
+fblk = next((b for b in fare900 if ".farecol" in b), "")
+results.append(ok(".farecol.loading > #guideFx[hidden] { min-height: 86px; }" in fblk,
+                  "from 900px: the FX line held at 86px"))
+# Its heading takes one line or two in the column above ~1150px, by the
+# country: drawn at 86px too, it lands in exactly the room held for it.
+results.append(ok(".farecol > #guideFx:not([hidden]) { min-height: 86px; }" in fblk
+                  and CSS.count("#guideFx:not([hidden])") == 1,
+                  "from 900px the drawn FX line is 86px as held (a one-line heading no longer lifts the month table 18px)"))
+results.append(ok(".farecol.loading > [hidden] { display: block; visibility: hidden; }" in outside
+                  and ".farecol:not(.loading) > [hidden]" not in CSS,
+                  "the loading hold still applies at every width, and no wider rule than .guidefares[hidden] / "
+                  ".guidefx[hidden] hides a settled column's blocks"))
+# The advisory's held heights from 900px are its own (in the half-width
+# column it moves only the chart under it), not the old rows' (228 / 284px:
+# the stays + insurance beside it), rising with the level as on a phone
+# (1 < 2 < 4 < 3).
+def held(sel, media):
+    m = re.search(re.escape(media) + r" \{\n(?:  [^\n]*\n)*?  " + re.escape(sel) + r" \{ min-height: (\d+)px; \}", CSS)
+    return int(m.group(1)) if m else None
+SAFE = "#guideSafety:is(:empty, .filling)"
+lv = lambda n: '#tab-guide[data-level="%d"] ' % n + SAFE
+for media in ("@media (min-width: 900px)", "@media (min-width: 900px) and (max-width: 1149px)"):
+    hs = [held(lv(1), media), held(SAFE, media), held(lv(4), media), held(lv(3), media)]
+    results.append(ok(None not in hs and hs == sorted(hs) and hs[1] not in (228, 284),
+                      "%s: the advisory held per level in the column, rising with it (L1, L2, L4, L3 = %s)" % (media, hs)))
+
+# Nothing un-hides them early: no rule sets them visible again and app.js
+# never sets an element's visibility.
 results.append(ok(not re.search(r"visibility\s*:\s*visible", CSS) and "style.visibility" not in APP,
-                  "nothing un-hides those rows early (no visibility: visible in styles.css, no style.visibility in app.js)"))
+                  "nothing un-hides those blocks early (no visibility: visible in styles.css, no style.visibility in app.js)"))
+
+# The served page: each block's stand-in inside its own block, in the column
+# it stands in for, and the rendered grid in the phone's order. Rendered by
+# server.py as it serves /guide/egypt (Egypt: the long advisory), from the
+# data files only — Canada's notes stubbed, no fetch.
+import sys
+sys.path.insert(0, ROOT)
+os.environ.pop("RENDER", None)
+import server  # noqa: E402
+server._warm_watchouts = lambda iso: None
+server.flights.is_configured = lambda: False
+_now = __import__("time").time()
+server._adv_cache["us"] = (_now, {"source_name": "U.S. State Department", "items": [
+    {"iso": "EG", "level": "2", "summary": "Exercise increased caution."}]})
+server.watchouts.cached = lambda iso: {"iso": iso, "source": "Global Affairs Canada", "watchouts": [], "regional": []}
+try:
+    page = server._render_index("EG").decode("utf-8")
+except Exception as e:   # noqa: BLE001
+    page = ""
+    print("  render failed:", e)
+pt = Tree()
+pt.feed(page)
+phit = find(pt.root, lambda e: e[0] == "div" and "guidegrid" in gcls(e))
+pgrid = phit[0] if phit else None
+
+
+# What lays nothing out — a <template> (its content is inert) or a <script>
+# — is no block of the grid, wherever the server puts one.
+INERT = ("template", "script")
+
+
+def sizers_in(el):
+    """The ids of the blocks holding a stand-in (.gsizer) directly."""
+    out = []
+    for c in el[2]:
+        if c[0] in INERT:
+            continue
+        if c[0] == "div" and "gsizer" in gcls(c) and el[1].get("id"):
+            out.append(el[1]["id"])
+        out += sizers_in(c)
+    return out
+
+
+def col_of(el):
+    return "right" if "gcol" in gcls(el) else "left" if "lcol" in gcls(el) else None
+
+
+placed = {}
+for c in (pgrid[2] if pgrid else []):
+    if c[0] in INERT:
+        continue
+    for i in sizers_in(c):
+        placed.setdefault(i, (label(c), col_of(c)))
+porder = [label(c) for c in flat(pgrid[2]) if c[0] not in INERT] if pgrid else []
+# index.html's tokens are a block (GUIDE_MONTHS: #when-to-go, when the guide
+# has one) or nothing that lays out.
+SERVED = [x for x in PHONE if not x.startswith("{{")]
+i_m = SERVED.index("#bestDetail") + 1
+results.append(ok(porder in (SERVED, SERVED[:i_m] + ["#when-to-go"] + SERVED[i_m:]),
+                  "the rendered guide's grid is in the phone's order too: %s" % porder))
+results.append(ok(placed.get("guideVisa") == ("div.lcol", "left") and placed.get("guideSafety") == ("div.lcol", "left"),
+                  "the visa and safety stand-ins are in the left column's wrapper (%s, %s)"
+                  % (placed.get("guideVisa"), placed.get("guideSafety"))))
+results.append(ok(placed.get("bestDetail") == ("#bestDetail", None) and placed.get("guideSeason") == ("div.gcol", "right"),
+                  "the chart's stand-in is in its own grid cell, What's in season's in the right column's wrapper (%s, %s)"
+                  % (placed.get("bestDetail"), placed.get("guideSeason"))))
+results.append(ok(placed.get("guideStay") == ("div.gcol", "right") and placed.get("guideInsurance") == ("div.gcol", "right"),
+                  "the stays and insurance stand-ins are in the right column's wrapper, in .staycol (%s, %s)"
+                  % (placed.get("guideStay"), placed.get("guideInsurance"))))
+book = next((c for c in (pgrid[2] if pgrid else []) if "gcol" in gcls(c)), None)
+results.append(ok(book is not None and [label(k) for k in book[2] if k[0] not in INERT]
+                  == ["#guideSeason", "div.farecol", "hr.softrule", "div.staycol"]
+                  and find(book, lambda e: e[1].get("id") == "guideStay") and find(book, lambda e: e[1].get("id") == "guideFares"),
+                  "the rendered right-column wrapper holds What's in season, the fare column, the rule and the stays, "
+                  "in that order"))
+left = next((c for c in (pgrid[2] if pgrid else []) if "lcol" in gcls(c)), None)
+results.append(ok(left is not None and [label(k) for k in left[2] if k[0] not in INERT] == ["#guideVisa", "#guideSafety"],
+                  "the rendered left-column wrapper holds the visa line and the advisory, in that order"))
+results.append(ok(sum(1 for c in (pgrid[2] if pgrid else []) if "gcol" in gcls(c)) == 1
+                  and sum(1 for c in (pgrid[2] if pgrid else []) if "lcol" in gcls(c)) == 1,
+                  "the rendered grid has the two wrappers, as index.html"))
+results.append(ok(sorted(placed) == ["bestDetail", "guideInsurance", "guideSafety", "guideSeason", "guideStay", "guideVisa"],
+                  "every grid block the server stands in for has its stand-in (%s)" % sorted(placed)))
+paw = find(pt.root, lambda e: e[0] == "div" and "actwrap" in gcls(e))
+results.append(ok(paw is not None and [label(c) for c in paw[0][2] if c[0] not in INERT] == ["#actDetail", "#guideAI"]
+                  and [c[0] for c in paw[0][2]] == ["div", "script", "div"]
+                  and sorted(sizers_in(paw[0])) == ["actDetail", "guideAI"],
+                  "the rendered page: the things to do, then the trip and AI buttons, each with its stand-in (%s)"
+                  % (sorted(sizers_in(paw[0])) if paw else None)))
+
+# The fares strip's hold (data-fm, server._fare_strip_hint) finds the
+# country's row as /api/flight-months does, by the code's first two letters:
+# England, Scotland and Wales draw the UK's strip. Looked up whole they got no
+# hold, and the strip landed late and took all under it down (on main, the
+# rule over "What to do" 45px at 1280 and 1000 for England and Wales, 20 for
+# Scotland); from 900px it ends the right-hand column, the longer one on all
+# three. Cached fares and a cached curve with 3 months of the window, stubbed
+# (no fetch).
+_conf, _gcm = server.flights.is_configured, server.flights.get_country_monthly
+_hit = server._flights_cache.get(server.flightvalue.DEFAULT_ORIGIN)
+try:
+    server.flights.is_configured = lambda: True
+    server._flights_cache[server.flightvalue.DEFAULT_ORIGIN] = (_now, {"countries": [{"iso": "GB"}, {"iso": "JP"}]})
+    win = server.flightvalue.window_months()
+    server.flights.get_country_monthly = lambda o, row, lookup=None: (
+        {"months": {m: {"price": 500} for m in win[:3]}} if row.get("iso") == "GB" else {"months": {}})
+    hints = {c: server._fare_strip_hint(c) for c in ("GB", "GB-ENG", "GB-SCT", "GB-WLS", "JP", "PT")}
+finally:
+    server.flights.is_configured, server.flights.get_country_monthly = _conf, _gcm
+    if _hit is None:
+        server._flights_cache.pop(server.flightvalue.DEFAULT_ORIGIN, None)
+    else:
+        server._flights_cache[server.flightvalue.DEFAULT_ORIGIN] = _hit
+results.append(ok(hints == {"GB": True, "GB-ENG": True, "GB-SCT": True, "GB-WLS": True, "JP": False, "PT": False},
+                  "the fares strip is held for England, Scotland and Wales as for the UK, whose strip they draw (%s)" % hints))
 
 # A fares strip or FX line renderGuideFares / renderGuideFx hid is hidden once
 # the fare column settles: their display: block outranks the browser's [hidden],
@@ -146,50 +429,58 @@ results.append(ok(fares_top is not None and fx_gap is not None and fx_gap.group(
                   % (fx_gap and fx_gap.group(1), fares_top and fares_top.group(1))))
 
 # renderGuide's hand-off of the crawler block, run under jsc as written: its
-# first lines (find, measure, pin, empty) and the block after renderActivity.
-pin = re.search(r'^  const ssr = \$\("ssrGuide"\)[^\n]*\n  const span0[^\n]*\n  if \(ssr\) \{[^\n]*\}\n', APP, re.M)
+# first lines (find, measure, pin, empty, keep the span) and the block after
+# renderActivity.
+pin = re.search(r'^  const ssr = \$\("ssrGuide"\)[^\n]*\n  const span0[^\n]*\n  if \(ssr\) \{\n.*?\n  \}\n', APP, re.M | re.S)
 span_fn = re.search(r"^function ssrSpan\(ssr\) \{.*?^\}\n", APP, re.M | re.S)
-hand = re.search(r"^  if \(ssr\) \{\n    // Only what.*?^  \}\n(?=  renderGuideStay\(iso\);)", APP, re.M | re.S)
+hand = re.search(r"^  if \(ssr\) \{\n    // Released.*?^  \}\n(?=  renderGuideStay\(iso\);)", APP, re.M | re.S)
 results.append(ok(pin and hand and span_fn, "found renderGuide's crawler-block lines and ssrSpan"))
+results.append(ok(span_fn and "previousElementSibling" in span_fn.group(0) and "actDetail" not in span_fn.group(0)
+                  and "MutationObserver" not in (hand.group(0) if hand else "x"),
+                  "the span is measured under the element right above the crawler block (the rule after the grid), "
+                  "not the activities, and nothing watches the activities for it"))
 HAND = r"""
-var log = [], released = [], rafQ = [], moCb = null, moOn = null, moOff = 0, resolveActs;
-// The card from the rule over the activities down: the activities, the crawler
-// block (1103px with its words, then its pinned height) and the margins between
-// them; LENT of those go with the crawler's words (its first h2's, its last
-// list's, collapsing through its edges), 8px stay (the activities' own).
-var LENT = LENT_PX;
-var ssrEl = { offsetHeight: 1103, style: {}, id: "ssrGuide", _w: "words", setAttribute: function (k, v) { this[k] = v; } };
+var log = [], released = [], rafQ = [], resolveActs;
+// The card from the rule over the crawler block down: the block (1103px with its
+// words, then its pinned height) and the card's foot (8px); LENT px of margins go
+// with its words (its first h2's, its last list's, collapsing through its edges).
+// The activities sit far above, and what they do moves the rule and the card's
+// foot alike.
+var LENT = LENT_PX, actH = 40;
+var hrEl = { getBoundingClientRect: function () { return { bottom: 500 + actH }; } };
+var ssrEl = { offsetHeight: 1103, style: {}, id: "ssrGuide", _w: "words", previousElementSibling: hrEl,
+  setAttribute: function (k, v) { this[k] = v; } };
 Object.defineProperty(ssrEl, "innerHTML", { get: function () { return this._w; },
   set: function (v) { log.push([this.style.height, this.style.overflowAnchor]); this._w = v; } });
-var actEl = { offsetHeight: 40, previousElementSibling: { getBoundingClientRect: function () { return { bottom: 500 }; } } };
 ssrEl.parentElement = { getBoundingClientRect: function () {
   var room = ssrEl._w ? 1103 + LENT : parseFloat(ssrEl.style.height);
-  return { bottom: 500 + actEl.offsetHeight + room + 8 }; } };
-function $(id) { return id === "ssrGuide" ? ssrEl : id === "actDetail" ? actEl : null; }
+  return { bottom: 500 + actH + room + 8 }; } };
+function $(id) { return id === "ssrGuide" ? ssrEl : null; }
 SPANFN
-function MutationObserver(cb) { moCb = cb; this.observe = function (t) { moOn = t; }; this.disconnect = function () { moOff++; }; }
+function MutationObserver() { throw new Error("nothing is watched"); }
 function requestAnimationFrame(f) { rafQ.push(f); }
 function frame() { var q = rafQ; rafQ = []; q.forEach(function (f) { f(); }); }
 function setTimeout() {}   // the 8 s cap: not reached here
-function releaseSsrRoom(s) { released.push([s === ssrEl, s.style.height, moOff]); }
+function releaseSsrRoom(s) { released.push([s === ssrEl, s.style.height]); }
 function ensureAdvisories() { return Promise.resolve(); }
 var acts = new Promise(function (r) { resolveActs = r; });
+var safetyFilled = Promise.resolve();   // renderGuideSafety's: a page with the advisory's stand-in
 var out = {};
 (function () {
 PIN
-  actEl.offsetHeight = 805;   // renderActivity drew the rows: +765
-HAND
   out.pinned = log;
-  out.room = [ssrEl.style.height, moOn === actEl];
-  actEl.offsetHeight = 824; moCb(); out.grew = ssrEl.style.height;     // a photo lands: +19
-  actEl.offsetHeight = 810; moCb(); out.shrank = ssrEl.style.height;   // shorter again: nothing taken back
+  out.room = ssrEl.style.height;
+  actH = 805;   // renderActivity drew the rows: +765, far above
+HAND
+  out.drawn = ssrEl.style.height;
+  actH = 824; out.grew = ssrEl.style.height;     // a photo lands (its slot is held; and if it weren't)
 })();
 resolveActs();
 var p = Promise.resolve();
 for (var i = 0; i < 12; i++) p = p.then(function () {});
 p.then(function () {
   out.settled = released.length; frame();
-  out.oneFrame = released.length; actEl.offsetHeight = 830; frame();   // grew once more before the release
+  out.oneFrame = released.length; frame();
   out.release = released; frame(); out.after = released.length;
   print(JSON.stringify(out));
 });
@@ -198,72 +489,167 @@ def hand_off(lent):
     try:
         prog = (HAND.replace("PIN", pin.group(0)).replace("HAND", hand.group(0)).replace("SPANFN", span_fn.group(0))
                 .replace("LENT_PX", str(lent)))
-        return json.loads(subprocess.run([JSC, "-e", prog], capture_output=True, text=True, timeout=30).stdout)
-    except Exception:
-        return None
+        r = subprocess.run([JSC, "-e", prog], capture_output=True, text=True, timeout=30)
+        return json.loads(r.stdout) if r.stdout.strip() else {"error": r.stderr[:300]}
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)}
 
 
-h = hand_off(0)
-h18 = hand_off(18)
-results.append(ok(h and h["pinned"] == [["1103px", "none"]],
-                  "the crawler block's height is pinned and it leaves scroll anchoring before its words go (%s)" % (h and h["pinned"])))
-results.append(ok(h and h["room"] == ["338px", True],
-                  "what the activities didn't take is left as room, and the activities are watched (%s)" % (h and h["room"])))
-results.append(ok(h and h["grew"] == "319px" and h["shrank"] == "319px",
-                  "the room gives up what the activities take as they grow, never taking any back (%s, %s)"
-                  % (h and h["grew"], h and h["shrank"])))
-results.append(ok(h and h["settled"] == 0 and h["oneFrame"] == 0,
+h = hand_off(0) if pin and hand and span_fn else {}
+h18 = hand_off(18) if pin and hand and span_fn else {}
+results.append(ok(h.get("pinned") == [["1103px", "none"]],
+                  "the crawler block's height is pinned and it leaves scroll anchoring before its words go (%s)" % h))
+results.append(ok(h.get("room") == "1103px" and h.get("drawn") == "1103px" and h.get("grew") == "1103px",
+                  "its room is its height, and what the activities do far above changes nothing in it (%s)"
+                  % [h.get("room"), h.get("drawn"), h.get("grew")]))
+results.append(ok(h18.get("pinned") == [["1103px", "none"]] and h18.get("room") == "1121px"
+                  and h18.get("grew") == "1121px" and h18.get("release") == [[True, "1121px"]],
+                  "the margins its words lent through its edges (18px) stay in the room: 1121px, the span under the "
+                  "rule over it what it was with the words in (%s)" % [h18.get("room"), h18.get("release")]))
+results.append(ok(h.get("settled") == 0 and h.get("oneFrame") == 0,
                   "nothing is released in the frame the activities settle in, nor the next one's callbacks"))
-results.append(ok(h and h["release"] == [[True, "313px", 1]] and h["after"] == 1,
-                  "two frames on: the watch stops, the room fits once more, releaseSsrRoom gets it once (%s)"
-                  % (h and h["release"])))
-# The margins the crawler's first and last lines lent through its edges (18px)
-# go with its words: the room keeps them, so the newsletter box doesn't rise.
-results.append(ok(h18 and h18["pinned"] == [["1103px", "none"]] and h18["room"] == ["356px", True]
-                  and h18["grew"] == "337px" and h18["shrank"] == "337px" and h18["release"] == [[True, "331px", 1]],
-                  "the margins the crawler block's words lent (18px) stay in the room: 356px left, then 337 and 331 "
-                  "as the activities grow, the span under the rule unchanged (%s)"
-                  % (h18 and [h18["room"], h18["grew"], h18["shrank"], h18["release"]])))
+results.append(ok(h.get("release") == [[True, "1103px"]] and h.get("after") == 1,
+                  "two frames on, releaseSsrRoom gets it once (%s)" % h.get("release")))
 
-fn = re.search(r"^function releaseSsrRoom\(ssr\) \{.*?^\}", APP, re.M | re.S)
-results.append(ok(fn, "found releaseSsrRoom"))
-# A page as releaseSsrRoom sees it: the room's rect, the newsletter box's top
-# before and after the room goes (anchoring may already have held it), and the
-# scrolls it asks for.
+fn = re.search(r"^function releaseSsrRoom\(ssr\) \{.*?^\}\n", APP, re.M | re.S)
+drop = re.search(r"^function dropSsrRoom\(ssr\) \{.*?^\}\n", APP, re.M | re.S)
+results.append(ok(fn and drop, "found releaseSsrRoom and dropSsrRoom"))
+# A page as releaseSsrRoom sees it, in one dimension: the reader's scroll,
+# the room (its top in the page and its height) and the newsletter box under
+# it (GAP px below the room); anchoring, where a case has it, keeps the box
+# where it is on screen when the room changes. The scrolls it asks for are
+# logged; an IntersectionObserver is handed back for the test to fire after
+# the reader scrolls.
 STUB = r"""
-var calls = [], gone = false, R, B0, B1;
-var ssr = { getBoundingClientRect: function () { return R; }, remove: function () { gone = true; } };
-var sub = { getBoundingClientRect: function () { return { top: gone ? B1 : B0 }; } };
-var window = { innerHeight: 844, scrollBy: function (x, y) { calls.push(y); } };
+var calls, sy, RT, RH, GAP = 40, gone, ANCHOR, io, ioOpts, VH = 844;
+var ssr = { style: {}, remove: function () { var b = RT + RH + GAP - sy; RH = 0; gone = true; if (ANCHOR) sy = RT + RH + GAP - b; },
+  getBoundingClientRect: function () { return { top: RT - sy, bottom: RT + RH - sy }; } };
+Object.defineProperty(ssr.style, "height", { set: function (v) { var b = RT + RH + GAP - sy; RH = parseFloat(v); if (ANCHOR) sy = RT + RH + GAP - b; },
+  get: function () { return RH + "px"; } });
+var sub = { getBoundingClientRect: function () { return { top: RT + RH + GAP - sy }; } };
+var window = { innerHeight: VH, scrollBy: function (x, y) { calls.push(y); sy += y; } };
 var document = { querySelector: function () { return null; } };
+function IntersectionObserver(cb, opts) { io = { cb: cb, on: false, off: false }; ioOpts = opts;
+  this.observe = function (el) { io.on = el === ssr; }; this.disconnect = function () { io.off = true; }; }
 function $(id) { return id === "subscribe" ? sub : null; }
-function run(r, b0, b1) { calls = []; gone = false; R = r; B0 = b0; B1 = b1; releaseSsrRoom(ssr); return { gone: gone, scrolls: calls }; }
+function run(c) { calls = []; gone = false; io = null; ioOpts = null; sy = c.sy; RT = c.rt; RH = c.rh; ANCHOR = !!c.anchor;
+  releaseSsrRoom(ssr);
+  var r = { gone: gone, scrolls: calls.slice(), kept: gone ? 0 : RH, box: Math.round(RT + RH + GAP - sy), watched: !!(io && io.on),
+            margin: ioOpts && ioOpts.rootMargin };
+  if (c.then != null && io && io.on) { sy = c.then; io.cb([]); r.thenGone = gone; r.thenScrolls = calls.slice(r.scrolls.length);
+    r.thenBox = Math.round(RT + RH + GAP - sy); r.off = io.off; }
+  return r; }
 """
 CASES = [
-    # (what, room rect, box top before, box top after removal, expected scrolls)
-    ("room below the screen: removed, no scroll", {"top": 900, "bottom": 1188}, 1200, 912, []),
-    ("room above the screen, no anchoring: the box is held", {"top": -400, "bottom": -112}, 300, 12, [-288]),
-    ("room above the screen, anchoring held it: no scroll", {"top": -400, "bottom": -112}, 300, 300, []),
-    ("reader at the bottom, a sliver of activities above the room: the box is held",
-     {"top": 6, "bottom": 294}, 294, 6, [-288]),
-    ("box half on screen under activities: the box is held (the activities slide down)",
-     {"top": 321, "bottom": 640}, 677, 358, [-319]),
-    ("box below the screen that would come up into view: held (the activities slide down)",
-     {"top": 600, "bottom": 888}, 927, 639, [-288]),
-    ("room only peeking in at the screen's foot, the box would stay below it: nothing held",
-     {"top": 830, "bottom": 1118}, 1157, 869, []),
-    ("guide tab hidden (all zeros): no scroll", {"top": 0, "bottom": 0}, 0, 0, []),
+    # (what, page {sy, rt, rh, anchor?, then: the reader's scroll later}, expected subset)
+    ("the room wholly below the screen: it goes, nothing scrolls",
+     {"sy": 0, "rt": 1000, "rh": 1200}, {"gone": True, "scrolls": []}),
+    ("wholly above the screen, no anchoring: it goes, the box held by a scroll of its height",
+     {"sy": 400, "rt": 0, "rh": 288}, {"gone": True, "scrolls": [-288], "box": -72}),
+    ("wholly above, anchoring already held the box: no scroll",
+     {"sy": 400, "rt": 0, "rh": 288, "anchor": 1}, {"gone": True, "scrolls": [], "box": -72}),
+    ("starting on screen under what the reader is reading (at the stays; a month row a link opened): only the "
+     "part below the screen goes, no scroll; the rest stays blank until it is off screen, then goes with no scroll "
+     "(the reader scrolled back up)",
+     {"sy": 1000, "rt": 1700, "rh": 1218, "then": 0},
+     {"gone": False, "scrolls": [], "kept": 148, "box": 888, "watched": True, "margin": "0px 0px 4px 0px",
+      "thenGone": True, "thenScrolls": [], "off": True}),
+    ("… and when the reader scrolls on past it: it goes, the box held where it is on screen",
+     {"sy": 1000, "rt": 1700, "rh": 1218, "then": 1900},
+     {"gone": False, "scrolls": [], "kept": 148, "thenGone": True, "thenScrolls": [-148], "thenBox": -12}),
+    ("the box would land with its border at the screen's foot and its shadow 2px into view (390, Portugal, "
+     "scrolled 2000, a scroll of 1218px on round 15's first cut): the room keeps the screen's part, no scroll",
+     {"sy": 1000, "rt": 1800, "rh": 1217.8}, {"gone": False, "scrolls": [], "kept": 48, "box": 888}),
+    ("the room only peeking in at the screen's foot: its sliver stays, nothing scrolls",
+     {"sy": 0, "rt": 830, "rh": 288}, {"gone": False, "scrolls": [], "kept": 18}),
+    ("the reader's screen inside the room: the part above goes with a scroll of that much (what is on screen "
+     "stays put), the part below goes, the screen's part stays",
+     {"sy": 500, "rt": 0, "rh": 2000}, {"gone": False, "scrolls": [-500], "kept": 848, "box": 888}),
+    ("the box on screen under the room's foot, the room starting above the screen, no anchoring: held by a "
+     "scroll of the part above",
+     {"sy": 500, "rt": 0, "rh": 1000}, {"gone": False, "scrolls": [-500], "kept": 500, "box": 540}),
+    ("… with anchoring that already held it: no scroll",
+     {"sy": 500, "rt": 0, "rh": 1000, "anchor": 1}, {"gone": False, "scrolls": [], "kept": 500, "box": 540}),
+    ("guide tab hidden (all zeros): it goes, no scroll", {"sy": 0, "rt": 0, "rh": 0}, {"gone": True, "scrolls": []}),
 ]
-prog = STUB + (fn.group(0) if fn else "") + "\nprint(JSON.stringify([" + ",".join(
-    "run(%s,%d,%d)" % (json.dumps(r), b0, b1) for _w, r, b0, b1, _e in CASES) + "]));"
+prog = STUB + (fn.group(0) if fn else "") + (drop.group(0) if drop else "") + "\nprint(JSON.stringify([" + ",".join(
+    "run(%s)" % json.dumps(c) for _w, c, _e in CASES) + "]));"
 try:
-    out = json.loads(subprocess.run([JSC, "-e", prog], capture_output=True, text=True, timeout=30).stdout)
+    r = subprocess.run([JSC, "-e", prog], capture_output=True, text=True, timeout=30)
+    out = json.loads(r.stdout)
 except Exception:
     out = None
-for k, (what, _r, _b0, _b1, exp) in enumerate(CASES):
+    print("        jsc:", (r.stderr or r.stdout)[:400] if "r" in dir() else "")
+for k, (what, _c, exp) in enumerate(CASES):
     got = out[k] if out else None
-    results.append(ok(got is not None and got["gone"] and got["scrolls"] == exp,
-                      "%s (scrolls %s)" % (what, got and got["scrolls"])))
+    results.append(ok(got is not None and all(got.get(x) == v for x, v in exp.items()),
+                      "%s (%s)" % (what, got)))
+results.append(ok(fn is not None and "INK" in fn.group(0) and "window.scrollBy(0, y1 - y0)" not in fn.group(0),
+                  "releaseSsrRoom never scrolls by the whole room to hold the box (only dropSsrRoom does, for a room "
+                  "wholly off screen)"))
+
+# guideFareRedraw (run under jsc with app.js's keepRoomInView): the fare
+# column drawn again for the guide it shows, once settled (a first visit's
+# From learned late, the fares landing, another month), keeps its height
+# while its strip and FX line are fetched again, then takes its own, keeping
+# the room on screen or above it. From 900px What's in season sits under it:
+# a late German answer took it 282px up and 105px down (Japan at 1000, at
+# the stays, CLS 0.14; main 0).
+gfr = re.search(r"^let _fareHold = null;.*?^function guideFareRedraw\(iso, fx\) \{.*?^\}\n", APP, re.M | re.S)
+krv = re.search(r"^function keepRoomInView\(host, r0\) \{.*?^\}\n", APP, re.M | re.S)
+results.append(ok(gfr and krv and "guideFareRedraw(ccGuideIso, true)" in APP
+                  and "renderGuideFx(ccGuideIso)" not in APP and APP.count("renderGuideFares(") == 4
+                  and APP.count("renderGuideFx(") == 3,
+                  "found guideFareRedraw; every later redraw of the guide's fare column goes through it (renderGuide's "
+                  "first draw and the helper itself are the only direct calls)"))
+FR = r"""
+var window = { innerHeight: 900 }, ccGuideIso = "JP", NAT = 253, TOP = 300, res = [];
+var fc = { dataset: { drawn: "JP" }, style: { minHeight: "" }, loading: false,
+  classList: { contains: function (c) { return c === "loading" && fc.loading; } },
+  get offsetHeight() { return NAT; },
+  getBoundingClientRect: function () { var h = Math.max(NAT, parseFloat(fc.style.minHeight) || 0); return { top: TOP, bottom: TOP + h, height: h }; } };
+var document = { querySelector: function (q) { return q === "#tab-guide .farecol" ? fc : null; } };
+function renderGuideFares() { return new Promise(function (r) { res.push(r); }); }
+function renderGuideFx() { return new Promise(function (r) { res.push(r); }); }
+function settle() { var p = Promise.resolve(); for (var i = 0; i < 8; i++) p = p.then(function () {}); return p; }
+KRV
+GFR
+var out = {};
+(async function () {
+  // on screen: pinned while fetched; the strip doesn't come (253 -> 86): the room stays
+  guideFareRedraw("JP", true); out.pinned = fc.style.minHeight; out.jobs = res.length;
+  NAT = 86; res.forEach(function (r) { r(); }); res = []; await settle(); out.kept = fc.style.minHeight;
+  // below the screen: its own height
+  fc.style.minHeight = ""; NAT = 253; TOP = 1000;
+  guideFareRedraw("JP"); out.pinned2 = fc.style.minHeight; NAT = 86; res.forEach(function (r) { r(); }); res = []; await settle();
+  out.below = fc.style.minHeight;
+  // two redraws under way: let go once both have settled
+  fc.style.minHeight = ""; NAT = 253; TOP = 300;
+  guideFareRedraw("JP"); guideFareRedraw("JP", true); var first = res.shift(); NAT = 86; first(); await settle();
+  out.mid = fc.style.minHeight; res.forEach(function (r) { r(); }); res = []; await settle(); out.both = fc.style.minHeight;
+  // a column still loading (its first draw), or drawn for another guide: no hold
+  fc.style.minHeight = ""; NAT = 253; fc.loading = true; guideFareRedraw("JP"); out.loading = fc.style.minHeight;
+  res.forEach(function (r) { r(); }); res = []; fc.loading = false;
+  fc.dataset.drawn = "FR"; guideFareRedraw("JP"); out.other = fc.style.minHeight; res.forEach(function (r) { r(); }); res = [];
+  await settle();
+  print(JSON.stringify(out));
+})();
+"""
+try:
+    r = subprocess.run([JSC, "-e", FR.replace("KRV", krv.group(0) if krv else "").replace("GFR", gfr.group(0) if gfr else "")],
+                       capture_output=True, text=True, timeout=30)
+    fr = json.loads(r.stdout)
+except Exception:
+    fr = {}
+results.append(ok(fr.get("pinned") == "253px" and fr.get("jobs") == 2 and fr.get("kept") == "253px",
+                  "on screen, the column keeps its 253px while its strip and FX line are fetched again, and keeps "
+                  "that room when the strip doesn't come back (%s)" % fr))
+results.append(ok(fr.get("pinned2") == "253px" and fr.get("below") == "",
+                  "below the screen it takes its own height once settled"))
+results.append(ok(fr.get("mid") == "253px" and fr.get("both") == "253px",
+                  "two redraws under way: held until both have settled"))
+results.append(ok(fr.get("loading") == "" and fr.get("other") == "",
+                  "a column still in its first draw (.loading holds it), or drawn for another guide: no hold"))
 
 print("%d/%d passed" % (sum(bool(r) for r in results), len(results)))
 raise SystemExit(0 if all(results) else 1)

@@ -13,7 +13,9 @@ What it holds the code to:
   * for all 190 guides: the served grades line is the client's markup with
     the tooltips taken out (title, data-tip, aria-label) — the Overall pill
     and number, the four grades, the 🧳 days, "—" and the reason for an
-    ungraded country — the served 💰 line is the client's (its band word
+    ungraded country, the red "⛔ Level 4 · Do not travel" badge for a
+    Level 4 one (Doug, 2026-11-28: visible, read once, where a grey "—"
+    hid its words from all but screen readers) — the served 💰 line is the client's (its band word
     first, none on a Level 4 guide nor beside Bhutan's US$100 visitor fee,
     which its ⓘ says the grade leaves out (an Indian reader's ₹1,200 rate
     keeps the band word, drawn only), "UK-wide" for England, the home line
@@ -62,6 +64,12 @@ GUIDES = [iso for _s, iso in render_guide.all_slugs()]
 CURVES = {iso: {"origin": "US", "hub": FIX["flights"]["hub"],
                 "months": {k: {"price": v[0], "dest": v[1]} for k, v in c["curve"].items()}}
           for iso, c in FIX["fv"]["countries"].items() if isinstance(c, dict) and c.get("curve")}
+# /api/flight-months answers England, Scotland and Wales with the UK's row (by
+# the code's first two letters), and the server serves their strip from it too
+# (server._guide_lines): both sides draw theirs from the UK's curve.
+for _n in ("GB-ENG", "GB-SCT", "GB-WLS"):
+    if "GB" in CURVES:
+        CURVES[_n] = CURVES["GB"]
 TODAY = datetime.date.today()
 
 DRIVER = r"""
@@ -158,13 +166,24 @@ kinds = set()
 for iso in GUIDES:
     h = js[iso]["grades"]
     kinds |= {k for k, pat in (("estimated fare", ">~"), ("no fare", 'data-gg="fly" class="gr grx" data-tip="No fare'),
-                               ("days", "ggdays"), ("Level 4", "Level 4, do not travel"),
+                               ("days", "ggdays"), ("Level 4", 'class="ggl4"'),
                                ("unrated", "No advisory from")) if pat in h}
     f = js[iso]["fares"]
     kinds |= {k for k, pat in (("low month", "background:rgb(") , ("no-fare month", "fill na"),
                                ("typical month", "fill typ")) if pat in f}
 results.append(ok({"no fare", "days", "Level 4", "low month", "no-fare month", "typical month"} <= kinds,
                   "the guides between them show: %s" % ", ".join(sorted(kinds))))
+# A Level 4 guide's line is its warning, visible: the red badge alone (and the
+# days), no grey "—", no hidden words saying it again, the ⛔ drawing only.
+l4 = [iso for iso in GUIDES if G.adv_level(iso, FIX["advisories"]) == 4]
+l4_bad = [iso for iso in l4 if not (js[iso]["grades"].startswith('<span class="ggl4"')
+                                    and G.grades(iso, inputs, TODAY).startswith(G.L4_BADGE)
+                                    and "grx" not in G.grades(iso, inputs, TODAY) and 'class="vh"' not in js[iso]["grades"]
+                                    and js[iso]["grades"].count("Level 4") == 1)]
+results.append(ok(len(l4) >= 10 and not l4_bad
+                  and G.L4_BADGE == '<span class="ggl4"><span aria-hidden="true">⛔ </span>Level 4 · Do not travel</span>',
+                  "every Level 4 guide (%d) serves and draws the visible red badge, said once, in place of the grey "
+                  "\"—\" %s" % (len(l4), l4_bad[:5])))
 # The places scoring leaves out on purpose are graded on their guide: the
 # parent's advisory (and price level and currency where they have none), their
 # own weather, no fare. Scoring itself (picks._score, so Top Picks and the
@@ -533,7 +552,7 @@ results.append(ok('data-gssr' not in cold and '<div id="guideGrades" class="guid
 gw = [iso for iso, h in warm.items()
       if ('<div id="guideGrades" class="guidegrades">%s</div>' % G.grades(iso, nofares, utc)) in h
       and ('data-gssr="%d,%d"' % (G.guide_month(utc), utc.month)) in h and server._GUIDE_HOLD in h and "{{" not in h]
-results.append(ok(len(gw) == 3 and 'data-gg="ov"' in warm["TH"] and "Level 4, do not travel" in warm["AF"],
+results.append(ok(len(gw) == 3 and 'data-gg="ov"' in warm["TH"] and G.L4_BADGE in warm["AF"],
                   "caches warm: each guide serves its grades line (graded, Level 4, England's) and the "
                   "pre-paint script: %s" % gw))
 results.append(ok("data-gssr" not in home and server._GUIDE_HOLD not in home

@@ -179,16 +179,53 @@ select { padding: 7px 10px; border: 1px solid var(--border-input); border-radius
 .actdesc { color: var(--gray); font-size: 13px; line-height: 1.45; margin-top: 2px; }
 .seasdesc { flex-basis: 100%; color: var(--gray); font-size: 13px; line-height: 1.45; margin-top: 3px; }
 .actemoji { flex: none; width: 1.3em; text-align: center; }
-/* Per-activity photo thumbnail (right edge of the row, click to enlarge). */
-.actthumbslot { flex: none; margin-left: auto; }
+/* Per-activity photo thumbnail (right edge of the row, click to enlarge).
+   Its slot is the photo's size from the first paint (and on a phone, below),
+   so a row is as tall before its photo lands, without one, or when it fails
+   as with it: "Things to do" sits right under the photos, and a row growing
+   as its photo landed took the whole guide under it down. Empty, a soft
+   tint (the postcard's flag fallback family); the photo fades in over it. */
+.actthumbslot { flex: none; margin-left: auto; width: 84px; height: 58px; border-radius: 8px;
+  background: color-mix(in srgb, var(--green) 10%, var(--soft)); }
+/* A row with no photo (app.js loadActivityThumbs: none found, or the same
+   picture as a row above) shows its own emoji, faint, in the tint, the
+   slot's size unchanged: a plain box read as a photo that failed to load.
+   Drawing, not words: the row's emoji already leads it. */
+.actthumbslot.none { display: flex; align-items: center; justify-content: center; }
+.actthumbslot.none::after { content: attr(data-emo); content: attr(data-emo) / ""; font-size: 24px; line-height: 1; opacity: .45; }
 .actthumb { width: 84px; height: 58px; object-fit: cover; border-radius: 8px;
-  cursor: zoom-in; display: block; }
+  cursor: zoom-in; display: block; opacity: 0; transition: opacity .25s; }
+.actthumb.in { opacity: 1; }
 .actthumb:hover { filter: brightness(1.12); }
+@media (prefers-reduced-motion: reduce) { .actthumb { transition: none; } }
+/* "🎒 Top things to do" (renderActivity's h3, its stand-in's div): the h4's size. */
+.acth3 { font-size: 1em; margin: .6em 0 .2em; font-weight: 800; }
+/* The things-to-do stand-in's heading (guide_sizers.acts) is the h2's weight. */
+#actDetail .besthead .gh2 { font-weight: 800; }
+/* The tours button while bookings aren't known (renderActivity): its room
+   kept, unseen, until it shows or goes. */
+.guidetours[data-wait] { visibility: hidden; }
 
+/* "What's in season" (index.html #guideSeason, app.js renderGuideSeason):
+   on a phone after the month table, from 900px at the foot of the right
+   column under the fares and FX. Its heading starts at the block's own 16px
+   top margin at every width (from 900px the block is a flex item and the
+   h3's margin no longer collapses into it). The column is as wide as the
+   left one it left, so its rows wrap as they did there. No seasonal list,
+   no block, no room. */
+.guideseason { margin-top: 16px; }
+.guideseason:empty { display: none; }
+.guideseason > .acth3, .guideseason > .gsizer > .acth3 { margin-top: 0; }
 .seasrow { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; flex-wrap: wrap; }
 .seasrow:last-child { border-bottom: none; }
 .seasrow .what { flex: 1; min-width: 160px; display: flex; align-items: baseline; gap: 9px; }
 .seasrow .months { color: var(--gray); font-size: 12px; }
+/* The tag is one width whatever it says ("in season", "not in Mar"): the
+   travel month changes only its words (a ?vmn= link, a month-bar click, a
+   local date in another month than the server's stand-in), and a wider tag
+   wrapped a row where a narrower one hadn't. Wide enough for the widest,
+   in the brand font and the system one a cold visit paints with. */
+.seasrow :is(.inseason, .offseason) { flex: none; width: 84px; box-sizing: border-box; text-align: center; white-space: nowrap; }
 .inseason { background: var(--green-fill); color: #fff; border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 700; }
 .offseason { background: var(--softer); color: var(--gray); border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 700; }
 .visited-tag { background: #2a2a2a; color: #fff; border-radius: 999px; padding: 1px 7px; font-size: 10px; font-weight: 700; margin-left: 6px; }
@@ -1255,48 +1292,113 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
    visitorFee): ink, kept whole so it wraps as one piece. */
 .guidecost .guidefee { color: var(--ink); font-weight: 700; white-space: nowrap; }
 
-/* Guide top half in two columns from 900px (index.html .guidegrid): visa |
-   trip + AI, safety | stays + insurance, weather chart | fares + FX.
-   Each block used to take a full 1158px row with two thirds of it empty, and
-   the two 12-bar charts sat one above the other. Phones keep the DOM order;
-   the rule inside the grid is a phone-only fold. Three rows, no spans: a
-   block spanning two rows spreads its height across both and opens a gap
-   between the pair beside it. */
+/* Guide top half in two columns from 900px (index.html .guidegrid), each
+   stacking on its own: visa, safety, weather chart and the folded month
+   table on the left; stays + insurance, fares + FX and What's in season on
+   the right. They were three shared rows (visa | AI, safety | stays, chart |
+   fares), each as tall as its taller side: a long advisory left a blank band
+   under the stays (Egypt's three "avoid" areas 146px at 1280 and 189 at 1000,
+   Ethiopia's 296 and 406; 48 guides at 1280) and the fares beside the weather
+   chart's foot. Now the only blank is under the shorter column. Below 900px
+   the two column wrappers (.lcol: visa, safety; .gcol: What's in season,
+   fares, rule, stays) are display:contents — the boxes a phone lays out are
+   the ones it had, in the DOM order — and the rule between the fares and the
+   stays is a phone-only fold.
+   Three rows: 1 the visa + safety wrapper and the top of the right-hand
+   wrapper (it spans 1-3); 2 the chart; 3 the month table, folded under its
+   button (it was a full-width row under both columns). What's in season
+   (it left "Things to do in X": it is about timing) ends the right column,
+   under the fares and FX (Doug, 2026-11-28: with it under the fold the right
+   column was the shorter on all 190 guides, its blank up 51% at 1280). The
+   trip and AI buttons that had row 1 on the right sit beside "Things to do
+   in X" now (.actwrap, below), so the stays start level with the visa line.
+   A spanning item's extra height goes to the row that has room for it: row 3
+   is 1fr in a grid of no set height, which is as tall as it needs to be, and
+   an item crossing a flexible row grows only that row (CSS Grid's "spanning
+   items crossing flexible tracks"), so a right column taller than the left
+   one lengthens row 3 under the fold instead of opening a gap above it, and
+   the chart and the fold each start right under the block before. Opened,
+   the table makes row 3 as tall as it is; the right column doesn't move.
+   A visa line that changes height moves only its own column. A German
+   reader's is drawn a line short for a moment while its link loads, and
+   where the line is the taller (two lines below ~1060px) a shared row took
+   both columns up and back with it (Egypt at 1000: 0.0095 a load shared,
+   0.0048 free). */
+.lcol, .gcol { display: contents; }
 @media (min-width: 900px) {
-  .guidegrid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px; align-items: start; }
+  .guidegrid { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto auto 1fr;
+    column-gap: 28px; align-items: start; }
   .guidegrid > * { min-width: 0; }
-  .guidegrid > hr { display: none; }
-  #guideVisa { grid-row: 1; grid-column: 1; }
-  #guideAI { grid-row: 1; grid-column: 2; margin-top: 0; }
-  /* The trip and AI buttons stay one row beside the visa line: each takes
-     at most half of it (less half the 12px gap) and a long name wraps inside
-     its button, 61px tall. Stacked, they made row 1 100px and left a blank
-     band of 46px under the visa line (1280: "Add the United Kingdom to my
-     trip", the Falklands, the UAE and eight more; 1000: 47 guides); wrapped,
-     7px. The server's held row (guide_sizers.ai, in a display:contents
-     .gsizer) gets the same rule, so it holds what app.js draws. */
-  .guideai :is(.tripbtn, .aibtn) { max-width: calc(50% - 6px); text-wrap: balance; }
-  #guideSafety { grid-row: 2; grid-column: 1; }
-  .guidegrid .staycol { grid-row: 2; grid-column: 2; }
-  #bestDetail { grid-row: 3; grid-column: 1; }
-  .guidegrid .farecol { grid-row: 3; grid-column: 2; }
-  /* Placed, not in reading order: the stays + insurance (row 2) come after
-     the chart, month table and fare column (rows 3-4) in the HTML, as the AI
-     block (row 1) comes after the advisory (row 2) — the DOM order is the
-     phone's order and a screen reader's. A frame painted while the page was
-     still arriving, before the stays, showed rows 3-4 where they were, and
-     the stays then grew row 2 and dropped them 74px (1280, Puerto Rico; CLS
-     0.002-0.005 a load). Until anything follows the grid, so all of it is
-     in, every row under the first stays unseen in its place (the advisory
-     too, should the AI block ever outgrow the visa line beside it); without
-     :has() the rule is skipped. */
-  .guidegrid:not(:has(+ *)) > :not(#guideVisa, #guideAI) { visibility: hidden; }
-  /* "Top things to do" beside "What's in season" (renderActivity): three
-     short season rows were each stretched across the whole card, label at
-     the left edge and months a thousand pixels away. */
-  .actgrid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 28px; align-items: start; }
-  .actgrid > div { min-width: 0; }
+  /* Flex, not a block: like the grid items they were, the blocks in each
+     column keep their own margins (no collapsing between them) and heights. */
+  .lcol { display: flex; flex-direction: column; grid-row: 1; grid-column: 1; }
+  #bestDetail { grid-row: 2; grid-column: 1; }
+  #when-to-go { grid-row: 3; grid-column: 1; }
+  .gcol { display: flex; flex-direction: column; grid-row: 1 / 4; grid-column: 2; }
+  .gcol > hr { display: none; }
+  /* Placed, not in reading order: the stays + insurance come after the
+     fares in the HTML, and What's in season before them, as the month
+     table comes before the fares — the DOM order is the phone's order and a
+     screen reader's: on the right the stays, then the fares, then What's in
+     season. A frame painted while
+     the page was still arriving, before the stays, showed the fares and the
+     month table where they were, and the stays then landed over them and
+     dropped them (as rows: 74px at 1280, Puerto Rico; CLS 0.002-0.005 a
+     load). Until anything follows the grid, so all of it is in, every block
+     but the visa line stays unseen in its place (the advisory and the chart
+     too, as before); without :has() the rule is skipped. */
+  .gcol > .staycol { order: -1; }
+  .gcol > #guideSeason { order: 1; }
+  .guidegrid:not(:has(+ *)) > :not(.lcol),
+  .guidegrid:not(:has(+ *)) > .lcol > :not(#guideVisa) { visibility: hidden; }
 }
+/* From 900px the "Top things to do" rows run in two columns (row order left
+   to right, then down), so a row isn't stretched across the card with its
+   photo far from its words; the stand-in is the same markup. */
+@media (min-width: 900px) {
+  .actlist { display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px; }
+}
+/* The trip and AI buttons with "Things to do in X" (index.html .actwrap).
+   Below 900px they follow the list, as the block's last row (see the
+   things, then add the country). From 900px they sit at the right end of
+   its heading line, not in a rail beside the list: the wrapper is a grid
+   whose items are the two blocks' own children (and their stand-ins',
+   .gsizer being display: contents too) — the heading, then each button at
+   most 30% of the line (257px at 900, 347 at 1280) with a long name
+   wrapping inside it ("Add the French Southern Territories to my trip":
+   61px, two lines), so it is the heading that wraps, never the buttons onto
+   a line of their own; the AI panel,
+   when opened, under that line across the card; then the rest of the
+   block (.actbody: summary, chips, the list, the tours button). The
+   line is as tall as the taller of the heading and the buttons, the same
+   for the stand-ins as drawn. The wrapper takes the block's 14px top
+   margin, which a display: contents box no longer has. */
+@media (min-width: 900px) {
+  .actwrap { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(30%) fit-content(30%);
+    column-gap: 12px; align-items: center; margin-top: 14px; }
+  .actwrap > :is(#actDetail, #guideAI) { display: contents; }
+  .actwrap .besthead { grid-area: 1 / 1; }
+  .actwrap .tripbtn { grid-area: 1 / 2; }
+  .actwrap .aibtn { grid-area: 1 / 3; }
+  .actwrap .aipanel { grid-area: 2 / 1 / 3 / -1; }
+  .actwrap .actbody { grid-area: 3 / 1 / 4 / -1; }
+  .actwrap :is(.tripbtn, .aibtn) { text-wrap: balance; }
+}
+/* A guide the page wasn't served for, painted before app.js draws it (the
+   homepage's guide tab: a ?tab=guide&gc= link, "Plan with AI"'s ai=1): no
+   stand-ins, so "Things to do in X" is empty right under the photos, and
+   everything under it stays unseen in its place until renderGuide fills
+   it, in the frame the rest of the guide is drawn in (appearing where it
+   lands is no move). Shown, it rode down the 600-700px the list fills
+   (CLS 0.54 at 390, 0.22 at 1280, where main's list at the card's foot
+   moved nothing). On /guide/<slug> the block has its stand-in, and never
+   this rule while the crawler block is there (#ssrGuide with its words):
+   a stand-in that failed on the server must not hide the guide, the served
+   month table with it, from a reader or crawler without JS. */
+#tab-guide:has(#actDetail:empty):not(:has(#ssrGuide:not(:empty))) :is(.actwrap, .guidejump, .guidegrid, .guidegrid + hr) { visibility: hidden; }
+/* A "Plan with AI" link's panel while its prompt is gathered: its room,
+   unseen (app.js aiPanelShape). */
+.aipanel[data-wait] { visibility: hidden; }
 
 /* The Overall grade is the verdict, not a fifth peer chip — a full step up in
    size, and the whole column sits on its own band so the eye lands there. */
@@ -1319,6 +1421,11 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
    both themes: the pills carry their own background. */
 .grA, .grBp, .grB, .grC, .grD { color: #000; }
 .grx  { background: var(--soft); color: var(--gray); }
+/* A Level 4 guide's grades line is its warning (app.js renderGuideGrades,
+   guide_lines.L4_BADGE): the advisory block's red Level 4 badge, visible
+   under the title, where a grey "—" stood. */
+.ggl4 { display: inline-block; border-radius: 999px; padding: 3px 11px; font-size: 12px; font-weight: 700;
+  color: #fff; background: #b00020; white-space: nowrap; }
 /* The advisory's own words on the guide safety line. Quoted styling on
    purpose — it is the government speaking, not us. */
 .advwhy { display: block; margin: 4px 0 2px; font-style: italic; color: var(--ink); }
@@ -1669,7 +1776,9 @@ select.combosel { height: 32px; padding: 0 10px; border-radius: 8px; }
 .triplink .ext { color: var(--gray); font-size: 10px; }
 
 /* Travel Guide per-country "Plan with AI" */
-.guideai { margin: 12px 0 0; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+/* Below 900px the buttons end "Things to do in X" (index.html .actwrap), the
+   jump buttons 14px under them. */
+.guideai { margin: 12px 0 14px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .guideai .aihint { flex: 1 1 240px; }
 .guideai .aipanel { flex: 1 1 100%; }
 .aipanel { margin-top: 10px; border: 1px solid var(--line); border-radius: 10px;
@@ -1907,10 +2016,24 @@ html[data-vb] #gemsBox, html[data-vb="empty"] #topCards > table.skeleton { displ
 .surprisebtn:hover { filter: brightness(1.08); }
 .hazardline { font-size: 13px; color: var(--gray); margin: 6px 0 0; line-height: 1.45; }
 /* The guide's month table (render_guide.month_table, #when-to-go): a row a
-   month under the weather chart, served in the page's HTML. It scrolls sideways
-   on a phone rather than crushing its numbers, and from 900px takes the whole
-   width under the chart and the fare column (.guidegrid's fourth row). */
-.whentogo { margin-top: 18px; }
+   month under the weather chart, served in the page's HTML, folded away (a
+   closed <details>, Doug 2026-11-27: the guide should be pleasant to scroll
+   for ideas) under one "📊 Month-by-month data" button in the guide's jump-
+   button look (.guidejump button); opened, the table under it. From 900px
+   it sits in the left column under the chart (.guidegrid's third row). */
+.whentogo { margin-top: 14px; }
+.monthfold > summary { display: inline-flex; align-items: center; gap: 6px; list-style: none; cursor: pointer;
+  border: 1px solid var(--line); background: var(--card2); border-radius: 999px;
+  padding: 6px 13px; font-size: 13px; font-weight: 600; color: var(--ink); line-height: normal; }
+.monthfold > summary::-webkit-details-marker { display: none; }
+/* The arrow is drawing, not words: its alt text is empty (the summary's
+   role already says open or closed), where it was read out as part of the
+   button's name ("… data, down-pointing small triangle"). A browser without
+   the alt-text form keeps the first declaration. */
+.monthfold > summary::after { content: "▾"; content: "▾" / ""; font-size: 11px; color: var(--gray); }
+.monthfold[open] > summary::after { content: "▴"; content: "▴" / ""; }
+.monthfold > summary:hover { border-color: var(--green); color: var(--green); }
+.monthfold[open] > .wtgscroll { margin-top: 10px; }
 .wtgscroll { overflow-x: auto; }
 .whentogo table { font-variant-numeric: tabular-nums; }
 .whentogo caption { caption-side: bottom; text-align: left; padding: 6px 2px 0; font-size: 12px; color: var(--gray); }
@@ -1919,10 +2042,10 @@ html[data-vb] #gemsBox, html[data-vb="empty"] #topCards > table.skeleton { displ
 .whentogo tr.best { background: var(--green-bg); }
 .whentogo .fvband { min-width: 0; padding: 1px 7px; font-size: 11.5px; margin-left: 2px; }
 .wtgnote { margin: 8px 0 0; font-size: 12.5px; color: var(--gray); }
-@media (min-width: 900px) { #when-to-go { grid-row: 4; grid-column: 1 / -1; } }
 /* A phone stacks each cell's second unit (°F, rainy days, the fare's band)
-   under the first, so the six columns fit 360px instead of scrolling. */
-@media (max-width: 560px) {
+   under the first, so the six columns fit 360px instead of scrolling; from
+   900px the same, so the opened table fits the left column (465px at 1000). */
+@media (max-width: 560px), (min-width: 900px) {
   .whentogo th, .whentogo td { padding: 6px 5px; }
   .whentogo .wtg2 { display: block; font-size: 11.5px; color: var(--gray); white-space: nowrap; }
   .whentogo .wtg2 .fvband { margin: 2px 0 0; }
@@ -2251,7 +2374,10 @@ button.chip2 { border: 0; }
   .lbl-tab-sm { display: inline; }
 }
 
-@media (max-width: 560px) { .actthumb { width: 68px; height: 50px; } }
+@media (max-width: 560px) {
+  .actthumb { width: 68px; height: 50px; }
+  .actthumbslot { width: 68px; height: 50px; }
+}
 
 @media (max-width: 760px) {
   .toprow { grid-template-columns: 1fr; }
@@ -2453,7 +2579,7 @@ button.chip2 { border: 0; }
      ~314, which clears 360 and 375 with room. Below ~340 they still take two
      rows, which is fine; nothing is hidden. */
   #tab-guide .guidejump { gap: 6px; }
-  #tab-guide .guidejump > * { white-space: nowrap; font-size: 12px; padding: 6px 7px; }
+  #tab-guide .guidejump > *, #tab-guide .monthfold > summary { white-space: nowrap; font-size: 12px; padding: 6px 7px; }
 }
 
 
@@ -3313,9 +3439,10 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
    the picker wraps or not from the first frame as it will after. On a phone
    the block always fills the row (the grades wrap to two lines), so the
    picker always starts on its own row. Not on a Level 4 guide (data-level,
-   from the server): its line is a lone "—", and held at 440px the picker
+   from the server): its line was a lone "—", and held at 440px the picker
    sat under the title and then rose beside it, taking the hero and grid up
-   49px (CLS 0.32 at 768-785). */
+   49px (CLS 0.32 at 768-785). It is the red Level 4 badge and the days now
+   (380-421px drawn from 900px, under the 440 a graded line is held at). */
 @media (min-width: 561px) { #tab-guide:not([data-level="4"]) #guideGrades:empty { min-width: 440px; } }
 /* Below 820px the title takes its own row and the picker sits under it, always.
    Beside it or not used to depend on the grades line's width: held at 440px
@@ -3433,25 +3560,47 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
   .farecol.loading > #guideFares[hidden] { min-height: 186px; }
   .farecol.loading > #guideFx[hidden] { min-height: 86px; }
 }
-@media (min-width: 900px) and (max-width: 1149px) {
-  .farecol.loading > #guideFx[hidden] { min-height: 86px; }
-}
-/* From 900px they pair up in rows (index.html .guidegrid), and only a row's
-   height moves what is under it: visa | AI, advisory | stays + insurance,
-   chart | fare column. The advisory is held at its row's usual height (the
-   stays and insurance set it unless the advisory runs longer), and the
-   half-width column wraps more below ~1150px: the visa line takes two lines
-   up to ~1060, the insurance note up to ~1150 (the stays' buttons take two
-   rows from 900px wherever Vrbo has one, at every width). */
+/* From 900px the fare column sits in the right-hand column over What's in
+   season (index.html .guidegrid): what it holds sets where that block
+   starts. The FX line arrives last, from its own fetch, and
+   in the half-width column its heading takes two lines (86px) on nearly
+   every guide up to ~1150px (170 of the 174 that draw it at 1000) and on
+   about half of them above it (98 at 1280), one line (68) on the rest: no
+   hold fits both, and held at either one what was under it moved 18px on
+   the others as it landed. So from 900px the line is
+   86px held AND drawn, a one-line heading leaving 18px under its sparkline.
+   (A block that never comes takes no room once the column has settled at
+   every width: .guidefares[hidden], .guidefx[hidden] above.) Below 900px the
+   column sits between the chart and the stays as before, and is left as it
+   was. */
 @media (min-width: 900px) {
-  #guideSafety:is(:empty, .filling) { min-height: 228px; }
-  #tab-guide[data-hz="1"] #bestDetail.loading { min-height: 266px; }
-  #tab-guide[data-hz="2"] #bestDetail.loading { min-height: 290px; }
+  .farecol.loading > #guideFx[hidden] { min-height: 86px; }
+  .farecol > #guideFx:not([hidden]) { min-height: 86px; }
+}
+/* From 900px each column stacks on its own (index.html .guidegrid): a held
+   block moves only what is under it in its column — the visa line the
+   advisory, the chart and the fold, the advisory the chart and the fold,
+   the stays the fares and What's in season. (The trip and AI buttons
+   left the column for the "Things to do in X" heading line, round 15: the
+   column is as wide, so the medians below stand, re-measured 2026-11-28.)
+   So each is held at its own median in the half-width column (a US reader's
+   drawn blocks on all 190 guides, 2026-11-27, at 1280 and 1000; at 1280 the
+   chart's are the base rules above, 222, 247 and 272). As rows the advisory
+   was held at its row's height instead (the stays and insurance beside it
+   set that unless it ran longer): 228 and 284px for a Level 2 advisory whose
+   own medians are 186 and 208. The half-width column wraps more below
+   ~1150px: the visa line takes two lines up to ~1060, the insurance note up
+   to ~1150 (the stays' buttons take two rows from 900px wherever Vrbo has
+   one, at every width). */
+@media (min-width: 900px) {
+  #guideSafety:is(:empty, .filling) { min-height: 186px; }
 }
 @media (min-width: 900px) and (max-width: 1149px) {
   #guideInsurance:empty { min-height: 84px; }
-  #guideSafety:is(:empty, .filling) { min-height: 284px; }
+  #guideSafety:is(:empty, .filling) { min-height: 208px; }
   #bestDetail.loading { min-height: 241px; }
+  #tab-guide[data-hz="1"] #bestDetail.loading { min-height: 283px; }
+  #tab-guide[data-hz="2"] #bestDetail.loading { min-height: 299px; }
 }
 @media (min-width: 900px) and (max-width: 1059px) {
   #guideVisa:empty { min-height: 60px; }
@@ -3461,10 +3610,10 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
 }
 /* The advisory block runs with its level (data-level, the server's snapshot
    of it): at Level 1 it is mostly the badge and its links (133px at 768, 211
-   on a phone, and from 900px shorter than the stays beside it, which then
-   set the row), at Level 3 it quotes the government's reasons (317, 557, and
-   346-374 beside the stays). Held at Level 2's for all, it was 47-65px too
-   tall for Japan or Iceland. A Level 1 visa line is longer on a phone (78). */
+   on a phone, 145 and 166 in the column at 1280 and 1000), at Level 3 it
+   quotes the government's reasons (317, 557, 323 and 342). Held at Level 2's
+   for all, it was 47-65px too tall for Japan or Iceland. A Level 1 visa line
+   is longer on a phone (78). */
 @media (max-width: 899px) {
   #tab-guide[data-level="1"] #guideSafety:is(:empty, .filling) { min-height: 133px; }
   #tab-guide[data-level="3"] #guideSafety:is(:empty, .filling) { min-height: 317px; }
@@ -3475,11 +3624,12 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
   #tab-guide[data-level="3"] #guideSafety:is(:empty, .filling) { min-height: 557px; }
 }
 @media (min-width: 900px) {
-  #tab-guide[data-level="1"] #guideSafety:is(:empty, .filling) { min-height: 140px; }
-  #tab-guide[data-level="3"] #guideSafety:is(:empty, .filling) { min-height: 374px; }
+  #tab-guide[data-level="1"] #guideSafety:is(:empty, .filling) { min-height: 145px; }
+  #tab-guide[data-level="3"] #guideSafety:is(:empty, .filling) { min-height: 323px; }
 }
 @media (min-width: 900px) and (max-width: 1149px) {
-  #tab-guide[data-level="3"] #guideSafety:is(:empty, .filling) { min-height: 346px; }
+  #tab-guide[data-level="1"] #guideSafety:is(:empty, .filling) { min-height: 166px; }
+  #tab-guide[data-level="3"] #guideSafety:is(:empty, .filling) { min-height: 342px; }
 }
 /* A Level 4 guide (data-level="4", from the server) is another page below the
    grades: no stays or insurance under "do not travel" (held anyway, they
@@ -3491,18 +3641,22 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
    its places is outside the zones Canada says to avoid (Ethiopia). */
 #tab-guide[data-nostay] #guideStay:empty { display: none; }
 /* …and no "Where to stay" jump chip pointing at it (it scrolled to the
-   newsletter box on Syria, Yemen, Antarctica). */
-#tab-guide[data-nostay] .guidejump [data-go="guideStay"] { display: none; }
+   newsletter box on Syria, Yemen, Antarctica): with only "When to go" left,
+   no jump bar at all (a lone chip under "Things to do in X" on 28 guides,
+   the 24 Level 4 ones among them). The server marks its own guide before
+   the first paint, and app.js keeps that mark for it (renderGuideStay), so
+   the bar is there or not from the first frame. */
+#tab-guide[data-nostay] .guidejump { display: none; }
 #tab-guide[data-level="4"] #guideSafety:is(:empty, .filling) { min-height: 243px; }
 @media (max-width: 560px) {
   #tab-guide[data-level="4"] #guideVisa:empty { min-height: 78px; }
   #tab-guide[data-level="4"] #guideSafety:is(:empty, .filling) { min-height: 384px; }
 }
 @media (min-width: 900px) {
-  #tab-guide[data-level="4"] #guideSafety:is(:empty, .filling) { min-height: 276px; }
+  #tab-guide[data-level="4"] #guideSafety:is(:empty, .filling) { min-height: 269px; }
 }
 @media (min-width: 900px) and (max-width: 1149px) {
-  #tab-guide[data-level="4"] #guideSafety:is(:empty, .filling) { min-height: 288px; }
+  #tab-guide[data-level="4"] #guideSafety:is(:empty, .filling) { min-height: 293px; }
   #tab-guide[data-level="4"]:not([data-hz]) #bestDetail.loading { min-height: 258px; }
 }
 
