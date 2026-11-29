@@ -2711,6 +2711,21 @@ button.chip2 { border: 0; }
    only while .loading is on. ~, not +: _GUIDE_HOLD's <script> can sit
    between them. */
 #tab-guide[data-fm] .farecol:not(.loading) > #guideFares[hidden] ~ #guideFx { margin-top: 14px; }
+/* Below 900px the fare column is a plain block (its wrapper is no box there)
+   and the top margin of whichever block came first in it went through it:
+   the column started 14px under the block above with the strip first, 10
+   with the FX line first. A held strip given up while the column still
+   loaded (data-fm dropped for a first German reader after a restart, the
+   strip not served yet) so took the held column and the stays 4px up on
+   screen (Japan at 390, scrolled 2000: 0.0015). Kept inside it, as from
+   900px where it is a flex item, the column starts right under the block
+   above whatever comes first, and its blocks sit where they did. Their 4px
+   bottom margins go: inside, they would add to the rule's 18 under it
+   (between the two, the FX line's 10 was the gap anyway). */
+@media (max-width: 899px) {
+  .farecol { display: flow-root; }
+  .farecol > :is(#guideFares, #guideFx) { margin-bottom: 0; }
+}
 .fareshead { display: block; font-size: 13.5px; font-weight: 700; margin-bottom: 6px; }
 /* Under the bars, the chart's one booking link (renderGuideFares'
    guideFareLink, guide_lines.fares): one line, held empty where there is no

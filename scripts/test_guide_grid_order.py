@@ -427,6 +427,20 @@ results.append(ok("#tab-guide:not([data-fm]) .farecol.loading > #guideFares[hidd
 results.append(ok(fares_top is not None and fx_gap is not None and fx_gap.group(1) == fares_top.group(1),
                   "the FX line under a display: none fares strip keeps the strip's top gap (%s px; the strip's %s)"
                   % (fx_gap and fx_gap.group(1), fares_top and fares_top.group(1))))
+# Below 900px the fare column is a plain block, and the top margin of
+# whichever block came first in it went through it: the column started 14px
+# under the block above with the strip first, 10 with the FX line first. A
+# held strip given up while the column loaded (data-fm dropped for the first
+# German reader after a restart, the strip not served) took the held column
+# and the stays 4px up (Japan at 390, scrolled 2000: 0.0015). There it keeps
+# its blocks' margins inside (as the flex item it is from 900px), and their
+# bottom margins are 0 so the rule under it keeps its 18px.
+below900 = re.findall(r"@media \(max-width: 899px\) \{\n((?:  [^\n]*\n)+)\}", CSS)
+fcb = next((b for b in below900 if ".farecol" in b), "")
+results.append(ok(".farecol { display: flow-root; }" in fcb
+                  and ".farecol > :is(#guideFares, #guideFx) { margin-bottom: 0; }" in fcb,
+                  "below 900px the fare column keeps its blocks' margins inside (it starts under the block above "
+                  "whichever comes first), their bottom margins 0"))
 
 # renderGuide's hand-off of the crawler block, run under jsc as written: its
 # first lines (find, measure, pin, empty, keep the span) and the block after
