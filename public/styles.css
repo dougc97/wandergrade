@@ -308,14 +308,26 @@ select { padding: 7px 10px; border: 1px solid var(--border-input); border-radius
   display: flex; align-items: center; justify-content: center; font-size: 12px; line-height: 1;
   background: rgba(0,0,0,.5); color: #fff; z-index: 2; }
 /* A row's postcard: a still globe of where the country is (app.js pcBadge),
-   over the photo's bottom-left corner and under the credit ⓘ. Fixed in a
-   fixed box, so nothing moves when it draws; it takes no taps. */
-.pcglobe { position: absolute; left: 6px; bottom: 6px; width: 72px; height: 72px; z-index: 1;
+   a canvas after the words. Its box is fixed from first paint, so nothing
+   moves when it draws; it takes no taps. From 960px it sits in the card's
+   right-hand space, right of the words and left of the ✕, vertically
+   centred, 104px: inside the 112px photo's height, so the card is no taller
+   for it. Narrower, the words need that room (beside them it made cards
+   taller below 860px and cut a "…" into longer facts lines below 960px), so
+   it stays a 72px badge over the photo's bottom-left corner, 6px in, under
+   the credit ⓘ: here the photo beside the words (centred in the card, 12px
+   in), and in the phone rules below the photo strip on top. app.js
+   pcBadgePx draws it at the size shown: change the 960px and the sizes
+   together. */
+.pcglobe { position: absolute; left: 18px; top: calc(50% - 22px); width: 72px; height: 72px; z-index: 1;
   pointer-events: none; filter: drop-shadow(0 2px 5px rgba(0,0,0,.35)); }
-/* The 168px box beside the words: the flag centres in the space right of
-   the badge, not under it. (The phone strip is wide enough as it is.) */
-@media (min-width: 601px) {
-  .pcphoto:has(.pcglobe) { padding-left: 78px; }
+/* With the badge over the photo beside the words, the flag centres in the
+   space right of it, not under it. (The phone strip is wide enough as it is.) */
+@media (min-width: 601px) and (max-width: 959.98px) {
+  .postcard:not(.pcmap) .pcphoto { padding-left: 78px; }
+}
+@media (min-width: 960px) {
+  .pcglobe { position: static; flex: none; width: 104px; height: 104px; filter: none; }
 }
 /* Its focus ring inside the dot: the photo box's rounded, clipped corner cut
    the browser's own ring off on two sides. */
@@ -326,6 +338,14 @@ select { padding: 7px 10px; border: 1px solid var(--border-input); border-radius
 /* The one line, as a postcard says it: Plus Jakarta Sans 800. */
 .pcline { margin: 0; min-height: 1.35em; font-size: 15.5px; font-weight: 800; line-height: 1.35; letter-spacing: -0.15px; }
 .pcfacts { margin: 0; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A row's postcard: the facts (.pcfl) and then their ⓘ, right after the last
+   one. Facts too long for the line are cut short ("…") inside .pcfl, never
+   the ⓘ, and the line itself doesn't clip, so the ⓘ's touch target (the
+   [data-tip]::after rule) reaches out over it. */
+.postcard:not(.pcmap) .pcfacts { display: flex; align-items: baseline; overflow: visible; }
+.postcard:not(.pcmap) .pcfl { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pcfacts .pcinfo { flex: none; width: 16px; margin-left: 5px; padding: 0; text-align: center; }
+.pcmap .pcfl { display: contents; }
 .pcsep, .pcpend { color: var(--gray); }
 /* The line of a fact this open showed waiting that then had nothing to say
    (app.js postcardHTML's hold): kept, empty, so the card doesn't shrink. */
@@ -380,11 +400,20 @@ button.pcclose:hover { color: var(--ink); }
   .pcfact, .pchold { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pcmap .pcfact { white-space: normal; }
   .pcsep { display: none; }
+  /* A row's postcard: a line each, the ⓘ on the last fact's line (that fact
+     leaves it room, cut short if it must), a held empty line after it. */
+  .postcard:not(.pcmap) .pcfacts { flex-wrap: wrap; }
+  .postcard:not(.pcmap) .pcfl { display: contents; }
+  .postcard:not(.pcmap) .pcfact, .postcard:not(.pcmap) .pchold { flex: 0 0 100%; min-width: 0; }
+  .postcard:not(.pcmap) .pcfact.pclast { flex: 0 1 auto; max-width: calc(100% - 21px); }
 }
 /* ... and phones: stacked, the photo a short wide strip on top. */
 @media (max-width: 600px) {
   .postcard { flex-direction: column; align-items: stretch; gap: 10px; padding: 10px; }
   .pcphoto { width: 100%; height: 120px; }
+  /* The globe over the photo strip's bottom-left corner, 6px in: the strip
+     starts 10px in (the card's padding) and is 120px tall. */
+  .pcglobe { left: 16px; top: 52px; }
   /* Over the photo strip's corner. */
   button.pcclose { top: 14px; right: 14px; background: rgba(0,0,0,.5); color: #fff; }
   button.pcclose:hover { color: #fff; }

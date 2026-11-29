@@ -1858,17 +1858,25 @@ function pcPhotoHTML(ph) {
 // Wander List's ✓ Been / ★ Want to go (a row's postcard has just the two
 // buttons). The photo box has its size before the photo comes (styles.css
 // .pcphoto); without one it shows the flag on a tint. A row's postcard (not a
-// map card's: that one sits under its own map) carries a globe badge over
-// the photo's bottom-left corner, a 144px canvas shown at 72px that pcRender
-// draws (pcBadge); decorative, so aria-hidden.
+// map card's: that one sits under its own map) carries a globe badge, a
+// canvas after the words that pcRender draws (pcBadge); decorative, so
+// aria-hidden. styles.css places it: from 960px in the card's right-hand
+// space, narrower over the photo's corner. The facts' one ⓘ
+// (its tip covers every fact) ends a row postcard's facts line, right after
+// the last fact (.pcfl holds the facts, cut short with "…" if they run out
+// of room, so the ⓘ never is); a held empty line goes after it, so it stays
+// on the last fact's line. A map card keeps it at the end of its buttons:
+// there the facts wrap as a row and the map's own fact has a line to itself,
+// so after it the ⓘ would add a line.
 function postcardHTML(iso, o) {
   o = o || {};
   const name = countryName(iso), act = activities && activities[iso];
   const facts = postcardFacts(iso, o), ph = o.photo;
-  const badge = o.secondary ? "" : '<canvas class="pcglobe" width="144" height="144" aria-hidden="true"></canvas>';
-  const photo = `<div class="pcphoto"><span class="pcflag" aria-hidden="true">${flagEmoji(iso)}</span>${badge}${pcPhotoHTML(ph)}</div>`;
+  const badge = o.secondary ? "" : '<canvas class="pcglobe" width="224" height="224" aria-hidden="true"></canvas>';
+  const photo = `<div class="pcphoto"><span class="pcflag" aria-hidden="true">${flagEmoji(iso)}</span>${pcPhotoHTML(ph)}</div>`;
   const vis = o.secondary && isVisited(iso), wish = o.secondary && loadWishlist().has(iso);
   const tip = postcardTip(iso, facts);
+  const info = tip ? `<span class="muted pcinfo" data-tip="${esc(tip)}" title="">ⓘ</span>` : "";
   // A place with no guide (Tonga, on the Currency map) gets no Full guide →,
   // as the old card's "Country guide →", once the data is in to say so.
   const guide = !(activities && climate) || !!act || !!climate[iso];
@@ -1876,12 +1884,12 @@ function postcardHTML(iso, o) {
     <div class="pcbody">
       ${o.secondary ? `<h3 class="pcname"><span aria-hidden="true">${flagEmoji(iso)}</span> ${esc(name)}${vis ? ' <span class="visited-tag">✓ visited</span>' : ""}</h3>` : ""}
       <p class="pcline">${act && act.summary ? esc(act.summary) : ""}</p>
-      <p class="pcfacts">${facts.map((f) => `<span class="pcfact${f.pending ? " pcpend" : ""}" data-k="${f.k}">${f.html}</span>`).join('<span class="pcsep" aria-hidden="true"> · </span>')}${
+      <p class="pcfacts"><span class="pcfl">${facts.map((f, i) => `<span class="pcfact${f.pending ? " pcpend" : ""}${i === facts.length - 1 ? " pclast" : ""}" data-k="${f.k}">${f.html}</span>`).join('<span class="pcsep" aria-hidden="true"> · </span>')}</span>${
+        o.secondary ? "" : info}${
         (o.hold || []).filter((k) => !facts.some((f) => f.k === k)).map((k) => `<span class="pchold" data-hold="${esc(k)}" aria-hidden="true">&nbsp;</span>`).join("")}</p>
       <div class="pcbtns">${guide ? `<a class="pcbtn pcguide" href="${esc(guidePath(iso))}" data-cc="todo" aria-label="${esc("Full guide to " + countryNameInText(iso))}">Full guide →</a>` : ""}<button type="button" class="pcbtn pctrip${o.inTrip ? " on" : ""}" data-cc="trip">${o.inTrip ? "✓ On your trip" : "🧳 Add to trip"}</button>${o.secondary
-        ? `<button type="button" class="pcbtn2${vis ? " on" : ""}" data-cc="visit" aria-pressed="${vis}">✓ Been</button><button type="button" class="pcbtn2${wish ? " on" : ""}" data-cc="wish" aria-pressed="${wish}">★ Want to go</button>` : ""}${tip
-        ? `<span class="muted pcinfo" data-tip="${esc(tip)}" title="">ⓘ</span>` : ""}</div>
-    </div>
+        ? `<button type="button" class="pcbtn2${vis ? " on" : ""}" data-cc="visit" aria-pressed="${vis}">✓ Been</button><button type="button" class="pcbtn2${wish ? " on" : ""}" data-cc="wish" aria-pressed="${wish}">★ Want to go</button>${info}` : ""}</div>
+    </div>${badge}
     <button type="button" class="pcclose" aria-label="Close the quick look">✕</button></div>`;
 }
 
@@ -7602,18 +7610,20 @@ function globeDraw(canvas, view, opts) {
     if (t != null) label(q[0], q[1], t);
   }
 }
-// A 72px still globe of a place, drawn once per place and screen density
-// (DPR capped at 2) and kept (the 24 most recent): the postcard copies it in.
+// A still globe of a place, size x size CSS px (72 if not said: the
+// postcard's phone badge), drawn once per place, screen density (DPR capped
+// at 2) and size, and kept (the 24 most recent): the postcard copies it in.
 // Null until world.geojson is in.
 const _gBadges = new Map();
-function globeBadge(iso) {
+function globeBadge(iso, size) {
   if (!globeMask()) return null;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2), key = iso + "|" + dpr;
+  size = Math.round(size) || 72;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2), key = iso + "|" + dpr + "|" + size;
   let cv = _gBadges.get(key);
   if (cv) { _gBadges.delete(key); _gBadges.set(key, cv); return cv; }
   cv = document.createElement("canvas");
-  cv.width = cv.height = Math.round(72 * dpr);
-  globeDraw(cv, globeViewFor(iso, 72), { highlight: new Set([iso]) });
+  cv.width = cv.height = Math.round(size * dpr);
+  globeDraw(cv, globeViewFor(iso, size), { highlight: new Set([iso]) });
   _gBadges.set(key, cv);
   if (_gBadges.size > 24) _gBadges.delete(_gBadges.keys().next().value);
   return cv;
@@ -11335,14 +11345,19 @@ function pcRender(el, focusKey) {
 }
 // The postcard's globe badge: the whole Earth centred on the country, the
 // country in the site green (a ring round a tiny one). Still: drawn once per
-// country and screen density (globeBadge's cache), then copied in, so a
-// redraw of the card costs nothing; a kept photo box keeps its drawn badge.
-// Before world.geojson is in (Top Picks waits for it, so rarely) it appears
-// when it lands; the canvas holds its place either way.
+// country, screen density and size (globeBadge's cache), then copied in, so
+// a redraw of the card costs nothing. At the size styles.css shows it
+// (.pcglobe: 104px beside the words from 960px, a 72px badge on the photo
+// below); a screen that crosses 960px with a card open redraws it at the
+// other size (the listener below). Before world.geojson is in (Top Picks
+// waits for it, so rarely) it appears when it lands; the canvas holds its
+// place either way.
+const PC_BADGE_MQ = window.matchMedia ? window.matchMedia("(min-width: 960px)") : null;
+const pcBadgePx = () => (PC_BADGE_MQ && PC_BADGE_MQ.matches ? 104 : 72);
 function pcBadge(root, iso) {
-  const c = root.querySelector("canvas.pcglobe");
-  if (!c || c.getAttribute("data-drawn") === iso) return;
-  const b = globeBadge(iso);
+  const c = root.querySelector("canvas.pcglobe"), px = pcBadgePx();
+  if (!c || c.getAttribute("data-drawn") === iso + "|" + px) return;
+  const b = globeBadge(iso, px);
   if (!b) {
     ensureWorld().then(() => { if (c.isConnected && globeMask()) pcBadge(root, iso); }).catch(() => {});
     return;
@@ -11352,7 +11367,11 @@ function pcBadge(root, iso) {
   if (!x) return;
   x.clearRect(0, 0, c.width, c.height);
   x.drawImage(b, 0, 0);
-  c.setAttribute("data-drawn", iso);
+  c.setAttribute("data-drawn", iso + "|" + px);
+}
+if (PC_BADGE_MQ) {
+  const redraw = () => { if (_pcOpen && _pcOpen.el.isConnected) pcBadge(_pcOpen.el, _pcOpen.iso); };
+  if (PC_BADGE_MQ.addEventListener) PC_BADGE_MQ.addEventListener("change", redraw); else if (PC_BADGE_MQ.addListener) PC_BADGE_MQ.addListener(redraw);
 }
 // The photo box already showing this country's photo, to keep through a
 // redraw; never another country's (a map card is reused for the next one).
@@ -11494,14 +11513,15 @@ document.addEventListener("focusin", pcWarmSoon);
 // A fact cut short at the end of its line ("…": a long home name, a run of
 // single months) reads in full in a tip, set as the pointer comes to it
 // (whether it is cut depends on the width then): the fact itself where each
-// has its own line (a phone), else the whole line. Capture phase, so it is
-// set before the tips' own mouseover and click handlers look for data-tip.
+// has its own line (a phone), else the whole line (a row postcard's .pcfl,
+// the facts before their ⓘ). Capture phase, so it is set before the tips'
+// own mouseover and click handlers look for data-tip.
 function pcCutTip(e) {
   const p = e.target && e.target.closest ? e.target.closest(".postcard .pcfacts") : null;
-  if (!p) return;
-  const cut = (x) => x.scrollWidth > x.clientWidth + 1, f = e.target.closest(".pcfact");
-  [p, ...p.querySelectorAll(".pcfact")].forEach((x) => x.removeAttribute("data-tip"));
-  const t = f && cut(f) ? f : cut(p) ? p : null;
+  if (!p || (e.target.closest && e.target.closest(".pcinfo"))) return;
+  const cut = (x) => !!x && x.scrollWidth > x.clientWidth + 1, f = e.target.closest(".pcfact"), line = p.querySelector(".pcfl");
+  [p, line, ...p.querySelectorAll(".pcfact")].forEach((x) => x && x.removeAttribute("data-tip"));
+  const t = f && cut(f) ? f : cut(line) ? line : cut(p) ? p : null;
   if (t) t.setAttribute("data-tip", t.textContent.replace(/\s+/g, " ").trim());
 }
 document.addEventListener("mouseover", pcCutTip, true);
