@@ -38,7 +38,9 @@ What it holds the code to:
     size shown;
   * the facts' ⓘ (round 18): on a row postcard, at the end of the facts line
     right after the last fact (before any held empty line), one, with the
-    same tip, no longer in the buttons row; a map card keeps it in its
+    same tip, no longer in the buttons row; held hidden in its slot (pcwait)
+    while a fact before it still waits, so it shows once, in its final
+    place; its touch target off the last fact and the buttons; a map card keeps it in its
     buttons row (its facts wrap as a row, the map's own fact a line to
     itself: there it would add a line).
     scripts/dev/postcard_check.mjs drives the rest in headless Chrome.
@@ -79,6 +81,7 @@ T("c", () => postcardFacts("JP", { rowHasMonth: false, mapFact: null }));
 setOrigin("DE");
 T("d", () => postcardFacts("JP", { rowHasMonth: false, mapFact: null }));
 T("d_html", () => card("JP"));
+T("d_map", () => card("JP", { secondary: true, mapFact: "💱 x" }));
 visaMatrix = FIX.matrix;
 T("d2", () => postcardFacts("JP", { rowHasMonth: false, mapFact: null }));
 T("d2_want", () => "🛂 " + VISA_META[visaInfo("JP", "DE").status].label);
@@ -287,7 +290,7 @@ def facts_p(h):
 def btns(h):
     m = re.search(r'<div class="pcbtns">(.*?)</div>', h, re.S) if isinstance(h, str) else None
     return m.group(1) if m else ""
-INFO_RE = r'<span class="muted pcinfo" data-tip="([^"]*)" title="">ⓘ</span>'
+INFO_RE = r'<span class="muted pcinfo(?: pcwait)?" data-tip="([^"]*)" title="">ⓘ</span>'
 for k, what in (("e0", "US reader"), ("e1", "on the trip"), ("f", "a photo"), ("d_html", "DE reader, visa pending"), ("hold_jp", "a held fact filled in")):
     h = S(k); fp, bt = facts_p(h), btns(h)
     m = re.search(INFO_RE, fp)
@@ -306,6 +309,15 @@ results.append(ok(tip_e0 and "💰" in html.unescape(tip_e0.group(1)) and "🛂"
 hh_b, hh_f = btns(S("h_html")), facts_p(S("h_html"))
 results.append(ok(re.search(INFO_RE, hh_b) and "pcinfo" not in hh_f and S("h_html").count("pcinfo") == 1,
                   "a map card keeps its ⓘ in its buttons row (its facts wrap; the map's own fact is a line to itself)"))
+# While a fact before it still waits ("🛂 …" for a non-US reader's late visa table), the ⓘ is held hidden
+# in its slot (pcwait), so it shows once, in its final place, instead of jumping right as the fact fills in.
+PW = lambda h: 'class="muted pcinfo pcwait"' in h
+results.append(ok(PW(S("d_html")) and 'class="pcfact pcpend"' in S("d_html"),
+                  "a fact still waiting: the ⓘ is held hidden in its place (pcwait) (%s)" % facts_p(S("d_html"))[-160:]))
+results.append(ok(not [k for k in ("e0", "e1", "f", "hold_jp", "ph_html") if "pcwait" in S(k)] and all(S(k) for k in ("e0", "e1", "f", "hold_jp", "ph_html")),
+                  "  ... nothing waiting: a plain ⓘ (no pcwait)"))
+results.append(ok("pcpend" in S("d_map") and "pcwait" not in S("d_map") and re.search(INFO_RE, btns(S("d_map"))),
+                  "  ... a map card's ⓘ (at the end of its buttons, nothing before it fills in) never waits"))
 
 CSS = open(P("public", "styles.css"), encoding="utf-8").read()
 CSSNC = re.sub(r"/\*.*?\*/", "", CSS, flags=re.S)
@@ -348,6 +360,20 @@ pxs = re.search(r"pcBadgePx = \(\) => \(PC_BADGE_MQ && PC_BADGE_MQ\.matches \? (
 results.append(ok(mq and mq.group(1) == BESIDE_Q and pxs and int(pxs.group(1)) == px(wide.get("width")) and pxs.group(2) == "72",
                   "app.js draws the badge at the size styles.css shows (%s: %s / 72px) (%s, %s)"
                   % (BESIDE_Q, wide.get("width"), mq and mq.group(1), pxs and pxs.groups())))
+# The facts' ⓘ: a waiting one hidden with its slot kept (so nothing after it moves and the line's
+# room for it is the same); its touch target (the [data-tip]::after rule, -9px all round elsewhere) kept
+# off its neighbours: not over the last fact (5px margin before it) nor the buttons (the body's 7px gap
+# + their 1px margin below the facts line), still 24px or more across.
+pw = rule(".pcfacts .pcinfo.pcwait")
+results.append(ok(pw == {"visibility": "hidden"}, "a waiting ⓘ is hidden, its slot kept (visibility: hidden) (%s)" % pw))
+pi, pa = rule(".pcfacts .pcinfo"), rule(".postcard .pcfacts .pcinfo[data-tip]::after")
+iv = [float(v) for v in re.findall(r"(-?\d+(?:\.\d+)?)px", pa.get("inset", ""))]
+gap = (px(rule(".pcbody").get("gap")) or 0) + (px(rule(".pcbtns").get("margin-top")) or 0)
+results.append(ok(len(iv) == 4 and px(pi.get("margin-left")) and -iv[3] < px(pi.get("margin-left")) and gap and -iv[2] < gap
+                  and px(pi.get("width")) - iv[1] - iv[3] >= 24 and -iv[0] >= 9 and -iv[1] >= 9,
+                  "the ⓘ's touch target clear of the last fact (%s < margin %s) and the buttons (%s < gap %spx), %spx across (%s)"
+                  % (len(iv) == 4 and -iv[3], pi.get("margin-left"), len(iv) == 4 and -iv[2], gap,
+                     len(iv) == 4 and px(pi.get("width") or "0px") - iv[1] - iv[3], pa)))
 def body(name):
     i = APP.find("\nfunction " + name + "(")
     j = APP.find("\nfunction ", i + 10)

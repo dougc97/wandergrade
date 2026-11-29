@@ -1876,7 +1876,12 @@ function postcardHTML(iso, o) {
   const photo = `<div class="pcphoto"><span class="pcflag" aria-hidden="true">${flagEmoji(iso)}</span>${pcPhotoHTML(ph)}</div>`;
   const vis = o.secondary && isVisited(iso), wish = o.secondary && loadWishlist().has(iso);
   const tip = postcardTip(iso, facts);
-  const info = tip ? `<span class="muted pcinfo" data-tip="${esc(tip)}" title="">ⓘ</span>` : "";
+  // While a fact before it waits ("🛂 …"), a row postcard's ⓘ is held hidden
+  // in its place (pcwait: its slot kept), so it shows once, where it ends up,
+  // rather than moving right as the fact fills in (its tip is short of that
+  // fact meanwhile anyway).
+  const wait = !o.secondary && facts.some((f) => f.pending);
+  const info = tip ? `<span class="muted pcinfo${wait ? " pcwait" : ""}" data-tip="${esc(tip)}" title="">ⓘ</span>` : "";
   // A place with no guide (Tonga, on the Currency map) gets no Full guide →,
   // as the old card's "Country guide →", once the data is in to say so.
   const guide = !(activities && climate) || !!act || !!climate[iso];
@@ -11404,7 +11409,7 @@ function pcFocusKey(el) {
 function pcRefocus(root, key) {
   if (!key) return;
   if (key === "info") _tipMarks();
-  const f = root.querySelector({ close: ".pcclose", credit: ".pccredit", info: ".pcinfo" }[key] || '[data-cc="' + key + '"]')
+  const f = root.querySelector({ close: ".pcclose", credit: ".pccredit", info: ".pcinfo:not(.pcwait)" }[key] || '[data-cc="' + key + '"]')
     || root.querySelector(".pcclose");
   if (f) f.focus({ preventScroll: true });
 }

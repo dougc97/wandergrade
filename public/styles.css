@@ -345,6 +345,13 @@ select { padding: 7px 10px; border: 1px solid var(--border-input); border-radius
 .postcard:not(.pcmap) .pcfacts { display: flex; align-items: baseline; overflow: visible; }
 .postcard:not(.pcmap) .pcfl { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pcfacts .pcinfo { flex: none; width: 16px; margin-left: 5px; padding: 0; text-align: center; }
+/* Its touch target off its neighbours: not back over the last fact (the 5px
+   margin) nor down onto the buttons (the body's 7px gap + their 1px margin);
+   29px across. The selector outranks the general [data-tip]::after rule. */
+.postcard .pcfacts .pcinfo[data-tip]::after { inset: -9px -9px -7px -4px; }
+/* While a fact before it waits (app.js postcardHTML): hidden, its slot kept,
+   so it shows once, in its final place. */
+.pcfacts .pcinfo.pcwait { visibility: hidden; }
 .pcmap .pcfl { display: contents; }
 .pcsep, .pcpend { color: var(--gray); }
 /* The line of a fact this open showed waiting that then had nothing to say

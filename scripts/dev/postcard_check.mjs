@@ -485,11 +485,18 @@ export default async (ctx) => {
 
   if (CASE === 'visa' || CASE === 'photo') {
     // A late visa table (non-US reader) or a late photo: the card fills in place, its height and the
-    // rows under it don't move, and no layout shift is recorded.
+    // rows under it don't move, and no layout shift is recorded; the facts' ⓘ (visa) is held hidden while the
+    // fact waits, then shows once, in its final place (a fact filling in before it would otherwise push it).
     const a = list[0], b = list[1];
     // PC_DROP: the late table turns out to have nothing for this country (the Faroes, Greenland, Jersey):
     // the fact shown waiting keeps its line, empty, instead of the card losing a line.
     if (process.env.PC_DROP) await evaluate(`(() => { const orig = visaInfo; visaInfo = (i, p) => (i === '${a}' ? null : orig(i, p)); })()`);
+    // The facts' ⓘ, every frame: held hidden while a fact before it waits, so it shows once, where it ends up.
+    await evaluate(`(() => { window.__ix = []; window.__ixOn = true; let last = '';
+      const f = () => { const i = document.querySelector('tr.pcrow .pcinfo');
+        if (i) { const k = getComputedStyle(i).visibility + '@' + Math.round(i.getBoundingClientRect().left * 10) / 10; if (k !== last) { window.__ix.push(k); last = k; } }
+        if (window.__ixOn) requestAnimationFrame(f); };
+      requestAnimationFrame(f); return 1; })()`);
     await click(`#topCards tr[data-iso="${a}"] td.rank`);
     const t0 = await evaluate('performance.now()');
     const m = (q) => evaluate(`(() => { const c = document.querySelector('tr.pcrow .postcard'); const nx = document.querySelector('#topCards tr[data-iso="${b}"]');
@@ -501,6 +508,12 @@ export default async (ctx) => {
     await sleep(CASE === 'photo' ? 5500 : 3500);   // the lookup and then the image, each held 2 s
     const after = await m();
     const sh = await evaluate(`window.__shifts.filter((x) => x.t > ${t0} + 400)`);
+    const ix = await evaluate(`(() => { window.__ixOn = false; return window.__ix; })()`);
+    if (CASE === 'visa') {
+      const shown = [...new Set(ix.filter((k) => k.startsWith('visible@')))];
+      ok(ix.length && ix[0].startsWith('hidden@') && shown.length === 1 && ix[ix.length - 1].startsWith('visible@'),
+         `${tag}: the facts' ⓘ held hidden while the visa fact waited, then shown once, in one place (${ix.join(' → ')})`);
+    }
     if (CASE === 'visa' && process.env.PC_DROP) ok(/…/.test(before.visa || '') && before.pend > 0 && after.visa === null && after.pend === 0 && after.hold === 'visa',
                             `${tag}: the visa fact waited ("${before.visa}"), then had nothing to say: its line held empty (hold: ${after.hold})`);
     else if (CASE === 'visa') ok(/…/.test(before.visa || '') && before.pend > 0 && after.visa && !/…/.test(after.visa) && after.pend === 0,
@@ -560,19 +573,24 @@ export default async (ctx) => {
     ok(g.card[0] >= g.table[0] - 1 && g.card[1] <= g.table[1] + 1, `${tag}: the card stays inside the table (${g.card} in ${g.table})`);
     ok(g.sw <= g.cw, `${tag}: no sideways scroll with it open (${g.sw} <= ${g.cw})`);
     // The facts' ⓘ (round 18): right after the last fact, on its line (one line each up to 760px), one
-    // Tab stop named "More info", a touch target of 24px or more; none in the buttons row.
+    // Tab stop named "More info", a touch target of 24px or more, clear of the last fact and the buttons;
+    // none in the buttons row.
     await waitFor(`!document.querySelector('tr.pcrow .pcpend')`, 8000);
     await sleep(200);
     const i = await evaluate(`(() => { const c = document.querySelector('tr.pcrow .postcard'), i = c.querySelector('.pcinfo'); if (!i) return null;
       const fs = [...c.querySelectorAll('.pcfact')], last = fs[fs.length - 1].getBoundingClientRect(), r = i.getBoundingClientRect(), a = getComputedStyle(i, '::after');
-      const ins = parseFloat(a.top) || 0;
+      const ins = ['top', 'right', 'bottom', 'left'].map((k) => parseFloat(a[k]) || 0);
+      const hr = { l: r.left + ins[3], t: r.top + ins[0], r: r.right - ins[1], b: r.bottom - ins[2] };
+      const over = (q) => Math.min(hr.r, q.right) - Math.max(hr.l, q.left) > 0.05 && Math.min(hr.b, q.bottom) - Math.max(hr.t, q.top) > 0.05;
       return { n: c.querySelectorAll('.pcinfo').length, inFacts: !!i.closest('.pcfacts'), inBtns: !!i.closest('.pcbtns'), gap: Math.round(r.left - last.right),
         sameLine: Math.abs((r.top + r.bottom) / 2 - (last.top + last.bottom) / 2) <= 3, lines: new Set(fs.map((f) => Math.round(f.getBoundingClientRect().top))).size,
-        tab: i.tabIndex, role: i.getAttribute('role'), label: i.getAttribute('aria-label'), hit: [Math.round(r.width - 2 * ins), Math.round(r.height - 2 * ins)],
+        tab: i.tabIndex, role: i.getAttribute('role'), label: i.getAttribute('aria-label'), hit: [Math.round(r.width - ins[1] - ins[3]), Math.round(r.height - ins[0] - ins[2])],
+        overLast: over(last), overBtns: [...c.querySelectorAll('.pcbtns > *')].some((b) => over(b.getBoundingClientRect())),
         factsH: Math.round(c.querySelector('.pcfacts').getBoundingClientRect().height * 10) / 10, lineH: Math.round(parseFloat(getComputedStyle(c.querySelector('.pcfacts')).lineHeight) * 10) / 10 }; })()`);
     ok(i && i.n === 1 && i.inFacts && !i.inBtns && i.gap >= 0 && i.gap <= 8 && i.sameLine, `${tag}: the facts' ⓘ right after the last fact, on its line (${JSON.stringify(i)})`);
     ok(i && i.factsH <= (W <= 760 ? i.lines : 1) * i.lineH + 0.5, `${tag}: the ⓘ adds no line (${i && i.factsH}px for ${W <= 760 ? i && i.lines : 1} line(s) of ${i && i.lineH}px)`);
     ok(i && i.tab === 0 && i.role === 'button' && i.label === 'More info' && i.hit[0] >= 24 && i.hit[1] >= 24, `${tag}: a Tab stop, "More info", touch target ${i && i.hit.join('x')}`);
+    ok(i && !i.overLast && !i.overBtns, `${tag}: its touch target clear of the last fact and the buttons (${i && JSON.stringify({ overLast: i.overLast, overBtns: i.overBtns })})`);
     return finish();
   }
 
