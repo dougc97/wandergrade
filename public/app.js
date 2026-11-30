@@ -1218,9 +1218,11 @@ async function ensureWorld() {
   // One request however many ask at once: a guide landing starts it without
   // waiting (init), and whatever asks next joins it rather than fetching a
   // second copy. A failed fetch clears the slot, so the next caller retries.
-  // ?v= busts the day-long HTTP cache when the geometry changes (bump manually)
+  // ?v= busts the day-long HTTP cache, and sw.js's cache-first copy of any
+  // ?v= URL, when the geometry changes (bump manually). v9: Northern
+  // Ireland's duplicate feature out (2026-11-29).
   if (!_worldReq) {
-    _worldReq = fetch("/world.geojson?v=8").then((r) => r.json()).then((g) => (worldGeo = g))
+    _worldReq = fetch("/world.geojson?v=9").then((r) => r.json()).then((g) => (worldGeo = g))
       .catch((e) => { _worldReq = null; throw e; });
   }
   return _worldReq;
@@ -7218,8 +7220,9 @@ function countryCentroids() {
     return inn;
   };
   for (const f of worldGeo.features) {
-    // The Northern Ireland subdivision carries iso "GB" (clicking it toggles
-    // the whole-UK mark) — don't let it overwrite the real UK centroid.
+    // A subdivision carrying its country's iso (Northern Ireland's, iso "GB",
+    // was the last; out since 2026-11-29) must not overwrite the country's
+    // centroid.
     if (f.properties.sub && f.properties.iso === f.properties.sub) continue;
     // Area centroid of the LARGEST ring (the mainland). A plain vertex
     // average gets dragged toward vertex-dense coastlines — the US pin used
@@ -7314,8 +7317,8 @@ const G_RAD = Math.PI / 180;
 const G_LAND = [96, 212, 138], G_OCEAN = [38, 122, 202], G_HL = [10, 125, 40];   // G_HL: the site green
 let _gMask = null;
 // The country under each pixel centre of a 1024x512 lon/lat grid: feature
-// index + 1 (0 = sea), isoAt[id] its iso (Northern Ireland's feature says GB
-// too). Built once, by an even-odd scanline fill per polygon (holes stay
+// index + 1 (0 = sea), isoAt[id] its iso (the UK's feature covers Northern
+// Ireland). Built once, by an even-odd scanline fill per polygon (holes stay
 // sea; a later feature, a microstate, wins over an earlier one). Null until
 // world.geojson is in.
 function globeMask() {
@@ -13876,7 +13879,7 @@ function buildVisited() {
       // it stays put while the line opens above it. Over the map (561px up)
       // and in full screen the map doesn't move, so this scrolls nothing.
       const map = $("visitedMap"), y0 = map.getBoundingClientRect().top;
-      toggleMark(iso); renderVisited();
+      toggleMapMark(iso); renderVisited();
       const dy = map.getBoundingClientRect().top - y0;
       if (dy) window.scrollBy(0, dy);
     }
@@ -13955,6 +13958,25 @@ function clearActiveList() {
 }
 
 const VISITED_COLOR = "#0a7d28", WISH_COLOR = "#2b6cb0";
+// Does `set` mark this map feature? Its own code; a subdivision feature's
+// (sub) parent code; and for the UK's feature England, Scotland or Wales
+// too: they're markable (search, Bulk add, a pasted list) but have no shape
+// on the map, so a mark on one paints the UK (Doug, 2026-11-29). The live
+// map and the share image both colour by it.
+function markedIn(set, iso, par) {
+  if (set.has(iso) || (par && set.has(par))) return true;
+  return iso === "GB" && !par && (set.has("GB-ENG") || set.has("GB-SCT") || set.has("GB-WLS"));
+}
+// A tap on the Wander List map. The UK shows marked for England, Scotland
+// or Wales too (markedIn), so while it shows marked in the active list a tap
+// takes every one of those marks off, as its "click to remove" title says,
+// instead of adding a whole-UK mark under them that leaves it painted.
+function toggleMapMark(iso) {
+  const on = visitMode === "visited" ? loadVisited() : loadWishlist();
+  if (iso !== "GB" || !markedIn(on, "GB")) { toggleMark(iso); return; }
+  for (const k of ["GB", "GB-ENG", "GB-SCT", "GB-WLS"]) on.delete(k);
+  if (on === visited) saveVisited(); else saveWishlist();
+}
 function renderVisited() {
   // The first-paint floor under the stats and chips (html[data-vis], set
   // from localStorage before this tab was parsed; styles.css) has done its
@@ -13971,9 +13993,9 @@ function renderVisited() {
   }
   drawMap("visitedMap", (f) => {
     const iso = f.properties.iso, par = f.properties.sub;
-    // UK home nations paint with their own mark OR the whole-UK mark
-    const been = visited.has(iso) || (par && visited.has(par));
-    const want = wishlist.has(iso) || (par && wishlist.has(par));
+    // England, Scotland or Wales paint the UK; so does the whole-UK mark
+    const been = markedIn(visited, iso, par);
+    const want = markedIn(wishlist, iso, par);
     if (been && want)
       return { fill: VISITED_COLOR, cls: "been both",
                title: f.properties.name + " — been ✓ and want to go again ★" };
@@ -15422,8 +15444,9 @@ function buildVisitedShareSVG(orientation, withPins) {
   const mapW = story ? 1040 : 960, latTop = 80, latBot = -56;
   const mapH = Math.round((mapW * (latTop - latBot)) / 360);
   let paths = "";
-  // same home-nation rules as the live map: the subdivisions replace the UK
-  // outline (when present) and paint with their own mark or the whole-UK mark
+  // same rules as the live map: a subdivision feature (none since
+  // 2026-11-29) replaces the UK outline, and markedIn colours (England,
+  // Scotland or Wales paint the UK)
   const hasSubs = worldGeo.features.some((x) => x.properties.sub);
   for (const f of worldGeo.features) {
     const iso = f.properties.iso, par = f.properties.sub;
@@ -15432,8 +15455,8 @@ function buildVisitedShareSVG(orientation, withPins) {
     // no viewBox here to clip it — flat-drawn it smears across the card as a
     // full-width band. It gets the polar medallion below instead.
     if (iso === "AQ") continue;
-    const marked = visited.has(iso) || (par && visited.has(par));
-    const wished = wishlist.has(iso) || (par && wishlist.has(par));
+    const marked = markedIn(visited, iso, par);
+    const wished = markedIn(wishlist, iso, par);
     const fill = marked ? "#34d27b" : wished ? "#4f9bf0" : "#243449";
     // been + want-to-go-again reads as green with a blue ring, like the live map
     const stroke = marked && wished ? 'stroke="#4f9bf0" stroke-width="2.4"' : 'stroke="#0c1422" stroke-width="0.9"';
