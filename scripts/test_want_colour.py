@@ -178,11 +178,17 @@ results.append(ok(cr(CHIP_L_FG, CHIP_L_BG) >= 4.5 and cr(CHIP_D_FG, CHIP_D_BG) >
 results.append(ok(not re.search(r"#2b6cb0|#4f9bf0", CSS + JS, re.I), "no old want-to-go blue left"))
 results.append(ok([l for l in CSS.splitlines() if "#e3f0fb" in l] == [".visa.veasy { background: #e3f0fb; color: #1763a6; }"],
                   "visa chips keep their blue"))
-share_wants = re.findall(r'aqWant \? "(#[0-9a-f]{6})"|wished \? "(#[0-9a-f]{6})"', JS)
-share_rings = re.findall(r'(?:marked && wished|aqBeen && aqWant) \? \' ?stroke="(#[0-9a-f]{6})"', JS)
-results.append(ok(share_wants and all(SHARE_WANT in m for m in share_wants)
-                  and len(share_rings) == 2 and set(share_rings) == {SHARE_WANT},
-                  "the share image's countries, Antarctica medallion and Been+Want rings use the share want colour"))
+share_wants = re.findall(r'wished \? "(#[0-9a-f]{6})"', JS)
+share_rings = re.findall(r'marked && wished \? \' ?stroke="(#[0-9a-f]{6})"', JS)
+# the Antarctica medallion: the flat card's colours, or on the globe story (its only map there) the globes'
+aq = re.search(r'const cB = globeArt \? "(#[0-9a-f]{6})" : "(#[0-9a-f]{6})", cW = globeArt \? "(#[0-9a-f]{6})" : "(#[0-9a-f]{6})";\s*'
+               r'const mFill = aqBeen \? cB : aqWant \? cW : "#243449";\s*'
+               r'const mStroke = aqBeen && aqWant \? ` stroke="\$\{cW\}" stroke-width="2.4"`', JS)
+results.append(ok(share_wants == [SHARE_WANT] and share_rings == [SHARE_WANT]
+                  and aq and aq.group(4) == SHARE_WANT and aq.group(2) == "#34d27b"
+                  and aq.group(3) == "#%02x%02x%02x" % tuple(WANT_G) and aq.group(1) == "#0a7d28",
+                  "the share image's countries, Antarctica medallion and Been+Want rings use the share want colour "
+                  "(the medallion on the globe story the globes' %s)" % (aq.groups() if aq else None,)))
 legend = re.findall(r'r="\d+" fill="(#[0-9a-f]{6})"/><text[^>]*>want to go<', JS)
 globe_hex = "#%02x%02x%02x" % tuple(WANT_G) if WANT_G else None
 flat_legend = [c for c in legend if c != globe_hex]

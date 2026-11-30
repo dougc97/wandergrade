@@ -144,7 +144,7 @@ got = run_head_all([v for v, _ in CASES]) if snip else [None] * len(CASES)
 for (val, want), g in zip(CASES, got):
     results.append(ok(snip and g == want, f"pre-paint for wg_wlview={val!r} -> {g!r}"))
 
-results.append(ok(decls('html[data-wlv="globe"] #visitedMap', "height") == ["360px", "min(100cqw, 480px)"]
+results.append(ok(decls('html[data-wlv="globe"] #visitedMap', "height") == ["360px", "min(100cqw, 480px, calc(100svh - 40px))"]
                   and decls('html[data-wlv="globe"] #visitedMap', "aspect-ratio") == ["auto"]
                   and re.search(r"position:\s*relative", first_rule(".vmapwrap"))
                   and re.search(r"container-type:\s*inline-size", first_rule(".vmapwrap")),
@@ -163,19 +163,27 @@ results.append(ok(decls(zsel, "display") == ["none"]
                   "＋/－ hidden in Globe view and stay hidden in full screen %r > %r"
                   % (spec('html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"]'), spec('.mapfs .map .mapzoom [data-z="in"]'))))
 
-# the switch's place: top-right beside ⌂/⛶ on phones; from 561px at the bottom of the map box, over the
-# South Atlantic (.vsave holds the top-right corner there) — Doug's approval 1
+# the switch's place: top left at every width and in both views (anchored to the box's top, which stays put
+# when Globe view makes the box taller: bottom-anchored it jumped 200-285px from under the pointer; top right on
+# phones it hid Europe on the flat map); phones get its two icons, the words visually hidden (still its names).
+# Replaces Doug's approval 1 (top right on phones, bottom from 561px): for his OK at the checkpoint.
 base_r = first_rule(".wlview")
-phone = [b for m, s, b in RULES if s == ".wlview" and "max-width: 560px" in m]
-wide = [b for m, s, b in RULES if s == ".wlview" and "min-width: 561px" in m]
+placed = [(m, s) for m, s, b in RULES if s == ".wlview" and re.search(r"\b(top|right|bottom|left|transform):", b)]
+phone_t = [b for m, s, b in RULES if s == ".wlview .wlvt" and "max-width: 560px" in m]
+phone_i = [b for m, s, b in RULES if s == ".wlview .wlvi, .wlview [data-v=\"map\"] .wlvi" and "max-width: 560px" in m]
+fc = [b for m, s, b in RULES if s == '.wlview button[aria-checked="true"]' and "forced-colors: active" in m]
 results.append(ok(re.search(r"position:\s*absolute", base_r) and re.search(r"z-index:\s*5\b", base_r)
                   and re.search(r"height:\s*32px", base_r) and re.search(r"background:\s*var\(--card\)", base_r)
                   and "inset 0 0 0 1px var(--line)" in base_r,
                   ".wlview: absolute, z-index 5, a 32px card pill with the zoom buttons' 1px line"))
-results.append(ok(phone and re.search(r"top:\s*10px", phone[0]) and re.search(r"right:\s*50px", phone[0])
-                  and wide and re.search(r"left:\s*44\.4%", wide[0]) and re.search(r"bottom:\s*10px", wide[0])
-                  and re.search(r"transform:\s*translateX\(-50%\)", wide[0]),
-                  "≤560px top 10px right 50px (left of ⌂/⛶); from 561px bottom 10px, centred at 44.4%"))
+results.append(ok(re.search(r"top:\s*10px", base_r) and re.search(r"left:\s*10px", base_r) and placed == [("", ".wlview")],
+                  "top 10px, left 10px at every width, in both views (no other rule moves it) %s" % placed))
+results.append(ok(phone_t and re.search(r"clip-path:\s*inset\(50%\)", phone_t[0]) and re.search(r"width:\s*1px", phone_t[0])
+                  and "display" not in phone_t[0] and phone_i and re.search(r"display:\s*inline", phone_i[0]),
+                  "≤560px: the icons only, the words visually hidden (not display none: still the buttons' names)"))
+results.append(ok(fc and re.search(r"background:\s*Highlight", fc[0]) and re.search(r"color:\s*HighlightText", fc[0])
+                  and re.search(r"forced-color-adjust:\s*none", fc[0]),
+                  "forced colours: the checked option in the system's selected colours (the green fill is dropped there)"))
 btn = decls(".wlview button", "height")
 chk = [b for m, s, b in RULES if s == '.wlview button[aria-checked="true"]' and m == ""]
 results.append(ok(btn == ["32px"] and chk and re.search(r"background:\s*var\(--green-fill\)", chk[0])
@@ -223,7 +231,7 @@ const LS = globalThis.localStorage;
 T("ui", () => { const ui = wlgUI(), again = wlgUI(); const [m, g] = [_wlg.btns.map, _wlg.btns.globe];
   return { same: ui === again && ui === _wlg.ui, cls: ui.className, role: ui.getAttribute("role"), label: ui.getAttribute("aria-label"),
            kids: ui.children.length, first: ui.children[0] === m, second: ui.children[1] === g,
-           m: [m.getAttribute("type"), m.getAttribute("role"), m.textContent, m.dataset.v],
+           m: [m.getAttribute("type"), m.getAttribute("role"), m.innerHTML, m.dataset.v],
            g: [g.getAttribute("type"), g.getAttribute("role"), g.innerHTML, g.dataset.v] }; });
 T("default", () => { de.removeAttribute("data-wlv"); LS.clear(); wlgSync(); return { view: wlView(), m: st(_wlg.btns.map), g: st(_wlg.btns.globe) }; });
 T("set_globe", () => { setWlView("globe"); return { attr: de.getAttribute("data-wlv"), key: LS.getItem("wg_wlview"), view: wlView(),
@@ -279,9 +287,9 @@ results.append(ok(J and not errs, "jsc ran every case %s" % (errs or "")))
 u = G("ui")
 results.append(ok(u.get("same") and u.get("cls") == "wlview" and u.get("role") == "radiogroup" and u.get("label") == "View"
                   and u.get("kids") == 2 and u.get("first") and u.get("second")
-                  and u.get("m") == ["button", "radio", "Map", "map"]
-                  and u.get("g") == ["button", "radio", '<span aria-hidden="true">🌍 </span>Globe', "globe"],
-                  "the switch: one radiogroup \"View\" with radio buttons Map and 🌍 Globe (emoji aria-hidden) %s" % u))
+                  and u.get("m") == ["button", "radio", '<span class="wlvi" aria-hidden="true">🗺️</span><span class="wlvt">Map</span>', "map"]
+                  and u.get("g") == ["button", "radio", '<span class="wlvi" aria-hidden="true">🌍</span><span class="wlvt">Globe</span>', "globe"],
+                  "the switch: one radiogroup \"View\" with radio buttons named Map and Globe by their words (icons aria-hidden) %s" % u))
 results.append(ok(G("default") == {"view": "map", "m": ["true", "0"], "g": ["false", "-1"]},
                   "Map by default: Map checked and the one Tab stop %s" % G("default")))
 results.append(ok(G("set_globe") == {"attr": "globe", "key": "globe", "view": "globe", "m": ["false", "-1"], "g": ["true", "0"]},
@@ -307,9 +315,9 @@ results.append(ok(a == {"map": {"has": True, "shown": 0}, "globe": {"has": True,
                   "wlgAttach puts the switch in the host and draws the globe only in Globe view; setWlView(\"globe\") draws it %s" % a))
 
 # --- Task 7: the globe view ------------------------------------------------------------
-results.append(ok(decls('html[data-wlv="globe"] #visitedMap', "touch-action") == ["pan-y !important"],
-                  "Globe view: touch-action pan-y !important on the host (beats attachMapZoom's inline none; a child "
-                  "can't loosen it) %r" % decls('html[data-wlv="globe"] #visitedMap', "touch-action")))
+results.append(ok(decls('html[data-wlv="globe"] #visitedMap', "touch-action") == ["pan-y pinch-zoom !important"],
+                  "Globe view: touch-action pan-y pinch-zoom !important on the host (beats attachMapZoom's inline none; "
+                  "a child can't loosen it; two fingers zoom the page) %r" % decls('html[data-wlv="globe"] #visitedMap', "touch-action")))
 wl_rules = [(m, s, b) for m, s, b in RULES if ".wlglobe" in s]
 results.append(ok(wl_rules and not [s for m, s, b in wl_rules if "touch-action" in b],
                   "no touch-action in any .wlglobe rule %s" % [s for m, s, b in wl_rules]))
@@ -372,7 +380,7 @@ T("scale", () => { const out = {}; window.devicePixelRatio = 2; fresh(726, 480);
   const snap = () => [r2(_wlg.scale), _wlg.base.width, _wlg.base.height, _wlg.cv.width, _wlg.cv.height, _wlg.box.getAttribute("data-drawn")];
   wlgPaint(true); out.move = snap(); wlgPaint(false); out.sharp = snap();
   const d0 = _wlg.cv.draws; wlgPaint(false); out.cached = [_wlg.cv.draws - d0, _wlg.base.width];
-  _wlg.box.clientWidth = 1200; _wlg.box.clientHeight = 800; wlgPaint(true); out.fs = snap();
+  _wlg.box.clientWidth = 1200; _wlg.box.clientHeight = 800; wlgPaint(true); out.fs = snap(); wlgPaint(false); out.fsSharp = snap();
   window.devicePixelRatio = 3; _wlg.box.clientWidth = 360; _wlg.box.clientHeight = 360; wlgPaint(false); out.dpr3 = snap();
   window.devicePixelRatio = 1; wlgPaint(true); out.dpr1 = snap();
   window.devicePixelRatio = 2; _wlg.box.clientWidth = 0; const w0 = _wlg.cv.width, d1 = _wlg.cv.draws; wlgPaint(false);
@@ -448,7 +456,7 @@ T("spin", () => { const out = {}; de.setAttribute("data-wlv", "globe"); window.d
   _wlg.vis = false; wlgSpin(3100); out.off = [r2(_wlg.ctr.lon), r2(_wlg.scale)];
   _wlg.vis = true; _wlg.spinT = null; const mm = window.matchMedia;
   window.matchMedia = (q) => ({ matches: /reduce/.test(q), addEventListener() {}, addListener() {} });
-  wlgSpin(4000); wlgSpin(4500); out.reduced = r2(_wlg.ctr.lon); window.matchMedia = mm;
+  wlgSpin(4000); wlgSpin(4500); out.reduced = [r2(_wlg.ctr.lon), r2(_wlg.scale)]; window.matchMedia = mm;
   _wlg.spin = false; _wlg.spinT = null; wlgSpin(5000); wlgSpin(5500); out.stopped = r2(_wlg.ctr.lon);
   return out; });
 T("home", () => { visited = new Set(["FR", "DE", "IT", "ES", "PT"]); de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480);
@@ -459,6 +467,25 @@ T("home", () => { visited = new Set(["FR", "DE", "IT", "ES", "PT"]); de.setAttri
   const home = [e.sp, r2(_wlg.ctr.lon) === r2(c.lon) && r2(_wlg.ctr.lat) === r2(c.lat), r2(_wlg.scale)];
   de.removeAttribute("data-wlv"); _wlg.ctr = { lon: 100, lat: 0 }; const m = ev('.mapzoom [data-z="reset"]'); wlgHome(m);
   return { fs, home, map: [m.sp, _wlg.ctr.lon] }; });
+T("marks_order", () => { visited = new Set(["FR", "JP"]); wishlist = new Set(["PE", "FR", "KE"]);
+  return [...wlgMarks()].map(([k, c]) => k + (c === G_HL ? "+" : "*")); });
+T("specks", () => { const sp = wlgSpecks(); return ["TO", "PW", "KI", "MH", "FM", "KY", "CV", "FR", "MT", "SG", "GB", "JP", "BS"].map((i) => i + ":" + (sp && sp.has(i) ? 1 : 0)); });
+T("dots", () => { const arcs = []; let fill = null;
+  const ctx = { setTransform() {}, beginPath() {}, arc(x, y, r) { arcs.push([r2(x), r2(y), r2(r), null]); }, fill() { arcs[arcs.length - 1][3] = this.fillStyle; }, stroke() {} };
+  const cv = { width: 800, getContext: () => ctx }, to = countryCentroids().TO;
+  const view = { lon: to[0], lat: to[1], r: 172, cx: 200, cy: 200, w: 400, h: 400 };
+  wlgDots(cv, view, new Map([["TO", WISH_GLOBE_RGB], ["FR", G_HL], ["PW", G_HL], ["MT", G_HL]]));
+  const away = []; ctx.arc = (x, y, r) => away.push(1);
+  wlgDots(cv, { lon: to[0] + 180, lat: -to[1], r: 172, cx: 200, cy: 200, w: 400, h: 400 }, new Map([["TO", WISH_GLOBE_RGB]]));
+  return { arcs, away: away.length }; });
+T("attach_order", () => { const h = document.createElement("div"), zoom = { cls: "mapzoom" };
+  h.children.length = 0; h.children.push(zoom);
+  h.querySelector = (q) => (q === ".mapzoom" ? zoom : null);
+  Object.defineProperty(h, "firstChild", { get() { return this.children[0] || null; }, configurable: true });
+  h.insertBefore = function (c, ref) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1);
+    const j = ref ? this.children.indexOf(ref) : -1; if (j < 0) this.children.push(c); else this.children.splice(j, 0, c); c.parentNode = this; return c; };
+  const realShow = wlgShow; wlgShow = () => {}; de.removeAttribute("data-wlv"); wlgAttach(h); wlgShow = realShow;
+  return h.children.map((c) => (c === _wlg.ui ? "switch" : c === _wlg.box ? "globe" : c === zoom ? "zoom" : "?")); });
 T("stop_in_globe", () => { const ev = () => ({ sp: 0, stopPropagation() { this.sp++; } });
   de.setAttribute("data-wlv", "globe"); const a = ev(); wlgStopInGlobe(a); de.removeAttribute("data-wlv"); const b = ev(); wlgStopInGlobe(b); return [a.sp, b.sp]; });
 print(JSON.stringify(R));
@@ -512,6 +539,10 @@ if MS is not None:
     results.append(ok(sc.get("cached") == [1, 1452], "the same frame again is one copy from the kept base %s" % sc.get("cached")))
     results.append(ok(sc.get("fs") == [fss, round(1200 * fss), round(800 * fss), 2400, 1600, "globe"],
                       "a bigger box (full screen) moves at MOVE_SCALE x 480 / its short side %s" % sc.get("fs")))
+    fsh = min(2, max(1, (1.4e6 / (1200 * 800)) ** 0.5))
+    results.append(ok(sc.get("fsSharp") == [round(fsh, 2), round(1200 * fsh), round(800 * fsh), 2400, 1600, "globe"],
+                      "at rest in a big box (full screen) the frame stays within WLG_SHARP_PX device px (%.2fx), above "
+                      "its move scale %s" % (fsh, sc.get("fsSharp"))))
     results.append(ok(sc.get("dpr3") == [2, 720, 720, 720, 720, "globe"] and sc.get("dpr1") == [1, 360, 360, 360, 360, "globe"],
                       "DPR capped at 2; at DPR 1 the move scale is never above it %s %s" % (sc.get("dpr3"), sc.get("dpr1"))))
     results.append(ok(sc.get("hidden") == [True, True] and sc.get("gone") is True,
@@ -545,10 +576,12 @@ results.append(ok(dg.get("started") == [True, True] and dg.get("small") == [10, 
                   "ignored, a second finger can't take over; the first move stops the spin %s" % (want_lon, dg)))
 results.append(ok(dg.get("end") == [want_lat, None, 1, False, True],
                   "the drag ends: a mouse's up/down tilts on release (lat %s), sharp repaint, capture released %s" % (want_lat, dg.get("end"))))
+want_lat_t = round(20 + 30 / 206.4 / (math.pi / 180) + 60 / 206.4 / (math.pi / 180), 2)
 results.append(ok(dg.get("tVert") == [want_lon, True] and isinstance(dg.get("touch"), list) and dg["touch"][0] != want_lon
-                  and dg["touch"][1:] == [want_lat, None, False],
-                  "touch: a vertical move turns nothing and leaves the spin; sideways turns it; never tilts; "
-                  "pointercancel ends it %s %s" % (dg.get("tVert"), dg.get("touch"))))
+                  and dg["touch"][1:] == [want_lat_t, None, False],
+                  "touch: a vertical move turns nothing and leaves the spin; once it has gone sideways it turns, and "
+                  "its up/down tilts on release (lat %s, so a phone reaches far-south marks); pointercancel ends it %s %s"
+                  % (want_lat_t, dg.get("tVert"), dg.get("touch"))))
 results.append(ok(dg.get("tap") == [True, None] and dg.get("right") is None and dg.get("lost") is None and dg.get("stale") == 13,
                   "a press that never moves keeps the spin; a right button never drags; a mouse released unseen ends "
                   "it; a drag without its capture gives way %s" % {k: dg.get(k) for k in ("tap", "right", "lost", "stale")}))
@@ -559,12 +592,26 @@ if MS is not None:
                       and sp.get("f2") == [-0.6, -0.6, sscale] and sp.get("clamp") == -1.2,
                       "idle spin: 6°/s westward from the first frame, repainted only after 360/GM_W degrees, at %s; a "
                       "long gap counts as 0.1 s %s" % (sscale, sp)))
-    results.append(ok(sp.get("off") == [-1.2, 2] and sp.get("reduced") == -1.2 and sp.get("stopped") == -1.2,
-                      "offscreen it pauses and sharpens; never under reduced motion; never again once stopped %s" % sp))
+    results.append(ok(sp.get("off") == [-1.2, sscale] and sp.get("reduced") == [-1.2, 2] and sp.get("stopped") == -1.2,
+                      "offscreen it pauses (no sharp repaint nobody sees); back on screen with no spin allowed (reduced "
+                      "motion) it sharpens; never under reduced motion; never again once stopped %s" % sp))
 hm = G7("home")
 results.append(ok(hm.get("fs") == [0, 100] and hm.get("home") == [1, True, 2] and hm.get("map") == [0, 100],
                   "⌂ in Globe view: back to the Been countries' centre, sharp, stopped before the flat map's reset; "
                   "⛶ and Map view untouched %s" % hm))
+results.append(ok(G7("marks_order") == ["PE*", "KE*", "FR+", "JP+"],
+                  "wlgMarks: Want first, Been last, so a Been dot is drawn over a neighbour's Want dot %s" % G7("marks_order")))
+results.append(ok(G7("specks") == ["TO:1", "PW:1", "KI:1", "MH:1", "FM:1", "KY:1", "CV:1", "FR:0", "MT:0", "SG:0", "GB:0", "JP:0", "BS:0"],
+                  "wlgSpecks: the archipelagos the globe leaves unmarked (spread 1.5° or more, under 6 mask cells); not "
+                  "big countries, nor tiny places globeDraw already dots %s" % G7("specks")))
+dt = G7("dots")
+results.append(ok(isinstance(dt, dict) and len(dt.get("arcs") or []) == 2 and dt["arcs"][0][:3] == [200, 200, 4]
+                  and dt["arcs"][0][3] == "rgb(249,115,22)" and dt["arcs"][1][3] == "rgb(10,125,40)" and dt.get("away") == 0,
+                  "wlgDots: a dot in the mark's colour for each such place on the near side (Tonga at the centre, "
+                  "Palau), radius 4; none for big or already-dotted places, none round the back %s" % dt))
+results.append(ok(G7("attach_order") == ["globe", "switch", "zoom"],
+                  "wlgAttach: the globe first, the switch just before the zoom buttons (top left, so first in the Tab "
+                  "order too) %s" % G7("attach_order")))
 results.append(ok(G7("stop_in_globe") == [1, 0], "wheel and gesture events stop at the map in Globe view only %s" % G7("stop_in_globe")))
 
 # --- Task 8: the share image with one or two globes ---------------------------------------
@@ -595,8 +642,17 @@ T("split_fast", () => { const pts = P(Object.keys(C).filter((i) => i !== "AQ" &&
 T("split_all", () => { const pts = P(Object.keys(C).filter((i) => i !== "AQ" && i !== "-99")), cs = wlgSplit(pts); return [pts.length, cs.length, far(pts, cs)]; });
 T("split_dateline", () => { const pts = P(["FJ", "NZ", "TO", "WS"]), cs = wlgSplit(pts); return [cs.length, far(pts, cs)]; });
 T("layout", () => [wlgShareLayout([{ lon: 0, lat: 0 }]), wlgShareLayout([{ lon: -90, lat: 10 }, { lon: 100, lat: 10 }])]);
+const AQM = 'fill="rgba(148,163,184,.10)"';
+T("split_variants", () => { const o = {};
+  for (const [k, isos] of Object.entries({ usOnly: ["US", "CA", "MX", "AU"], ukSpainThai: ["GB", "ES", "FR", "TH", "AU"], eu1: ["FR", "DE", "IT", "ES", "PT", "GR"] })) {
+    const pts = P(isos), cs = wlgSplit(pts); o[k] = [cs.length, Math.round(far(pts, cs))]; }
+  return o; });
+T("svg_globe_noaq", () => { visited = new Set(["FR"]); wishlist = new Set(["PE"]); const s = buildVisitedShareSVG("story", true, true).svg;
+  return { medal: s.includes(AQM), anyPath: (s.match(/<path/g) || []).length }; });
+T("svg_globe_aqwant", () => { visited = new Set(["FR"]); wishlist = new Set(["AQ"]); const s = buildVisitedShareSVG("story", true, true).svg;
+  return { medal: s.includes(AQM), anyPath: (s.match(/<path/g) || []).length, fill: (s.match(/<path d="[^"]*" fill="(#[0-9a-f]+)"/) || [])[1] }; });
 T("svg_globe", () => { visited = new Set(["FR", "AQ"]); wishlist = new Set(["PE"]); const s = buildVisitedShareSVG("story", true, true).svg;
-  return { paths: (s.match(/data-iso=/g) || []).length, medal: s.includes("aqmedal"), been: s.includes('fill="#0a7d28"'), want: s.includes('fill="#f97316"'),
+  return { paths: (s.match(/data-iso=/g) || []).length, medal: s.includes(AQM), been: s.includes('fill="#0a7d28"'), want: s.includes('fill="#f97316"'),
            anyPath: (s.match(/<path/g) || []).length, flatWant: s.includes('fill="#fb923c"'),
            wander: s.includes("WANDER LIST"), cta: s.includes("Make your own map"), pins: s.includes("#ff4d57") }; });
 T("svg_flat", () => { visited = new Set(["FR", "AQ"]); wishlist = new Set(["PE"]); const s = buildVisitedShareSVG("story", true).svg, s2 = buildVisitedShareSVG("story", true, false).svg;
@@ -645,20 +701,33 @@ ly = G8("layout")
 one_ok = isinstance(ly, list) and len(ly) == 2 and len(ly[0]) == 1 and len(ly[1]) == 2
 if one_ok:
     a1, (b1, b2) = ly[0][0], ly[1]
-    one_ok = ((a1["cx"], a1["cy"], a1["R"], a1["lon"], a1["lat"]) == (540, 1090, 215, 0, 0)
+    one_ok = ((a1["cx"], a1["cy"], a1["R"], a1["lon"], a1["lat"]) == (540, 1080, 205, 0, 0)
+              and a1["cy"] + a1["R"] == b1["cy"] + b1["R"] == 1285
               and (b1["cx"], b1["cy"], b1["R"], b1["lon"]) == (305, 1090, 195, -90)
               and (b2["cx"], b2["cy"], b2["R"], b2["lon"]) == (775, 1090, 195, 100)
               and all(830 <= g["cy"] - 1.2 * g["R"] and g["cy"] + 1.2 * g["R"] <= 1352 and 0 <= g["cx"] - 1.2 * g["R"]
                       and g["cx"] + 1.2 * g["R"] <= 1080 for g in (a1, b1, b2))
               and b1["cx"] + 1.2 * b1["R"] <= b2["cx"] - 1.2 * b2["R"])
-results.append(ok(one_ok, "wlgShareLayout: one globe 540/1090 R215, two at 305 and 775 R195; every halo inside y 830..1352, "
-                  "x 0..1080, the two apart %s" % ly))
+results.append(ok(one_ok, "wlgShareLayout: one globe 540/1080 R205, two at 305 and 775 R195, every disc ending at 1285 (clear "
+                  "of the flags); every halo inside y 830..1352, x 0..1080, the two apart %s" % ly))
 sg = G8("svg_globe")
-results.append(ok(sg.get("paths") == 0 and sg.get("medal") is False and sg.get("been") and sg.get("want")
-                  and sg.get("anyPath") == 0 and sg.get("flatWant") is False and sg.get("pins") is False
+results.append(ok(sg.get("paths") == 0 and sg.get("medal") is True and sg.get("been") and sg.get("want")
+                  and sg.get("anyPath") == 1 and sg.get("flatWant") is False and sg.get("pins") is False
                   and sg.get("wander") and sg.get("cta"),
-                  "the globe story's SVG: no flat country, medallion or pin; legend dots #0a7d28 / #f97316; the rest "
-                  "(title, stats, CTA) as the flat story %s" % sg))
+                  "the globe story's SVG: no flat country or pin; Antarctica marked, its medallion (the one path: no "
+                  "globe shows it); legend dots #0a7d28 / #f97316; the rest (title, stats, CTA) as the flat story %s" % sg))
+results.append(ok(G8("svg_globe_noaq") == {"medal": False, "anyPath": 0},
+                  "Antarctica unmarked: no medallion on the globe story %s" % G8("svg_globe_noaq")))
+aw = G8("svg_globe_aqwant")
+results.append(ok(aw.get("medal") is True and aw.get("anyPath") == 1 and aw.get("fill") == "#f97316",
+                  "Antarctica on the Want list: its medallion, in the globes' want colour (the legend's) %s" % aw))
+sv = G8("split_variants")
+results.append(ok(isinstance(sv, dict) and sv.get("usOnly", [0])[0] == 2 and sv["usOnly"][1] < 30
+                  and sv.get("ukSpainThai", [0])[0] == 2 and sv["ukSpainThai"][1] < 30
+                  and sv.get("eu1", [0])[0] == 1 and sv["eu1"][1] < 30,
+                  "one globe only when every mark is under 60° from its centre: the US + Australia and a UK, Spain, "
+                  "Thailand + Australia list get two globes, every mark well inside (not one mid-ocean globe with "
+                  "them all on its rim); a European list stays one %s" % sv))
 sfl = G8("svg_flat")
 results.append(ok(isinstance(sfl, dict) and sfl.get("paths", 0) > 150 and sfl.get("legendWant") and sfl.get("same") is True
                   and sfl.get("globeDots") is False,

@@ -150,12 +150,16 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
     ok(a.attr === null && a.key === null && checked(a) === 'map' && a.inMap && a.svgDisp === 'block',
        `Map by default: no data-wlv, no wg_wlview, Map checked, the switch inside #visitedMap (${a.attr}, ${a.key}, ${checked(a)}, ${a.inMap})`);
     ok(a.btns.every((b) => b.r.h >= 24 && b.r.w >= 24), 'both buttons at least 24x24 ' + JSON.stringify(a.btns.map((b) => [b.r.w, b.r.h])));
-    // where it sits: phones top right, just left of ⌂/⛶; from 561px at the bottom of the box
-    if (phone) ok(Math.abs(a.wl.t - a.map.t - 10) < 0.6 && Math.abs(a.map.r - a.wl.r - 50) < 0.6 && a.wl.r <= a.zoom.l - 7.5,
-                  `phone: top 10px, right 50px, 8px left of the zoom column (top +${(a.wl.t - a.map.t).toFixed(1)}, right ${(a.map.r - a.wl.r).toFixed(1)}, gap ${(a.zoom.l - a.wl.r).toFixed(1)})`);
-    else ok(Math.abs(a.map.b - a.wl.b - 10) < 0.6 && Math.abs((a.wl.l + a.wl.r) / 2 - (a.map.l + 0.444 * a.map.w)) < 1
-            && (!a.vsave || a.vsave.b <= a.wl.t || a.vsave.t >= a.wl.b),
-            `from 561px: bottom 10px, centred at 44.4% of the box, clear of "Save this map" (bottom ${(a.map.b - a.wl.b).toFixed(1)}, centre ${((a.wl.l + a.wl.r) / 2 - a.map.l).toFixed(1)} of ${a.map.w})`);
+    // where it sits: top left at every width (phones: its two icons), clear of ⌂/⛶ and "Save this map"
+    const clear = (g) => g.wl.r <= g.zoom.l - 8 && (!g.vsave || g.vsave.b <= g.wl.t || g.vsave.t >= g.wl.b || g.vsave.r <= g.wl.l || g.vsave.l >= g.wl.r);
+    ok(Math.abs(a.wl.t - a.map.t - 10) < 0.6 && Math.abs(a.wl.l - a.map.l - 10) < 0.6 && (!phone || a.wl.w <= 80) && clear(a),
+       `top 10px, left 10px${phone ? ', its icons only' : ''} (top +${(a.wl.t - a.map.t).toFixed(1)}, left +${(a.wl.l - a.map.l).toFixed(1)}, ${a.wl.w}x${a.wl.h}), clear of the zoom column and "Save this map"`);
+    // what it covers on the flat map: no country whose whole shape lies under it (a tap there can't reach it)
+    const hid = await evaluate(`(function(){ const ui = document.querySelector('#visitedMap .wlview').getBoundingClientRect(), out = [];
+      for (const p of document.querySelectorAll('#visitedMap > svg path[data-iso]')) { const b = p.getBoundingClientRect();
+        if (b.width && b.left >= ui.left && b.right <= ui.right && b.top >= ui.top && b.bottom <= ui.bottom) out.push(p.getAttribute('data-iso')); }
+      return out; })()`);
+    ok(Array.isArray(hid) && hid.length === 0, `Map view: no country wholly under the switch (${JSON.stringify(hid)})`);
     const th = dark ? 'dark' : 'light';
     if (process.env.WG_SHOT === '1') console.log('  shot ' + await shot(`wg-map-${W}-${th}`));
     const p = centre(a, 'globe');
@@ -172,8 +176,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
     // both views); from 761px it moves up into the slot ＋/－ leave, as on a phone.
     ok(b.reset && Math.abs(b.reset.t - b.fs.t - 38) < 0.6 && Math.abs(b.reset.l - b.fs.l) < 0.6 && (W > 760 || same(a.reset, b.reset)),
        `⌂ right under ⛶ (+${b.reset && (b.reset.t - b.fs.t).toFixed(1)}px; Map view +${a.reset && (a.reset.t - a.fs.t).toFixed(1)}px)`);
-    if (!phone) ok(Math.abs(b.map.b - b.wl.b - 10) < 0.6, `Globe view: the switch still 10px above the box's bottom (${(b.map.b - b.wl.b).toFixed(1)})`);
-    else ok(same(a.wl, b.wl), 'phone: the switch where it was (top right)');
+    ok(same(a.wl, b.wl) && clear(b), `the switch where it was, under the pointer that pressed it (${JSON.stringify(a.wl)} -> ${JSON.stringify(b.wl)})`);
     await nav(url(), 2500);
     ok(await ready(), 'reloaded');
     await mapInView();
@@ -355,7 +358,8 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
         zoom: m && m._zoom ? JSON.stringify(m._zoom) : null, zoomed: !!m && m.classList.contains('zoomed'), fs: !!document.querySelector('.mapfs'),
         visited: [...visited].sort().join(','), wishlist: [...wishlist].sort().join(','), y: Math.round(scrollY), frames: window.__spinRaf,
         rect: r && { l: r.left, t: r.top, w: r.width, h: r.height, cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2) },
-        moveScale: Math.min(WLG_MOVE_SCALE, WLG_MOVE_SCALE * 480 / Math.min(b.clientWidth, b.clientHeight), Math.min(devicePixelRatio || 1, 2)),
+        sharp: b ? wlgSharp(b.clientWidth, b.clientHeight) : null,
+        moveScale: Math.min(WLG_MOVE_SCALE, WLG_MOVE_SCALE * 480 / Math.min(b.clientWidth, b.clientHeight), wlgSharp(b.clientWidth, b.clientHeight)),
         sharpSpin: WLG_SPIN_SHARP }; })()`;
     // the globe's pixel (3x3 mean) at a place's centroid, or null on the far side; d = its distance from the centre in radii
     const pxAt = (iso) => evaluate(`(function(){ const C = countryCentroids()[GUIDE_PARENT[${JSON.stringify(iso)}] || ${JSON.stringify(iso)}];
@@ -431,7 +435,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
         ok(Math.abs(turned - want) < want * 0.15 + 1 && Math.abs(dlon) < 0.01, `a 120px mouse drag to the left turns it ${turned.toFixed(1)}° (want ~${want.toFixed(1)}), at once`);
         ok(mid.ctr.lat === g0.ctr.lat && g1.ctr.lat < g0.ctr.lat - 5 && mid.drag && !g1.drag,
            `the drag's up/down tilts it once released (${g0.ctr.lat} during, ${g1.ctr.lat} after)`);
-        ok(mid.scale === mid.moveScale && g1.scale === g1.dpr && g1.spin === false && !g1.raf,
+        ok(mid.scale === mid.moveScale && g1.scale === g1.sharp && g1.spin === false && !g1.raf,
            `drawn at ${mid.scale} while moving (move scale ${mid.moveScale}), ${g1.scale} after (dpr ${g1.dpr}); the spin stopped`);
         ok(g1.y === g0.y && g1.visited === g0.visited && g1.wishlist === g0.wishlist, 'the page did not scroll; nothing marked');
       } else {
@@ -439,9 +443,15 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
         await tchSwipe(pts);
         const g1 = await evaluate(gst);
         const turned = wrapLon(g1.ctr.lon - g0.ctr.lon);
-        ok(turned > 10 && g1.ctr.lat === g0.ctr.lat && !g1.drag && g1.spin === false && g1.scale === g1.dpr,
+        ok(turned > 10 && g1.ctr.lat === g0.ctr.lat && !g1.drag && g1.spin === false && g1.scale === g1.sharp,
            `a sideways touch drag turns it ${turned.toFixed(1)}°, no tilt, sharp after (${g1.scale}), spin stopped`);
         ok(Math.abs(g1.y - g0.y) <= 1 && g1.visited === g0.visited, `the page stays (${g0.y} -> ${g1.y}); nothing marked`);
+        // sideways first, then up: once the drag is the globe's, its up/down tilts it on release (south comes up)
+        const pts2 = []; for (let k = 0; k <= 6; k++) pts2.push([x + 40 - 10 * k, y]); for (let k = 1; k <= 6; k++) pts2.push([x - 20, y - 12 * k]);
+        await tchSwipe(pts2);
+        const g2 = await evaluate(gst), wantLat = Math.max(-60, g1.ctr.lat - 72 / r * 180 / Math.PI);
+        ok(Math.abs(g2.ctr.lat - wantLat) < 1.5 && Math.abs(g2.y - g1.y) <= 1 && !g2.drag,
+           `a sideways-then-up touch drag tilts it on release (${g1.ctr.lat} -> ${g2.ctr.lat}, want ~${wantLat.toFixed(1)}); the page stays (${g1.y} -> ${g2.y})`);
       }
     } else if (kase === 'touch_scroll') {
       if (!phone) { ok(false, 'touch_scroll runs at a phone width'); }
@@ -479,7 +489,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       if (rm) {
         await sleep(2500);
         const g = await evaluate(gst);
-        ok(g.frames === 0 && !g.raf && g.drawn === 'globe' && g.scale === g.dpr, `reduced motion: drawn (sharp, ${g.scale}), and no spin frame ever (${g.frames})`);
+        ok(g.frames === 0 && !g.raf && g.drawn === 'globe' && g.scale === g.sharp, `reduced motion: drawn (sharp, ${g.scale}), and no spin frame ever (${g.frames})`);
       } else {
         await sleep(600);
         const a = await evaluate(gst);
@@ -487,7 +497,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
         const b = await evaluate(gst);
         const d = wrapLon(b.ctr.lon - a.ctr.lon);
         ok(d < -21 && d > -39, `it spins westward ${d.toFixed(1)}° in 5 s (6°/s ±30%: -21..-39)`);
-        const want = b.sharpSpin ? b.dpr : b.moveScale;
+        const want = b.sharpSpin ? b.sharp : b.moveScale;
         ok(b.raf && b.scale === want, `spinning, drawn at ${b.scale} (want ${want}: WLG_SPIN_SHARP ${b.sharpSpin})`);
         // a hidden page: no spin frames; shown again, it resumes
         const hide = (on) => evaluate(`(function(){ Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${on} });
@@ -509,7 +519,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
         const s0 = await evaluate(gst);
         await sleep(5000);
         const s1 = await evaluate(gst);
-        ok(s0.spin === false && s1.ctr.lon === s0.ctr.lon && s1.frames === s0.frames && s1.scale === s1.dpr,
+        ok(s0.spin === false && s1.ctr.lon === s0.ctr.lon && s1.frames === s0.frames && s1.scale === s1.sharp,
            `after one drag: no spin for 5 s (${s0.ctr.lon} -> ${s1.ctr.lon}, frames ${s0.frames} -> ${s1.frames}), sharp (${s1.scale})`);
       }
     } else if (kase === 'home') {
@@ -530,7 +540,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       const hb = await evaluate(`(function(){ const b = document.querySelector('#visitedMap .mapzoom [data-z="reset"]').getBoundingClientRect(); return [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2)]; })()`);
       await press(hb[0], hb[1]);
       const g2 = await evaluate(gst);
-      ok(g2.ctr.lon === want.lon && g2.ctr.lat === want.lat && g2.scale === g2.dpr, `⌂ re-centres on the Been countries (${JSON.stringify(g2.ctr)} = ${JSON.stringify(want)}), sharp`);
+      ok(g2.ctr.lon === want.lon && g2.ctr.lat === want.lat && g2.scale === g2.sharp, `⌂ re-centres on the Been countries (${JSON.stringify(g2.ctr)} = ${JSON.stringify(want)}), sharp`);
       ok(g1.zoomed && g2.zoom === g1.zoom && g2.zoomed && g2.spin === false && !g2.raf, `the flat map's zoom (a continent's) untouched (${g2.zoom}); the spin stays stopped`);
     } else if (kase === 'fs') {
       await load();
@@ -540,6 +550,8 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       const g1 = await evaluate(gst), d1 = await evaluate(disc);
       ok(g1.fs && g1.cv[0] * g1.cv[1] > g0.cv[0] * g0.cv[1] && sizeOK(g1) && Math.abs(d1.w - d1.h) <= 2 && g1.boxIn && g1.uiIn,
          `⛶: a bigger globe (${g0.cv} -> ${g1.cv}, box ${g1.box}), the disc round (${d1.w}x${d1.h}), box and switch in the map`);
+      const px = g1.box[0] * g1.box[1] * g1.scale * g1.scale;
+      ok(g1.scale === g1.sharp && (px <= 1.4e6 * 1.01 || g1.scale === 1), `its frame at rest ${g1.scale.toFixed(2)}x: ${Math.round(px)} device px (at most 1.4M, or 1x)`);
       if (process.env.WG_SHOT === '1') console.log('  shot ' + await shot(`wg-globe-fs-${W}-${dark ? 'dark' : 'light'}`));
       await evaluate(`(function(){ document.querySelector('.mapfs-close').click(); return 1; })()`);
       await sleep(600);
@@ -654,7 +666,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
         await send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
         await sleep(400);
         g = await evaluate(gst);
-        ok(!g.drag && g.scale === g.dpr, `touchCancel (pointercancel) ends the drag, sharp after (${g.scale})`);
+        ok(!g.drag && g.scale === g.sharp, `touchCancel (pointercancel) ends the drag, sharp after (${g.scale})`);
       } else if (process.env.WG_PART === 'fs') {
         await load();
         let g = await evaluate(gst);
@@ -683,7 +695,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
         await mouse('mouseReleased', g.rect.cx - 80, g.rect.cy, 0);
         await sleep(400);
         const g3 = await evaluate(gst);
-        ok(g2.drag && !g3.drag && g3.scale === g3.dpr && sizeOK(g3), `the drag goes on through the resizes and ends clean (sharp ${g3.scale})`);
+        ok(g2.drag && !g3.drag && g3.scale === g3.sharp && sizeOK(g3), `the drag goes on through the resizes and ends clean (sharp ${g3.scale})`);
       }
     } else if (kase === 'heavy_traveller') {
       // WG_DPR=2: a 2x desktop screen (the 726x480 box then moves at 1.5x, Task 0's worst case)

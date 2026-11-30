@@ -14053,11 +14053,13 @@ function toggleMapMark(iso) {
 // The globe (wlgShow): your marks on round 16's small globe (globeDraw with
 // per-country colours, wlgMarks), in a box over the hidden flat map. Its own
 // state, the Trip globe's lifecycle copied, never shared with it. A drag turns
-// it: sideways follows the pointer at once, a mouse's up/down tilts it when
-// the drag ends (the costly rebuild done once), touch never tilts, and a
-// vertical swipe scrolls the page (the host is touch-action: pan-y in Globe
-// view, which beats attachMapZoom's inline none; styles.css). It's drawn at
-// WLG_MOVE_SCALE while it moves and sharp after. Untouched, it spins slowly
+// it: sideways follows the pointer at once, its up/down tilts it when the
+// drag ends (the costly rebuild done once; on touch only once the drag has
+// gone sideways, so far-south or far-north marks can be reached on a phone),
+// and a vertical swipe scrolls the page (the host is touch-action: pan-y
+// pinch-zoom in Globe view, which beats attachMapZoom's inline none;
+// styles.css). It's drawn at WLG_MOVE_SCALE while it moves and sharp after
+// (WLG_SHARP_PX at most: a full-screen globe on a big 2x screen). Untouched, it spins slowly
 // (a turn a minute) until the first drag; never under reducedMotion(), and it
 // pauses offscreen, in a hidden tab and in Map view. ⌂ re-centres it on your
 // Been countries; ⛶ takes the whole map (the globe re-sizes with it). Its
@@ -14071,21 +14073,29 @@ function toggleMapMark(iso) {
 // pauses or stops.
 const WLG_MOVE_SCALE = 1.5, WLG_SPIN_SHARP = false;
 const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;   // one repaint per mask column turned
+// A frame at rest: the screen's density (capped at 2), but at most this many
+// device px (the 726x480 box at 2x, Task 0's measured frame): full screen at
+// 1280, 1248x832 at 2x, was 4.2M, one 271 ms paint at 4x CPU on opening it
+// and on each ⌂ and drag release there. Never under 1 (a bigger box is on a
+// desktop screen).
+const WLG_SHARP_PX = 1.4e6;
 // ui/btns: the switch and its two buttons; uiPtr: a press stopped before
 // attachMapZoom (the switch's, or one over nothing in Globe view), whose
 // release is stopped too. box/cv: the globe's box and canvas; ro/io/vis: its
 // observers and whether it's on screen. ctr: the view's centre {lon, lat};
 // startCtr: where it first opened (kept: marks added later never move it).
 // marks/marksSig: wlgMarks() as drawn; scale: device px per CSS px of the last
-// paint; base/baseKey: that globe, kept. raf/spinT: the spin's next frame and
+// paint, sharp: a frame at rest's in that box (wlgSharp); base/baseKey: that
+// globe, kept. raf/spinT: the spin's next frame and
 // its clock; spin: false for good after the first drag; lastLon: the
 // longitude last painted. drag/dragRaf: a drag in progress. opened: the globe
 // has been drawn on screen this page view (its one globe_open count sent).
 const _wlg = { ui: null, btns: null, uiPtr: null, box: null, cv: null, ro: null, io: null, vis: false, ctr: null,
-               startCtr: null, marks: null, marksSig: null, scale: 0, base: null, baseKey: "", raf: 0, spinT: null,
+               startCtr: null, marks: null, marksSig: null, scale: 0, sharp: 0, base: null, baseKey: "", raf: 0, spinT: null,
                spin: true, lastLon: null, drag: null, dragRaf: 0, opened: false };
 function wlView() { return document.documentElement.getAttribute("data-wlv") === "globe" ? "globe" : "map"; }
 const wlgDpr = () => Math.min(window.devicePixelRatio || 1, 2);
+function wlgSharp(w, h) { return Math.min(wlgDpr(), Math.max(1, Math.sqrt(WLG_SHARP_PX / (w * h)))); }
 // One anonymous daily count (server.py POST /api/count, fxtracker/usecount.py):
 // "globe_open" (the first time this page view shows the globe) or
 // "globe_image" (each globe share image made). The event's name and nothing
@@ -14100,7 +14110,9 @@ function wlCount(ev) {
 // Your marks as globe colours: Been (with Want or not) in the site green,
 // Want only in the warm colour. England, Scotland and Wales are the UK's
 // (the globe's only shape for them), a Been on any of them over a Want:
-// markedIn, as the flat map colours it.
+// markedIn, as the flat map colours it. Want first, Been last: a tiny
+// place's dot is drawn in this order, so a Been dot sits over a neighbour's
+// Want dot (Grenada under St Vincent's, otherwise).
 function wlgMarks() {
   const out = new Map(), V = visited || new Set();
   for (const iso0 of [...V, ...(wishlist || [])]) {
@@ -14108,7 +14120,41 @@ function wlgMarks() {
     if (iso === "-99" || out.has(iso)) continue;
     out.set(iso, markedIn(V, iso) ? G_HL : WISH_GLOBE_RGB);
   }
-  return out;
+  return new Map([...out].sort((a, b) => (a[1] === G_HL) - (b[1] === G_HL)));
+}
+// Marked places the globe would leave with no mark at all: an archipelago
+// spread over 1.5° or more (so globeDraw gives it no dot) whose islands
+// barely reach its 1024x512 mask (fewer than 6 cells: Tonga, Palau, Kiribati,
+// the Marshalls, Micronesia and Cayman none; Cape Verde 2). Counted once.
+let _wlgSpecks = null;
+function wlgSpecks() {
+  if (_wlgSpecks) return _wlgSpecks;
+  const m = globeMask();
+  if (!m) return null;
+  const perId = new Uint32Array(m.isoAt.length + 1), px = {}, spans = placeSpans();
+  for (let i = 0; i < m.ids.length; i++) perId[m.ids[i]]++;
+  m.isoAt.forEach((iso, id) => { if (id && iso) px[iso] = (px[iso] || 0) + perId[id]; });
+  _wlgSpecks = new Set(Object.keys(spans).filter((iso) => spans[iso] >= 1.5 && (px[iso] || 0) < 6));
+  return _wlgSpecks;
+}
+// ... a dot for each of them in its mark's colour, in globeDraw's own dot
+// style (radius 4 at most, a white 1.2px edge), over a canvas just drawn with
+// this view (CSS px; the canvas's density from its width).
+function wlgDots(canvas, view, marks) {
+  const sp = wlgSpecks(), ctx = canvas && canvas.getContext && canvas.getContext("2d");
+  if (!sp || !ctx || !marks || !marks.size) return;
+  const C = countryCentroids(), d = canvas.width / (view.w || view.cx * 2), rad = Math.min(4, Math.max(2.5, view.r * 0.04));
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+  for (const [iso, c] of marks) {
+    const p = sp.has(iso) && C[iso];
+    if (!p) continue;
+    const q = globeProject(p[0], p[1], view);
+    if (!q[2]) continue;
+    ctx.beginPath(); ctx.arc(q[0], q[1], rad, 0, Math.PI * 2);
+    ctx.fillStyle = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")"; ctx.fill();
+    ctx.lineWidth = 1.2; ctx.strokeStyle = "#fff"; ctx.stroke();
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
 }
 // Where the globe faces: the middle of these places (the normalised mean of
 // their centroids' unit vectors; places spread evenly round the Earth have
@@ -14133,7 +14179,9 @@ function wlgView(w, h) {
   return { lon: c.lon, lat: c.lat, r: 0.43 * Math.min(w, h), cx: w / 2, cy: h / 2, w, h };
 }
 // One frame: the globe at this density (moving: WLG_MOVE_SCALE, less in a
-// box over 480px, never over the screen's; else the screen's, capped at 2),
+// box over 480px, never over a frame at rest's; at rest wlgSharp: the
+// screen's, capped at 2, and WLG_SHARP_PX device px at most), the archipelago
+// dots over it (wlgDots),
 // redrawn only when its size, density, view or marks change, then copied
 // onto the visible canvas at full size. Nothing while the box has no width
 // (Map view, a hidden tab) or is out of the page.
@@ -14145,12 +14193,13 @@ function wlgPaint(moving) {
   const dpr = wlgDpr(), dw = Math.round(w * dpr), dh = Math.round(h * dpr);
   if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; }
   const view = wlgView(w, h);
-  const sc = moving ? Math.min(WLG_MOVE_SCALE, WLG_MOVE_SCALE * 480 / Math.min(w, h), dpr) : dpr;
+  const sharp = wlgSharp(w, h), sc = moving ? Math.min(WLG_MOVE_SCALE, WLG_MOVE_SCALE * 480 / Math.min(w, h), sharp) : sharp;
   const key = [w, h, sc, view.lon, view.lat, view.r, _wlg.marksSig, globeMask() ? 1 : 0].join("|");
   if (_wlg.baseKey !== key || !_wlg.base) {
     const b = _wlg.base || (_wlg.base = document.createElement("canvas")), bw = Math.round(w * sc), bh = Math.round(h * sc);
     if (b.width !== bw || b.height !== bh) { b.width = bw; b.height = bh; }
     globeDraw(b, view, { colors: _wlg.marks || new Map() });
+    wlgDots(b, view, _wlg.marks);
     _wlg.baseKey = key;
   }
   const x = cv.getContext("2d");
@@ -14158,7 +14207,7 @@ function wlgPaint(moving) {
   x.setTransform(1, 0, 0, 1, 0, 0);
   x.clearRect(0, 0, dw, dh);
   x.drawImage(_wlg.base, 0, 0, dw, dh);
-  _wlg.scale = sc;
+  _wlg.scale = sc; _wlg.sharp = sharp;
   _wlg.lastLon = view.lon;
   const was = globeMask() ? "globe" : "disc";
   if (box.getAttribute("data-drawn") !== was) box.setAttribute("data-drawn", was);
@@ -14221,8 +14270,9 @@ function wlgSpinOK() {
     && wlView() === "globe" && !!_wlg.box && _wlg.box.isConnected && !reducedMotion();
 }
 // Start (or resume) the spin when it may run; else stop its frames, and a
-// frame left at the move scale is sharpened (not in a hidden tab: nothing
-// shows there; the spin repaints when it comes back).
+// frame left at the move scale is sharpened (not offscreen or in a hidden
+// tab: nothing shows there; back in view the spin goes on, or this sharpens
+// it then).
 function wlgSpinGo() {
   if (wlgSpinOK()) {
     if (!_wlg.raf) { _wlg.spinT = null; _wlg.raf = requestAnimationFrame(wlgSpin); }
@@ -14230,7 +14280,7 @@ function wlgSpinGo() {
   }
   if (_wlg.raf) { cancelAnimationFrame(_wlg.raf); _wlg.raf = 0; }
   _wlg.spinT = null;
-  if (!_wlg.drag && _wlg.scale && _wlg.scale !== wlgDpr() && !document.hidden) wlgPaint(false);
+  if (!_wlg.drag && _wlg.scale && _wlg.scale !== _wlg.sharp && _wlg.vis && !document.hidden) wlgPaint(false);
 }
 // The spin's frame: westward at WLG_SPIN_DEG_PER_S (a gap over 0.1 s counts
 // as 0.1 s, so a slow frame never jumps it), repainted only once it has
@@ -14276,14 +14326,15 @@ function wlgDragMove(ev) {
   if (st.mouse && ev.buttons === 0) { wlgDragEnd(ev); return; }   // released where the box never heard it
   const dx = ev.clientX - st.x, dy = ev.clientY - st.y;
   if (!st.moved) {
-    // a touch's up/down is the page's (pan-y): only sideways turns it
+    // a touch's up/down is the page's (pan-y): only sideways starts its drag
+    // (then its up/down tilts it too: the browser has left that gesture to us)
     if (Math.abs(dx) < 3 && (!st.mouse || Math.abs(dy) < 3)) return;
     st.moved = true;
     _wlg.spin = false;                      // the first drag stops the spin for good
     _wlg.box.classList.add("wlgdragging");
   }
   _wlg.ctr.lon = tgWrap(st.lon - dx / st.r / G_RAD);
-  if (st.mouse) st.lat1 = Math.max(-60, Math.min(60, st.lat + dy / st.r / G_RAD));
+  st.lat1 = Math.max(-60, Math.min(60, st.lat + dy / st.r / G_RAD));
   if (!_wlg.dragRaf) _wlg.dragRaf = requestAnimationFrame(() => { _wlg.dragRaf = 0; if (_wlg.drag) wlgPaint(true); });
 }
 function wlgDragEnd(ev) {
@@ -14332,8 +14383,10 @@ function wlgUI() {
     return b;
   };
   _wlg.btns = { map: mk("map"), globe: mk("globe") };
-  _wlg.btns.map.textContent = "Map";
-  _wlg.btns.globe.innerHTML = '<span aria-hidden="true">🌍 </span>Globe';   // named "Globe"
+  // named "Map" and "Globe" by their words; on a phone the words are hidden
+  // (still read) and the pill is its two icons (styles.css .wlvt)
+  _wlg.btns.map.innerHTML = '<span class="wlvi" aria-hidden="true">🗺️</span><span class="wlvt">Map</span>';
+  _wlg.btns.globe.innerHTML = '<span class="wlvi" aria-hidden="true">🌍</span><span class="wlvt">Globe</span>';
   // The press itself is stopped before attachMapZoom (wlgPress); the click is
   // the switch's alone.
   ui.onclick = (e) => {
@@ -14408,7 +14461,8 @@ function wlgRelease(e) {
   e.stopPropagation();
 }
 // After every drawMap: the globe's box (first, under the zoom buttons) and
-// the switch back inside the host, the box renamed from the marks, a drag in
+// the switch (just before the zoom buttons: top left, it comes first in the
+// Tab order too) back inside the host, the box renamed from the marks, a drag in
 // progress given its pointer back, and the globe drawn when Globe is on (a
 // saved Globe choice draws on buildVisited's first render). focusBtn: the
 // switch button that had focus before drawMap rewrote the map (and took it
@@ -14417,7 +14471,8 @@ function wlgRelease(e) {
 function wlgAttach(host, focusBtn) {
   if (!host || !_wlg.ui) return;
   if (_wlg.box && _wlg.box.parentNode !== host) host.insertBefore(_wlg.box, host.firstChild);
-  host.appendChild(_wlg.ui);
+  const zoom = host.querySelector(".mapzoom");
+  if (zoom) host.insertBefore(_wlg.ui, zoom); else host.appendChild(_wlg.ui);
   wlgName();
   if (_wlg.drag && _wlg.box) { try { _wlg.box.setPointerCapture(_wlg.drag.id); } catch (e) {} }
   if (wlView() === "globe") wlgShow();
@@ -15887,7 +15942,8 @@ function milestoneInfo(n) {
 // story unit and copied onto the card after its SVG, before the flags.
 const SHARE_GLOBE_SCALE = 2;
 // The split's points: each Been and Want place's centroid, once (a home nation
-// as the UK); Antarctica and places with no centroid left out.
+// as the UK); Antarctica (a marked one has its medallion beside the globes,
+// buildVisitedShareSVG) and places with no centroid left out.
 function wlgSharePoints() {
   const C = countryCentroids(), seen = new Set(), out = [];
   for (const iso0 of [...(visited || []), ...(wishlist || [])]) {
@@ -15899,12 +15955,15 @@ function wlgSharePoints() {
   return out;
 }
 // Points ([lon, lat]) -> the globes' centres {lon, lat}: none for none; one
-// when their longitudes span 150° or less and none is 80° or more from its
-// centre; else the two halves (a cut at each point's longitude, the rest of
-// the Earth the other half) whose worst point is nearest its nearer centre
-// (ties: the first), west first. A group's centre: the middle of the shortest
-// arc covering its longitudes, and the latitude on a 5° grid from -60 to 60
-// whose farthest point is nearest (ties: nearest the group's mean latitude).
+// when their longitudes span 150° or less and none is 60° or more from its
+// centre (at 80° a US + Australia list was one mid-Pacific globe, every mark
+// on its rim); else the two halves (a cut at each point's longitude, the rest
+// of the Earth the other half) whose worst point is nearest its nearer centre,
+// among cuts within 3° of the best the one whose points sit nearest their
+// centres on average (ties: the first), west first. A group's centre: the
+// middle of the shortest arc covering its longitudes, and the latitude on a
+// 5° grid from -60 to 60 whose farthest point is nearest (ties: nearest the
+// group's mean latitude).
 function wlgSplit(pts) {
   if (!pts || !pts.length) return [];
   const V = pts.map(tgVec), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -15927,28 +15986,36 @@ function wlgSplit(pts) {
     return best;
   };
   const all = pts.map((_, i) => i), one = centre(all);
-  if (arc(all)[1] <= 150 && one.cos > Math.cos(80 * G_RAD)) return [{ lon: one.lon, lat: one.lat }];
-  let best = null;
+  if (arc(all)[1] <= 150 && one.cos > Math.cos(60 * G_RAD)) return [{ lon: one.lon, lat: one.lat }];
+  const cuts = [];
   for (const L of new Set(pts.map((p) => p[0]))) {
     const A = [], B = [];
     for (const i of all) ((((pts[i][0] - L) % 360) + 360) % 360 < 180 ? A : B).push(i);
     if (!A.length || !B.length) continue;
     const a = centre(A), b = centre(B), va = tgVec([a.lon, a.lat]), vb = tgVec([b.lon, b.lat]);
-    let cost = 1;                           // the worst point's cosine to its nearer centre
-    for (const i of all) { const m = Math.max(dot(va, V[i]), dot(vb, V[i])); if (m < cost) cost = m; }
-    if (!best || cost > best.cost) best = { cost, a, b };
+    let worst = 0, sum = 0;                 // degrees from each point to its nearer centre
+    for (const i of all) {
+      const d = Math.acos(Math.min(1, Math.max(dot(va, V[i]), dot(vb, V[i])))) / G_RAD;
+      if (d > worst) worst = d;
+      sum += d;
+    }
+    cuts.push({ worst, mean: sum / all.length, a, b });
   }
-  if (!best) return [{ lon: one.lon, lat: one.lat }];
+  if (!cuts.length) return [{ lon: one.lon, lat: one.lat }];
+  const low = Math.min(...cuts.map((c) => c.worst));
+  let best = null;
+  for (const c of cuts) if (c.worst <= low + 3 && (!best || c.mean < best.mean)) best = c;
   return [best.a, best.b].map((c) => ({ lon: c.lon, lat: c.lat })).sort((p, q) => p.lon - q.lon);
 }
 // Where the globes go on the 1080x1920 story (its units): where the flat map
-// was, between the continent lines and the flags, each halo (1.2R) inside it.
+// was, between the continent lines and the flags, each halo (1.2R) inside it;
+// one globe's disc ends where two's do (1285), clear of the flags (~1312).
 function wlgShareLayout(centres) {
   if (centres.length >= 2)
     return [{ cx: 305, cy: 1090, R: 195, lon: centres[0].lon, lat: centres[0].lat },
             { cx: 775, cy: 1090, R: 195, lon: centres[1].lon, lat: centres[1].lat }];
   const c = centres[0] || { lon: 0, lat: 20 };
-  return [{ cx: 540, cy: 1090, R: 215, lon: c.lon, lat: c.lat }];
+  return [{ cx: 540, cy: 1080, R: 205, lon: c.lon, lat: c.lat }];
 }
 // The globes onto the story's canvas (ctx in story units); with no place to
 // centre on, one globe facing the From country. Returns how many.
@@ -15957,9 +16024,10 @@ function wlgShareGlobes(ctx) {
   if (!cs.length) cs = [wlgCentre([], travelOrigin())];
   const colors = wlgMarks(), lay = wlgShareLayout(cs);
   for (const g of lay) {
-    const s = 2.4 * g.R, oc = document.createElement("canvas");
+    const s = 2.4 * g.R, oc = document.createElement("canvas"), view = { lon: g.lon, lat: g.lat, r: g.R, cx: 1.2 * g.R, cy: 1.2 * g.R, w: s, h: s };
     oc.width = oc.height = Math.round(s * SHARE_GLOBE_SCALE);
-    globeDraw(oc, { lon: g.lon, lat: g.lat, r: g.R, cx: 1.2 * g.R, cy: 1.2 * g.R, w: s, h: s }, { colors });
+    globeDraw(oc, view, { colors });
+    wlgDots(oc, view, colors);
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(oc, g.cx - 1.2 * g.R, g.cy - 1.2 * g.R, s, s);
   }
@@ -15969,8 +16037,9 @@ function wlgShareGlobes(ctx) {
 // orientation: "landscape" (1200x630, for X/LinkedIn/FB) or "story" (1080x1920,
 // for Instagram/TikTok Stories). Returns { svg, W, H, flag } — flags are drawn
 // on the canvas afterward (SVG can't render emoji). globe (the story only):
-// no flat map, medallion or pins (downloadVisitedImage draws the globes in
-// that band), and the legend in the globe's colours.
+// no flat map or pins (downloadVisitedImage draws the globes in that band),
+// the Antarctica medallion only when Antarctica is marked (no globe shows
+// it: it's left out of their split), and the legend in the globe's colours.
 function buildVisitedShareSVG(orientation, withPins, globe) {
   const story = orientation === "story", globeArt = story && !!globe;
   const W = story ? STORY_W : SHARE_W, H = story ? STORY_H : SHARE_H;
@@ -16010,12 +16079,14 @@ function buildVisitedShareSVG(orientation, withPins, globe) {
   // Antarctica medallion — same polar-view inset as the live travel map,
   // bottom-left of the map band, colored by its mark.
   let medal = "";
-  const aqF = globeArt ? null : worldGeo.features.find((x) => x.properties.iso === "AQ");
+  const aqF = globeArt && !visited.has("AQ") && !wishlist.has("AQ") ? null : worldGeo.features.find((x) => x.properties.iso === "AQ");
   if (aqF) {
     const mcx = 64, mcy = mapH - 58, mR = 46;
     const aqBeen = visited.has("AQ"), aqWant = wishlist.has("AQ");
-    const mFill = aqBeen ? "#34d27b" : aqWant ? "#fb923c" : "#243449";
-    const mStroke = aqBeen && aqWant ? ' stroke="#fb923c" stroke-width="2.4"' : ' stroke="#0c1422" stroke-width="0.9"';
+    // on the globe story, in the globes' colours (its legend's)
+    const cB = globeArt ? "#0a7d28" : "#34d27b", cW = globeArt ? "#f97316" : "#fb923c";
+    const mFill = aqBeen ? cB : aqWant ? cW : "#243449";
+    const mStroke = aqBeen && aqWant ? ` stroke="${cW}" stroke-width="2.4"` : ' stroke="#0c1422" stroke-width="0.9"';
     let d = "";
     for (const poly of aqF.geometry.coordinates)
       for (const ring of poly) {
@@ -16089,7 +16160,7 @@ function buildVisitedShareSVG(orientation, withPins, globe) {
       ${badge ? pill(cx, 610, badge, "middle") : ""}
       ${statLine ? `<text x="${cx}" y="${badge ? 700 : 660}" text-anchor="middle" font-family="${font}" font-size="36" fill="#9fb3cd">${esc(statLine)}</text>` : ""}
       ${contLines}
-      ${globeArt ? "" : `<g transform="translate(${(W - mapW) / 2},900)">${paths}${pins}${medal}</g>`}
+      ${globeArt ? (medal ? `<g transform="translate(${(W - mapW) / 2},900)">${medal}</g>` : "") : `<g transform="translate(${(W - mapW) / 2},900)">${paths}${pins}${medal}</g>`}
       ${listLine ? `<text x="${cx}" y="1580" text-anchor="middle" font-family="${font}" font-size="34" fill="#9fb3cd">✦ ${esc(listLine)}</text>` : ""}
       ${globeArt
     // the globe's own colours (G_HL, WISH_GLOBE_RGB), not the flat card's

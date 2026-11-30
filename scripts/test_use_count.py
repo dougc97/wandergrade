@@ -214,6 +214,23 @@ rep_ok = bool(rep.returncode == 0 and today in out and re.search(r"Last 7 days:\
 results.append(ok(rep_ok, "globe_counts_report.py prints the days and the 7- and 30-day totals"
                   + ("" if rep_ok else "\n%s%s" % (out[-600:], rep.stderr[-300:]))))
 
+results.append(ok(d.get("cap") == 500 and "reached the daily cap of 500" in out and re.search(r"\b500\+", out),
+                  "the report says the cap, and the report script marks a day that reached it"
+                  + ("" if "reached the daily cap" in out else "\n%s" % out[-400:])))
+
+# a burst of pings after a report was read: the flush puts them into the kept
+# report in place, so the next read is up to date and costs no new MGET
+CMDS.clear()
+for _ in range(2):
+    post("/api/count", b"globe_open", SAME)
+usecount.drain(5)
+st, h, raw2 = get("/api/count")
+d3 = json.loads(raw2)
+results.append(ok(st == 200 and (d3.get("days") or [{}])[0].get("globe_open") == 3 and mget(k_open) == "3"
+                  and CMDS.count("MGET") == 0 and 1 <= CMDS.count("INCRBY") <= 2,
+                  "pings flushed after a report: the kept report has them (3 opens), no new MGET %s %s"
+                  % (CMDS, (d3.get("days") or [None])[0])))
+
 # --- Upstash down --------------------------------------------------------------------------
 mock.shutdown()
 mock.server_close()

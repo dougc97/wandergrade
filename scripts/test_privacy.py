@@ -155,11 +155,14 @@ for words in ["No ads", "nothing sold", "no cookie from WanderGrade unless you s
               "unsubscribe", "commission", "GDPR", "delete", "local storage", "no password", "WMF-Uniq",
               "sign out every device", "marked as visited", "Gmail", "a.nel.cloudflare.com", "Postmark"]:
     results.append(ok(words.lower() in text.lower(), "says “%s”" % words))
-# The globe counts' sentence (Doug's words, round 20 plan Task 9) says "Nothing
-# about you is sent or kept", backed by the checks below on wlCount and
-# fxtracker/usecount.py; anywhere else the phrase is still a claim to refuse.
+# The globe counts' sentence (round 20 plan Task 9, reworded in its review so it
+# can't be read against the Hosting section, where Render and Cloudflare see
+# every request's IP address) says the count "carries nothing about you",
+# backed by the checks below on wlCount and fxtracker/usecount.py; anywhere
+# else the phrase is still a claim to refuse.
 COUNT_SENTENCE = ("When the Wander List shows the globe, or you make a globe share image, the site adds one to "
-                  "that day's count. Nothing about you is sent or kept: no ID, no IP address, no cookie.")
+                  "that day's count. The count carries nothing about you (no ID, no cookie, no page address), "
+                  "and the site keeps no IP address with it.")
 claims = [w for w in ["no tracking cookies", "everything that leaves", "nothing about you"]
           if w in (text.replace(COUNT_SENTENCE, "") + " " + page["desc"]).lower()]
 results.append(ok(not claims, "no claim the code breaks (found: %s)" % claims))

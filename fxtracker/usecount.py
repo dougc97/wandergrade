@@ -99,10 +99,11 @@ def _run():
             batch, _pending = _pending, {}
             _busy = True
         for (event, day), n in sorted(batch.items()):
-            _flush("uc:%s:%s" % (event, day), n)
+            _flush(event, day, n)
 
 
-def _flush(k, n):
+def _flush(event, day, n):
+    k = "uc:%s:%s" % (event, day)
     if accounts.storage_configured():
         try:
             accounts._redis("SET", k, 0, "EX", TTL, "NX")
@@ -110,7 +111,21 @@ def _flush(k, n):
                 accounts._redis("EXPIRE", k, TTL)
         except Exception:
             return                            # kept in _mine_n alone; never retried
-    _memo_clear()                             # the next report reads the new total
+    _memo_add(event, day, n)
+
+
+def _memo_add(event, day, n):
+    """A flushed delta into the kept report, in place: a report read after a
+    burst of pings costs no new MGET (clearing it did, after every flush). A
+    report of this process's own counts (stored False) already has the delta
+    (record() counts it at once): re-read instead, which is no Upstash call
+    when storage isn't configured."""
+    with _memo_lock:
+        rows = _memo["days"]
+        if not _memo["stored"]:
+            _memo["at"] = 0.0
+        elif rows:
+            _memo["days"] = [dict(r, **{event: r[event] + n}) if r["d"] == day else r for r in rows]
 
 
 def drain(timeout):
@@ -168,6 +183,7 @@ def counts(days=30, now=None):
 
 
 def body():
-    """GET /api/count's JSON: {"days": counts(30), "stored": bool}."""
+    """GET /api/count's JSON: {"days": counts(30), "stored": bool, "cap":
+    DAILY_CAP} (a day at the cap may have had more)."""
     rows, stored = counts(30)
-    return json.dumps({"days": rows, "stored": stored}, separators=(",", ":")).encode("utf-8")
+    return json.dumps({"days": rows, "stored": stored, "cap": DAILY_CAP}, separators=(",", ":")).encode("utf-8")

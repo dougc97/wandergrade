@@ -122,7 +122,8 @@ def privacy():
              "you across sites. No Google Analytics, no ad pixels.</p>",
              _hosts(ANALYTICS_HOSTS),
              "<p>When the Wander List shows the globe, or you make a globe share image, the site adds one to "
-             "that day's count. Nothing about you is sent or kept: no ID, no IP address, no cookie.</p>"),
+             "that day's count. The count carries nothing about you (no ID, no cookie, no page address), "
+             "and the site keeps no IP address with it.</p>"),
 
         _sec("country", "Your country",
              "<p>Until you've set a home country, Cloudflare, which every request passes through, tells "

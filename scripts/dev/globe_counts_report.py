@@ -47,10 +47,15 @@ def report(doc, out=print):
     if not rows:
         out("\nNo days in the answer.")
         return
+    cap = doc.get("cap")
+    capped = lambda v: "+" if cap and v >= cap else " "
     out("\n  %-10s %12s %13s" % ("day", "globe opens", "globe images"))
     for r in rows:
-        out("  %-10s %12d %13d" % (r["d"], int(r.get("globe_open") or 0), int(r.get("globe_image") or 0)))
+        o, i = int(r.get("globe_open") or 0), int(r.get("globe_image") or 0)
+        out("  %-10s %11d%s %12d%s" % (r["d"], o, capped(o), i, capped(i)))
     out("")
+    if cap and any(int(r.get(k) or 0) >= cap for r in rows for k in ("globe_open", "globe_image")):
+        out("+ reached the daily cap of %d a server process counts: there may have been more\n" % cap)
     for n in (7, 30):
         o, i = totals(rows[:n])
         out("%s %s, %s" % (("Last %d days:" % n).ljust(14), words(o, "globe open", "globe opens"),
