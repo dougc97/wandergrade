@@ -16211,8 +16211,9 @@ const WLG_ONE_MAX = 45, WLG_EDGE_SLACK = 15;
 // showed the same half of the Earth twice. Two clusters keep two globes:
 // their marks sit round the rim, so their mean is near their worst (US +
 // Japan 49° and 43°; the US, the Caribbean and Europe, Europe + Thailand and
-// Brazil + Iberia 45-48° and 37-40°). WLG_SLIDE: wlgSlide.
-const WLG_ONE_WIDE = 52, WLG_ONE_MEAN = 33, WLG_SLIDE = [3, 30];
+// Brazil + Iberia 45-48° and 37-40°). WLG_SLIDE: wlgSlide (the farthest
+// mark never pushed out: 0° more, or out to 30°).
+const WLG_ONE_WIDE = 52, WLG_ONE_MEAN = 33, WLG_SLIDE = [0, 30];
 // A place's points: its centroid, then up to 12 points round the edge of
 // its main land (the place's farthest vertex in each 30° direction from the
 // centroid, one 2.5° or more from every other kept point). Its main land: its
@@ -16291,10 +16292,23 @@ function wlgShareSplit() {
   if (_wlgShare.key !== key) { _wlgShare.cs = wlgSplit(isos.map((iso) => wlgExtent(iso))); _wlgShare.key = key; }
   return _wlgShare.cs.map((c) => ({ lon: c.lon, lat: c.lat }));
 }
+// Two idle steps, each its own task: the marks' points (wlgExtent, made the
+// first time a place is asked for), then the split. In one step the first
+// run of a page was a single 58-60 ms task at 4x CPU. Nothing to do when the
+// centres for these marks are already made.
 function wlgShareSoon() {
   if (_wlgShare.idle || !worldGeo) return;
-  const run = () => { _wlgShare.idle = 0; try { wlgShareSplit(); } catch (e) {} };
-  _wlgShare.idle = typeof requestIdleCallback === "function" ? requestIdleCallback(run, { timeout: 3000 }) || 1 : setTimeout(run, 400) || 1;
+  const soon = (f) => (typeof requestIdleCallback === "function" ? requestIdleCallback(f, { timeout: 3000 }) || 1 : setTimeout(f, 400) || 1);
+  const split = () => { _wlgShare.idle = 0; try { wlgShareSplit(); } catch (e) {} };
+  const marks = () => {
+    try {
+      const isos = wlgMarkIsos([...(visited || []), ...(wishlist || [])]);
+      if (_wlgShare.key === isos.join()) { _wlgShare.idle = 0; return; }
+      isos.forEach((iso) => wlgExtent(iso));
+    } catch (e) {}
+    _wlgShare.idle = soon(split);
+  };
+  _wlgShare.idle = soon(marks);
 }
 // The smallest circle round the points of marks ix (Welzl's algorithm, on a
 // fixed shuffle so it's the same every time): its centre, a unit vector, held
@@ -16455,15 +16469,20 @@ function wlgAnti(T) {
 // Each centre (cs, unit vectors) slid toward its own marks' middle (the
 // normalised mean of their centroids; a mark is the nearer centre's, by its
 // farthest point of P, the split's points), as far as its worst mark stays
-// no more than WLG_SLIDE[0] (3°) farther out than it was, or within
-// WLG_SLIDE[1] (30°) of the centre if that's farther, the centre within 60°
-// of the equator, and no true point (T) past 85° from both centres; none slides when one
-// already is (a list round the whole world: its mainland edges between the
-// points kept could slip round the back). The minimax centre alone sits
-// midway between the outermost marks: it put a US-only globe's middle on
-// Canada and a South America globe's left half over the Pacific; slid, the
-// US-only globe faces the lower 48, and on 1000 random lists 8% fewer marks
-// sit past 55°. One binary search on the share t of the way per centre.
+// no farther out than the image's worst before any slide (W0, the worse
+// globe's: WLG_SLIDE[0] = 0° more), or within WLG_SLIDE[1] (30°) of the
+// centre if that's farther, the centre within 60° of the equator, and no
+// true point (T) past 85° from both centres; none slides when one already
+// is (a list round the whole world: its mainland edges between the points
+// kept could slip round the back). So the farthest mark is never pushed
+// out: a slide that let each globe's worst go 3° farther put the 34 + 3
+// seed's at 68.8° (65.8° before) and left 1 random list in 4 more than 1°
+// worse than round 20; now only lists with every mark within 30° are (and
+// the few the one-globe rule merges). The minimax centre alone sits midway
+// between the outermost marks: it put a US-only globe's middle on Canada
+// (all within 30°: slid, it faces the lower 48); a globe without the
+// image's worst mark has room to slide toward its marks, the one with it
+// stays. One binary search on the share t of the way per centre.
 function wlgSlide(P, cs, T, rim0) {
   const [X, Y, Z, of] = P, M = of.length - 1, out = cs.map((c) => c.slice());
   const far = (c, k) => { let v = 1; for (let j = of[k]; j < of[k + 1]; j++) { const d = c[0] * X[j] + c[1] * Y[j] + c[2] * Z[j]; if (d < v) v = d; } return v; };
@@ -16471,6 +16490,8 @@ function wlgSlide(P, cs, T, rim0) {
   if (out.length > 1) for (let k = 0; k < M; k++) side[k] = far(out[0], k) >= far(out[1], k) ? 0 : 1;
   const zmax = Math.sin(60 * G_RAD), zr = Math.cos(60 * G_RAD), bar = Math.cos(85 * G_RAD);
   if (rim0 < bar) return out;
+  let W0 = 0;                               // the image's worst mark before any slide, degrees
+  for (let k = 0; k < M; k++) W0 = Math.max(W0, Math.acos(Math.max(-1, Math.min(1, far(out[side[k]], k)))) / G_RAD);
   for (let g = 0; g < out.length; g++) {
     const ix = [];
     let mx = 0, my = 0, mz = 0;
@@ -16480,7 +16501,7 @@ function wlgSlide(P, cs, T, rim0) {
     mx /= mm; my /= mm; mz /= mm;
     const c0 = out[g], worst = (c) => { let v = 1; for (const k of ix) { const f = far(c, k); if (f < v) v = f; } return v; };
     const w0 = Math.acos(Math.max(-1, Math.min(1, worst(c0)))) / G_RAD;
-    const lim = Math.cos(Math.min(180, Math.max(w0 + WLG_SLIDE[0], WLG_SLIDE[1])) * G_RAD) - 1e-12;
+    const lim = Math.cos(Math.min(180, Math.max(Math.max(w0, W0) + WLG_SLIDE[0], WLG_SLIDE[1])) * G_RAD) - 1e-12;
     const at = (t) => {                     // the point a share t of the way, held within 60° of the equator
       const x = c0[0] + t * (mx - c0[0]), y = c0[1] + t * (my - c0[1]), z = c0[2] + t * (mz - c0[2]), n = Math.hypot(x, y, z);
       if (n < 1e-9) return null;

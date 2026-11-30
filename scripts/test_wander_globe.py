@@ -759,7 +759,7 @@ results.append(ok(gl.get("n") == 2 and cal == want_cal
 # a big place counted by the edge of its main land (wlgExtent), its edge points pulled WLG_EDGE_SLACK (15°)
 # in; one globe when that worst is under WLG_ONE_MAX (45°), or under WLG_ONE_WIDE (52°) with the marks' mean
 # angle WLG_ONE_MEAN (33°) or less (one wide region, not two clusters). Then each centre slides toward its
-# marks' middle (wlgSlide: the worst may go 3° farther out, or out to 30°). A true point still 89° from both
+# marks' middle (wlgSlide: never past the image's worst before the slide, or out to 30°). A true point still 89° from both
 # after every pull gets two opposite centres (wlgAnti). Places are taken in iso order (the same globes for
 # any order), and the share image reads the split from a cache filled at idle (wlgShareSplit/wlgShareSoon).
 # The shipped round 20 split is kept here, verbatim, as the reference (OLD_SPLIT: it took each place's
@@ -810,16 +810,17 @@ function oldSplit(pts) {
 }
 """
 results.append(ok(re.search(r"const WLG_ONE_MAX = 45, WLG_EDGE_SLACK = 15;", APP)
-                  and re.search(r"const WLG_ONE_WIDE = 52, WLG_ONE_MEAN = 33, WLG_SLIDE = \[3, 30\];", APP)
+                  and re.search(r"const WLG_ONE_WIDE = 52, WLG_ONE_MEAN = 33, WLG_SLIDE = \[0, 30\];", APP)
                   and "function oldSplit" not in APP,
                   "the split's numbers: one globe under 45° (or under 52° with a mean of 33° or less), edges pulled "
-                  "15° in, the slide 3° (or out to 30°)"))
+                  "15° in, the slide never past the image's worst before it (0° more, or out to 30°)"))
 _fn = lambda n: (re.search(r"^function %s\(.*?^\}" % n, APP, re.M | re.S) or [""])[0]
 results.append(ok("wlgShareSplit()" in _fn("wlgShareGlobes") and "wlgSplit(" not in _fn("wlgShareGlobes")
                   and _fn("wlgShow").rstrip("}").rstrip().endswith("wlgShareSoon();")
-                  and "requestIdleCallback(run, { timeout: 3000 })" in _fn("wlgShareSoon") and "setTimeout(run, 400)" in _fn("wlgShareSoon"),
-                  "the share image takes its centres from wlgShareSplit's cache; wlgShow fills it at the next idle "
-                  "moment (requestIdleCallback, timeout 3 s; setTimeout where there's none)"))
+                  and "requestIdleCallback(f, { timeout: 3000 })" in _fn("wlgShareSoon") and "setTimeout(f, 400)" in _fn("wlgShareSoon")
+                  and "_wlgShare.idle = soon(marks);" in _fn("wlgShareSoon") and "_wlgShare.idle = soon(split);" in _fn("wlgShareSoon"),
+                  "the share image takes its centres from wlgShareSplit's cache; wlgShow fills it at idle in two steps, "
+                  "the marks then the split (requestIdleCallback, timeout 3 s; setTimeout where there's none)"))
 DRIVER8B = r"""
 worldGeo = JSON.parse(read(WORLD_PATH));
 var R = {};
@@ -880,8 +881,6 @@ T("fx_two", () => { const L = { b: ["US","CA","MX","JP"], usCaribEurope: ["US","
     brazilIberia: ["BR","AR","PT","ES"] }, out = {};
   for (const [k, isos] of Object.entries(L)) out[k] = [run(isos).n].concat(capOf(isos));
   return out; });
-// the slide: a South America list's globe off the Pacific, over the continent
-T("fx_sa", () => { const r = run(["AR","BR","CL","PE","CO","EC","BO","UY","PY","VE","PA","CR","MX","ES","PT","IT","GY","SR","CU","MA"]); delete r._cs; return r; });
 // nothing round the back of both, even for made-up marks the minimax can't place (two opposite centres)
 T("anti", () => { const syn = [[[0,0],[60,0],[-60,0],[0,60],[0,-60]], [[120,0],[180,0],[60,0]], [[-120,0],[-60,0],[-180,0]]], cs = wlgSplit(syn);
   return [cs.length, r1(Math.max(...syn.flat().map((p) => Math.min(...cs.map((c) => ang(p, c))))))]; });
@@ -890,16 +889,21 @@ T("order", () => { let s = 4242, diff = 0; const rnd = () => { s = (Math.imul(s,
   for (let t = 0; t < 300; t++) { const pick = new Set(), k = 2 + Math.floor(rnd() * 60); while (pick.size < k) pick.add(ISOS[Math.floor(rnd() * ISOS.length)]);
     const l = [...pick]; if (JSON.stringify(wlgSplit(wlgMarkPts(l))) !== JSON.stringify(wlgSplit(wlgMarkPts(l.slice().reverse())))) diff++; }
   return diff; });
-// wlgShareSplit's cache, and wlgShareSoon filling it at idle (one request at a time)
+// wlgShareSplit's cache, and wlgShareSoon filling it at idle in two steps, the marks then the split (one
+// request at a time; one step and nothing more when the centres for these marks are made)
 T("cache", () => { const q = [], ric = requestIdleCallback; requestIdleCallback = (f, o) => { q.push([f, o]); return 7; };
   try {
-    visited = new Set(["FR", "IT"]); wishlist = new Set(["JP"]); _wlgShare.idle = 0; _wlgShare.key = null;
+    visited = new Set(["FR", "IT"]); wishlist = new Set(["JP"]); _wlgShare.idle = 0; _wlgShare.key = null; _wlgExt = null;
     wlgShareSoon(); wlgShareSoon(); const queued = q.length, timeout = q[0] && q[0][1] && q[0][1].timeout, before = _wlgShare.key;
-    q[0][0](); const filled = _wlgShare.key, a = wlgShareSplit(); a[0].lon = 999; const b = wlgShareSplit();
+    q[0][0]();
+    const step1 = { queued: q.length, key: _wlgShare.key, pending: _wlgShare.idle === 7, marks: _wlgExt ? Object.keys(_wlgExt.pts).sort().join() : null };
+    wlgShareSoon(); step1.again = q.length;
+    q[1][0](); const filled = _wlgShare.key, done = _wlgShare.idle, a = wlgShareSplit(); a[0].lon = 999; const b = wlgShareSplit();
     const fresh = JSON.stringify(b) === JSON.stringify(wlgSplit(wlgMarkPts(["FR", "IT", "JP"])));
+    wlgShareSoon(); q[2][0](); const same = { queued: q.length, idle: _wlgShare.idle };
     visited.add("US"); const c = wlgShareSplit(), again = _wlgShare.key;
     wishlist = new Set(["JP", "US"]); visited = new Set(["IT", "FR"]); const d = wlgShareSplit();
-    return { queued, timeout, before, filled, kept: b[0].lon !== 999, fresh, changed: again, n: [b.length, c.length], sameAsAnyOrder: JSON.stringify(c) === JSON.stringify(d) };
+    return { queued, timeout, before, step1, filled, done, kept: b[0].lon !== 999, fresh, same, changed: again, n: [b.length, c.length], sameAsAnyOrder: JSON.stringify(c) === JSON.stringify(d) };
   } finally { requestIdleCallback = ric; } });
 T("fx_e", () => { const r = run(["ES","NZ"]); delete r._cs; return r; });
 // lists people have: how many globes each gets, and its worst
@@ -929,7 +933,12 @@ const firstPass = (full) => { const X = [], Y = [], Z = [], of = [];
   of.push(X.length);
   const cs = wlgSplitPts(Float64Array.from(X), Float64Array.from(Y), Float64Array.from(Z), Int32Array.from(of))
     .map((c) => ({ lon: Math.atan2(c[1], c[0]) / G_RAD, lat: Math.asin(Math.max(-1, Math.min(1, c[2]))) / G_RAD }));
-  return meas(full, cs); };
+  const m = meas(full, cs); m.cs = cs.slice().sort((p, q) => p.lon - q.lon); return m; };
+// the slide never pushes the image's farthest mark out: a South America list's globe holds it, so it stays where
+// the minimax put it; the other globe has room and slides toward its marks
+T("fx_sa", () => { const isos = ["AR","BR","CL","PE","CO","EC","BO","UY","PY","VE","PA","CR","MX","ES","PT","IT","GY","SR","CU","MA"];
+  const r = run(isos), F = firstPass(wlgMarkPts(isos)), M = meas(wlgMarkPts(isos), r._cs);
+  r.pre = { cs: OUT(F.cs), obj: r1(F.obj), meanC: r1(F.meanC) }; r.meanC = r1(M.meanC); delete r._cs; return r; });
 T("cap", () => { let s = 99; const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
   let bad = 0, worstGain = 0;
   for (let t = 0; t < 60; t++) {
@@ -953,47 +962,73 @@ for (const f of worldGeo.features) { const polys = f.geometry.type === "MultiPol
   let best = null, ba = -1; for (const p of polys) { let a = 0; const r = p[0]; for (let i = 0; i < r.length - 1; i++) a += r[i][0] * r[i + 1][1] - r[i + 1][0] * r[i][1]; a = Math.abs(a); if (a > ba) { ba = a; best = r; } }
   if (best && !LAND[f.properties.iso]) LAND[f.properties.iso] = best.map(tgVec); }
 // the fuzz's lists: the round 20 gate's generator (GATE: its float product loses bits, so its lists repeat every
-// 306 after the 225th, about 530 different lists in 1500) or the same LCG done exactly in 32 bits (1500 different)
-function FUZZ(gate) {
-  let seed = 12345; const rnd = gate ? () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+// 306 after the 225th, about 530 different lists in 1500), the same LCG done exactly in 32 bits (1500 different),
+// or the round 20b gate's (G20B: 2400 lists, xorshift seed 0x5eed2b0b; in turn 1-40 or 1-150 places at random,
+// travel lists round 1-3 hubs plus up to 4 wants anywhere, and 1-4 big countries plus up to 14 others)
+function FUZZ(kind) {
+  let seed = 12345, s32 = 0x5eed2b0b;
+  const rnd = kind === "gate" ? () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+    : kind === "g20b" ? () => { s32 ^= s32 << 13; s32 >>>= 0; s32 ^= s32 >>> 17; s32 ^= s32 << 5; s32 >>>= 0; return s32 / 4294967296; }
     : () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) / 16777216; };
-  const seen = new Set();
+  const pickN = (k) => { const s = new Set(); while (s.size < k) s.add(ISOS[Math.floor(rnd() * ISOS.length)]); return [...s]; };
+  const clustered = () => { const hubs = ["FR","US","TH","BR","ZA","JP","AU","MX","EG","IN","PE","DE","KE","CN","AR","TR","ID","CA","RU","MA","NZ","CL","VN","ES","GB"];
+    const nr = 1 + Math.floor(rnd() * 3), out = new Set();
+    for (let r = 0; r < nr; r++) { const h = C[hubs[Math.floor(rnd() * hubs.length)]], rad = 8 + rnd() * 35, k = 1 + Math.floor(rnd() * 20);
+      const near = ISOS.filter((i) => ang(C[i], { lon: h[0], lat: h[1] }) <= rad);
+      for (let j = 0; j < k && near.length; j++) out.add(near[Math.floor(rnd() * near.length)]); }
+    const w = Math.floor(rnd() * 5); for (let j = 0; j < w; j++) out.add(ISOS[Math.floor(rnd() * ISOS.length)]);
+    return [...out]; };
+  const bigMix = () => { const bigs = ["US","CA","RU","BR","AU","CN","AR","IN","KZ","DZ","CL","ID","MX","GL"], out = new Set(), nb = 1 + Math.floor(rnd() * 4);
+    for (let j = 0; j < nb; j++) out.add(bigs[Math.floor(rnd() * bigs.length)]);
+    for (const i of pickN(Math.floor(rnd() * 15))) out.add(i);
+    return [...out]; };
+  const seen = new Set(), NL = kind === "g20b" ? 2400 : 1500;
   const D = { objN: [], objO: [], objF: [], cenN: [], cenO: [], fullN: [], fullO: [], rimN: [], rimO: [], landN: [], meanN: [], meanS: [], meanF: [], meanO: [], ms: [], msOld: [] };
-  let one = 0, worseObj = 0, worseCen = 0, worseFull = 0, worst = null, ex = { obj: null, cen: null }, retry = { n: 0, before: 0, after: 0, worse: 0, fewest: 999 };
+  let one = 0, n = 0, worseObj = 0, worseCen = 0, worseFull = 0, worst = null, ex = { obj: null, cen: null }, retry = { n: 0, before: 0, after: 0, worse: 0, fewest: 999, minWorst: 999 };
   let worseMin = 0, slideOver = 0, rimOver = 0, m55 = [0, 0, 0, 0], p79 = 0, npts = 0;   // m55: slid, minimax, old (all lists), slid (not redone)
-  for (let t = 0; t < 1500; t++) {
-    const k = 1 + Math.floor(rnd() * (t % 3 === 0 ? 120 : 30)), pick = new Set();
-    while (pick.size < k) pick.add(ISOS[Math.floor(rnd() * ISOS.length)]);
-    const list = [...pick], full = wlgMarkPts(list);
-    seen.add(list.slice().sort().join());
+  // the lists more than 1° worse than round 20 on the split's own measure: lt30 [count, most worse by, its worst]
+  // (every mark within 30° of its centre); named [isos, globes, round 20's globes, worst, round 20's, before the slide]
+  const wb = { lt30: [0, 0, 0], named: [] };
+  for (let t = 0; t < NL; t++) {
+    let list;
+    if (kind === "g20b") { const g = t % 3; list = g === 0 ? pickN(1 + Math.floor(rnd() * (t % 2 ? 150 : 40))) : g === 1 ? clustered() : bigMix(); }
+    else { const k = 1 + Math.floor(rnd() * (t % 3 === 0 ? 120 : 30)), pick = new Set(); while (pick.size < k) pick.add(ISOS[Math.floor(rnd() * ISOS.length)]); list = [...pick]; }
+    const full = wlgMarkPts(list);
+    if (!full.length) continue;
+    n++; seen.add(list.slice().sort().join());
     const t0 = now(), cs = wlgSplit(full), t1 = now(), old = oldSplit(full.map((m) => m[0])), t2 = now();
     const N = meas(full, cs), O = meas(full, old), CV = cs.map((c) => tgVec([c.lon, c.lat]));
+    const F = firstPass(full), r15 = F.rim; // a true point 89° or more out after the first pass: the split was redone
     let land = 0;
     for (const iso of list) for (const v of (LAND[GUIDE_PARENT[iso] || iso] || [])) { let b = -1; for (const c of CV) b = Math.max(b, dotv(c, v)); land = Math.max(land, Math.acos(Math.max(-1, Math.min(1, b))) / G_RAD); }
     D.objN.push(N.obj); D.objO.push(O.obj); D.cenN.push(N.cen); D.cenO.push(O.cen); D.fullN.push(N.full); D.fullO.push(O.full);
     D.rimN.push(N.rim); D.rimO.push(O.rim); D.landN.push(land); D.ms.push(t1 - t0); D.msOld.push(t2 - t1);
     if (cs.length === 1) one++;
-    if (N.obj > O.obj + 1) worseObj++;
+    if (N.obj > O.obj + 1) {
+      worseObj++;
+      if (N.obj <= 30.05) { wb.lt30[0]++; if (N.obj - O.obj > wb.lt30[1]) { wb.lt30[1] = r1(N.obj - O.obj); wb.lt30[2] = r1(N.obj); } }
+      else wb.named.push([wlgMarkIsos(list).join(" "), cs.length, old.length, r1(N.obj), r1(O.obj), r1(F.obj)]);
+    }
     m55[0] += N.m55; m55[2] += O.m55; p79 += N.p79; npts += N.npts; D.meanN.push(N.meanC); D.meanO.push(O.meanC);
     if (N.cen > O.cen + 1) { worseCen++; if (!ex.cen || N.cen - O.cen > ex.cen[1] - ex.cen[2]) ex.cen = [t, r1(N.cen), r1(O.cen), list.length, list.slice(0, 8).join(",")]; }
     if (N.full > O.full + 1) worseFull++;
     if (!worst || N.rim > worst[0]) worst = [r1(N.rim), list.length, list.slice(0, 8).join(",")];
-    const F = firstPass(full), r15 = F.rim; // a true point 89° or more out after the first pass: the split was redone
-    if (r15 >= 89) { retry.n++; retry.before = Math.max(retry.before, r15); retry.after = Math.max(retry.after, N.rim); retry.fewest = Math.min(retry.fewest, full.length); if (N.rim > r15 + 1e-9) retry.worse++; }
+    if (r15 >= 89) { retry.n++; retry.before = Math.max(retry.before, r15); retry.after = Math.max(retry.after, N.rim); retry.fewest = Math.min(retry.fewest, full.length); retry.minWorst = Math.min(retry.minWorst, r1(F.obj)); if (N.rim > r15 + 1e-9) retry.worse++; }
     else {                                  // F: the minimax centres before the slide
       D.objF.push(F.obj); D.meanF.push(F.meanC); D.meanS.push(N.meanC); m55[1] += F.m55; m55[3] += N.m55;
       if (F.obj > O.obj + 1) { worseMin++; if (!ex.obj) ex.obj = [t, r1(F.obj), r1(O.obj), list.slice(0, 8).join(",")]; }
-      if (N.obj > Math.max(F.obj + 3, 30) + 0.05) slideOver++;
+      if (N.obj > Math.max(F.obj, 30) + 0.05) slideOver++;
       if (N.rim > Math.max(F.rim, 85) + 1e-6) rimOver++;
     }
   }
   const q = (a, p) => { const s = a.slice().sort((x, y) => x - y); return r1(s[Math.min(s.length - 1, Math.floor(p * s.length))]); };
   const dist = {};
   for (const [k2, a] of Object.entries(D)) dist[k2] = [q(a, 0.5), q(a, 0.9), q(a, 0.95), q(a, 0.99), r1(Math.max(...a))];
-  return { one, two: 1500 - one, distinct: seen.size, worseObj, worseCen, worseFull, ex, worstRim: worst, retry, dist,
-           worseMin, slideOver, rimOver, m55, p79: r1(1000 * p79 / npts) / 10 }; }
-T("fuzz", () => FUZZ(false));
-T("fuzz_gate", () => FUZZ(true));
+  return { n, one, two: n - one, distinct: seen.size, worseObj, worseCen, worseFull, ex, worstRim: worst, retry, dist,
+           worseMin, slideOver, rimOver, m55, p79: r1(1000 * p79 / npts) / 10, wb }; }
+T("fuzz", () => FUZZ("rand"));
+T("fuzz_gate", () => FUZZ("gate"));
+T("fuzz_g20b", () => FUZZ("g20b"));
 T("timing", () => { const m = wlgMarkPts(ISOS.slice(0, 200)), ts = [];
   for (let i = 0; i < 20; i++) { const t0 = now(); wlgSplit(m); ts.push(now() - t0); }
   const s = ts.slice().sort((a, b) => a - b); return { marks: m.length, first: r1(ts[0]), median: r1(s[10]), max: r1(s[19]) }; });
@@ -1011,13 +1046,19 @@ except Exception:
 G8B = lambda k: J8B.get(k) if J8B.get(k) is not None else {}
 errs8b = {k: v["ERR"] for k, v in J8B.items() if isinstance(v, dict) and "ERR" in v}
 results.append(ok(J8B and not errs8b, "jsc ran every round 20b case (%.1f s) %s" % (__import__("time").time() - t8b0, errs8b or "")))
+# (a): its worst as shipped (65.8°: the minimax's, at the optimum a brute-force grid finds; the slide may not
+# push it out), within the 66° asked
+FA_SHIPPED = 65.8
 fa = G8B("fx_a")
-results.append(ok(fa.get("n") == 2 and isinstance(fa.get("obj"), (int, float)) and fa["obj"] <= 70
-                  and fa["obj"] <= (fa.get("old") or {}).get("obj", 0) - 3 and len(fa.get("amer") or []) == 1
+_fa_old = (fa.get("old") or {}).get("obj", 0)
+results.append(ok(fa.get("n") == 2 and isinstance(fa.get("obj"), (int, float)) and fa["obj"] <= FA_SHIPPED
+                  and fa["obj"] <= _fa_old - 3 and len(fa.get("amer") or []) == 1
                   and len(fa.get("asia") or []) == 1 and fa["amer"] != fa["asia"] and fa.get("rim", 99) < 90,
-                  "(a) the 34 Been + 3 Want seed: two globes, the worst %s° (was %s°; centroids alone %s°, was %s°; edges in "
-                  "full %s°, was %s°), the Americas on one globe and Kenya, Asia and New Zealand on the other %s"
-                  % (fa.get("obj"), (fa.get("old") or {}).get("obj"), fa.get("cen"), (fa.get("old") or {}).get("cen"),
+                  "(a) the 34 Been + 3 Want seed: two globes, the worst %s° (shipped %s°: %.1f° to spare; %.1f° under the 66° "
+                  "asked, %.1f° under round 20's %s°; centroids alone %s°, was %s°; edges in full %s°, was %s°), the "
+                  "Americas on one globe and Kenya, Asia and New Zealand on the other %s"
+                  % (fa.get("obj"), FA_SHIPPED, FA_SHIPPED - (fa.get("obj") or 0), 66 - (fa.get("obj") or 0),
+                     _fa_old - (fa.get("obj") or 0), _fa_old, fa.get("cen"), (fa.get("old") or {}).get("cen"),
                      fa.get("full"), (fa.get("old") or {}).get("full"), fa)))
 fb = G8B("fx_b")
 results.append(ok(fb.get("n") == 2 and fb.get("obj", 99) <= 30.5 and len(fb.get("na") or []) == 1 and fb["na"][0] != fb.get("jp")
@@ -1047,19 +1088,29 @@ results.append(ok(isinstance(ftw, dict) and len(ftw) == 4 and all(v[0] == 2 and 
                   "two clusters keep two globes though one would fit under 52°: their marks round its rim, the mean near "
                   "the worst ([globes, one globe's worst, its mean]) %s" % ftw))
 fsa = G8B("fx_sa")
-results.append(ok(fsa.get("n") == 2 and (fsa.get("cs") or [[-99]])[0][0] > -78 and fsa.get("obj", 99) <= 36.2 + 3.05
-                  and fsa.get("rim", 99) < 60,
-                  "the slide: a South America list's globe at %s, over the continent, not off Ecuador with half of it "
-                  "Pacific (the minimax (-80.5, -4.7)), its worst %s° (3° more at most) %s" % ((fsa.get("cs") or [None])[0], fsa.get("obj"), fsa)))
+_sa_pre = fsa.get("pre") or {}
+results.append(ok(fsa.get("n") == 2 and fsa.get("obj", 99) <= _sa_pre.get("obj", 0) + 0.05
+                  and (fsa.get("cs") or [None])[0] == (_sa_pre.get("cs") or [0])[0]
+                  and (fsa.get("cs") or [None, None])[1] != (_sa_pre.get("cs") or [0, 0])[1]
+                  and fsa.get("meanC", 99) < _sa_pre.get("meanC", 0) and fsa.get("rim", 99) < 60,
+                  "the slide never pushes the farthest mark out: a South America list's worst %s° (before the slide %s°) "
+                  "is on the South America globe, which stays at the minimax's %s; the other globe slides %s -> %s "
+                  "toward its marks (the marks' mean angle %s° -> %s°) %s"
+                  % (fsa.get("obj"), _sa_pre.get("obj"), (fsa.get("cs") or [None])[0], (_sa_pre.get("cs") or [None, None])[1],
+                     (fsa.get("cs") or [None, None])[1], _sa_pre.get("meanC"), fsa.get("meanC"), fsa)))
 an = G8B("anti")
 results.append(ok(an == [2, 60], "made-up marks the minimax leaves 104° from both centres get two opposite ones: none past 60° %s" % an))
 results.append(ok(G8B("order") == 0, "the same places in reverse order: the same centres (300 lists; %s differ)" % G8B("order")))
 ch = G8B("cache")
-results.append(ok(ch.get("queued") == 1 and ch.get("timeout") == 3000 and ch.get("before") is None and ch.get("filled") == "FR,IT,JP"
+results.append(ok(ch.get("queued") == 1 and ch.get("timeout") == 3000 and ch.get("before") is None
+                  and ch.get("step1") == {"queued": 2, "key": None, "pending": True, "marks": "FR,IT,JP", "again": 2}
+                  and ch.get("filled") == "FR,IT,JP" and ch.get("done") == 0 and ch.get("same") == {"queued": 3, "idle": 0}
                   and ch.get("kept") is True and ch.get("fresh") is True and ch.get("changed") == "FR,IT,JP,US"
                   and ch.get("sameAsAnyOrder") is True,
-                  "wlgShareSoon queues one idle request (timeout 3 s), which fills wlgShareSplit's cache for the marks "
-                  "(iso order); a caller can't change the cache; a new mark makes new centres %s" % ch))
+                  "wlgShareSoon queues one idle request (timeout 3 s) that makes the marks' points and queues a second, "
+                  "which fills wlgShareSplit's cache for the marks (iso order); no other request while one is pending; "
+                  "with the centres made, one step and nothing more; a caller can't change the cache; a new mark makes "
+                  "new centres %s" % ch))
 fe = G8B("fx_e")
 results.append(ok(fe.get("n") == 2 and fe.get("full", 99) <= 10 and fe.get("cen", 99) <= 10,
                   "(e) Spain + New Zealand (antipodes): two globes, each place within %s° of its centre (edges in full) %s"
@@ -1089,18 +1140,36 @@ cp = G8B("cap")
 results.append(ok(cp.get("bad") == 0, "wlgCap: the smallest circle (no 0.05° move of its centre lowers its farthest point, 60 random "
                   "sets) %s" % cp))
 results.append(ok(G8B("cap_held") == 60, "wlgCap holds the centre within 60° of the equator %s" % G8B("cap_held")))
-for fzk, fzname in (("fuzz", "1500 random lists"), ("fuzz_gate", "the round 20 gate's 1500 lists")):
+# The lists of each fuzz more than 1° worse than round 20 on the split's own measure whose worst mark is past
+# 30° (a list whose marks are all within 30° of their centres can lose a few degrees to the slide: no harm):
+# exactly these, each one the one-globe rule merging what round 20 split in two (Greenland + Hong Kong: one globe
+# at 41°, round 20 two at 15°). Any other list here means the centres pushed a far mark farther out.
+WORSE_NAMED = {"fuzz": [], "fuzz_gate": [], "fuzz_g20b": ["CA ES IQ IR LU LY RO SM", "GL HK"]}
+for fzk, fzname in (("fuzz", "1500 random lists"), ("fuzz_gate", "the round 20 gate's 1500 lists"),
+                    ("fuzz_g20b", "the round 20b gate's 2400 lists")):
     fz = G8B(fzk)
     dz = fz.get("dist") or {}
-    results.append(ok(fz.get("worseMin") == 0 and fz.get("slideOver") == 0 and fz.get("rimOver") == 0
+    wb = fz.get("wb") or {}
+    named = wb.get("named") or []
+    results.append(ok(fz.get("worseMin") == len(WORSE_NAMED[fzk]) and fz.get("slideOver") == 0 and fz.get("rimOver") == 0
                       and dz.get("objN") and dz["objN"][2] < dz["objO"][2] and dz["objN"][4] < dz["objO"][4],
-                      "%s (%s different): the worst mark (the split's own measure) of the minimax centres never more than "
-                      "1° worse than the round 20 split's (%s), the slide never more than 3° on it or past 30° (%s) nor a "
-                      "true point past 85° (%s); p95 and max lower: minimax %s, slid %s, old %s; one globe %s, two %s"
+                      "%s (%s different): the worst mark (the split's own measure) of the minimax centres more than "
+                      "1° worse than the round 20 split's on %s lists (the one-globe rule's, below), the slide never "
+                      "past the worst before it or 30° (%s) nor a true point past 85° (%s); p95 and max lower: "
+                      "minimax %s, slid %s, old %s; one globe %s, two %s"
                       % (fzname, fz.get("distinct"), fz.get("worseMin"), fz.get("slideOver"), fz.get("rimOver"),
                          dz.get("objF"), dz.get("objN"), dz.get("objO"), fz.get("one"), fz.get("two"))))
+    results.append(ok(sorted(x[0] for x in named) == WORSE_NAMED[fzk]
+                      and all(x[1] == 1 and x[2] == 2 and x[5] > x[4] + 1 for x in named)
+                      and fz.get("worseObj") == (wb.get("lt30") or [0])[0] + len(named) and (wb.get("lt30") or [0, 0, 99])[2] <= 30.05,
+                      "%s: %s lists more than 1° worse than round 20 (the split's own measure, after the slide): %s "
+                      "with every mark within 30° of its centre (at most %s° worse, that list's worst %s°), and %s "
+                      "past 30°, which only the one-globe rule's may be (one globe where round 20 drew two, already "
+                      "worse before the slide: [isos, globes, round 20's, worst, round 20's, before the slide]) %s"
+                      % (fzname, fz.get("worseObj"), (wb.get("lt30") or [None])[0], (wb.get("lt30") or [None, None])[1],
+                         (wb.get("lt30") or [None, None, None])[2], len(named), named)))
     rt = fz.get("retry") or {}
-    results.append(ok(rt.get("n", 0) > 0 and rt.get("worse") == 0 and rt.get("after", 99) < 89,
+    results.append(ok((rt.get("n", 0) > 0 or fzk == "fuzz_g20b") and rt.get("worse") == 0 and rt.get("after", 99) < 89,
                       "%s: the %s lists whose first pass (edges pulled 15° in) left a true point %.2f° out at worst are "
                       "split again with less pull: every one now under 89° (worst %.2f°), none worse (the fewest places "
                       "among them: this generator's) %s"
