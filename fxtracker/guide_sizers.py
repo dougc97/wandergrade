@@ -247,9 +247,13 @@ def vrbo(iso):
     return iso in VRBO_ALSO or (ISO_REGION.get(iso) in VRBO_REGIONS and iso not in VRBO_NOT)
 
 
-def stay(iso, spots=None, hw=None):
+def stay(iso, spots=None, hw=None, globe=True):
     """The stays block as renderGuideStay draws it (first spot chosen), or ""
-    with no spots (app.js hides the block then). `spots` defaults to the
+    with no spots (app.js hides the block then). Under the heading, the
+    globe's fixed box (styles.css .stayglobe: 240px on a phone, 300 from
+    561px; app.js stayGlobeMount draws into it); globe=False leaves it out
+    (server.py: a government's list still on its way), and app.js then
+    draws none over it (stayGlobeWanted). `spots` defaults to the
     country's entry in public/stay-coords.json and `hw` to its entry in
     public/hw-cities.json (each spot's Hostelworld city page), the files
     app.js reads. Its buttons are app.js's, in order: Booking.com and Vrbo
@@ -290,6 +294,7 @@ def stay(iso, spots=None, hw=None):
     # for a block that isn't there yet (.staytitle sets the h3's font and
     # margins, so it lays out the same).
     return _wrap(iso, '<div class="staytitle">🏨 Where to stay</div>'
+                 + ('<div class="stayglobe" aria-hidden="true"></div>' if globe else "")
                  + chips + '<div class="staybtns">' + at("stayto", "🏨", "Booking.com")
                  + (at("stayto stayvr", "🏡", "Vrbo") if vrbo(iso) else "")
                  + hw_btn + '</div>')
