@@ -4142,7 +4142,7 @@ function renderGuideStay(iso, refocus) {
   // without the file.
   if (HW_ANY.has(iso)) host.dataset.hw = vrboOK(iso) ? "vrbo" : "solo";
   else delete host.dataset.hw;
-  stayGlobeKeep(host);
+  stayGlobeKeep(host, iso);
   host.innerHTML = ""; host.hidden = false;
   // The server's data-nostay (no room held for stays that never come) is
   // its own guide's; another guide's stays are held as usual, but for a
@@ -4262,20 +4262,26 @@ function renderGuideStay(iso, refocus) {
 // a mask pixel at 2x: its coastlines still look clean) nor wider than the
 // whole Earth (0.43 of the short side). The globe is drawn once per country
 // and size into a kept base; the pins go over it: the other spots small and
-// white, the chosen one (the spot the buttons name) larger, ringed in green,
-// drawn last, so it is on top where pins meet (Singapore's four, 1.2 km
-// apart, are one spot at R 260). A chip tap or a month draws the block
-// again around the same box (stayGlobeKeep, stayGlobeMount: as the postcard
-// keeps its photo) and only the pins move. Before world.geojson is in: a
-// plain sea disc (data-drawn "disc"), the globe when it lands ("globe").
-// No drag (a phone's swipe stays the page's), no animation.
+// white, the chosen one (the spot the buttons name) larger, green in a white
+// ring, drawn last. Spots a few km apart are one point at R 260 (Singapore's
+// four, Lisbon and Pena Palace, all five of the Netherlands'): their pins
+// are fanned out round it, each on a fine line back to its spot
+// (stayGlobePins), so every pin shows and every chip tap moves the green
+// one. Zoomed in past the whole Earth, the globe has no gloss and a thin rim
+// (globeDraw's gloss, rimMax). A chip tap or a month draws the block again
+// around the same box (stayGlobeKeep, stayGlobeMount: as the postcard keeps
+// its photo) and only the pins move. Before world.geojson is in: a plain sea
+// disc (data-drawn "disc"), the globe when it lands ("globe"). No drag (a
+// phone's swipe stays the page's), no animation.
 const SG_R_MAX = 260;
 // iso: the country drawn; box: its .stayglobe (data-iso); keep: the box the
-// block was emptied around; spots, idx: the spots and the chosen one; view
-// (viewKey): the fitted view; base (baseKey): the globe without the pins;
+// block was emptied around (this country's; let go once back in the page);
+// spots, idx: the spots and the chosen one; view (viewKey): the fitted view;
+// base (baseKey): the globe without the pins, baseView the view it was drawn
+// in and baseFor its country, density and map; rt: the redraw after a resize;
 // ro: the box's ResizeObserver; pins: as last drawn (the checks read them).
 const _sg = { iso: null, box: null, keep: null, spots: [], idx: 0, view: null, viewKey: "", base: null, baseKey: "",
-              ro: null, pins: [] };
+              baseView: null, baseFor: "", rt: 0, ro: null, pins: [] };
 // The view for spots ({ll: [lat, lon], n}) in a w x h box: {lon, lat, r, cx, cy, w, h}.
 // The centre starts at tgFit's (a 3-degree grid, latitude within 60) and is
 // then searched for: a step of 3 degrees to the eight neighbours, moving to
@@ -4314,19 +4320,31 @@ function stayGlobeView(spots, w, h) {
 // from it (a chip tap, a month, a new From), so it keeps that block's height.
 // An emptied block not yet refilled (drawn again before the files land: a
 // month clicked while a list is pending) keeps the answer it was emptied with
-// (data-sg). Any other block, or none, has the box: the CSS hold counts it.
+// (data-sg). Another country's block has the box (the CSS hold counts it),
+// except while a list is still on its way (this page went out without the
+// box, _sgPend, or the advisories say so) and nothing yet says its stays
+// will show: it may drop too, and then drops no more than before the globe,
+// as the server's stand-in (its hold is base's: styles.css data-sg="0").
+// The page's own stays stand-in went out without the globe's box, read once
+// from it: a government's list was on its way (server.py _guide_sizers).
+let _sgPend = null;
 function stayGlobeWanted(host, iso) {
   const sz = host.querySelector(".gsizer");
-  if (sz ? sz.dataset.for !== iso : host.dataset.for !== iso) return true;
+  if (_sgPend === null && sz && sz.dataset.for === window.__WGGC__) _sgPend = !sz.querySelector(".stayglobe");
+  if (sz ? sz.dataset.for !== iso : host.dataset.for !== iso) {
+    return guideNoBookings(iso) === false || !(_sgPend || (advisories && !dntSettled(advisories)));
+  }
   if (sz) return !!sz.querySelector(".stayglobe");
   return host.firstChild ? !!host.querySelector(".stayglobe") : host.dataset.sg !== "0";
 }
-// The drawn box, kept as renderGuideStay empties the block around it (still
-// alive, detached): stayGlobeMount puts it back for the same country. An
+// The drawn box, kept as renderGuideStay empties the block around it for
+// the same country (still alive, detached): stayGlobeMount puts it back. An
 // empty block (drawn again before the files land) keeps the last one kept.
-function stayGlobeKeep(host) {
+// Another country's box is let go (its canvas is 2.6MB at 2x).
+function stayGlobeKeep(host, iso) {
   const b = host.querySelector(".stayglobe");
   if (b && b.dataset.iso) _sg.keep = b;
+  if (_sg.keep && _sg.keep.dataset.iso !== iso) _sg.keep = null;
 }
 // The block just drawn for iso: its box gets the globe. The kept box (its
 // canvas and pixels) goes back in for the same country; another country's
@@ -4335,8 +4353,9 @@ function stayGlobeKeep(host) {
 // lands, each only while this box is in the page and still this country's.
 function stayGlobeMount(host, iso, spots, idx) {
   let box = host.querySelector(".stayglobe");
-  if (!box) return;
   const k = _sg.keep;
+  _sg.keep = null;
+  if (!box) return;
   if (k && k !== box && !k.isConnected && k.dataset.iso === iso && k.querySelector("canvas")) { box.replaceWith(k); box = k; }
   if (box !== _sg.box) {
     if (_sg.ro) { _sg.ro.disconnect(); _sg.ro = null; }
@@ -4356,10 +4375,55 @@ function stayGlobeMount(host, iso, spots, idx) {
   requestAnimationFrame(() => { if (live()) stayGlobePaint(); });
   if (!globeMask()) ensureWorld().then(() => { if (live()) stayGlobePaint(); }, () => {});
 }
+// The pins for spots in a view (a w x h box): {x, y} where each is drawn,
+// {ax, ay} its spot, on (the chosen one, idx), n. Pins nearer each other
+// than SG_PIN_GAP (the chosen one's 8px radius and a small one's 4) are
+// fanned out on a circle round their spots' mean, in the order they lie
+// round it, kept 10px inside the box; a fan that comes near another pin
+// takes it in and fans again. Which one is chosen changes none of it, so a
+// chip tap moves only the green.
+const SG_PIN_GAP = 13;
+function stayGlobePins(spots, view, idx, w, h) {
+  w = w || view.w; h = h || view.h;
+  const pins = [];
+  spots.forEach((s, i) => {
+    const q = globeProject(s.ll[1], s.ll[0], view);
+    if (q[2]) pins.push({ x: q[0], y: q[1], ax: q[0], ay: q[1], on: i === idx, n: s.n });
+  });
+  const n = pins.length, up = pins.map((_, i) => i);
+  const top = (i) => (up[i] === i ? i : (up[i] = top(up[i])));
+  for (let pass = 0; pass <= n; pass++) {
+    let joined = false;
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        if (top(i) !== top(j) && Math.hypot(pins[i].x - pins[j].x, pins[i].y - pins[j].y) < SG_PIN_GAP) { up[top(i)] = top(j); joined = true; }
+      }
+    }
+    if (!joined) break;
+    const groups = new Map();
+    pins.forEach((p, i) => { const k = top(i); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); });
+    for (const g of groups.values()) {
+      if (g.length < 2) continue;
+      let mx = 0, my = 0;
+      for (const p of g) { mx += p.ax; my += p.ay; }
+      mx /= g.length; my /= g.length;
+      const a = (p) => Math.atan2(p.ay - my, p.ax - mx);
+      g.sort((p, q) => a(p) - a(q));
+      const a0 = a(g[0]), rr = Math.max(12, (SG_PIN_GAP + 1) / 2 / Math.sin(Math.PI / g.length));
+      const cx = Math.min(w - 10 - rr, Math.max(10 + rr, mx)), cy = Math.min(h - 10 - rr, Math.max(10 + rr, my));
+      g.forEach((p, t) => { const b = a0 + 2 * Math.PI * t / g.length; p.x = cx + rr * Math.cos(b); p.y = cy + rr * Math.sin(b); });
+    }
+  }
+  return pins;
+}
 // One frame: the base (drawn again only for a new country, size, density or
 // world.geojson's arrival), then the pins. Nothing while the box has no
 // width (a hidden tab, a block none() hid): its observer draws it when it shows.
-function stayGlobePaint() {
+// A new size alone (a window dragged wider, a phone turned) puts the globe
+// drawn for the old one in centred as it is (never stretched), its pins with
+// it, and draws the new one once the size has held for 150ms (now: draw it),
+// not once per step of a drag.
+function stayGlobePaint(now) {
   const box = _sg.box, cv = box && box.isConnected && box.querySelector("canvas");
   if (!cv) return;
   const w = box.clientWidth, h = box.clientHeight;
@@ -4368,32 +4432,51 @@ function stayGlobePaint() {
   if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; }
   const vk = [_sg.iso, w, h, _sg.spots.map((s) => s.ll.join(",")).join(";")].join("|");
   if (_sg.viewKey !== vk || !_sg.view) { _sg.view = stayGlobeView(_sg.spots, w, h); _sg.viewKey = vk; }
-  const view = _sg.view, mask = globeMask() ? 1 : 0;
-  const key = [_sg.iso, w, h, dpr, view.lon, view.lat, view.r, mask].join("|");
+  const mask = globeMask() ? 1 : 0, key = [_sg.iso, w, h, dpr, _sg.view.lon, _sg.view.lat, _sg.view.r, mask].join("|");
+  const bfor = [_sg.iso, dpr, mask].join("|");
+  let view = _sg.view, ox = 0, oy = 0;
   if (_sg.baseKey !== key || !_sg.base) {
-    const b = _sg.base || (_sg.base = document.createElement("canvas"));
-    b.width = dw; b.height = dh;
-    globeDraw(b, view, { highlight: new Set([_sg.iso]) });
-    _sg.baseKey = key;
+    const b = _sg.base, bv = _sg.baseView;
+    if (!now && b && bv && _sg.baseFor === bfor) {
+      ox = Math.round((dw - b.width) / 2); oy = Math.round((dh - b.height) / 2);
+      view = Object.assign({}, bv, { cx: bv.cx + ox / dpr, cy: bv.cy + oy / dpr, w, h });
+      clearTimeout(_sg.rt);
+      _sg.rt = setTimeout(() => { _sg.rt = 0; if (_sg.box === box && box.isConnected) stayGlobePaint(true); }, 150);
+    } else {
+      clearTimeout(_sg.rt); _sg.rt = 0;
+      const c = b || (_sg.base = document.createElement("canvas"));
+      c.width = dw; c.height = dh;
+      // Zoomed in past the whole Earth (R 260 in a 300px box): no gloss (it
+      // lay over Greenland or Mongolia) and a 4px rim, not R/26 = 10. Not
+      // kept in the small globes' geometry cache (globeGeo): the base is this
+      // globe's own copy, and its entry (9.5MB at 2x) only pushed the Trip
+      // globe's and the badge's out.
+      const o = view.r > Math.min(w, h) / 2 ? { highlight: new Set([_sg.iso]), gloss: false, rimMax: 4 } : { highlight: new Set([_sg.iso]) };
+      const g0 = _gGeo.slice();
+      try { globeDraw(c, view, o); } finally { _gGeo = g0; }
+      _sg.baseKey = key; _sg.baseView = view; _sg.baseFor = bfor;
+    }
   }
   const x = cv.getContext("2d");
   if (!x) return;
   x.setTransform(1, 0, 0, 1, 0, 0);
   x.clearRect(0, 0, dw, dh);
-  x.drawImage(_sg.base, 0, 0);
+  x.drawImage(_sg.base, ox, oy);
   x.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const TAU = Math.PI * 2, pins = [];
-  _sg.spots.forEach((s, i) => {
-    const q = globeProject(s.ll[1], s.ll[0], view);
-    if (q[2]) pins.push({ x: q[0], y: q[1], on: i === _sg.idx, n: s.n });
-  });
-  pins.sort((a, b) => a.on - b.on);      // the chosen one last: on top
+  const TAU = Math.PI * 2, pins = stayGlobePins(_sg.spots, view, _sg.idx, w, h);
+  // a fanned pin: a fine line back to its spot, and a dot on the spot
+  const fanned = pins.filter((p) => p.x !== p.ax || p.y !== p.ay);
+  x.lineWidth = 1; x.strokeStyle = "rgba(6,26,52,.6)";
+  for (const p of fanned) { x.beginPath(); x.moveTo(p.ax, p.ay); x.lineTo(p.x, p.y); x.stroke(); }
+  x.fillStyle = "rgba(6,26,52,.85)";
+  for (const p of fanned) { x.beginPath(); x.arc(p.ax, p.ay, 1.5, 0, TAU); x.fill(); }
+  pins.sort((a, b) => a.on - b.on);      // the chosen one last
   for (const p of pins) {
     x.beginPath(); x.arc(p.x, p.y, p.on ? 6 : 3.5, 0, TAU);
-    x.fillStyle = "#fff"; x.fill();
-    if (!p.on) { x.lineWidth = 1.5; x.strokeStyle = "rgba(6,26,52,.75)"; x.stroke(); continue; }
-    x.lineWidth = 2.5; x.strokeStyle = "rgb(10,125,40)"; x.stroke();
-    x.beginPath(); x.arc(p.x, p.y, 7.75, 0, TAU);
+    if (!p.on) { x.fillStyle = "#fff"; x.fill(); x.lineWidth = 1.5; x.strokeStyle = "rgba(6,26,52,.75)"; x.stroke(); continue; }
+    x.fillStyle = "rgb(10,125,40)"; x.fill();
+    x.lineWidth = 2; x.strokeStyle = "#fff"; x.stroke();
+    x.beginPath(); x.arc(p.x, p.y, 7.5, 0, TAU);
     x.lineWidth = 1; x.strokeStyle = "rgba(6,26,52,.75)"; x.stroke();
   }
   _sg.pins = pins;
@@ -7690,8 +7773,10 @@ function globeRaster(view, devW, devH, opts, out) {
 // filled in its colour, no outline; a place too small to see gets a dot in
 // it; highlight wins for the same place; no colors or an empty Map draws as
 // before), dots: ([lon, lat] | {ll, label})[], arcs: {a, b, dashed,
-// label}[], home: [lon, lat]}. Before world.geojson is in: a plain sea disc
-// in the same place. Static: the caller decides when to redraw.
+// label}[], home: [lon, lat], gloss: false (no gloss highlight; default
+// true), rimMax: the rim's widest in CSS px (default none: R/26)}. Before
+// world.geojson is in: a plain sea disc in the same place. Static: the
+// caller decides when to redraw.
 let _gScratch = null, _gImg = null;
 function globeDraw(canvas, view, opts) {
   opts = opts || {};
@@ -7744,13 +7829,15 @@ function globeDraw(canvas, view, opts) {
   ctx.fillStyle = g;
   ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fill();
   ctx.restore();
-  ctx.beginPath();                                                      // gloss + rim light
-  ctx.ellipse(cx - R * 0.38, cy - R * 0.48, R * 0.42, R * 0.2, -0.5, 0, TAU);
-  ctx.fillStyle = "rgba(255,255,255,.15)";
-  ctx.fill();
+  if (opts.gloss !== false) {                                           // gloss + rim light
+    ctx.beginPath();
+    ctx.ellipse(cx - R * 0.38, cy - R * 0.48, R * 0.42, R * 0.2, -0.5, 0, TAU);
+    ctx.fillStyle = "rgba(255,255,255,.15)";
+    ctx.fill();
+  }
   ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU);
   ctx.strokeStyle = "rgba(195,228,255,.7)";
-  ctx.lineWidth = Math.max(1, R / 26);
+  ctx.lineWidth = Math.min(opts.rimMax || Infinity, Math.max(1, R / 26));
   ctx.stroke();
   const ring = (x, y, rad) => {
     ctx.beginPath(); ctx.arc(x, y, rad, 0, TAU);

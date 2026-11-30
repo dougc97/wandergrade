@@ -124,7 +124,7 @@ REGION_JS = "\n".join([js_const("REGIONS"), js_const("ISO_REGION"), js_const("EX
 prog = "\n".join([js_const("esc"), REGION_JS, js_const("STAY22_AID"), js_const("HW_CAMREF"), js_const("HW_COUNTRY"),
                   js_fn("hostelworldURL"), js_const("HW_ANY"), "let _hwFailed = false;",
                   "let _staySpotIdx = 0, _staySpotIso = null, _ssrNoStay = null;",
-                  js_fn("stayGlobeWanted"), "function stayGlobeKeep() {}", "function stayGlobeMount() {}",
+                  "let _sgPend = null;", js_fn("stayGlobeWanted"), "function stayGlobeKeep() {}", "function stayGlobeMount() {}",
                   js_fn("renderGuideStay")]) + """
 const COORDS = %s, HWC = %s, DATES = %s, PICK = %s, out = {};
 let host = null, ccGuideIso = null, advisories = null, focused = [];
@@ -348,7 +348,7 @@ ALL = sorted(i for i in COORDS if isinstance(COORDS[i], list) and spots(i))
 prog_all = "\n".join([js_const("esc"), REGION_JS, js_const("STAY22_AID"), js_const("HW_CAMREF"), js_const("HW_COUNTRY"),
                       js_fn("hostelworldURL"), js_const("HW_ANY"), "let _hwFailed = false;",
                   "let _staySpotIdx = 0, _staySpotIso = null, _ssrNoStay = null;",
-                      js_fn("stayGlobeWanted"), "function stayGlobeKeep() {}", "function stayGlobeMount() {}",
+                      "let _sgPend = null;", js_fn("stayGlobeWanted"), "function stayGlobeKeep() {}", "function stayGlobeMount() {}",
                       js_fn("renderGuideStay")]) + """
 const COORDS = %s, HWC = %s, DATES = %s, ALL = %s, out = {};
 let host = null, ccGuideIso = null, advisories = null;
@@ -464,13 +464,13 @@ results.append(ok(pt.count(BOX) == 1 and guide_sizers.stay("PT", globe=False) ==
 results.append(ok(re.search(r"^#guideStay:empty \{ min-height: 425px; \}", CSS, re.M)
                   and re.search(r"@media \(max-width: 560px\) \{[^{}]*(?:\{[^}]*\}[^{}]*)*?#guideStay:empty \{ min-height: 449px; \}", CSS)
                   and "@media (min-width: 900px) { #guideStay:empty { min-height: 470px; } }" in flat
-                  and not re.search(r"#guideStay(?:\[[^\]]*\])?:empty \{ min-height: (?:115|199|160|245)px; \}", CSS),
+                  and not re.search(r"#guideStay(?:\[data-hw=[^\]]*\])?:empty \{ min-height: (?:115|199|160|245)px; \}", CSS),
                   "the empty block's holds count the globe box: 425 (561-899), 449 on a phone, 470 from 900px"))
 # stayGlobeWanted, and what renderGuideStay draws with it (under jsc).
 prog_sg = "\n".join([js_const("esc"), REGION_JS, js_const("STAY22_AID"), js_const("HW_CAMREF"), js_const("HW_COUNTRY"),
                      js_fn("hostelworldURL"), js_const("HW_ANY"), "let _hwFailed = false;",
                      "let _staySpotIdx = 0, _staySpotIso = null, _ssrNoStay = null;",
-                     js_fn("stayGlobeWanted"), "function stayGlobeKeep() {}", "function stayGlobeMount() {}",
+                     "let _sgPend = null;", js_fn("stayGlobeWanted"), "function stayGlobeKeep() {}", "function stayGlobeMount() {}",
                      js_fn("holdSizer"), js_fn("renderGuideStay")]) + """
 const COORDS = %s, HWC = %s, DATES = %s, out = {};
 let host = null, ccGuideIso = null, advisories = null;
@@ -528,6 +528,82 @@ results.append(ok(sg.get("nobox", [""])[0].startswith('<h3 class="staytitle">�
                   and sg["empty"][1] == 1 and all(sg[k][2] for k in ("nobox", "box", "empty")),
                   "over Portugal's stand-in without the box the drawn block has none, drawn twice before the files land"
                   " too, and drawn again over itself; with the box, or on an empty host, it has it, and keeps it"))
+
+# While a government's list is on its way, another country's block drawn in-app gets no box either (the
+# server's rule for its own stand-in): this page went out without it (_sgPend, read once from its own
+# stand-in), or the advisories say a list is pending; unless that country's stays are already known to show.
+prog_pend = "\n".join([js_const("esc"), REGION_JS, js_const("STAY22_AID"), js_const("HW_CAMREF"), js_const("HW_COUNTRY"),
+                       js_fn("hostelworldURL"), js_const("HW_ANY"), "let _hwFailed = false;",
+                       "let _staySpotIdx = 0, _staySpotIso = null, _ssrNoStay = null;",
+                       js_const("_sgPend"), js_fn("stayGlobeWanted"), "function stayGlobeKeep() {}", "function stayGlobeMount() {}",
+                       js_fn("holdSizer"), js_const("dntSettled"), js_fn("renderGuideStay")]) + """
+const COORDS = %s, HWC = %s, DATES = %s, out = {};
+let host = null, ccGuideIso = null, advisories = null, known = null;
+const document = { activeElement: null }, window = { __WGGC__: PAGE }, $ = (id) => (id === "guideStay" ? host : null);
+const guideNoBookings = () => known, stayDates = () => DATES;
+const ensureStayCoords = () => Promise.resolve(COORDS), ensureBookingsKnown = () => Promise.resolve(null);
+const ensureHwCities = () => Promise.resolve(HWC);
+const mk = (kind, iso, box) => {
+  const blk = { dataset: { for: iso }, querySelector: (q) => (q === ".stayglobe" && box ? {} : null) };
+  return { _html: kind ? "x" : "", _sz: kind === "sizer", hidden: false, style: {}, dataset: {}, offsetHeight: 0,
+    get innerHTML() { return this._html; }, set innerHTML(v) { this._html = v; this._sz = false; },
+    get firstChild() { return this._html ? {} : null; }, querySelectorAll: () => [],
+    querySelector(q) { return q === ".gsizer" ? (this._sz ? blk : null) : q === ".stayglobe" && this._html.includes("stayglobe") ? {} : null; } };
+};
+(async () => {
+  out.own = stayGlobeWanted(mk("sizer", "PT", BOXED), "PT");
+  out.pend = _sgPend;
+  known = null; out.sa_unknown = stayGlobeWanted(mk(null, null, false), "SA");
+  known = true; out.sa_none = stayGlobeWanted(mk(null, null, false), "SA");
+  known = false; out.jp_known = stayGlobeWanted(mk(null, null, false), "JP");
+  advisories = { dnt_pending: ["ca"] }; known = null; out.adv_pending = stayGlobeWanted(mk(null, null, false), "SA");
+  advisories = { dnt_pending: ["ca"], dnt_failed: ["ca"] }; out.adv_failed = stayGlobeWanted(mk(null, null, false), "SA");
+  advisories = {}; out.adv_settled = stayGlobeWanted(mk(null, null, false), "SA");
+  // drawn in-app for Japan while unknown: no box, data-sg "0" (the CSS hold for it is base's)
+  advisories = PAGE_ADV; known = null; host = mk("drawn", "PT", true); host.dataset.for = "PT"; ccGuideIso = "JP";
+  renderGuideStay("JP");
+  out.sg_attr = host.dataset.sg;
+  known = false;
+  for (let k = 0; k < 20; k++) await null;
+  out.jp_html = host.innerHTML.slice(0, 120);
+  print(JSON.stringify(out));
+})();""" % (json.dumps({"JP": COORDS["JP"]}), json.dumps({"JP": HWC.get("JP", {})}), json.dumps(DATES))
+pend = {}
+for name, page, boxed, adv in [("served_pending", "PT", "false", "null"), ("served_full", "PT", "true", "{ dnt_pending: ['de'] }"),
+                               ("full_settled", "PT", "true", "null")]:
+    src = prog_pend.replace("PAGE_ADV", adv).replace("BOXED", boxed).replace("PAGE", json.dumps(page), 1)
+    try:
+        pp = subprocess.run([JSC, "-e", src], capture_output=True, text=True, timeout=30)
+        pend[name] = json.loads(pp.stdout) if pp.stdout.strip() else {"error": pp.stderr[:300]}
+    except Exception as e:  # noqa: BLE001
+        pend[name] = {"error": str(e)}
+sp_, sf_, fs_ = pend["served_pending"], pend["served_full"], pend["full_settled"]
+results.append(ok(sp_.get("own") is False and sp_.get("pend") is True and sp_.get("sa_unknown") is False
+                  and sp_.get("sa_none") is False and sp_.get("jp_known") is True
+                  and sf_.get("pend") is False and sf_.get("sa_unknown") is True and sf_.get("adv_pending") is False
+                  and sf_.get("adv_failed") is True and sf_.get("adv_settled") is True,
+                  "stayGlobeWanted, a list on its way: a page served without the box draws none for another country"
+                  " until its stays are known to show (Japan: box); a page served with it draws one, unless the"
+                  " advisories say a list is pending (a failed one is not waited for) (%s)" % pend))
+results.append(ok(sp_.get("sg_attr") == "0" and sp_.get("jp_html", "").startswith('<h3 class="staytitle">🏨 Where to stay</h3><div class="staychips">')
+                  and sf_.get("sg_attr") == "0" and "stayglobe" not in sf_.get("jp_html", "x")
+                  and fs_.get("sg_attr") == "1" and fs_.get("jp_html", "").startswith('<h3 class="staytitle">🏨 Where to stay</h3>' + BOX),
+                  "an in-app switch to Japan while a list is on its way: emptied with data-sg=\"0\" and drawn without the"
+                  " box; with every list in hand: data-sg=\"1\", the box (%s)"
+                  % {k: (v.get("sg_attr"), v.get("jp_html", "")[:70]) for k, v in pend.items()}))
+# Their holds: base's, after every other #guideStay:empty hold (same specificity as the data-hw ones: later wins).
+sg0 = ['#guideStay[data-sg="0"]:empty { min-height: 115px; }',
+       '@media (max-width: 560px) { #guideStay[data-sg="0"]:empty { min-height: 199px; } }',
+       '@media (max-width: 442px) { #guideStay[data-sg="0"][data-hw="vrbo"]:empty { min-height: 245px; } }',
+       '@media (min-width: 561px) and (max-width: 651px) { #guideStay[data-sg="0"][data-hw="vrbo"]:empty { min-height: 160px; } }',
+       '@media (min-width: 900px) { #guideStay[data-sg="0"]:empty { min-height: 160px; } }',
+       '@media (min-width: 900px) and (max-width: 922px) { #guideStay[data-sg="0"][data-hw="solo"]:empty { min-height: 199px; } }']
+pos = [flat.find(x) for x in sg0]
+last_other = max(m.start() for m in re.finditer(r"#guideStay(?:\[data-hw=[^\]]*\])?:empty \{ min-height", flat))
+results.append(ok(all(p_ >= 0 for p_ in pos) and pos == sorted(pos) and min(pos) > last_other,
+                  "styles.css: an in-app block without the box (data-sg=\"0\") is held at base's heights (115, 199 on a"
+                  " phone, 245 beside Vrbo to 442px, 160 561-651px beside Vrbo, 160 from 900px, 199 900-922px without"
+                  " Vrbo), after every other hold (%s)" % pos))
 
 
 def media_rules(media, sel):

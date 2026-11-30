@@ -195,6 +195,13 @@ T("golden_raster", () => {
 T("golden_draw_calls", () => ({ mc: fnvStr(drawLog(144, globeViewFor("MC", 72), { highlight: new Set(["MC"]) })),
                                 mc104: fnvStr(drawLog(208, globeViewFor("MC", 104), { highlight: new Set(["MC"]) })),
                                 trip: fnvStr(drawLog(560, trip[0], { highlight: new Set(["KH", "TH", "VN", "SG"]) })) }));
+// opts.gloss false / opts.rimMax (the stays globe zoomed past the whole Earth): no gloss ellipse, the rim capped
+T("gloss_rim", () => { const v = { lon: -8, lat: 39.5, r: 260, cx: 282.5, cy: 150, w: 565, h: 300 }, rim = "strokeStyle=rgba(195,228,255,.7);lineWidth=";
+  const a = drawLog(565, v, { highlight: new Set(["PT"]) }), b = drawLog(565, v, { highlight: new Set(["PT"]), gloss: false, rimMax: 4 });
+  const c = drawLog(565, v, { highlight: new Set(["PT"]), rimMax: 40 });
+  const ell = /beginPath\(\);ellipse\([^)]*\);fillStyle=rgba\(255,255,255,\.15\);fill\(\);/;
+  return { aEll: ell.test(a), bEll: ell.test(b), aRim: a.includes(rim + "10;stroke()"), bRim: b.includes(rim + "4;stroke()"), cRim: c.includes(rim + "10;stroke()"),
+           rest: b === a.replace(ell, "").replace(rim + "10;", rim + "4;") }; });
 
 // ---- per-country colours (opts.colors: iso -> [r, g, b]), the Wander List globe's marks
 {
@@ -322,6 +329,11 @@ bad = sorted(k for k in GOLDEN["raster"] if gr.get(k) != GOLDEN["raster"][k])
 results.append(ok(gr == GOLDEN["raster"], "highlight-only raster bytes as before (Trip, badge) %s" % (bad[:6] if bad else "")))
 gd = G("golden_draw_calls") or {}
 results.append(ok(gd == GOLDEN["draw_calls"], "highlight-only globeDraw calls as before (Trip, badge 72/104) %s" % ("" if gd == GOLDEN["draw_calls"] else gd)))
+
+gl = G("gloss_rim") or {}
+results.append(ok(gl == {"aEll": True, "bEll": False, "aRim": True, "bRim": True, "cRim": True, "rest": True},
+                  "globeDraw opts: gloss false drops the gloss ellipse, rimMax caps the rim (R 260: 10px -> 4; a cap above"
+                  " R/26 changes nothing), nothing else changes (%s)" % gl))
 
 # Per-country colours (opts.colors): filled colour x light inside the country only, no outline or glow, the
 # highlight wins for the same place, a guide-only place colours its parent, -99 never, an empty Map = no colours;
