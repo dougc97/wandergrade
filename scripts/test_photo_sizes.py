@@ -52,6 +52,27 @@ Review fixes (2026-11-29, round 19 review):
     Canada panorama on a 3x phone);
   * the viewer's box is sized for the sharp copy before it is drawn (width
     and aspect-ratio), so the 330px thumb never jumps to full size.
+
+3x phones (Doug, 2026-11-30 00:05 ET, "Sharpen phones too first"): a 390@3
+phone drew its carousel from 960px into 1080 device px (1.125x soft,
+panoramas up to 1.45x). On a screen past 2 device px per CSS px:
+  * the slide on show is drawn at its box's device pixels or all of its
+    original (the smallest step at or above it): no 10% or 5% leeway (a
+    360x220 box: 1280 for a 3:2, 1920 for a 2.4 panorama, 3840 for Peyto
+    Lake's 2.98); a 726px box at 3x: 3840; a portrait past 12 MP and a PNG
+    still stop at 1920 (decoded size, lossless bytes); past 3x (a 3.5x or
+    4x phone) its own device pixels, up to 4 per CSS px (412px at 3.5x:
+    1920, not 3x's 1280);
+  * the first slide's first request is unchanged (the frozen one above);
+    its sharp copy is asked only once that copy has loaded and decoded and
+    the page is idle, decoded itself before it is swapped in (same <img>,
+    same box); only then is the next slide warmed, at its sharp size, after
+    idle again (no warm load beside the first paint);
+  * a later slide asks its sharp size at once (one load: never its first
+    size and then a second copy), and warms only the next one;
+  * Save-Data or a 2G/3G connection: none of it, the carousel as before;
+  * the viewer's own copy falls back to the API's URL when it fails, and a
+    failed sharper copy leaves what is shown (never a broken image).
 """
 import json
 import os
@@ -94,17 +115,24 @@ DRIVER = OLD + r"""
 if (typeof TextEncoder === "undefined") this.TextEncoder = function () { this.encode = (s) => ({ length: unescape(encodeURIComponent(s)).length }); };
 // An <img> / new Image() that keeps every src it is given and answers load
 // or error (a URL in FAIL) when flush() runs, only if its src is still that.
-var Q = [], LOADS = [], FAIL = {}, HOLD = {}, TIMERS = [];
+// EV logs every ask, load, decode and idle callback in order ("ask Luxor@960").
+var Q = [], LOADS = [], FAIL = {}, HOLD = {}, TIMERS = [], EV = [], IDLE = [];
+const tg = (u) => (u ? fileKey(u).replace(/\.[a-z]+$/i, "") + "@" + px(u) : "");
 function mkImg() {
   var el = __mkEl(), src = "", loaded = false;
   Object.defineProperty(el, "src", { get: function () { return src; }, set: function (v) {
-    src = v; loaded = false; LOADS.push(v);
-    Q.push(function () { if (src !== v || HOLD[v]) return; if (FAIL[v]) { if (el.onerror) el.onerror(); } else { loaded = true; if (el.onload) el.onload(); } });
+    src = v; loaded = false; LOADS.push(v); if (v) EV.push("ask " + tg(v));
+    Q.push(function () { if (src !== v || HOLD[v]) return; if (FAIL[v]) { EV.push("failed " + tg(v)); if (el.onerror) el.onerror(); } else { loaded = true; EV.push("loaded " + tg(v)); if (el.onload) el.onload(); } });
   } });
   Object.defineProperty(el, "complete", { get: function () { return loaded; } });
   Object.defineProperty(el, "naturalWidth", { get: function () { return loaded ? 1 : 0; } });
+  // decode(): settles on the next flush round, resolved only if that src loaded.
+  el.decode = function () { var v = src; return { then: function (ok, bad) { Q.push(function () {
+    if (loaded && src === v) { EV.push("decoded " + tg(v)); if (ok) ok(); } else if (bad) bad(new Error("EncodingError")); }); } }; };
   return el;
 }
+requestIdleCallback = function (f, o) { IDLE.push(o ? o.timeout : null); EV.push("idle?"); Q.push(function () { EV.push("idle"); f({ didTimeout: false, timeRemaining: function () { return 40; } }); }); return 1; };
+const uniq = (a) => a.filter((u, i) => u && a.indexOf(u) === i);
 Image = function () { return mkImg(); };
 function flush() { for (var i = 0; i < 40 && Q.length; i++) Q.splice(0).forEach(function (f) { f(); }); }
 function flush1() { Q.splice(0).forEach(function (f) { f(); }); }
@@ -166,13 +194,38 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     towerViewer: px(viewerSrc(big("Tower.jpg", 6000, 0.56))),
     canada: (scr(390, 844, 3), px(photoAt(big("Peyto.jpg", 11036, 2.98), 220 * 2.98, "hero"))),
   }));
+  // --- photoAt at 3x: the phone carousel's sharp size, a 360x220 box and a 726x300 one ---
+  T("at3x", () => {
+    scr(390, 844, 3);
+    const box = (p, w, h) => Math.max(w, h * (p.ar || 0));
+    const r = {}, under = [];
+    const c360 = { a: big("A.jpg", 4000), pano: big("Pano.jpg", 10104, 2.4), peyto: big("Peyto.jpg", 11036, 2.98),
+      vr: big("Vr.jpg", 2584, 2.97), lemur: small("Lemur.jpg", 1916, 0.67), isalo: small("Isalo.jpg", 1200, 1.5),
+      s800: small("S.jpg", 800), png: big("Kirkko3.png", 3772) };
+    const c726 = { a: big("A.jpg", 4000), two: big("B.jpg", 2000), g1920: small("G.jpg", 1920),
+      tower: big("Tower.jpg", 6000, 0.56), png: big("Kirkko3.png", 3772) };
+    for (const [W, H, set] of [[360, 220, c360], [726, 300, c726]]) for (const k in set) {
+      const p = set[k], w = box(p, W, H), u = photoAt(p, w, "hero");
+      r[W + k] = px(u);
+      if (photoDetail(p, u) < Math.min(w * 3, photoOW(p))) under.push(W + k);
+    }
+    r.under = under;
+    r.desk = { peyto: (scr(1512, 860, 2), px(photoAt(big("Peyto.jpg", 11036, 2.98), 655.6, "hero"))), two: px(photoAt(big("B.jpg", 2000), 1158, "hero")) };
+    // past 3x (a 3.5x or 4x phone): its own device pixels, not 3x's (412 CSS px at 3.5x = 1442, 360 at 4x = 1440);
+    // the viewer's size and the first paint stay as they were
+    const a = big("A.jpg", 4000);
+    r.over3 = { x35: (scr(412, 915, 3.5), px(photoAt(a, 412, "hero"))), x35first: px(photoAt(a, 412, "first")),
+                x4: (scr(360, 780, 4), px(photoAt(a, 360, "hero"))), x4viewer: px(photoAt(a, 360)), x4first: px(photoAt(a, 360, "first")) };
+    scr(390, 844, 3);
+    return r;
+  });
 
   // --- every URL, over a grid ---------------------------------------------------------
   T("grid", () => {
-    const bad = [], firstDiff = [], lossless = [], heroBig = [];
+    const bad = [], firstDiff = [], lossless = [], heroBig = [], under3 = [];
     let n = 0;
     for (const ext of ["jpg", "png"]) for (const ow of [362, 640, 800, 900, 960, 1000, 1100, 1280, 1500, 1890, 1920, 2000, 2833, 3000, 3840, 4000, 5650, 10104])
-      for (const ar of [0.66, 1, 1.5, 2.2, 4]) for (const dpr of [1, 1.5, 2, 3]) for (const cssW of [0, 84, 174, 360, 726, 1158, 1421, 1805]) {
+      for (const ar of [0.66, 1, 1.5, 2.2, 4]) for (const dpr of [1, 1.5, 2, 2.625, 3, 3.5, 4]) for (const cssW of [0, 84, 174, 360, 726, 1158, 1421, 1805]) {
         window.devicePixelRatio = dpr;
         const p = ow > 1920 ? big("F." + ext, ow, ar) : small("F." + ext, ow, ar);
         for (const u of [photoAt(p, cssW), photoAt(p, cssW, "first"), photoAt(p, cssW, "hero"), wmThumbAt(p.thumb, 330, p.w)]) {
@@ -184,11 +237,17 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
         }
         const h = px(photoAt(p, cssW, "hero"));
         if (h === 3840 && 3840 * 3840 / ar > 12e6) heroBig.push(ow + "/" + ar + "/" + cssW + "@" + dpr);
+        // past 2x (2.625, 3, 3.5, 4): the sharp size holds the box's device pixels at that ratio or all of
+        // the file, or the largest step (3840) (a PNG and a portrait past 12 MP excepted: 1920)
+        if (dpr > 2) { const t = Math.min(cssW * dpr, ow, 3840), d = photoDetail(p, photoAt(p, cssW, "hero"));
+          const capped = t > 1920 && (ext === "png" || 3840 * 3840 / ar > 12e6);
+          if (d < t && !(capped && d >= 1920)) under3.push(ow + "/" + ar + "/" + cssW + "@" + dpr + " " + d); }
         const nowF = photoAt(p, cssW, "first"), was = oldHero(p, cssW, dpr);
         if (nowF !== was) firstDiff.push(ow + "/" + cssW + "@" + dpr + " " + px(nowF) + " was " + px(was));
       }
     return { n, bad: bad.slice(0, 5), nbad: bad.length, firstDiff: firstDiff.slice(0, 5), nfirstDiff: firstDiff.length,
-             lossless: lossless.slice(0, 5), nlossless: lossless.length, heroBig: heroBig.slice(0, 5), nheroBig: heroBig.length };
+             lossless: lossless.slice(0, 5), nlossless: lossless.length, heroBig: heroBig.slice(0, 5), nheroBig: heroBig.length,
+             under3: under3.slice(0, 5), nunder3: under3.length };
   });
 
   // --- the carousel: first paint, then sharp ---------------------------------------------
@@ -227,21 +286,6 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     heroIdx = 0; heroImg._photo = null; LOADS.length = 0; showHero(); flush();
     navigator.connection = undefined;
     return LOADS.map(px);
-  });
-  T("phone3x", () => {         // a 3x phone's 360x220 box: 960 in 1080 device px (1.125x) stays
-    scr(390, 844, 3); heroHost.clientWidth = 360; heroImg.clientHeight = 220;
-    heroIdx = 0; heroImg._photo = null; LOADS.length = 0; showHero(); flush();
-    const r = LOADS.map(px);
-    heroHost.clientWidth = 1158; heroImg.clientHeight = 300;
-    return r;
-  });
-  T("phonePano", () => {       // a panorama on a 3x phone (Giza, ar 2.4: 528 CSS px, its 1280 in 1584 device px) stays too
-    scr(390, 844, 3); heroHost.clientWidth = 360; heroImg.clientHeight = 220;
-    const keep = heroUrls; heroUrls = [big("Pano.jpg", 10104, 2.4), s1];
-    heroIdx = 0; heroImg._photo = null; LOADS.length = 0; showHero(); flush();
-    const r = LOADS.map(px);
-    heroUrls = keep; heroHost.clientWidth = 1158; heroImg.clientHeight = 300;
-    return r;
   });
   T("heroWait", () => {        // the sharp copy waits for the first copy, 800ms and the next slide's warm load
     scr(1512, 860, 2); heroIdx = 0; heroImg._photo = null; LOADS.length = 0; TIMERS.length = 0;
@@ -318,6 +362,88 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     return r;
   });
 
+  // --- 3x phones: the first paint as before, then the sharp copy, then the next slide ---------
+  const PH = [];               // every URL the phone cases ask
+  const phone = (w, h, urls) => {        // a new carousel on a 3x phone (box w x h)
+    scr(390, 844, 3); heroHost.clientWidth = w; heroImg.clientHeight = h;
+    heroCancel(heroImg); heroImg._photo = null; heroImg._shown = false; heroImg._bad = null;
+    heroUrls = urls; heroIdx = 0; LOADS.length = 0; EV.length = 0; IDLE.length = 0;
+  };
+  const desk = () => { heroUrls = [s1, s2, s3]; heroIdx = 0; heroImg._photo = null; heroHost.clientWidth = 1158; heroImg.clientHeight = 300; scr(1512, 860, 2); };
+  T("phoneFlow", () => {       // Luxor (5650px, 3:2) then Giza (a 3.2 panorama) in a 360x220 box
+    phone(360, 220, [s1, s2, s3]);
+    showHero();
+    const first = heroImg.src, before = LOADS.map(tg);
+    flush(); PH.push(...LOADS);
+    const at = (e) => EV.indexOf(e), last = (e) => EV.lastIndexOf(e);
+    return { first: tg(first), frozen: first === oldHero(s1, 360, 3), before, asked: uniq(LOADS).map(tg), shown: tg(heroImg.src),
+      order: at("loaded Luxor@960") < at("decoded Luxor@960") && at("decoded Luxor@960") < at("idle")
+        && at("idle") < at("ask Luxor@1280") && at("decoded Luxor@1280") < last("ask Luxor@1280")
+        && last("ask Luxor@1280") < at("ask Giza@3840") && EV.indexOf("idle", last("ask Luxor@1280")) < at("ask Giza@3840")
+        && EV.indexOf("idle", last("ask Luxor@1280")) > 0,
+      idle: IDLE.slice(), ev: EV.slice(0, 16) };
+  });
+  T("phoneLater", () => {      // an arrow: Giza's sharp size at once (the one warmed), then Gate's warmed; then Gate, Luxor
+    LOADS.length = 0; EV.length = 0;
+    heroStep(1); const now = LOADS.map(tg); flush(); PH.push(...LOADS);
+    const one = { now, asked: uniq(LOADS).map(tg), shown: tg(heroImg.src) };
+    LOADS.length = 0; heroStep(1); const now2 = LOADS.map(tg); flush(); PH.push(...LOADS);
+    return { one, two: { now: now2, asked: uniq(LOADS).map(tg), shown: tg(heroImg.src) } };
+  });
+  T("phoneBack", () => {       // back to the first slide: its sharp copy, already in, is all that is asked
+    LOADS.length = 0; heroIdx = 1; heroStep(-1); const now = LOADS.map(tg); flush(); PH.push(...LOADS);
+    return { now, shown: tg(heroImg.src) };
+  });
+  T("phonePano", () => {       // a panorama first (ar 2.4: 528 CSS px, 1584 device px): its first 1280, then 1920
+    phone(360, 220, [big("Pano.jpg", 10104, 2.4), s1]);
+    showHero(); const before = LOADS.map(tg); flush(); PH.push(...LOADS);
+    return { before, asked: uniq(LOADS).map(tg), shown: tg(heroImg.src) };
+  });
+  T("phone726", () => {        // a 726x300 box at 3x: the first 1920 as before, then 3840 (2178 device px)
+    phone(726, 300, [s1, s2, s3]);
+    showHero(); const first = heroImg.src; flush(); PH.push(...LOADS);
+    return { first: tg(first), frozen: first === oldHero(s1, 726, 3), asked: uniq(LOADS).map(tg), shown: tg(heroImg.src) };
+  });
+  T("phoneLean", () => {       // Save-Data or a 2G/3G link: the carousel as before (first sizes, the next warmed at once)
+    const r = {};
+    for (const [k, c] of [["save", { saveData: true }], ["3g", { effectiveType: "3g" }], ["2g", { effectiveType: "2g" }],
+                          ["slow", { effectiveType: "slow-2g" }], ["4g", { effectiveType: "4g" }]]) {
+      phone(360, 220, [s1, s2, s3]); navigator.connection = c;
+      showHero(); const before = LOADS.map(tg); flush(); const asked = uniq(LOADS).map(tg);
+      LOADS.length = 0; heroStep(1); flush();
+      r[k] = { before, asked, arrow: uniq(LOADS).map(tg) };
+      navigator.connection = undefined;
+    }
+    return r;
+  });
+  T("phoneViewer", () => {     // the viewer over the phone carousel: an arrow's copy that fails shows the API's URL
+    phone(360, 220, [s1, s2, s3]); showHero(); flush();
+    openLightbox(); const have = tg(lbImg.src); flush();
+    LOADS.length = 0; const q = lbQuick(1); FAIL[q] = 1;
+    heroStep(1); const arrow = tg(lbImg.src); flush(); delete FAIL[q];
+    const r = { have, quick: tg(q), arrow, shown: tg(lbImg.src), broken: !lbImg.src };
+    closeLightbox(); flush(); PH.push(...LOADS);
+    return r;
+  });
+  T("phoneSteps", () => PH.filter((u) => u && !STEPS.has(px(u))).map(tg));
+  T("phoneSharpFail", () => {  // the sharp copy fails: the API's own 1920 instead; an arrow back never asks the failed one twice
+    phone(360, 220, [s1, s2]); const sharp = photoAt(s1, 360, "hero"); FAIL[sharp] = 1;
+    showHero(); flush(); const shown = tg(heroImg.src);
+    heroStep(1); flush(); LOADS.length = 0; heroStep(-1); flush(); delete FAIL[sharp];
+    return { shown, back: tg(heroImg.src), asked: LOADS.map(tg), broken: !heroImg.src };
+  });
+  T("phoneAllFail", () => {   // every sharper copy fails: the first copy stays on screen, the next slide still warms
+    phone(360, 220, [s1, s2]); const sharp = photoAt(s1, 360, "hero"); FAIL[sharp] = 1; FAIL[s1.thumb] = 1;
+    showHero(); flush(); delete FAIL[sharp]; delete FAIL[s1.thumb];
+    return { shown: tg(heroImg.src), asked: uniq(LOADS).map(tg) };
+  });
+  T("phoneDeskIdle", () => {   // a desktop after the phone cases: as before (first sizes, the next slide at once, 800ms)
+    desk(); heroImg._shown = false; LOADS.length = 0; TIMERS.length = 0; IDLE.length = 0;
+    showHero(); const before = LOADS.map(tg); flush();
+    return { before, asked: uniq(LOADS).map(tg), idle: IDLE.length, timer: TIMERS.indexOf(800) >= 0 };
+  });
+  desk();
+
   // --- the viewer from a things-to-do photo ----------------------------------------------
   scr(1512, 860, 2);
   const act = big("Sphinx.jpg", 3872), hotel = small("LuxorHotels.jpg", 800, 800 / 530);
@@ -339,6 +465,16 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     FAIL[viewerSrc(hotel)] = 1; openLightboxSingle(hotel); flush();
     const end = lbImg.src; delete FAIL[viewerSrc(hotel)]; closeLightbox();
     return end === hotel.full;
+  });
+  T("singleBroken", () => {    // the row's copy and the sharp one both fail: the API's 1920 thumb, never a broken image
+    const sm = wmThumbAt(act.thumb, 330, act.w); FAIL[sm] = 1; FAIL[viewerSrc(act)] = 1;
+    openLightboxSingle(act); flush(); const end = lbImg.src; delete FAIL[sm]; delete FAIL[viewerSrc(act)]; closeLightbox();
+    return { px: px(end), held: end === act.thumb };
+  });
+  T("singleStay", () => {      // every sharper copy fails: the thumb on screen stays
+    const sm = wmThumbAt(act.thumb, 330, act.w); FAIL[viewerSrc(act)] = 1; FAIL[act.thumb] = 1;
+    openLightboxSingle(act); flush(); const end = lbImg.src; delete FAIL[viewerSrc(act)]; delete FAIL[act.thumb]; closeLightbox();
+    return { stays: end === sm, px: px(end) };
   });
   T("singleRow", () => {   // the row's own thumb, as drawn, is the one shown first
     const row = U + "thumb/a/ab/Sphinx.jpg/500px-Sphinx.jpg";
@@ -414,16 +550,33 @@ results.append(ok(a.get("fiHero") == 1920 and a.get("fiViewer") == 1920 and a.ge
 results.append(ok(a.get("tower") == 1920 and a.get("fourThree") == 3840 and a.get("towerViewer") == 960,
                   "the carousel's sharp copy of a portrait stays 1920 (3840 would be 26 MP for a 300px strip), a 4:3 gets 3840; "
                   "the viewer asks the portrait's own size (%s)" % [a.get("tower"), a.get("fourThree"), a.get("towerViewer")]))
-results.append(ok(a.get("canada") == 1920,
-                  "a 11036px panorama on a 3x phone (1966 device px): 1920, within 10%%, not a 3840 (%s)" % a.get("canada")))
+results.append(ok(a.get("canada") == 3840,
+                  "a 11036px panorama on a 3x phone (1966 device px): 3840, its box's device pixels (1920 was 2%% short) (%s)" % a.get("canada")))
+a3 = g("at3x")
+results.append(ok([a3.get(k) for k in ("360a", "360pano", "360peyto", "360vr", "360lemur", "360isalo", "360s800", "360png")]
+                  == [1280, 1920, 3840, 3840, 1280, 1280, 960, 1280],
+                  "a 360x220 box at 3x: 1280 for a 3:2 (1080 device px), 1920 for a 2.4 panorama (1584), 3840 for Peyto Lake and a 2584px "
+                  "panorama (1967, 1960: no 10%% leeway), 1280 for a 1916px portrait and a 1200px file (all of it), 960 for an 800px one, "
+                  "1280 for a PNG (%s)" % a3))
+results.append(ok([a3.get(k) for k in ("726a", "726two", "726g1920", "726tower", "726png")] == [3840, 3840, 1920, 1920, 1920]
+                  and a3.get("under") == ["726tower", "726png"],
+                  "a 726x300 box at 3x (2178 device px): 3840 for a 4000px and a 2000px file (all of it: no 5%% leeway), 1920 for a 1920px "
+                  "one; only a portrait past 12 MP and a PNG stop at 1920 (%s)" % a3))
+results.append(ok((a3.get("over3") or {}) == {"x35": 1920, "x35first": 960, "x4": 1920, "x4viewer": 1280, "x4first": 960},
+                  "a 3.5x phone's 412px box (1442 device px) and a 4x phone's 360px one (1440): 1920, their own device pixels, not 3x's 1280; "
+                  "the viewer's size (3x at most) and the first paint (2x) as before (%s)" % a3.get("over3")))
+results.append(ok((a3.get("desk") or {}) == {"peyto": 1920, "two": 1920},
+                  "at 2x the desktop rule stands: 1920 within 10%% of the need, a 2000px file at 1920 (%s)" % a3.get("desk")))
 
 gr = g("grid")
-results.append(ok(gr.get("n", 0) > 20000 and gr.get("nbad") == 0,
-                  "%s URLs over JPEG and PNG x 18 originals x 5 shapes x 4 screens x 8 boxes: every width is a thumbnail step, no original past 1920px (%s)"
+results.append(ok(gr.get("n", 0) > 40000 and gr.get("nbad") == 0,
+                  "%s URLs over JPEG and PNG x 18 originals x 5 shapes x 7 screens (1x to 4x) x 8 boxes: every width is a thumbnail step, no original past 1920px (%s)"
                   % (gr.get("n"), gr.get("bad"))))
 results.append(ok(gr.get("nfirstDiff") == 0, "the carousel's first request is the file the page asked for before, in every case (%s)" % gr.get("firstDiff")))
 results.append(ok(gr.get("nlossless") == 0, "a PNG is never asked past 1920px or past its own width, in any case (%s)" % gr.get("lossless")))
 results.append(ok(gr.get("nheroBig") == 0, "the carousel's sharp copy is never a 3840px step past 12 MP (a portrait or square) (%s)" % gr.get("heroBig")))
+results.append(ok(gr.get("nunder3") == 0,
+                  "past 2x (2.625x, 3x, 3.5x, 4x) the carousel's sharp size holds the box's device pixels at that ratio or all of the file, in every case but a PNG or a portrait past 12 MP (1920) (%s)" % gr.get("under3")))
 
 h = g("hero")
 results.append(ok(h.get("first") == 1920 and h.get("firstWas") == 1920 and h.get("sharp") == 3840 and h.get("warmed") == [1920, 1920]
@@ -436,13 +589,55 @@ results.append(ok(js.get("hero1x") == [1280, 1280],
                   "a 1x desktop asks the slide and the next once each (1280): nothing more (%s)" % js.get("hero1x")))
 results.append(ok(js.get("saveData") == [1920, 1280], "Save-Data on: no sharper copy is fetched (%s)" % js.get("saveData")))
 results.append(ok(js.get("lean") == [1920, 1920], "a connection rated below 4G: no sharper copy is fetched (%s)" % js.get("lean")))
-results.append(ok(js.get("phone3x") == [960, 1920],
-                  "a 3x phone's carousel keeps its 960 (1.125x of 1080 device px), the next slide warmed (a panorama, 1920): no second copy (%s)" % js.get("phone3x")))
+pf = g("phoneFlow")
+results.append(ok(pf.get("first") == "Luxor@960" and pf.get("frozen") is True and pf.get("before") == ["Luxor@960"],
+                  "3x phone, first paint: the first slide's first request is the one it always was (960), and nothing else is asked beside it (%s)"
+                  % {k: pf.get(k) for k in ("first", "frozen", "before")}))
+results.append(ok(pf.get("asked") == ["Luxor@960", "Luxor@1280", "Giza@3840"] and pf.get("shown") == "Luxor@1280"
+                  and pf.get("order") is True and 2000 in (pf.get("idle") or []),
+                  "then, once it has loaded and decoded and the page is idle: its sharp 1280 (1080 device px), decoded before the swap; "
+                  "then the next slide at its sharp size (a 3.2 panorama: 3840), after idle again (%s)" % pf))
+pl = g("phoneLater")
+results.append(ok(pl.get("one") == {"now": ["Giza@3840"], "asked": ["Giza@3840", "Gate@1280"], "shown": "Giza@3840"}
+                  and pl.get("two") == {"now": ["Gate@1280"], "asked": ["Gate@1280", "Luxor@1280"], "shown": "Gate@1280"},
+                  "an arrow asks the slide's sharp size at once (the copy warmed), never its first size and a second copy, "
+                  "then warms only the next slide at its sharp size (%s)" % pl))
+pa = g("phoneAllFail")
+results.append(ok(pa.get("shown") == "Luxor@960" and pa.get("asked") == ["Luxor@960", "Luxor@1280", "Luxor@1920", "Giza@3840"],
+                  "every sharper copy failing (its 1280, the API's 1920): the first copy stays on screen, never a broken image; the next slide still warms (%s)" % pa))
+pd = g("phoneDeskIdle")
+results.append(ok(pd.get("before") == ["Luxor@1920", "Giza@1920"] and pd.get("asked") == ["Luxor@1920", "Giza@1920", "Luxor@3840"]
+                  and pd.get("idle") == 0 and pd.get("timer") is True,
+                  "a 2x desktop is as it was: the first 1920 and the next slide's at once, the sharp 3840 after 800ms, no idle wait (%s)" % pd))
+pb = g("phoneBack")
+results.append(ok(pb.get("now") == ["Luxor@1280"] and pb.get("shown") == "Luxor@1280",
+                  "back to the first slide: its sharp copy, never the first size again (%s)" % pb))
 vp = js.get("viewerPortrait") or {}
 results.append(ok(vp.get("warmed") == [960, 1280] and vp.get("shown") == 960 and vp.get("carousel") == 1920 and vp.get("after") == 960,
                   "the viewer's neighbours: a portrait warmed at the viewer's 960 (not its 1920 cover crop), and an arrow onto it shows that 960 at once while the carousel behind loads its 1920 (%s)" % vp))
-results.append(ok(js.get("phonePano") == [1280, 960],
-                  "a panorama on a 3x phone keeps its first 1280 (1584 device px, 1.24x), the next slide warmed at 960: no second copy (%s)" % js.get("phonePano")))
+pp = g("phonePano")
+results.append(ok(pp.get("before") == ["Pano@1280"] and pp.get("asked") == ["Pano@1280", "Pano@1920", "Luxor@1280"] and pp.get("shown") == "Pano@1920",
+                  "a panorama first on a 3x phone: its first 1280 as before, then 1920 (1584 device px), then Luxor warmed at 1280 (%s)" % pp))
+p7 = g("phone726")
+results.append(ok(p7.get("first") == "Luxor@1920" and p7.get("frozen") is True
+                  and p7.get("asked") == ["Luxor@1920", "Luxor@3840", "Giza@3840"] and p7.get("shown") == "Luxor@3840",
+                  "a 726x300 box at 3x: the first 1920 as before, then 3840 (2178 device px), the next slide warmed at 3840 (%s)" % p7))
+ln = g("phoneLean")
+lean_ok = all((ln.get(k) or {}) == {"before": ["Luxor@960", "Giza@1920"], "asked": ["Luxor@960", "Giza@1920"], "arrow": ["Giza@1920", "Gate@960"]}
+              for k in ("save", "3g", "2g", "slow"))
+results.append(ok(lean_ok and "Luxor@1280" in (ln.get("4g") or {}).get("asked", []),
+                  "Save-Data, 3G, 2G or slow-2G on a 3x phone: the carousel as before (first sizes, the next slide warmed at once, no sharp copy); "
+                  "4G sharpens (%s)" % ln))
+pv = g("phoneViewer")
+results.append(ok(pv.get("have") == "Luxor@1280" and pv.get("quick") == "Giza@1280" and pv.get("arrow") == "Giza@1280"
+                  and pv.get("shown") == "Giza@1920" and pv.get("broken") is False,
+                  "the viewer over the phone carousel shows its sharp copy; an arrow's copy that fails falls back to the API's own 1920, never broken (%s)" % pv))
+results.append(ok(js.get("phoneSteps") == [], "every URL the phone cases ask is a thumbnail step (%s)" % js.get("phoneSteps")))
+sx = g("phoneSharpFail")
+results.append(ok(sx.get("shown") == "Luxor@1920" and sx.get("back") == "Luxor@1920" and sx.get("broken") is False
+                  and sx.get("asked") == ["Luxor@1920", "Giza@3840"],
+                  "a sharp copy that fails: the next one up that is always served (the API's 1920) instead; an arrow back shows that at once "
+                  "and never asks the failed size again (%s)" % sx))
 hw = g("heroWait")
 results.append(ok(hw.get("afterLoad") == [] and hw.get("afterTimer") == [3840] and 800 in (hw.get("timers") or [])
                   and hw.get("held") == [1280, 1920],
@@ -477,6 +672,11 @@ ss = g("singleSmall")
 results.append(ok(ss.get("start") == 330 and ss.get("end") == 960 and ss.get("maxW") == "min(94vw, 800px)",
                   "an 800px original: 330, then its 960 step, drawn no wider than its own 800px (%s)" % ss))
 results.append(ok(js.get("singleSmallFail") is True, "its 960 step failing, the original itself shows (an 800px file)"))
+sb = g("singleBroken")
+results.append(ok(sb.get("held") is True and sb.get("px") == 1920,
+                  "the row's copy and the sharp one both failing: the API's own 1920 thumb, never a broken image (%s)" % sb))
+st = g("singleStay")
+results.append(ok(st.get("stays") is True, "every sharper copy failing: the 330 thumb on screen stays (%s)" % st))
 results.append(ok(js.get("singleRow") is True, "the viewer starts on the row's thumb as drawn"))
 
 t = g("thumbs")

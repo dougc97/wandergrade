@@ -5195,22 +5195,59 @@ function heroSrc(i, mode) {
   const p = heroUrls[i];
   return photoAt(p, heroDrawW(p), mode || "hero");
 }
-// The slide on show's sharper copy, after its first copy is in, it has been
-// on screen 800ms and the next slide is warmed (showHero): only where the
-// first copy is drawn past 1.15x at up to 2 device px per CSS px (a Retina
-// desktop's 1920px in 2316 device px). A 3x phone's third device pixel is
-// never a second copy (its 960 in 1080, or Egypt's Giza panorama's 1280 in
-// 1584, cost +90% photo bytes): bigger sizes load for the viewer and wide
-// screens only. Never behind the open viewer (closeLightbox asks again),
-// never on a lean connection. A slide change cancels it (heroCancel):
-// clicking through used to pile up 3840px loads ahead of the next slide.
+// The phone path: a screen past 2 device px per CSS px (a 3x phone) with no
+// data-saver. Its carousel used to draw 960px into 1080 device px (1.125x
+// soft, a panorama up to 1.45x); now the slide on show is drawn at its box's
+// device pixels or all of its original (photoAt "hero" at 3x): twice the
+// photo bytes or a little more (six guides at 390@3: +102% to +152% by
+// settle, the next slide warmed at its sharp size included; held sideways,
+// 844@3's 802px box is 2406 device px: 3840s, 3.6-3.8x), the first paint
+// and its bytes as before (Doug, 2026-11-30: "Sharpen phones too first").
+const heroPhone = () => (window.devicePixelRatio || 1) > 2 && !dataLean();
+// f once the page is idle (Safari has no requestIdleCallback: 800ms).
+const whenIdle = (f) => (typeof requestIdleCallback === "function" ? requestIdleCallback(f, { timeout: 2000 }) : setTimeout(f, 800));
+// f once the slide on show's copy is decoded and the page idle, if p is still on show.
+function heroIdle(img, p, f) {
+  const go = () => whenIdle(() => { if (img._photo === p) f(); });
+  if (typeof img.decode === "function") img.decode().then(go, go); else go();
+}
+// The slide on show's sharper copy, after its first copy is in. On a
+// desktop, once it has been on screen 800ms and the next slide is warmed
+// (showHero), and only where the first copy is drawn past 1.15x at up to 2
+// device px per CSS px (a Retina desktop's 1920px in 2316 device px). On the
+// phone path, once it has decoded and the page is idle, wherever the sharp
+// size holds more of the photo; the next slide warms after it
+// (heroWarmNext). A size that failed is never asked again (showHero);
+// failing, it tries the API's own URL, else leaves what is shown. Never
+// behind the open viewer (closeLightbox asks again), never on a lean
+// connection. A slide change cancels it (heroCancel): clicking through used
+// to pile up 3840px loads ahead of the next slide.
 function heroSharpen() {
   const host = $("guideHero"), img = host && host.querySelector(".heroimg"), p = heroUrls[heroIdx];
   if (!img || !p || img._photo !== p || !img._ready || img._swap || dataLean()) return;
   const lb = $("lightbox");
   if (lb && !lb.hidden) return;
-  if (heroDrawW(p) * Math.min(window.devicePixelRatio || 1, 2) <= photoDetail(p, img.src) * 1.15) return;
-  img._swap = photoSwap(img, p, [heroSrc(heroIdx)], img.src, () => img._photo === p);
+  const phone = heroPhone(), bad = img._bad = img._bad || [];
+  if (phone || heroDrawW(p) * Math.min(window.devicePixelRatio || 1, 2) > photoDetail(p, img.src) * 1.15) {
+    img._swap = photoSwap(img, p, [heroSrc(heroIdx), photoHeld(p)].filter((u) => bad.indexOf(u) < 0), img.src,
+                          () => img._photo === p, { bad, done: phone ? () => heroWarmNext(img, p) : null });
+  }
+  if (phone && !img._swap) heroWarmNext(img, p);
+}
+// The phone path's next slide, the likeliest tap, warmed at the size it will
+// be shown at (its sharp size), once the page is idle again: once per slide,
+// never behind the open viewer (that warms its own neighbours; closing it
+// asks again through heroSharpen).
+function heroWarmNext(img, p) {
+  if (img._warmed || heroUrls.length < 2) return;
+  img._warmed = true;
+  const urls = heroUrls;
+  whenIdle(() => {
+    const lb = $("lightbox");
+    if (img._photo !== p || heroUrls !== urls) return;
+    if (lb && !lb.hidden) { img._warmed = false; return; }
+    const im = new Image(); im.src = heroSrc((heroIdx + 1) % heroUrls.length);
+  });
 }
 function heroCancel(img) {
   if (img && img._swap) { img._swap.cancel(); img._swap = null; }
@@ -5224,25 +5261,47 @@ function showHero() {
   if (img._photo !== p) {
     img._photo = p;
     heroCancel(img);
-    img._ready = false;
-    // A size Wikimedia won't serve falls back to the API's own thumb, once
-    // (an unscaled original's held step: never a raw file past 960px).
-    img.onerror = () => { img.onerror = null; img.src = photoHeld(p); };
-    // The first paint loads what it always has (1920px at most, the box's
-    // width at up to 2x); a Retina screen's box then gets the size it needs,
-    // up to the original's width (3840px for a 1158px box at 2x), swapped in
-    // when loaded (heroSharpen). The frame is a fixed 300px (220px)
-    // object-fit: cover box, so nothing moves.
-    let wait = 3;      // the first copy in, 800ms on screen, the next slide warmed
-    const go = () => { if (--wait === 0 && img._photo === p) { img._ready = true; heroSharpen(); } };
-    img.onload = () => { img.onload = null; go(); setTimeout(go, 800); };
-    img.src = heroSrc(heroIdx, "first");
-    // The next slide only, the likeliest tap, at its first size: every one
-    // used to load at once.
-    if (heroUrls.length > 1) {
-      const im = new Image(); im.onload = im.onerror = go;
-      im.src = heroSrc((heroIdx + 1) % heroUrls.length, "first");
-    } else go();
+    img._ready = false; img._warmed = false;
+    // The phone path's first slide asks its first size, as the first paint
+    // always has; every later slide asks its sharp size at once (one load,
+    // the copy heroWarmNext warmed), never its first size and then another.
+    const phone = heroPhone(), want = heroSrc(heroIdx, phone && img._shown ? "hero" : "first");
+    img._shown = true;
+    // A size Wikimedia won't serve falls back to the API's own thumb (an
+    // unscaled original's held step: never a raw file past 960px), then the
+    // first size; a size that failed here or in heroSharpen (img._bad) is
+    // never asked again.
+    const bad = img._bad = img._bad || [];
+    const alt = [want, photoHeld(p), heroSrc(heroIdx, "first")].filter((u, k, a) => u && a.indexOf(u) === k && bad.indexOf(u) < 0);
+    const src = alt.shift() || photoHeld(p);
+    img.onerror = () => {
+      bad.push(img.src);
+      const u = alt.shift();
+      if (u) img.src = u; else img.onerror = null;
+    };
+    if (phone) {
+      // Its sharp copy once this one has decoded and the page is idle
+      // (heroSharpen), decoded itself before it is swapped in; then the next
+      // slide (heroWarmNext): nothing loads beside the first paint.
+      img.onload = () => { img.onload = null; heroIdle(img, p, () => { img._ready = true; heroSharpen(); }); };
+      img.src = src;
+    } else {
+      // The first paint loads what it always has (1920px at most, the box's
+      // width at up to 2x); a Retina screen's box then gets the size it
+      // needs, up to the original's width (3840px for a 1158px box at 2x),
+      // swapped in when loaded (heroSharpen). The frame is a fixed 300px
+      // (220px) object-fit: cover box, so nothing moves.
+      let wait = 3;      // the first copy in, 800ms on screen, the next slide warmed
+      const go = () => { if (--wait === 0 && img._photo === p) { img._ready = true; heroSharpen(); } };
+      img.onload = () => { img.onload = null; go(); setTimeout(go, 800); };
+      img.src = src;
+      // The next slide only, the likeliest tap, at its first size: every one
+      // used to load at once.
+      if (heroUrls.length > 1) {
+        const im = new Image(); im.onload = im.onerror = go;
+        im.src = heroSrc((heroIdx + 1) % heroUrls.length, "first");
+      } else go();
+    }
   }
   // Named for the place on this slide, as the activity photos are.
   img.alt = photoWhere(heroUrls[heroIdx], ccGuideIso) + " — open the photo viewer";
@@ -5334,6 +5393,7 @@ function openLightboxSingle(photo, have) {
   const small = have || wmThumbAt(photo.thumb, 330, photo.w);
   img.alt = photo.place ? photoWhere(photo, ccGuideIso) : "";
   lbFit(img, photo);
+  lbFallback(img, photo);
   img.src = small;
   if (lb._swap) lb._swap.cancel();
   lb._swap = photoSwap(img, photo, [viewerSrc(photo), photoHeld(photo)], small, () => !lb.hidden && lbSingle === photo);
@@ -5355,15 +5415,25 @@ function closeLightbox() {
   if (wasOpen && lbOpener && lbOpener.isConnected) lbOpener.focus();
   lbOpener = null;
   if (lb && lb._swap) { lb._swap.cancel(); lb._swap = null; }
+  if (lb) lb.querySelector(".lbimg").onerror = null;
   heroSharpen();
 }
-// The viewer's quick copy of slide i, what an arrow shows at once: the
-// carousel's first size, or the viewer's own size where that is smaller. A
-// portrait's cover crop wants 1920px across where the viewer needs 960
-// (Cologne Cathedral: 1.9 MB against 0.5 MB): an arrow onto it used to wait
-// a second for the bigger file on a 10 Mbps link.
+// The viewer's own copy, if it fails to load (an arrow's warmed copy that
+// never came), shows the API's own URL instead (photoHeld, always served),
+// once: never a broken image. A sharper copy that fails has its own
+// fallbacks (photoSwap) and otherwise leaves what is shown.
+function lbFallback(img, p) {
+  const held = photoHeld(p);
+  img.onerror = () => { img.onerror = null; if (held && img.src !== held) img.src = held; };
+}
+// The viewer's quick copy of slide i, what an arrow shows at once: the size
+// the carousel shows it at (its first size; on the phone path its sharp
+// one), or the viewer's own size where that is smaller. A portrait's cover
+// crop wants 1920px across where the viewer needs 960 (Cologne Cathedral:
+// 1.9 MB against 0.5 MB): an arrow onto it used to wait a second for the
+// bigger file on a 10 Mbps link.
 function lbQuick(i) {
-  const p = heroUrls[i], a = heroSrc(i, "first"), b = viewerSrc(p);
+  const p = heroUrls[i], a = heroSrc(i, heroPhone() ? "hero" : "first"), b = viewerSrc(p);
   return photoDetail(p, b) < photoDetail(p, a) ? b : a;
 }
 function syncLightbox() {
@@ -5371,14 +5441,17 @@ function syncLightbox() {
   if (!lb || lb.hidden) return;
   const img = lb.querySelector(".lbimg");
   const idx = heroIdx, ph = heroUrls[idx];
-  // The carousel's copy first if it is in (its sharp one once swapped in),
-  // else the copy an arrow warmed (lbQuick), then the screen's size up to
-  // the original's width, the API's own URL if that fails — the original
-  // went with it, and so did preloading all six originals.
+  // The carousel's copy first if it is in (its sharp one once swapped in) or
+  // on its way and no bigger, else the copy an arrow warmed (lbQuick), then
+  // the screen's size up to the original's width, the API's own URL if that
+  // fails — the original went with it, and so did preloading all six
+  // originals.
   const host = $("guideHero"), hero = host && host.querySelector(".heroimg");
-  const have = (hero && hero._photo === ph && hero.complete && hero.naturalWidth > 0 && hero.src) || lbQuick(idx);
+  const cur = hero && hero._photo === ph && hero.src, quick = lbQuick(idx);
+  const have = cur && ((hero.complete && hero.naturalWidth > 0) || photoDetail(ph, cur) <= photoDetail(ph, quick)) ? cur : quick;
   img.alt = photoWhere(ph, ccGuideIso);
   lbFit(img, ph);
+  lbFallback(img, ph);
   img.src = have;
   if (lb._swap) lb._swap.cancel();
   lb._swap = photoSwap(img, ph, [viewerSrc(ph), photoHeld(ph)], have, () => !lb.hidden && !lbSingle && heroIdx === idx);
@@ -5450,8 +5523,9 @@ const photoLossless = (p) => /\.(?:png|gif)$/i.test(String((p && (p.file || p.fu
 // for a 300px strip that crops away 85% of it. The viewer is not capped.
 const PHOTO_HERO_MP = 12e6;
 // A photo ({thumb, ow?, w?, ar?}) at the width a box draws it, cssW CSS
-// pixels: its device pixels (up to 3 per CSS pixel) up to the original's
-// width, rounded up to a thumbnail step. A step past the original carries
+// pixels: its device pixels (up to 3 per CSS pixel; 4 for the carousel's
+// sharp copy past 2x) up to the original's width, rounded up to a
+// thumbnail step. A step past the original carries
 // all of it (wmThumbAt grow). 1920 rather than 3840 when 1920 is sharp for
 // the box anyway (within 10% of its need, whatever the file's width: a
 // Canada panorama on a 3x phone needs 1966) or holds all but 5% of a smaller
@@ -5474,11 +5548,16 @@ function photoAt(p, cssW, mode) {
     const need2 = (cssW || 0) * Math.min(dpr, 2);
     return wmThumbAt(photoHeld(p), PHOTO_STEPS.find((s) => s >= need2 && s <= 1920) || 1920, p.w);
   }
-  const need = (cssW || 0) * Math.min(dpr, 3);
+  // Past 2x the carousel's sharp copy counts every device pixel (a 3.5x
+  // phone's 412px box is 1442, not 3x's 1236), up to 4 per CSS pixel.
+  const need = (cssW || 0) * (mode === "hero" && dpr > 2 ? Math.min(dpr, 4) : Math.min(dpr, 3));
   if (!ow) return wmThumbAt(p.thumb, PHOTO_STEPS.find((s) => s >= need) || 1920, 0);
   const target = Math.min(need, ow);
   let step = PHOTO_STEPS.find((s) => s >= target) || 3840;
-  if (step === 3840 && (1920 * 1.1 >= need || (ow < 3840 && 1920 * 1.05 >= target))) step = 1920;
+  // Past 2x (a phone's carousel) the sharp copy holds the box's device
+  // pixels or all of the file, without that leeway: Peyto Lake's panorama on
+  // a 3x phone (1967 device px) gets 3840, not a 1920 2% short.
+  if (step === 3840 && !(mode === "hero" && dpr > 2) && (1920 * 1.1 >= need || (ow < 3840 && 1920 * 1.05 >= target))) step = 1920;
   if (step === 3840 && mode === "hero" && 3840 * 3840 / (p.ar || 1.5) > PHOTO_HERO_MP) step = 1920;
   if (photoLossless(p)) return wmThumbAt(p.thumb, Math.min(step, 1920), ow);
   return wmThumbAt(p.thumb, step, ow, true);
@@ -5494,12 +5573,17 @@ function photoDetail(p, u) {
   const m = /\/(?:lossy-|lossless-)?(?:page\d+-)?(\d+)px-[^/?]*(?:\?.*)?$/.exec(u || ""), ow = photoOW(p);
   return m ? (ow ? Math.min(+m[1], ow) : +m[1]) : (ow || Infinity);
 }
-// img on screen (have) swaps to urls[0] once it loads, while still() holds;
-// the rest are fallbacks, asked only if it fails. When urls[0] holds no more
-// of the photo than have, nothing at all is asked: a box already sharp loads
-// nothing, and a fallback (an unscaled original, say) is never the upgrade.
-// Returns a handle whose cancel() drops the load in flight (null if none).
-function photoSwap(img, p, urls, have, still) {
+// img on screen (have) swaps to urls[0] once it has loaded and decoded (so
+// the swap never flashes), while still() holds; the rest are fallbacks,
+// asked only if it fails, and if every one fails what is shown stays. When
+// urls[0] holds no more of the photo than have, nothing at all is asked: a
+// box already sharp loads nothing, and a fallback (an unscaled original,
+// say) is never the upgrade. opt.done(), if given, runs once the swap is
+// made or every URL has failed (not when cancelled or no longer wanted); a
+// URL that fails is pushed to opt.bad. Returns a handle whose cancel() drops
+// the load in flight (null if none).
+function photoSwap(img, p, urls, have, still, opt) {
+  const done = opt && opt.done, bad = opt && opt.bad;
   const base = photoDetail(p, have), want = urls[0];
   if (!want || want === have || photoDetail(p, want) <= base) return null;
   const todo = [want].concat(urls.slice(1).filter((u, i, a) =>
@@ -5509,10 +5593,17 @@ function photoSwap(img, p, urls, have, still) {
     if (im) { im.onload = im.onerror = null; im.src = ""; }
   } };
   const next = (i) => {
-    if (i >= todo.length) { ctl.im = null; return; }
+    if (i >= todo.length) { ctl.im = null; if (done) done(); return; }
     const im = ctl.im = new Image();
-    im.onload = () => { ctl.im = null; if (still()) img.src = todo[i]; };
-    im.onerror = () => next(i + 1);
+    const show = () => {
+      if (ctl.im !== im) return;
+      ctl.im = null;
+      if (!still()) return;
+      img.src = todo[i];
+      if (done) done();
+    };
+    im.onload = () => { if (typeof im.decode === "function") im.decode().then(show, show); else show(); };
+    im.onerror = () => { if (ctl.im !== im) return; if (bad) bad.push(todo[i]); next(i + 1); };
     im.src = todo[i];
   };
   next(0);
@@ -5531,10 +5622,12 @@ function lbFit(img, p) {
   img.style.aspectRatio = ar ? String(ar) : "";
 }
 // The reader would rather spend less data: Save-Data on, or a connection the
-// browser rates below 4G. No sharper carousel copy after the first.
+// browser rates slow-2g, 2g or 3g. No sharper carousel copy after the first,
+// and a phone's carousel stays as it was (heroPhone). A browser with no
+// navigator.connection (Safari) is never lean.
 const dataLean = () => {
   const c = navigator.connection;
-  return !!(c && (c.saveData || (c.effectiveType && c.effectiveType !== "4g")));
+  return !!(c && (c.saveData || /^(?:slow-2g|2g|3g)$/.test(c.effectiveType || "")));
 };
 // A things-to-do row's thumb: 330px covers its 84x58 slot (68x50 on a phone)
 // at 3x for most shapes; a panorama, which object-fit: cover draws wider than
