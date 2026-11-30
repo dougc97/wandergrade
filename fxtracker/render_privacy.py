@@ -7,6 +7,11 @@ says where:
   * Analytics: server.py _analytics_tag() — Cloudflare Web Analytics'
     beacon.min.js from static.cloudflareinsights.com, which reports to
     cloudflareinsights.com/cdn-cgi/rum; no cookie or storage of its own.
+  * Globe counts: app.js wlCount posts "globe_open" (the globe's first paint
+    in a page view) or "globe_image" (a globe share image made) to server.py
+    POST /api/count, without credentials or a referrer; fxtracker/usecount.py
+    adds one to uc:<event>:<day> in Upstash (400 days), nothing else kept;
+    GET /api/count reads the totals back (unlinked).
   * The reader's browser: app.js's localStorage keys (fx_*, wg_*), the
     session counter in sessionStorage, and public/sw.js's offline cache.
   * Country: server.py /api/geo reads Cloudflare's CF-IPCountry header
@@ -57,7 +62,7 @@ newsletter load (computed from the code) is named here.
 
 import html
 
-UPDATED = "2026-11-24"
+UPDATED = "2026-11-30"
 CONTACT = "hello@wandergrade.com"
 
 # Named on the page, host by host: the test computes the same list from the
@@ -115,7 +120,10 @@ def privacy():
              "<p>Cloudflare Web Analytics counts page views and how fast pages load. It sets no cookies "
              "and stores nothing in your browser, and Cloudflare says it doesn't fingerprint you or follow "
              "you across sites. No Google Analytics, no ad pixels.</p>",
-             _hosts(ANALYTICS_HOSTS)),
+             _hosts(ANALYTICS_HOSTS),
+             "<p>When the Wander List shows the globe, or you make a globe share image, the site adds one to "
+             "that day's count. The count carries nothing about you (no ID, no cookie, no page address), "
+             "and the site keeps no IP address with it.</p>"),
 
         _sec("country", "Your country",
              "<p>Until you've set a home country, Cloudflare, which every request passes through, tells "

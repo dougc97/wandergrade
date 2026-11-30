@@ -69,6 +69,12 @@ class H(BaseHTTPRequestHandler):
                 old = DB.get(cmd[1])
                 DB[cmd[1]] = (str(cur), old[1] if old else None)
                 res = cur
+            elif op == "INCRBY":
+                # as INCR, by cmd[2]; a key's TTL is kept, a missing key gets none
+                cur = int(_alive(cmd[1]) or 0) + int(cmd[2])
+                old = DB.get(cmd[1])
+                DB[cmd[1]] = (str(cur), old[1] if old else None)
+                res = cur
             elif op == "SCAN":
                 # SCAN cursor [MATCH pat] [COUNT n] -> [next_cursor, keys], as
                 # Upstash returns it (cursor a string, "0" when done). The

@@ -1,0 +1,850 @@
+// wander_globe_check.mjs — the Wander List's Map | 🌍 Globe view in a real browser (round 20).
+// Usage (a LOCAL server only; accounts on, so "Save this map" shows over the map from 561px):
+//   /usr/bin/python3 scripts/mock_upstash.py 8931 &
+//   UPSTASH_REDIS_REST_URL=http://127.0.0.1:8931 UPSTASH_REDIS_REST_TOKEN=mock RESEND_API_KEY=mock FX_PUBLIC=1 \
+//     /usr/bin/python3 server.py 8950 &
+//   WG_BASE=http://127.0.0.1:8950 WG_CASE=switch WG_W=390 CDP_TIMEOUT=50 node cdp.mjs ./wander_globe_check.mjs
+// WG_W     viewport width (<=560 runs as a phone: touch, phone UA, 2x)     WG_DARK=1  dark theme (default light)
+// WG_SHOT=1  switch: screenshots of Map and Globe view to scripts/dev/shots/wg-<view>-<W>-<theme>.png
+// WG_SEED  JSON object of localStorage set before the first load (string values stored as they are,
+//          anything else JSON.stringify'd); default: 34 been + 3 want to go (plus wg_wlview=globe in
+//          prepaint and the globe cases; draw: Been FR, DE, JP + Want PE). Kept across this run's
+//          reloads (seeded once per tab), except in prepaint, which is cold every load.
+// WG_CASE
+//   switch         press Globe: the box is min(width, 480) tall, the flat svg and ＋/－ hidden, ⛶/⌂ and
+//                  "Save this map" where they were, html[data-wlv] and wg_wlview set; reload: still Globe;
+//                  press Map: today's box back, attribute and key gone.
+//   switch_zoomed  a continent chip zooms the map, then Globe and Map are pressed with 4px of pointer
+//                  movement between down and up: each press switches; then a pan of the zoomed flat map
+//                  and a press on Globe: it still switches (a pan's leftover click guard can't eat it).
+//   prepaint       wg_wlview=globe seeded, cold, a slow link (150 ms, 1.6 Mbps): the first paint (app.js
+//                  blocked) has #visitedMap at its final height; no layout shift from the map box, and CLS
+//                  not worse than WG_REF (the base tree's server) with the same seed (0 where the base's is 0).
+//  The globe (Task 7; these seed wg_wlview=globe unless WG_SEED says otherwise):
+//   draw           Been FR, DE, JP + Want PE: the box (role img) in the map, canvas round(box x dpr), Been pixels
+//                  G_HL x L, Want WISH_GLOBE_RGB x L; the same pixels with html[data-theme] light and dark.
+//   drag           a sideways drag (mouse; touch on a phone) turns it by dx / r, a mouse's up/down tilts on release,
+//                  the spin stops, the last frame sharp; the page doesn't scroll.
+//   touch_scroll   (phone) a continent chip zooms the flat map (inline touch-action none), then a vertical swipe
+//                  that starts on the globe scrolls the page and turns nothing (host touch-action pan-y); again in
+//                  full screen: nothing turns, no error.
+//   spin           6°/s ±30% over 5 s at the spin's scale; a drag stops it for good (sharp); a hidden page runs no
+//                  spin frames and resumes; WG_RM=1 (reduced motion): no spin frame ever.
+//   home           turned by a drag, ⌂ re-centres on the Been countries, sharp; the flat map's zoom untouched.
+//   fs             ⛶ in Globe view: a bigger canvas at round(box x dpr), a round disc; ✕ and Esc back to the box.
+//   isolation      a plain wheel over the globe scrolls the page and shows no "⌘ + scroll" hint; after a continent
+//                  chip, a drag on the globe leaves the flat map's zoom alone; a click / tap marks nothing.
+//   marks_change_elsewhere  turned by a drag, then marks change from a Top Picks map card, Bulk add, Clear all +
+//                  Undo, an account merge: the globe repaints with them, its rotation and spin state kept, box and
+//                  switch still in the map. WG_PART=shared: a cold ?v=FR,JP with the viewer's own Want PE.
+//   resize_mid_drag  a mouse drag held through 390 -> 768 -> 1280; a touch drag through 390x844 -> 844x390 ended by
+//                  touchCancel; ⛶ open/close mid spin: canvas round(box x dpr), the disc round, the drag ends clean.
+//   heavy_traveller  120 Been (20 tiny islands, England, Scotland), 4x CPU: p90 drag frame <= 33 ms (WG_DPR=2: a 2x
+//                  desktop screen).
+//  The share image (Task 8):
+//   share_image    Globe view: 📸 saves wandergrade-wander-list-story-globe.png, 4320x7680, globe pixels (sea, land,
+//                  Been, Want) in the band y 3320-5400 at each globe's centre, the flags band as full as Map view's;
+//                  Map view: wandergrade-wander-list-story.png as before, a Want-only place #fb923c.
+//  Accessibility (Task 10; Map by default):
+//   a11y           Tab reaches the switch once, on its checked button (roving tabindex), and leaves it with the
+//                  next Tab; arrows switch views and move focus, aria-checked following; the accessibility tree
+//                  has the radiogroup "View" with radios "Map" and "Globe", in Globe view the img named
+//                  wlgLabel(...) and no flat-map img; with focus on the switch an account-merge render keeps it
+//                  there (no scroll) and renames the globe; ⌂ and ⛶ keep their names; both buttons >= 24x24.
+//  The counts (Task 9):
+//   counts         a cold Globe load sends one POST /api/count "globe_open" (no credentials, no referrer, 204);
+//                  Map and back, a drag, ⛶ in and out: no second one; a globe story image sends "globe_image",
+//                  Map view's image nothing; GET /api/count (no-store) shows today's two numbers up by one each.
+// Prints PASS/FAIL lines; the cdp.mjs errors list must be empty too.
+const LIST = ["AR","AT","BS","BO","BA","BR","CA","CL","CN","CO","CZ","DO","GB-ENG","FR","DE","GR","GT","HU","IS","IT",
+  "JP","MX","MA","PE","PL","PT","PR","SK","ES","SE","CH","TH","US","VN"];
+const WANT = ["NZ", "KE", "PE"];
+export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot }) => {
+  const base = process.env.WG_BASE || 'http://127.0.0.1:8950', W = +(process.env.WG_W || 1280), phone = W <= 560;
+  const kase = process.env.WG_CASE || 'switch', dark = process.env.WG_DARK === '1';
+  const GLOBE = ['draw', 'drag', 'touch_scroll', 'spin', 'home', 'fs', 'isolation', 'marks_change_elsewhere', 'resize_mid_drag', 'heavy_traveller',
+    'share_image', 'counts'];
+  const seedObj = process.env.WG_SEED ? JSON.parse(process.env.WG_SEED)
+    : kase === 'draw' ? { fx_visited: ['FR', 'DE', 'JP'], fx_wishlist: ['PE'], wg_wlview: 'globe' }
+    : Object.assign({ fx_visited: LIST, fx_wishlist: WANT }, GLOBE.includes(kase) || kase === 'prepaint' ? { wg_wlview: 'globe' } : {});
+  const rm = process.env.WG_RM === '1';
+  const results = [];
+  const ok = (c, m) => { results.push(!!c); console.log((c ? '  PASS  ' : '  FAIL  ') + m); };
+  const url = (b = base) => b + '/?tab=visited&cb=' + Date.now();
+  await setSize(W, phone ? 844 : 900, phone);
+  const media = (rmOn) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' },
+    { name: 'prefers-reduced-motion', value: rmOn ? 'reduce' : 'no-preference' }] });
+  await scheme(dark);
+  await media(rm);
+  await send('Network.enable');
+  await send('Network.setCacheDisabled', { cacheDisabled: true });
+  const seedJs = Object.entries(seedObj).map(([k, v]) =>
+    `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(typeof v === 'string' ? v : JSON.stringify(v))});`).join(' ');
+  const cold = kase === 'prepaint';
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: cold
+    ? `try { localStorage.clear(); ${seedJs} } catch (e) {}`
+    : `try { if (!sessionStorage.getItem('__wgseeded')) { localStorage.clear(); ${seedJs} sessionStorage.setItem('__wgseeded', '1'); } } catch (e) {}` });
+
+  const ready = async () => {
+    for (let i = 0; i < 60; i++) {
+      const r = await evaluate(`(function(){ return !!(document.querySelector('#visitedMap > svg') && document.querySelector('#visitedMap .wlview')); })()`);
+      if (r === true) return true;
+      await sleep(200);
+    }
+    return false;
+  };
+  const geo = `(function(){ const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect();
+      return { t: +b.top.toFixed(1), b: +b.bottom.toFixed(1), l: +b.left.toFixed(1), r: +b.right.toFixed(1), h: +b.height.toFixed(1), w: +b.width.toFixed(1) }; };
+    const map = document.getElementById('visitedMap'), svg = map && map.querySelector(':scope > svg');
+    const z = (k) => map && map.querySelector('.mapzoom [data-z="' + k + '"]');
+    const ui = map && map.querySelector('.wlview'), bs = ui ? [...ui.querySelectorAll('[role="radio"]')] : [];
+    let key = null; try { key = localStorage.getItem('wg_wlview'); } catch (e) {}
+    return { map: r(map), svgDisp: svg && getComputedStyle(svg).display, zin: z('in') && getComputedStyle(z('in')).display,
+      zout: z('out') && getComputedStyle(z('out')).display, fs: r(z('fs')), reset: r(z('reset')), zoom: r(map && map.querySelector('.mapzoom')),
+      vsave: (function(){ const s = document.getElementById('visitedSaveRow'); return s && getComputedStyle(s).display !== 'none' ? r(s) : null; })(),
+      wl: r(ui), inMap: !!ui && ui.parentElement === map, btns: bs.map((b) => ({ v: b.dataset.v, checked: b.getAttribute('aria-checked'), tab: b.getAttribute('tabindex'), r: r(b) })),
+      attr: document.documentElement.getAttribute('data-wlv'), key, zoomed: !!map && map.classList.contains('zoomed'),
+      zx: map && map._zoom ? +map._zoom.x.toFixed(1) : null, y: Math.round(scrollY) }; })()`;
+  const same = (a, b) => (!a && !b) || (a && b && Math.abs(a.t - b.t) < 0.6 && Math.abs(a.l - b.l) < 0.6 && Math.abs(a.h - b.h) < 0.6 && Math.abs(a.w - b.w) < 0.6);
+  const checked = (g) => ((g.btns || []).find((b) => b.checked === 'true') || {}).v;
+  const centre = (g, v) => { const b = (g.btns || []).find((x) => x.v === v); return b ? [Math.round(b.r.l + b.r.w / 2), Math.round(b.r.t + b.r.h / 2)] : null; };
+  // A real press: mouse at desktop widths, touch on a phone; dx px of movement between down and up.
+  const press = async (x, y, dx = 0) => {
+    if (phone) {
+      await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      if (dx) { await sleep(30); await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + dx, y }] }); }
+      await sleep(30);
+      await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } else {
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+      if (dx) await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + dx, y, button: 'left', buttons: 1 });
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x + dx, y, button: 'left', buttons: 0, clickCount: 1 });
+    }
+    await sleep(450);
+  };
+  // A drag across the map (a pan once it is zoomed).
+  const drag = async (x, y, dx) => {
+    const steps = 8;
+    if (phone) {
+      await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      for (let i = 1; i <= steps; i++) { await sleep(16); await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + dx * i / steps, y }] }); }
+      await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } else {
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+      for (let i = 1; i <= steps; i++) { await sleep(16); await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + dx * i / steps, y, button: 'left', buttons: 1 }); }
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x + dx, y, button: 'left', buttons: 0, clickCount: 1 });
+    }
+    await sleep(450);
+  };
+  const mapInView = async () => { await evaluate(`(function(){ const m = document.getElementById('visitedMap'); window.scrollTo(0, Math.max(0, scrollY + m.getBoundingClientRect().top - 120)); return 1; })()`); await sleep(300); };
+  const tag = `${kase}, ${W}px, ${dark ? 'dark' : 'light'}`;
+
+  if (kase === 'switch') {
+    await nav(url(), 2500);
+    ok(await ready(), 'the map and its switch are drawn');
+    await mapInView();
+    const a = await evaluate(geo);
+    if (!a || a.EXC) { ok(false, 'geometry ' + JSON.stringify(a)); return; }
+    ok(a.attr === null && a.key === null && checked(a) === 'map' && a.inMap && a.svgDisp === 'block',
+       `Map by default: no data-wlv, no wg_wlview, Map checked, the switch inside #visitedMap (${a.attr}, ${a.key}, ${checked(a)}, ${a.inMap})`);
+    ok(a.btns.every((b) => b.r.h >= 24 && b.r.w >= 24), 'both buttons at least 24x24 ' + JSON.stringify(a.btns.map((b) => [b.r.w, b.r.h])));
+    // where it sits: top left at every width (phones: its two icons), clear of ⌂/⛶ and "Save this map"
+    const clear = (g) => g.wl.r <= g.zoom.l - 8 && (!g.vsave || g.vsave.b <= g.wl.t || g.vsave.t >= g.wl.b || g.vsave.r <= g.wl.l || g.vsave.l >= g.wl.r);
+    ok(Math.abs(a.wl.t - a.map.t - 10) < 0.6 && Math.abs(a.wl.l - a.map.l - 10) < 0.6 && (!phone || a.wl.w <= 80) && clear(a),
+       `top 10px, left 10px${phone ? ', its icons only' : ''} (top +${(a.wl.t - a.map.t).toFixed(1)}, left +${(a.wl.l - a.map.l).toFixed(1)}, ${a.wl.w}x${a.wl.h}), clear of the zoom column and "Save this map"`);
+    // what it covers on the flat map: no country whose whole shape lies under it (a tap there can't reach it)
+    const hid = await evaluate(`(function(){ const ui = document.querySelector('#visitedMap .wlview').getBoundingClientRect(), out = [];
+      for (const p of document.querySelectorAll('#visitedMap > svg path[data-iso]')) { const b = p.getBoundingClientRect();
+        if (b.width && b.left >= ui.left && b.right <= ui.right && b.top >= ui.top && b.bottom <= ui.bottom) out.push(p.getAttribute('data-iso')); }
+      return out; })()`);
+    ok(Array.isArray(hid) && hid.length === 0, `Map view: no country wholly under the switch (${JSON.stringify(hid)})`);
+    const th = dark ? 'dark' : 'light';
+    if (process.env.WG_SHOT === '1') console.log('  shot ' + await shot(`wg-map-${W}-${th}`));
+    const p = centre(a, 'globe');
+    await press(p[0], p[1]);
+    const b = await evaluate(geo);
+    if (process.env.WG_SHOT === '1') console.log('  shot ' + await shot(`wg-globe-${W}-${th}`));
+    ok(b.attr === 'globe' && b.key === 'globe' && checked(b) === 'globe' && b.btns.find((x) => x.v === 'globe').tab === '0',
+       `pressed Globe: data-wlv ${b.attr}, wg_wlview ${b.key}, ${checked(b)} checked and the Tab stop`);
+    ok(Math.abs(b.map.h - Math.min(b.map.w, 480)) < 0.6, `Globe box: ${b.map.h}px tall for ${b.map.w}px wide (want ${Math.min(b.map.w, 480)})`);
+    ok(b.svgDisp === 'none' && b.zin === 'none' && b.zout === 'none', `the flat svg and ＋/－ hidden (${b.svgDisp}, ${b.zin}, ${b.zout})`);
+    ok(same(a.fs, b.fs) && same(a.vsave, b.vsave) && Math.abs(a.map.t - b.map.t) < 0.6,
+       `⛶ and "Save this map" where they were (fs ${JSON.stringify(a.fs)} -> ${JSON.stringify(b.fs)}, vsave ${JSON.stringify(a.vsave)} -> ${JSON.stringify(b.vsave)})`);
+    // ⌂ stays, right under ⛶ (32px + the 6px gap): where it already was below 761px (＋/－ hidden there in
+    // both views); from 761px it moves up into the slot ＋/－ leave, as on a phone.
+    ok(b.reset && Math.abs(b.reset.t - b.fs.t - 38) < 0.6 && Math.abs(b.reset.l - b.fs.l) < 0.6 && (W > 760 || same(a.reset, b.reset)),
+       `⌂ right under ⛶ (+${b.reset && (b.reset.t - b.fs.t).toFixed(1)}px; Map view +${a.reset && (a.reset.t - a.fs.t).toFixed(1)}px)`);
+    ok(same(a.wl, b.wl) && clear(b), `the switch where it was, under the pointer that pressed it (${JSON.stringify(a.wl)} -> ${JSON.stringify(b.wl)})`);
+    await nav(url(), 2500);
+    ok(await ready(), 'reloaded');
+    await mapInView();
+    const c = await evaluate(geo);
+    ok(c.attr === 'globe' && checked(c) === 'globe' && Math.abs(c.map.h - Math.min(c.map.w, 480)) < 0.6 && c.svgDisp === 'none',
+       `reload: still Globe (${c.attr}, ${checked(c)} checked, ${c.map.h}px tall, svg ${c.svgDisp})`);
+    const q = centre(c, 'map');
+    await press(q[0], q[1]);
+    const d = await evaluate(geo);
+    ok(d.attr === null && d.key === null && checked(d) === 'map' && Math.abs(d.map.h - a.map.h) < 0.6 && d.svgDisp === 'block'
+       && d.zin === a.zin && d.zout === a.zout,
+       `pressed Map: today's box back (${d.map.h}px, was ${a.map.h}), svg ${d.svgDisp}, ＋/－ ${d.zin}/${d.zout}, data-wlv ${d.attr}, key ${d.key}`);
+  } else if (kase === 'switch_zoomed') {
+    await nav(url(), 2500);
+    ok(await ready(), 'the map and its switch are drawn');
+    // a continent chip zooms the flat map (Europe: 15 of the 34 marks)
+    const chip = await evaluate(`(function(){ const c = document.querySelector('#visitedStats .contchip[data-cont="EU"]') || document.querySelector('#visitedStats .contchip:not(.clear)');
+      if (!c) return null; c.click(); return c.dataset.cont; })()`);
+    await sleep(900);
+    await mapInView();
+    const a = await evaluate(geo);
+    ok(chip && a.zoomed, `a continent chip (${chip}) zoomed the flat map (zoomed ${a.zoomed})`);
+    let p = centre(a, 'globe');
+    await press(p[0], p[1], 4);
+    const b = await evaluate(geo);
+    ok(b.attr === 'globe' && checked(b) === 'globe', `zoomed: Globe pressed with 4px of movement switches (${b.attr}, ${checked(b)})`);
+    p = centre(b, 'map');
+    await press(p[0], p[1], 4);
+    const c = await evaluate(geo);
+    ok(c.attr === null && checked(c) === 'map' && c.zoomed, `zoomed: Map pressed the same way switches back (${c.attr}, ${checked(c)}), still zoomed`);
+    // a pan of the zoomed flat map, then a plain press on Globe. WG_NORELEASE=1 takes wlgRelease off first,
+    // to show it is what keeps that click (the last two lines then FAIL).
+    if (process.env.WG_NORELEASE === '1') await evaluate(`(function(){ const m = document.getElementById('visitedMap');
+      m.removeEventListener('pointerup', wlgRelease, true); m.removeEventListener('pointercancel', wlgRelease, true); return 1; })()`);
+    const mx = Math.round(c.map.l + c.map.w * 0.5), my = Math.round(c.map.t + c.map.h * 0.55);
+    await drag(mx, my, -60);
+    const d = await evaluate(geo);
+    ok(d.zx !== null && Math.abs(d.zx - c.zx) > 1, `the flat map panned (${c.zx} -> ${d.zx})`);
+    p = centre(d, 'globe');
+    await press(p[0], p[1]);
+    const e = await evaluate(geo);
+    ok(e.attr === 'globe' && checked(e) === 'globe', `after a pan, a press on Globe still switches (${e.attr}, ${checked(e)})`);
+    p = centre(e, 'map');
+    await press(p[0], p[1]);
+    const f = await evaluate(geo);
+    ok(f.attr === null && checked(f) === 'map', `and Map back (${f.attr}, ${checked(f)})`);
+  } else if (kase === 'prepaint') {
+    const ref = process.env.WG_REF;
+    await send('Network.emulateNetworkConditions', { offline: false, latency: 150, downloadThroughput: 1600 * 1000 / 8, uploadThroughput: 1600 * 1000 / 8 });
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__cls = 0; window.__shifts = []; new PerformanceObserver((l) => { for (const e of l.getEntries()) if (!e.hadRecentInput) { window.__cls += e.value; window.__shifts.push({ t: Math.round(e.startTime), v: +e.value.toFixed(4), src: (e.sources || []).map((s) => (s.node && (s.node.id ? '#' + s.node.id : s.node.tagName + '.' + (s.node.className || ''))) || '?').slice(0, 3) }); } }).observe({ type: 'layout-shift', buffered: true });` });
+    const mapH = `(function(){ const m = document.getElementById('visitedMap'); const b = m && m.getBoundingClientRect();
+      return { h: b ? +b.height.toFixed(1) : null, w: b ? +b.width.toFixed(1) : null, t: b ? +b.top.toFixed(1) : null, attr: document.documentElement.getAttribute('data-wlv'),
+               cls: +(window.__cls || 0).toFixed(4), shifts: window.__shifts || [], svg: !!(m && m.querySelector(':scope > svg')) }; })()`;
+    // first paint: app.js blocked, so only the served page, its CSS and the head script
+    await send('Network.setBlockedURLs', { urls: ['*/app.js*'] });
+    await nav(url(), 1500);
+    const first = await evaluate(mapH);
+    await send('Network.setBlockedURLs', { urls: [] });
+    await nav(url(), 4000);
+    await ready();
+    const fin = await evaluate(mapH);
+    ok(first && first.attr === 'globe' && fin.attr === 'globe', `wg_wlview=globe: html[data-wlv] set at first paint (${first && first.attr})`);
+    ok(first && Math.abs(first.h - fin.h) < 0.6 && Math.abs(fin.h - Math.min(fin.w, 480)) < 0.6 && fin.svg,
+       `#visitedMap at first paint ${first && first.h}px = drawn ${fin.h}px (= min(${fin.w}, 480))`);
+    let refCls = null;
+    if (ref) {
+      await nav(url(ref), 4000);
+      await sleep(500);
+      const r = await evaluate(mapH);
+      refCls = r ? r.cls : null;
+      console.log('  base: ' + JSON.stringify({ cls: r && r.cls, h: r && r.h, shifts: r && r.shifts }));
+    }
+    console.log('  tip: ' + JSON.stringify({ cls: fin.cls, shifts: fin.shifts }));
+    // The globe box itself never shifts; what the base tree shifts (the stats and chips filling in under a
+    // long list move #subscribe) may remain, never more than the base's.
+    const own = fin.shifts.filter((x) => x.src.some((n) => /visitedMap|vmapwrap|vrow|visitedStats|tab-visited/.test(n)));
+    ok(own.length === 0 && (refCls === null ? fin.cls === 0 : fin.cls <= refCls) && (refCls !== 0 || fin.cls === 0),
+       `CLS ${fin.cls}, none from the map box (base with the same seed: ${refCls})`);
+  } else if (kase === 'a11y') {
+    await nav(url(), 2500);
+    ok(await ready(), 'the map and its switch are drawn');
+    await mapInView();
+    await send('Accessibility.enable');
+    const key = async (k, code, vk, mods = 0) => {
+      await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: k, code, windowsVirtualKeyCode: vk, modifiers: mods });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: vk, modifiers: mods });
+      await sleep(250);
+    };
+    const st = `(function(){ const a = document.activeElement, b = _wlg.btns, map = document.getElementById('visitedMap');
+      const tabbable = [...map.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')]
+        .filter((e) => e.tabIndex >= 0 && !e.disabled && e.getClientRects().length);
+      const rect = (e) => { const r = e.getBoundingClientRect(); return [+r.width.toFixed(1), +r.height.toFixed(1)]; };
+      const nm = (e) => e ? (e.getAttribute('aria-label') || e.getAttribute('title') || '') : null;
+      return { view: wlView(), focus: a === b.map ? 'map' : a === b.globe ? 'globe' : (a && a.closest && a.closest('#visitedMap') ? 'map-other' : (a ? a.tagName : null)),
+        checked: [b.map.getAttribute('aria-checked'), b.globe.getAttribute('aria-checked')], tabs: [b.map.tabIndex, b.globe.tabIndex],
+        inTab: tabbable.filter((e) => e === b.map || e === b.globe).map((e) => e.dataset.v), sizes: [rect(b.map), rect(b.globe)],
+        home: nm(map.querySelector('.mapzoom [data-z="reset"]')), full: nm(map.querySelector('.mapzoom [data-z="fs"]')),
+        label: _wlg.box ? _wlg.box.getAttribute('aria-label') : null, want: typeof wlgLabel === 'function' ? wlgLabel(visited.size, wishlist.size) : 'wlgLabel missing', y: Math.round(scrollY),
+        prev: (function(){ const i = tabbable.indexOf(b[wlView()]); return i > 0 ? i - 1 : -1; })() }; })()`;
+    // the accessibility tree: the switch, its radios, the images, and the buttons' names (ignored nodes left out)
+    const ax = async () => { const r = await send('Accessibility.getFullAXTree'); const nodes = (r.result && r.result.nodes) || [];
+      const live = nodes.filter((n) => !n.ignored), byId = new Map(nodes.map((n) => [n.nodeId, n]));
+      const role = (n) => n.role && n.role.value, name = (n) => (n.name && n.name.value) || '';
+      const prop = (n, k) => ((n.properties || []).find((p) => p.name === k) || { value: {} }).value.value;
+      const group = live.find((n) => role(n) === 'radiogroup' && name(n) === 'View');
+      const under = (n, acc = []) => { for (const c of n.childIds || []) { const x = byId.get(c); if (x) { if (!x.ignored) acc.push(x); under(x, acc); } } return acc; };
+      const radios = group ? under(group).filter((n) => role(n) === 'radio').map((n) => [name(n), String(prop(n, 'checked'))]) : null;
+      return { group: !!group, radios, imgs: live.filter((n) => role(n) === 'image' || role(n) === 'img').map(name),
+        buttons: live.filter((n) => role(n) === 'button').map(name) }; };
+    let a = await evaluate(st);
+    ok(a.view === 'map' && a.checked.join() === 'true,false' && a.tabs.join() === '0,-1' && a.inTab.join() === 'map',
+       `Map view: Map checked, the switch's one Tab stop is Map ${JSON.stringify({ checked: a.checked, tabs: a.tabs, inTab: a.inTab })}`);
+    ok(a.sizes.every(([w, h]) => w >= 24 && h >= 24), `both switch buttons at least 24x24 ${JSON.stringify(a.sizes)}`);
+    const t0 = await ax();
+    ok(t0.group && JSON.stringify(t0.radios) === JSON.stringify([['Map', 'true'], ['Globe', 'false']]) && t0.imgs.includes('Your travel map'),
+       `the tree: radiogroup "View" with radios ${JSON.stringify(t0.radios)}; the flat map's img ${JSON.stringify(t0.imgs)}`);
+    const names0 = [a.home, a.full];
+    ok(a.home && a.full && t0.buttons.includes(a.home) && t0.buttons.includes(a.full), `⌂ "${a.home}" and ⛶ "${a.full}" named in the tree`);
+    // Tab into the switch from the stop before it, through it in one Tab, and Shift+Tab back
+    // (the stop before it in the page: the switch is the map's first, before ⛶/⌂)
+    await evaluate(`(function(){
+      const t = [...document.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')].filter((e) => e.tabIndex >= 0 && !e.disabled && e.getClientRects().length);
+      const i = t.indexOf(_wlg.btns[wlView()]); (t[i - 1] || document.body).focus({ preventScroll: true }); return i; })()`);
+    await key('Tab', 'Tab', 9);
+    const f1 = (await evaluate(st)).focus;
+    await key('Tab', 'Tab', 9);
+    const f2 = (await evaluate(st)).focus;
+    await key('Tab', 'Tab', 9, 8);
+    const f3 = (await evaluate(st)).focus;
+    ok(f1 === 'map' && f2 !== 'globe' && f2 !== 'map' && f3 === 'map', `Tab lands on Map, the next Tab leaves the switch (${f2}), Shift+Tab comes back (${f1}, ${f3})`);
+    // arrows: select and focus the other option
+    await key('ArrowRight', 'ArrowRight', 39);
+    a = await evaluate(st);
+    const right = [a.view, a.focus, a.checked.join(), a.tabs.join()];
+    await key('ArrowLeft', 'ArrowLeft', 37);
+    a = await evaluate(st);
+    const left = [a.view, a.focus, a.checked.join(), a.tabs.join()];
+    await key('ArrowDown', 'ArrowDown', 40);
+    await sleep(500);
+    a = await evaluate(st);
+    const down = [a.view, a.focus, a.checked.join(), a.tabs.join()];
+    ok(right.join('|') === 'globe|globe|false,true|-1,0' && left.join('|') === 'map|map|true,false|0,-1' && down.join('|') === 'globe|globe|false,true|-1,0',
+       `arrows switch and move focus: → ${right}, ← ${left}, ↓ ${down}`);
+    const t1 = await ax();
+    ok(JSON.stringify(t1.radios) === JSON.stringify([['Map', 'false'], ['Globe', 'true']]) && t1.imgs.includes(a.want) && a.label === a.want
+       && !t1.imgs.includes('Your travel map'),
+       `Globe view: radios ${JSON.stringify(t1.radios)}; the img "${a.label}" and no flat-map img ${JSON.stringify(t1.imgs)}`);
+    ok(a.home === names0[0] && a.full === names0[1] && t1.buttons.includes(a.home) && t1.buttons.includes(a.full),
+       `⌂ and ⛶ keep their names in Globe view ("${a.home}", "${a.full}")`);
+    // an account merge lands while the switch has focus: the map is redrawn, focus stays, the globe is renamed
+    const iso = await evaluate(`(function(){ return ['FI', 'EE', 'LT', 'LV', 'IE', 'EG', 'JO', 'OM'].find((i) => !visited.has(i) && !wishlist.has(i)); })()`);
+    const y0 = a.y;
+    await evaluate(`(async function(){ await acctMergeDown({ visited: [...ownVisited()], wishlist: [...loadWishlist(), ${JSON.stringify(iso)}] }); return 1; })()`);
+    await sleep(500);
+    const b = await evaluate(st);
+    ok(b.focus === 'globe' && b.label === b.want && b.label !== a.label && b.y === y0 && (await evaluate(`wishlist.has(${JSON.stringify(iso)})`)) === true,
+       `an account merge adding Want ${iso}: focus still on Globe (${b.focus}), no scroll (${y0} -> ${b.y}), renamed "${b.label}"`);
+    // the same on Map: a merge render keeps focus on the Map button. Another addition: signed out there's
+    // no sync base, so a merge only ever adds (a removal would render nothing and POST /api/auth/sync)
+    await key('ArrowLeft', 'ArrowLeft', 37);
+    const iso2 = await evaluate(`(function(){ return ['FI', 'EE', 'LT', 'LV', 'IE', 'EG', 'JO', 'OM'].find((i) => !visited.has(i) && !wishlist.has(i)); })()`);
+    const y1 = (await evaluate(st)).y;
+    await evaluate(`(async function(){ await acctMergeDown({ visited: [...ownVisited()], wishlist: [...loadWishlist(), ${JSON.stringify(iso2)}] }); return 1; })()`);
+    await sleep(400);
+    const c = await evaluate(st);
+    ok(c.view === 'map' && c.focus === 'map' && c.y === y1 && c.label === c.want && c.label !== b.label
+       && (await evaluate(`wishlist.has(${JSON.stringify(iso2)})`)) === true,
+       `Map view, a merge adding Want ${iso2}: focus still on Map (${c.focus}), no scroll (${y1} -> ${c.y}), the globe renamed "${c.label}"`);
+  } else if (GLOBE.includes(kase)) {
+    // ---- the globe (Task 7) ----
+    // spin frames counted from the first script on (requestAnimationFrame(wlgSpin) calls)
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__spinRaf = 0; (function () { const r0 = window.requestAnimationFrame;
+      window.requestAnimationFrame = function (f) { if (typeof wlgSpin === 'function' && f === wlgSpin) window.__spinRaf++; return r0.call(window, f); }; })();` });
+    const gst = `(function(){ const m = document.getElementById('visitedMap'), b = _wlg.box, cv = _wlg.cv;
+      const r = b && b.getBoundingClientRect();
+      return { view: wlView(), drawn: b && b.getAttribute('data-drawn'), role: b && b.getAttribute('role'),
+        ctr: _wlg.ctr && { lon: +_wlg.ctr.lon.toFixed(3), lat: +_wlg.ctr.lat.toFixed(3) }, scale: _wlg.scale, spin: _wlg.spin, raf: !!_wlg.raf,
+        drag: !!_wlg.drag, cv: cv && [cv.width, cv.height], box: b && [b.clientWidth, b.clientHeight], dpr: Math.min(devicePixelRatio || 1, 2),
+        boxIn: !!b && b.parentElement === m, uiIn: !!_wlg.ui && _wlg.ui.parentElement === m, touch: m && getComputedStyle(m).touchAction,
+        zoom: m && m._zoom ? JSON.stringify(m._zoom) : null, zoomed: !!m && m.classList.contains('zoomed'), fs: !!document.querySelector('.mapfs'),
+        visited: [...visited].sort().join(','), wishlist: [...wishlist].sort().join(','), y: Math.round(scrollY), frames: window.__spinRaf,
+        rect: r && { l: r.left, t: r.top, w: r.width, h: r.height, cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2) },
+        sharp: b ? wlgSharp(b.clientWidth, b.clientHeight) : null,
+        moveScale: Math.min(WLG_MOVE_SCALE, WLG_MOVE_SCALE * 480 / Math.min(b.clientWidth, b.clientHeight), wlgSharp(b.clientWidth, b.clientHeight)),
+        sharpSpin: WLG_SPIN_SHARP }; })()`;
+    // the globe's pixel (3x3 mean) at a place's centroid, or null on the far side; d = its distance from the centre in radii
+    const pxAt = (iso) => evaluate(`(function(){ const C = countryCentroids()[GUIDE_PARENT[${JSON.stringify(iso)}] || ${JSON.stringify(iso)}];
+      const b = _wlg.box, cv = _wlg.cv; if (!C || !b) return null; const v = wlgView(b.clientWidth, b.clientHeight), q = globeProject(C[0], C[1], v);
+      if (!q[2]) return null; const s = cv.width / b.clientWidth, x = Math.round(q[0] * s), y = Math.round(q[1] * s);
+      const d = cv.getContext('2d').getImageData(x - 1, y - 1, 3, 3).data; const o = [0, 0, 0];
+      for (let i = 0; i < 9; i++) { o[0] += d[i * 4]; o[1] += d[i * 4 + 1]; o[2] += d[i * 4 + 2]; }
+      return { c: o.map((v) => Math.round(v / 9)), d: +(Math.hypot(q[0] - v.cx, q[1] - v.cy) / v.r).toFixed(2) }; })()`);
+    const isBeen = (c) => !!c && c[1] > 40 && c[0] < c[1] * 0.2 && c[2] < c[1] * 0.6;
+    const isWant = (c) => !!c && c[0] > 100 && c[1] < c[0] * 0.65 && c[2] < c[1] * 0.5;
+    // the canvas's opaque extent (the disc), device px
+    const disc = `(function(){ const cv = _wlg.cv, W = cv.width, H = cv.height, d = cv.getContext('2d').getImageData(0, 0, W, H).data;
+      let x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (d[(y * W + x) * 4 + 3] >= 250) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      return { w: x1 - x0 + 1, h: y1 - y0 + 1 }; })()`;
+    const hash = `(function(){ const cv = _wlg.cv, d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data; let h = 0x811c9dc5;
+      for (let i = 0; i < d.length; i += 7) { h ^= d[i]; h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16); })()`;
+    const globeReady = async () => {
+      for (let i = 0; i < 60; i++) {
+        const r = await evaluate(`(function(){ return !!(_wlg.box && _wlg.box.isConnected && _wlg.box.getAttribute('data-drawn') === 'globe' && _wlg.cv.width > 0); })()`);
+        if (r === true) return true;
+        await sleep(200);
+      }
+      return false;
+    };
+    const sizeOK = (g) => !!g.cv && g.cv[0] === Math.round(g.box[0] * g.dpr) && g.cv[1] === Math.round(g.box[1] * g.dpr);
+    const wrapLon = (d) => ((d % 360) + 540) % 360 - 180;
+    const load = async (u = url()) => { await nav(u, 2500); ok(await ready() && await globeReady(), 'the map, its switch and the globe are drawn'); await mapInView(); };
+    const tchSwipe = async (pts) => {
+      await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: pts[0][0], y: pts[0][1] }] });
+      for (const p of pts.slice(1)) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: p[0], y: p[1] }] }); await sleep(16); }
+      await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await sleep(500);
+    };
+    const mouse = (type, x, y, buttons = 1) => send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' && !buttons ? 'none' : 'left', buttons, clickCount: 1 });
+
+    if (kase === 'draw') {
+      await media(true);                    // reduced motion: no spin, so the two themes' frames are the same view
+      await load();
+      let g = await evaluate(gst);
+      ok(g.view === 'globe' && g.role === 'img' && g.boxIn && g.uiIn && sizeOK(g),
+         `the globe box (role ${g.role}) inside #visitedMap with the switch, canvas ${g.cv} = round(box ${g.box} x ${g.dpr})`);
+      const fr = await pxAt('FR'), de = await pxAt('DE');
+      ok(isBeen(fr && fr.c) && isBeen(de && de.c), `Been in the site green: FR ${JSON.stringify(fr)}, DE ${JSON.stringify(de)}`);
+      const L = fr ? fr.c[1] / 125 : 0;
+      ok(fr && Math.abs(fr.c[0] - 10 * L) <= 14 && Math.abs(fr.c[2] - 40 * L) <= 14, `FR is G_HL x L (L ${L.toFixed(2)}: want ~[${Math.round(10 * L)},125L,${Math.round(40 * L)}])`);
+      // turn to Peru to see the Want colour (a view change, painted sharp)
+      await evaluate(`(function(){ const c = countryCentroids().PE; _wlg.ctr = { lon: c[0], lat: c[1] }; wlgPaint(false); return 1; })()`);
+      const pe = await pxAt('PE');
+      const L2 = pe ? pe.c[0] / 249 : 0;
+      ok(isWant(pe && pe.c) && Math.abs(pe.c[1] - 115 * L2) <= 16 && Math.abs(pe.c[2] - 22 * L2) <= 14,
+         `Want only in the warm colour: PE ${JSON.stringify(pe)} (WISH_GLOBE_RGB x ${L2.toFixed(2)})`);
+      const h1 = await evaluate(hash);
+      await evaluate(`(function(){ document.documentElement.setAttribute('data-theme', ${JSON.stringify(dark ? 'light' : 'dark')}); _wlg.baseKey = ''; wlgPaint(false); return 1; })()`);
+      const h2 = await evaluate(hash);
+      ok(h1 === h2, `the same pixels in the other theme (${h1} vs ${h2})`);
+      if (process.env.WG_SHOT === '1') { await evaluate(`(function(){ document.documentElement.setAttribute('data-theme', ${JSON.stringify(dark ? 'dark' : 'light')}); return 1; })()`);
+        console.log('  shot ' + await shot(`wg-globe-draw-${W}-${dark ? 'dark' : 'light'}`)); }
+    } else if (kase === 'drag') {
+      await load();
+      const g0 = await evaluate(gst), r = 0.43 * Math.min(g0.box[0], g0.box[1]);
+      const x = g0.rect.cx, y = g0.rect.cy;
+      if (!phone) {
+        await mouse('mouseMoved', x + 60, y, 0); await mouse('mousePressed', x + 60, y);
+        for (let k = 1; k <= 8; k++) { await mouse('mouseMoved', x + 60 - 15 * k, y - 5 * k); await sleep(30); }
+        await sleep(120);
+        const mid = await evaluate(gst);
+        await mouse('mouseReleased', x - 60, y - 40, 0);
+        await sleep(400);
+        const g1 = await evaluate(gst);
+        // the spin may have turned it a little between the reading and the press
+        const dlon = wrapLon(g1.ctr.lon - mid.ctr.lon), turned = wrapLon(mid.ctr.lon - g0.ctr.lon), want = 120 / r * 180 / Math.PI;
+        ok(Math.abs(turned - want) < want * 0.15 + 1 && Math.abs(dlon) < 0.01, `a 120px mouse drag to the left turns it ${turned.toFixed(1)}° (want ~${want.toFixed(1)}), at once`);
+        ok(mid.ctr.lat === g0.ctr.lat && g1.ctr.lat < g0.ctr.lat - 5 && mid.drag && !g1.drag,
+           `the drag's up/down tilts it once released (${g0.ctr.lat} during, ${g1.ctr.lat} after)`);
+        ok(mid.scale === mid.moveScale && g1.scale === g1.sharp && g1.spin === false && !g1.raf,
+           `drawn at ${mid.scale} while moving (move scale ${mid.moveScale}), ${g1.scale} after (dpr ${g1.dpr}); the spin stopped`);
+        ok(g1.y === g0.y && g1.visited === g0.visited && g1.wishlist === g0.wishlist, 'the page did not scroll; nothing marked');
+      } else {
+        const pts = []; for (let k = 0; k <= 10; k++) pts.push([x + 60 - 12 * k, y]);
+        await tchSwipe(pts);
+        const g1 = await evaluate(gst);
+        const turned = wrapLon(g1.ctr.lon - g0.ctr.lon);
+        ok(turned > 10 && g1.ctr.lat === g0.ctr.lat && !g1.drag && g1.spin === false && g1.scale === g1.sharp,
+           `a sideways touch drag turns it ${turned.toFixed(1)}°, no tilt, sharp after (${g1.scale}), spin stopped`);
+        ok(Math.abs(g1.y - g0.y) <= 1 && g1.visited === g0.visited, `the page stays (${g0.y} -> ${g1.y}); nothing marked`);
+        // sideways first, then up: once the drag is the globe's, its up/down tilts it on release (south comes up)
+        const pts2 = []; for (let k = 0; k <= 6; k++) pts2.push([x + 40 - 10 * k, y]); for (let k = 1; k <= 6; k++) pts2.push([x - 20, y - 12 * k]);
+        await tchSwipe(pts2);
+        const g2 = await evaluate(gst), wantLat = Math.max(-60, g1.ctr.lat - 72 / r * 180 / Math.PI);
+        ok(Math.abs(g2.ctr.lat - wantLat) < 1.5 && Math.abs(g2.y - g1.y) <= 1 && !g2.drag,
+           `a sideways-then-up touch drag tilts it on release (${g1.ctr.lat} -> ${g2.ctr.lat}, want ~${wantLat.toFixed(1)}); the page stays (${g1.y} -> ${g2.y})`);
+      }
+    } else if (kase === 'touch_scroll') {
+      if (!phone) { ok(false, 'touch_scroll runs at a phone width'); }
+      else {
+        await load();
+        const chip = await evaluate(`(function(){ const c = document.querySelector('#visitedStats .contchip[data-cont="EU"]') || document.querySelector('#visitedStats .contchip:not(.clear)');
+          if (!c) return null; c.click(); return c.dataset.cont; })()`);
+        await sleep(900);
+        await mapInView();
+        // a short sideways drag first: the spin stops, so the longitude only moves for a turn
+        let g = await evaluate(gst);
+        const hs = []; for (let k = 0; k <= 6; k++) hs.push([g.rect.cx + 30 - 10 * k, g.rect.cy]);
+        await tchSwipe(hs);
+        const g0 = await evaluate(gst);
+        ok(chip && g0.zoomed && g0.touch === 'pan-y pinch-zoom' && g0.spin === false,
+           `a continent chip (${chip}) zoomed the flat map (inline ${await evaluate(`document.getElementById('visitedMap').style.touchAction`)}), the host's computed touch-action is ${g0.touch}`);
+        const vs = []; for (let k = 0; k <= 12; k++) vs.push([g0.rect.cx, g0.rect.cy + 60 - 10 * k]);
+        await tchSwipe(vs);
+        const g1 = await evaluate(gst);
+        ok(g1.y > g0.y + 20, `a vertical swipe starting on the globe scrolls the page (${g0.y} -> ${g1.y})`);
+        ok(g1.ctr.lon === g0.ctr.lon && g1.ctr.lat === g0.ctr.lat && !g1.drag, `and turns nothing (${JSON.stringify(g0.ctr)} -> ${JSON.stringify(g1.ctr)})`);
+        // full screen
+        await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
+        await sleep(700);
+        const f0 = await evaluate(gst);
+        const fv = []; for (let k = 0; k <= 12; k++) fv.push([f0.rect.cx, f0.rect.cy + 60 - 10 * k]);
+        await tchSwipe(fv);
+        const f1 = await evaluate(gst);
+        ok(f0.fs && f1.ctr.lon === f0.ctr.lon && !f1.drag && sizeOK(f1), `in full screen a vertical swipe turns nothing either (${f0.ctr.lon} -> ${f1.ctr.lon}), touch-action ${f1.touch}`);
+        await evaluate(`(function(){ const c = document.querySelector('.mapfs-close'); if (c) c.click(); return 1; })()`);
+        await sleep(400);
+      }
+    } else if (kase === 'spin') {
+      await load();
+      if (rm) {
+        await sleep(2500);
+        const g = await evaluate(gst);
+        ok(g.frames === 0 && !g.raf && g.drawn === 'globe' && g.scale === g.sharp, `reduced motion: drawn (sharp, ${g.scale}), and no spin frame ever (${g.frames})`);
+      } else {
+        await sleep(600);
+        const a = await evaluate(gst);
+        await sleep(5000);
+        const b = await evaluate(gst);
+        const d = wrapLon(b.ctr.lon - a.ctr.lon);
+        ok(d < -21 && d > -39, `it spins westward ${d.toFixed(1)}° in 5 s (6°/s ±30%: -21..-39)`);
+        const want = b.sharpSpin ? b.sharp : b.moveScale;
+        ok(b.raf && b.scale === want, `spinning, drawn at ${b.scale} (want ${want}: WLG_SPIN_SHARP ${b.sharpSpin})`);
+        // a hidden page: no spin frames; shown again, it resumes
+        const hide = (on) => evaluate(`(function(){ Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${on} });
+          document.dispatchEvent(new Event('visibilitychange')); return document.hidden; })()`);
+        await hide(true);
+        const h0 = await evaluate(gst);
+        await sleep(1500);
+        const h1 = await evaluate(gst);
+        ok(h1.frames === h0.frames && !h1.raf && h1.ctr.lon === h0.ctr.lon, `hidden: no spin frames (${h0.frames} -> ${h1.frames})`);
+        await hide(false);
+        await sleep(800);
+        const h2 = await evaluate(gst);
+        ok(h2.frames > h1.frames + 10 && h2.ctr.lon !== h1.ctr.lon, `shown again: it resumes (${h1.frames} -> ${h2.frames} frames)`);
+        // one drag stops it for good, sharp
+        const x = h2.rect.cx, y = h2.rect.cy;
+        if (phone) { const pts = []; for (let k = 0; k <= 6; k++) pts.push([x + 30 - 10 * k, y]); await tchSwipe(pts); }
+        else { await mouse('mouseMoved', x, y, 0); await mouse('mousePressed', x, y); for (let k = 1; k <= 5; k++) { await mouse('mouseMoved', x - 10 * k, y); await sleep(20); } await mouse('mouseReleased', x - 50, y, 0); }
+        await sleep(300);
+        const s0 = await evaluate(gst);
+        await sleep(5000);
+        const s1 = await evaluate(gst);
+        ok(s0.spin === false && s1.ctr.lon === s0.ctr.lon && s1.frames === s0.frames && s1.scale === s1.sharp,
+           `after one drag: no spin for 5 s (${s0.ctr.lon} -> ${s1.ctr.lon}, frames ${s0.frames} -> ${s1.frames}), sharp (${s1.scale})`);
+      }
+    } else if (kase === 'home') {
+      await load();
+      // a continent chip first, so the flat map's own ⌂ would have something to reset
+      await evaluate(`(function(){ const c = document.querySelector('#visitedStats .contchip[data-cont="EU"]') || document.querySelector('#visitedStats .contchip:not(.clear)'); if (c) c.click(); return 1; })()`);
+      await sleep(900);
+      await mapInView();
+      const g0 = await evaluate(gst);
+      const x = g0.rect.cx, y = g0.rect.cy;
+      // to the right: the same way the spin turned it, so it ends well away from the start
+      if (phone) { const pts = []; for (let k = 0; k <= 8; k++) pts.push([x - 40 + 12 * k, y]); await tchSwipe(pts); }
+      else { await mouse('mouseMoved', x, y, 0); await mouse('mousePressed', x, y); for (let k = 1; k <= 8; k++) { await mouse('mouseMoved', x + 12 * k, y + 4 * k); await sleep(20); } await mouse('mouseReleased', x + 96, y + 32, 0); }
+      await sleep(400);
+      const g1 = await evaluate(gst);
+      const want = await evaluate(`(function(){ const c = wlgCentre([...visited], travelOrigin()); return { lon: +c.lon.toFixed(3), lat: +c.lat.toFixed(3) }; })()`);
+      ok(Math.abs(wrapLon(g1.ctr.lon - want.lon)) > 5, `turned away from the start (${g1.ctr.lon} vs ${want.lon})`);
+      const hb = await evaluate(`(function(){ const b = document.querySelector('#visitedMap .mapzoom [data-z="reset"]').getBoundingClientRect(); return [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2)]; })()`);
+      await press(hb[0], hb[1]);
+      const g2 = await evaluate(gst);
+      ok(g2.ctr.lon === want.lon && g2.ctr.lat === want.lat && g2.scale === g2.sharp, `⌂ re-centres on the Been countries (${JSON.stringify(g2.ctr)} = ${JSON.stringify(want)}), sharp`);
+      ok(g1.zoomed && g2.zoom === g1.zoom && g2.zoomed && g2.spin === false && !g2.raf, `the flat map's zoom (a continent's) untouched (${g2.zoom}); the spin stays stopped`);
+    } else if (kase === 'fs') {
+      await load();
+      const g0 = await evaluate(gst);
+      await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
+      await sleep(800);
+      const g1 = await evaluate(gst), d1 = await evaluate(disc);
+      ok(g1.fs && g1.cv[0] * g1.cv[1] > g0.cv[0] * g0.cv[1] && sizeOK(g1) && Math.abs(d1.w - d1.h) <= 2 && g1.boxIn && g1.uiIn,
+         `⛶: a bigger globe (${g0.cv} -> ${g1.cv}, box ${g1.box}), the disc round (${d1.w}x${d1.h}), box and switch in the map`);
+      // a frame at rest in this box (wlgSharp; the idle spin may still be drawing at the move scale here)
+      const px = g1.box[0] * g1.box[1] * g1.sharp * g1.sharp;
+      ok(px <= 1.4e6 * 1.01 || g1.sharp === 1, `its frame at rest ${g1.sharp.toFixed(2)}x: ${Math.round(px)} device px (at most 1.4M, or 1x); drawn now at ${g1.scale.toFixed(2)}x`);
+      if (process.env.WG_SHOT === '1') console.log('  shot ' + await shot(`wg-globe-fs-${W}-${dark ? 'dark' : 'light'}`));
+      await evaluate(`(function(){ document.querySelector('.mapfs-close').click(); return 1; })()`);
+      await sleep(600);
+      const g2 = await evaluate(gst);
+      ok(!g2.fs && g2.cv[0] === g0.cv[0] && g2.cv[1] === g0.cv[1] && sizeOK(g2), `✕: back to the box (${g2.cv})`);
+      await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
+      await sleep(700);
+      await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await sleep(600);
+      const g3 = await evaluate(gst);
+      ok(!g3.fs && g3.cv[0] === g0.cv[0] && sizeOK(g3), `Esc: back to the box too (${g3.cv})`);
+    } else if (kase === 'isolation') {
+      await load();
+      const g0 = await evaluate(gst);
+      await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: g0.rect.cx, y: g0.rect.cy, deltaX: 0, deltaY: 300 });
+      await sleep(500);
+      const g1 = await evaluate(gst), hint = await evaluate(`!!document.querySelector('#visitedMap .maphint.show')`);
+      ok(!hint && g1.y > g0.y, `a plain wheel over the globe scrolls the page (${g0.y} -> ${g1.y}), no "⌘ + scroll" hint (${hint})`);
+      await evaluate(`(function(){ const c = document.querySelector('#visitedStats .contchip[data-cont="EU"]') || document.querySelector('#visitedStats .contchip:not(.clear)'); if (c) c.click(); return 1; })()`);
+      await sleep(900);
+      await mapInView();
+      const g2 = await evaluate(gst);
+      await drag(g2.rect.cx, g2.rect.cy, -80);
+      const g3 = await evaluate(gst);
+      ok(g2.zoomed && g3.zoom === g2.zoom && Math.abs(wrapLon(g3.ctr.lon - g2.ctr.lon)) > 5,
+         `after a continent chip, a ${phone ? 'touch' : 'mouse'} drag on the globe turns it (${g2.ctr.lon} -> ${g3.ctr.lon}) and leaves the flat map's zoom (${g3.zoom === g2.zoom})`);
+      await press(g3.rect.cx, g3.rect.cy);
+      await press(g3.rect.cx - 40, g3.rect.cy + 20);
+      const g4 = await evaluate(gst);
+      ok(g4.visited === g0.visited && g4.wishlist === g0.wishlist, `a ${phone ? 'tap' : 'click'} on the globe marks nothing`);
+    } else if (kase === 'marks_change_elsewhere') {
+      if (process.env.WG_PART === 'shared') {
+        await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { if (!sessionStorage.getItem('__wgshared')) { localStorage.clear(); localStorage.setItem('fx_wishlist', '["PE"]'); localStorage.setItem('wg_wlview', 'globe'); sessionStorage.setItem('__wgshared', '1'); } } catch (e) {}` });
+        await load(base + '/?tab=visited&v=FR,JP&cb=' + Date.now());
+        const out = {};
+        for (const iso of ['FR', 'JP', 'PE']) {
+          await evaluate(`(function(){ const c = countryCentroids()[${JSON.stringify(iso)}]; _wlg.ctr = { lon: c[0], lat: Math.max(-45, Math.min(45, c[1])) }; wlgPaint(false); return 1; })()`);
+          out[iso] = await pxAt(iso);
+        }
+        const g = await evaluate(gst);
+        ok(g.visited === 'FR,JP' && g.wishlist === 'PE', `a shared ?v=FR,JP: visited ${g.visited}, the viewer's own Want ${g.wishlist}`);
+        ok(isBeen(out.FR && out.FR.c) && isBeen(out.JP && out.JP.c) && isWant(out.PE && out.PE.c), `FR and JP in the Been green, PE warm ${JSON.stringify(out)}`);
+      } else {
+        await load();
+        let g = await evaluate(gst);
+        const x = g.rect.cx, y = g.rect.cy;
+        if (phone) { const pts = []; for (let k = 0; k <= 8; k++) pts.push([x + 40 - 12 * k, y]); await tchSwipe(pts); }
+        else { await mouse('mouseMoved', x, y, 0); await mouse('mousePressed', x, y); for (let k = 1; k <= 8; k++) { await mouse('mouseMoved', x - 12 * k, y); await sleep(20); } await mouse('mouseReleased', x - 96, y, 0); }
+        await sleep(400);
+        const g0 = await evaluate(gst);
+        ok(g0.spin === false, 'turned by a drag: the spin stopped');
+        // a country near the view's centre, not marked yet, big enough to fill
+        const pick = () => evaluate(`(function(){ const C = countryCentroids(), sp = placeSpans(), b = _wlg.box, v = wlgView(b.clientWidth, b.clientHeight);
+          const M = wlgMarks(); let best = null; for (const iso in C) { if (iso === '-99' || iso === 'AQ' || M.has(iso) || !(sp[iso] >= 3)) continue;
+            const q = globeProject(C[iso][0], C[iso][1], v); if (!q[2]) continue; const d = Math.hypot(q[0] - v.cx, q[1] - v.cy) / v.r;
+            if (!best || d < best.d) best = { iso, d }; } return best && best.iso; })()`);
+        const after = async (label, iso, wantBeen) => {
+          await sleep(500);
+          const s = await evaluate(gst), p = iso ? await pxAt(iso) : null;
+          await sleep(700);
+          const s2 = await evaluate(gst);
+          ok(s.ctr.lon === g0.ctr.lon && s.ctr.lat === g0.ctr.lat && s.boxIn && s.uiIn && s2.ctr.lon === s.ctr.lon && s.spin === false && !s2.raf,
+             `${label}: rotation kept (${s.ctr.lon}), box and switch in the map, the spin still stopped`);
+          if (iso) ok(wantBeen === null ? (!isBeen(p && p.c) && !isWant(p && p.c)) : wantBeen ? isBeen(p && p.c) : isWant(p && p.c),
+                      `${label}: the globe shows ${iso} ${wantBeen === null ? 'unmarked' : wantBeen ? 'Been' : 'Want'} ${JSON.stringify(p)}`);
+        };
+        // 1. a Top Picks map card's ✓ (the card's own mark(): toggleMark, then renderVisited)
+        // (the card's photo comes from Wikimedia: blocked, no request leaves this machine)
+        await send('Network.setBlockedURLs', { urls: ['*wikimedia.org*', '*wikipedia.org*'] });
+        let iso = await pick();
+        const card = await evaluate(`(async function(){ await activateTab('value'); for (let i = 0; i < 50 && !document.querySelector('#valueMap svg'); i++) await new Promise((r) => setTimeout(r, 200));
+          showCountryCard(${JSON.stringify(iso)}, document.getElementById('valueMap')); let b = null;
+          for (let i = 0; i < 50 && !(b = document.querySelector('.countrycard [data-cc="visit"]')); i++) await new Promise((r) => setTimeout(r, 100));
+          if (b) b.click();
+          const marked = visited.has(${JSON.stringify(iso)}); await activateTab('visited'); return { button: !!b, marked }; })()`);
+        ok(card && card.button && card.marked, `the Top Picks map card's ✓ marked ${iso} ${JSON.stringify(card)}`);
+        await mapInView();
+        await after('a Top Picks map card ✓ ' + iso, iso, true);
+        // 2. Bulk add (one chip, Done)
+        iso = await pick();
+        await evaluate(`(async function(){ document.getElementById('visitedBulk').click(); await new Promise((r) => setTimeout(r, 300));
+          const c = document.querySelector('.bulkchip[data-iso=${JSON.stringify(iso)}]'); if (c) c.click(); document.querySelector('.bulkdone').click(); return !!c; })()`);
+        await after('Bulk add ' + iso, iso, true);
+        // 3. Clear all, then Undo
+        await evaluate(`(function(){ window.confirm = () => true; document.getElementById('visitedClear').click(); return 1; })()`);
+        await after('Clear all', iso, null);
+        await evaluate(`(function(){ const u = [...document.querySelectorAll('#status .linkbtn')].find((b) => b.textContent === 'Undo'); if (u) u.click(); return !!u; })()`);
+        await after('Undo', iso, true);
+        // 4. an account merge landing after load (acctMergeDown: the cloud has one more Want)
+        iso = await pick();
+        await evaluate(`(async function(){ await acctMergeDown({ visited: [...ownVisited()], wishlist: [...loadWishlist(), ${JSON.stringify(iso)}] }); return 1; })()`);
+        await after('an account merge adding Want ' + iso, iso, false);
+      }
+    } else if (kase === 'resize_mid_drag') {
+      const check = async (label) => {
+        await sleep(500);
+        const g = await evaluate(gst), d = await evaluate(disc);
+        ok(sizeOK(g) && Math.abs(d.w - d.h) <= 2 && g.boxIn, `${label}: canvas ${g.cv} = round(box ${g.box} x ${g.dpr}), the disc round (${d.w}x${d.h})`);
+        return g;
+      };
+      if (process.env.WG_PART === 'touch') {
+        await setSize(390, 844, true);
+        await load();
+        let g = await evaluate(gst);
+        await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: g.rect.cx, y: g.rect.cy }] });
+        for (let k = 1; k <= 4; k++) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: g.rect.cx - 10 * k, y: g.rect.cy }] }); await sleep(20); }
+        await sleep(100);
+        ok((await evaluate(gst)).drag, 'a touch drag in progress');
+        await setSize(844, 390, true);
+        await check('rotated 390x844 -> 844x390 mid-drag');
+        await send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+        await sleep(400);
+        g = await evaluate(gst);
+        ok(!g.drag && g.scale === g.sharp, `touchCancel (pointercancel) ends the drag, sharp after (${g.scale})`);
+      } else if (process.env.WG_PART === 'fs') {
+        await load();
+        let g = await evaluate(gst);
+        ok(g.raf && g.spin, 'idle spin running');
+        await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
+        g = await check('⛶ opened mid-spin');
+        ok(g.fs && g.raf, 'still spinning in full screen');
+        await evaluate(`(function(){ document.querySelector('.mapfs-close').click(); return 1; })()`);
+        g = await check('⛶ closed mid-spin');
+        ok(!g.fs, 'back on the page');
+      } else {
+        await setSize(390, 844, false);
+        await load();
+        let g = await evaluate(gst);
+        await mouse('mouseMoved', g.rect.cx, g.rect.cy, 0); await mouse('mousePressed', g.rect.cx, g.rect.cy);
+        for (let k = 1; k <= 4; k++) { await mouse('mouseMoved', g.rect.cx - 10 * k, g.rect.cy); await sleep(20); }
+        await sleep(100);
+        ok((await evaluate(gst)).drag, 'a mouse drag in progress at 390');
+        await setSize(768, 1024, false);
+        await check('390 -> 768 mid-drag');
+        await setSize(1280, 900, false);
+        g = await check('768 -> 1280 mid-drag');
+        await mouse('mouseMoved', g.rect.cx - 80, g.rect.cy);
+        await sleep(200);
+        const g2 = await evaluate(gst);
+        await mouse('mouseReleased', g.rect.cx - 80, g.rect.cy, 0);
+        await sleep(400);
+        const g3 = await evaluate(gst);
+        ok(g2.drag && !g3.drag && g3.scale === g3.sharp && sizeOK(g3), `the drag goes on through the resizes and ends clean (sharp ${g3.scale})`);
+      }
+    } else if (kase === 'heavy_traveller') {
+      // WG_DPR=2: a 2x desktop screen (the 726x480 box then moves at 1.5x, Task 0's worst case)
+      if (process.env.WG_DPR) await send('Emulation.setDeviceMetricsOverride', { width: W, height: phone ? 844 : 900, deviceScaleFactor: +process.env.WG_DPR, mobile: phone });
+      // 120 Been: 20 tiny islands, England and Scotland, 98 more
+      await nav(url(), 2500);
+      await ready();
+      await evaluate(`(function(){ const sp = placeSpans(), C = countryCentroids(), all = Object.keys(C).filter((i) => i !== '-99' && i !== 'AQ' && i !== 'GB');
+        const tiny = all.filter((i) => sp[i] < 1.5).slice(0, 20), rest = all.filter((i) => !(sp[i] < 1.5)).slice(0, 98);
+        localStorage.setItem('fx_visited', JSON.stringify(tiny.concat(['GB-ENG', 'GB-SCT'], rest))); return tiny.length + rest.length + 2; })()`);
+      await load();
+      const n = await evaluate('visited.size');
+      await send('Emulation.setCPUThrottlingRate', { rate: 4 });
+      await evaluate(`(function(){ window.__dt = []; const p0 = wlgPaint; window.wlgPaint = function (m) { const t = performance.now(); p0(m); if (m) window.__dt.push(performance.now() - t); }; return 1; })()`);
+      const g = await evaluate(gst);
+      const x = g.rect.cx, y = g.rect.cy;
+      if (phone) {
+        await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x + 80, y }] });
+        for (let k = 1; k <= 32; k++) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + 80 - 5 * k, y }] }); await sleep(40); }
+        await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } else {
+        await mouse('mouseMoved', x + 80, y, 0); await mouse('mousePressed', x + 80, y);
+        for (let k = 1; k <= 32; k++) { await mouse('mouseMoved', x + 80 - 5 * k, y); await sleep(40); }
+        await mouse('mouseReleased', x - 80, y, 0);
+      }
+      await sleep(600);
+      await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+      const dt = await evaluate(`window.__dt.slice().sort((a, b) => a - b)`);
+      const p90 = dt.length ? dt[Math.min(dt.length - 1, Math.floor(dt.length * 0.9))] : null, med = dt.length ? dt[Math.floor(dt.length / 2)] : null;
+      console.log('  heavy: ' + JSON.stringify({ n, frames: dt.length, med: med && +med.toFixed(1), p90: p90 && +p90.toFixed(1), box: g.box, scale: g.moveScale }));
+      ok(n === 120 && dt.length >= 10 && p90 <= 33, `120 Been at 4x CPU: p90 drag frame ${p90 && p90.toFixed(1)} ms over ${dt.length} frames (<= 33)`);
+    } else if (kase === 'share_image') {
+      await load();
+      // the saved file, caught at the download link (no share sheet), and read back
+      // (the page's CSP refuses fetch() of a blob: URL, so the PNG Blob itself is kept as it gets its URL)
+      const make = () => evaluate(`(async function(){ navigator.canShare = () => false; window.__dl = null; window.__png = null;
+        if (!window.__c0) { window.__c0 = URL.createObjectURL; URL.createObjectURL = function (b) { if (b && b.type === 'image/png') window.__png = b; return window.__c0.call(URL, b); }; }
+        HTMLAnchorElement.prototype.click = function () { if (this.download) window.__dl = { name: this.download, href: this.href }; };
+        await downloadVisitedImage('story'); return window.__dl && window.__png && window.__dl.name; })()`);
+      // classes of pixels in [x0, x1) x [y0, y1) of the saved image: sea blue, land/Been green, Want orange, the dark card
+      const read = (boxes) => evaluate(`(async function(){ const bmp = await createImageBitmap(window.__png);
+        const out = { w: bmp.width, h: bmp.height, boxes: [] };
+        for (const [x0, y0, x1, y1] of ${JSON.stringify(boxes)}) {
+          const c = document.createElement('canvas'); c.width = x1 - x0; c.height = y1 - y0; const g = c.getContext('2d');
+          g.drawImage(bmp, x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0);
+          const d = g.getImageData(0, 0, c.width, c.height).data, k = { blue: 0, green: 0, orange: 0, dark: 0, lit: 0, n: d.length / 4, mean: [0, 0, 0] };
+          for (let i = 0; i < d.length; i += 4) { const r = d[i], gg = d[i + 1], bb = d[i + 2];
+            k.mean[0] += r; k.mean[1] += gg; k.mean[2] += bb;
+            if (r + gg + bb < 60) k.dark++;
+            if (Math.max(r, gg, bb) > 120) k.lit++;          // bright: a flag, never the globes' faint halo
+            if (bb > r + 30 && bb > gg) k.blue++; else if (gg > r + 30 && gg > bb) k.green++; else if (r > gg + 40 && r > bb + 60) k.orange++; }
+          k.mean = k.mean.map((v) => Math.round(v / k.n)); out.boxes.push(k); }
+        bmp.close(); return out; })()`);
+      const lay = await evaluate(`(function(){ let cs = wlgSplit(wlgSharePoints()); if (!cs.length) cs = [wlgCentre([], travelOrigin())]; return wlgShareLayout(cs); })()`);
+      const nameG = await make();
+      const flagsBox = [240, (1352 - 46) * 4, 4080, (1352 + 150) * 4];
+      const gBoxes = lay.map((g) => [Math.round((g.cx - 0.9 * g.R) * 4), 3320, Math.round((g.cx + 0.9 * g.R) * 4), 5400].map((v, i) => i % 2 ? v : Math.max(0, Math.min(4320, v))));
+      const G = await read(gBoxes.concat([flagsBox]));
+      console.log('  globe image: ' + JSON.stringify({ name: nameG, w: G.w, h: G.h, globes: lay.length, boxes: G.boxes.map((k) => [k.blue, k.green, k.orange, k.dark, k.lit]) }));
+      ok(nameG === 'wandergrade-wander-list-story-globe.png' && G.w === 4320 && G.h === 7680, `Globe view saves ${nameG}, ${G.w}x${G.h}`);
+      const gk = G.boxes.slice(0, lay.length);
+      ok(gk.every((k) => k.blue > k.n * 0.15 && k.green > k.n * 0.03) && gk.some((k) => k.orange > 50),
+         `${lay.length} globe(s) in the band y 3320-5400: sea, land and Been green, Want orange ${JSON.stringify(gk.map((k) => [k.blue, k.green, k.orange]))}`);
+      if (process.env.WG_SHOT === '1') {
+        const p = await evaluate(`(async function(){ const b = window.__png; const r = new FileReader();
+          return await new Promise((res) => { r.onload = () => res(r.result.split(',')[1]); r.readAsDataURL(b); }); })()`);
+        const fs = await import('node:fs'); const path = await import('node:path'); const { fileURLToPath } = await import('node:url');
+        const out = path.dirname(fileURLToPath(import.meta.url)) + `/shots/wg-share-globe-${W}.png`; fs.writeFileSync(out, Buffer.from(p, 'base64')); console.log('  shot ' + out);
+      }
+      // Map view: the flat story as before
+      await evaluate(`(function(){ setWlView('map'); return 1; })()`);
+      await sleep(300);
+      const nameM = await make();
+      if (process.env.WG_SHOT === '1') {
+        const p = await evaluate(`(async function(){ const b = window.__png; const r = new FileReader();
+          return await new Promise((res) => { r.onload = () => res(r.result.split(',')[1]); r.readAsDataURL(b); }); })()`);
+        const fs = await import('node:fs'); const path = await import('node:path'); const { fileURLToPath } = await import('node:url');
+        const out = path.dirname(fileURLToPath(import.meta.url)) + `/shots/wg-share-map-${W}.png`; fs.writeFileSync(out, Buffer.from(p, 'base64')); console.log('  shot ' + out);
+      }
+      const ke =await evaluate(`(function(){ const c = countryCentroids().KE; return [Math.round((20 + (c[0] + 180) / 360 * 1040) * 4), Math.round((900 + (80 - c[1]) / 136 * 393) * 4)]; })()`);
+      const M = await read([flagsBox, [ke[0] - 2, ke[1] - 2, ke[0] + 3, ke[1] + 3]]);
+      const fG = G.boxes[G.boxes.length - 1], fM = M.boxes[0], kp = M.boxes[1].mean;
+      console.log('  map image: ' + JSON.stringify({ name: nameM, w: M.w, h: M.h, flags: [fG.lit, fM.lit], KE: kp }));
+      ok(nameM === 'wandergrade-wander-list-story.png' && M.w === 4320 && M.h === 7680, `Map view saves ${nameM} as before`);
+      ok(fM.lit > 2000 && Math.abs(fG.lit - fM.lit) <= fM.lit * 0.05, `the flags band as full in the globe image as in Map view's (${fG.lit} vs ${fM.lit} bright px)`);
+      if (seedObj.fx_wishlist && seedObj.fx_wishlist.includes('KE') && !(seedObj.fx_visited || []).includes('KE'))
+        ok(Math.abs(kp[0] - 251) <= 14 && Math.abs(kp[1] - 146) <= 14 && Math.abs(kp[2] - 60) <= 14, `Map view: Kenya (Want only) in #fb923c ${JSON.stringify(kp)}`);
+    } else if (kase === 'counts') {
+      // every /api/count call the page makes, from before its first script, with its answer's status
+      await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__counts = []; (function () { const f = window.fetch;
+        window.fetch = function (u, o) { const p = f.apply(this, arguments);
+          if (String(u).indexOf('/api/count') >= 0) { const rec = { u: String(u), method: o && o.method, body: o && o.body, cred: o && o.credentials,
+              keep: o && o.keepalive, ref: o && o.referrerPolicy, st: null };
+            window.__counts.push(rec); p.then((r) => { rec.st = r.status; }, (e) => { rec.st = 'err ' + e; }); }
+          return p; }; })();` });
+      const today = new Date().toISOString().slice(0, 10);
+      const report = async () => { const r = await fetch(base + '/api/count'); const j = await r.json();
+        const d = (j.days || []).find((x) => x.d === today) || {};
+        return { st: r.status, cc: r.headers.get('cache-control'), n: [d.globe_open || 0, d.globe_image || 0], days: (j.days || []).length }; };
+      const counts = () => evaluate(`JSON.parse(JSON.stringify(window.__counts))`);
+      const r0 = await report();
+      await load();
+      await sleep(800);
+      let c = await counts();
+      ok(c.length === 1 && c[0].u === '/api/count' && c[0].method === 'POST' && c[0].body === 'globe_open' && c[0].cred === 'omit'
+         && c[0].keep === true && c[0].ref === 'no-referrer' && c[0].st === 204,
+         `a Globe load: one globe_open ping, no credentials, no referrer, answered 204 ${JSON.stringify(c)}`);
+      await evaluate(`(function(){ setWlView('map'); return 1; })()`);
+      await sleep(300);
+      await evaluate(`(function(){ setWlView('globe'); return 1; })()`);
+      await sleep(400);
+      const g = await evaluate(gst);
+      if (!phone) {
+        await mouse('mouseMoved', g.rect.cx, g.rect.cy, 0); await mouse('mousePressed', g.rect.cx, g.rect.cy);
+        for (let i = 1; i <= 6; i++) { await mouse('mouseMoved', g.rect.cx + 10 * i, g.rect.cy); await sleep(16); }
+        await mouse('mouseReleased', g.rect.cx + 60, g.rect.cy, 0);
+      } else await tchSwipe([[g.rect.cx, g.rect.cy], [g.rect.cx + 30, g.rect.cy], [g.rect.cx + 60, g.rect.cy]]);
+      await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
+      await sleep(500);
+      await evaluate(`(function(){ document.querySelector('.mapfs-close').click(); return 1; })()`);
+      await sleep(500);
+      c = await counts();
+      ok(c.length === 1, `Map and back, a drag, ⛶ in and out: still one ping (${c.length})`);
+      await sleep(300);
+      const r1 = await report();
+      ok(r1.st === 200 && r1.cc === 'no-store' && r1.days === 30 && r1.n[0] === r0.n[0] + 1 && r1.n[1] === r0.n[1],
+         `GET /api/count: no-store, 30 days, today's globe opens ${r0.n[0]} -> ${r1.n[0]}, images ${r0.n[1]} -> ${r1.n[1]}`);
+      const make = () => evaluate(`(async function(){ navigator.canShare = () => false; window.__dl = null;
+        HTMLAnchorElement.prototype.click = function () { if (this.download) window.__dl = this.download; };
+        await downloadVisitedImage('story'); return window.__dl; })()`);
+      const n1 = await make();
+      await sleep(500);
+      c = await counts();
+      ok(n1 === 'wandergrade-wander-list-story-globe.png' && c.length === 2 && c[1].body === 'globe_image' && c[1].cred === 'omit'
+         && c[1].ref === 'no-referrer' && c[1].st === 204, `a globe story image (${n1}): one globe_image ping ${JSON.stringify(c[1])}`);
+      await evaluate(`(function(){ setWlView('map'); return 1; })()`);
+      await sleep(300);
+      const n2 = await make();
+      await sleep(500);
+      c = await counts();
+      ok(n2 === 'wandergrade-wander-list-story.png' && c.length === 2, `Map view's story image (${n2}): no ping (${c.length})`);
+      const r2 = await report();
+      ok(r2.n[0] === r0.n[0] + 1 && r2.n[1] === r0.n[1] + 1, `today's counts: opens ${r0.n[0]} -> ${r2.n[0]}, images ${r0.n[1]} -> ${r2.n[1]}`);
+    }
+  } else {
+    ok(false, 'unknown WG_CASE ' + kase);
+  }
+  const passed = results.filter(Boolean).length;
+  console.log(`${passed}/${results.length} passed (${tag})${errs.length ? ' — console errors below' : ''}`);
+};

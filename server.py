@@ -10,6 +10,8 @@ Endpoints:
   GET  /api/config      current settings
   POST /api/config      update settings (JSON body)
   POST /api/check       run the alert check now, return what it found
+  POST /api/count       one anonymous daily count: globe_open | globe_image (fxtracker/usecount.py)
+  GET  /api/count       those counts, the last 30 days (unlinked; scripts/dev/globe_counts_report.py)
 """
 
 import _thread
@@ -38,7 +40,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from fxtracker import (
     accounts, advhistory, advisories, build_dataset, build_pl_history, build_ppp, flights,
     flightshadow, flightvalue, guide_facts, guide_lines, guide_sizers, health, home_picks, llms_txt, mailer, map_picks, picks, popularity, rates,
-    render_cheapest, render_guide, render_lists, render_methodology, render_privacy, store, strip_comments, triplegs, watchouts
+    render_cheapest, render_guide, render_lists, render_methodology, render_privacy, store, strip_comments, triplegs,
+    usecount, watchouts
 )
 
 # Optional HTTP Basic Auth — enforced only when BOTH env vars are set, so local
@@ -2057,7 +2060,12 @@ def _guide_sizers(iso, level, no_bookings=False):
         lvl_now = int((items.get(iso) or {}).get("level") or 0)
         us4 = level == 4 or lvl_now == 4
         if not us4 and not no_bookings:
-            out["GUIDE_STAY"] = guide_sizers.stay(iso)
+            # The globe's box only with every list in hand. While one is on
+            # its way (the first readers after a restart; the page goes out
+            # no-store, _guide_cache) the stays may yet drop (app.js none()),
+            # and a block without the box drops no more than it did before
+            # the globe; app.js draws none over this stand-in (stayGlobeWanted).
+            out["GUIDE_STAY"] = guide_sizers.stay(iso, globe=not _adv_dnt()["unknown"])
         if not us4 or any(guide_sizers.level_of(iso, its) != 4 for _p, its in others.values()):
             out["GUIDE_INSURANCE"] = guide_sizers.insurance(iso)
     except Exception as e:   # a hint only: never the page
@@ -4010,6 +4018,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send_body(raw, "application/json; charset=utf-8", cache="no-store",
                             extra=[("X-Robots-Tag", "noindex")], gzipped=gz)
             return
+        if path == "/api/count":
+            # The globe's anonymous daily counts (fxtracker/usecount.py), for
+            # scripts/dev/globe_counts_report.py: two numbers a day, public
+            # and linked from nowhere (Doug's approval, 2026-11-29), one
+            # Upstash MGET a minute at most, never cached or indexed.
+            self._send_body(usecount.body(), "application/json; charset=utf-8", cache="no-store",
+                            extra=[("X-Robots-Tag", "noindex")])
+            return
         if path == "/api/fx-trend":
             from urllib.parse import parse_qs, urlparse
             qs = parse_qs(urlparse(self.path).query)
@@ -4298,6 +4314,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
+        # The globe's anonymous daily counts: on the public site, before the
+        # owner-only checks, and never a page slot (do_POST takes none).
+        if path == "/api/count":
+            self._handle_count_post()
+            return
         # Account endpoints must work on the public site — that's their whole
         # point — unlike the owner-only settings/email endpoints below.
         if path.startswith("/api/auth/"):
@@ -4317,6 +4338,39 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_check()
         else:
             self._send_json({"error": "not found"}, 404)
+
+    def _handle_count_post(self):
+        """POST /api/count: one anonymous count (fxtracker/usecount.py), the
+        body an event's name and nothing else read from the request but the
+        browser's same-origin headers: no cookie, no address, nothing kept
+        about who sent it (the request log line is the request line, as for
+        every request). Our own pages only (another site's page could
+        otherwise run the counts up); 204 whether counted or capped."""
+        noindex = [("X-Robots-Tag", "noindex")]
+        if not self._same_origin():
+            self._send_json({"error": "forbidden"}, 403, extra=noindex)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > usecount.MAX_BODY:
+            self.close_connection = True   # the unread body can't be parsed as a request
+            self._send_json({"error": "bad request"}, 400, extra=noindex)
+            return
+        event = (self.rfile.read(length) if length else b"").decode("ascii", "replace").strip()
+        if event not in usecount.EVENTS:
+            self._send_json({"error": "bad request"}, 400, extra=noindex)
+            return
+        usecount.record(event)
+        # No body, so no Content-Type or Content-Length (a 204 carries neither).
+        self.send_response(204)
+        for hk, hv in SECURITY_HEADERS.items():
+            self.send_header(hk, hv)
+        self.send_header("Cache-Control", "no-store")
+        for hk, hv in noindex:
+            self.send_header(hk, hv)
+        self.end_headers()
 
     def _redirect(self, location, status=301):
         self.send_response(status)

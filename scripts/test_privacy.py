@@ -28,7 +28,11 @@ What it holds the code to:
     the guide's buttons open, the services accounts.py hands an email to, and
     the one cookie server.py sets;
   * the footer: the homepage, every guide, /privacy itself and the shell
-    pages (/data, the lists, 404) link /privacy exactly once in it.
+    pages (/data, the lists, 404) link /privacy exactly once in it;
+  * the globe's anonymous daily counts (round 20): the Analytics section
+    says so in Doug's words, after Cloudflare's paragraph and its hosts, and
+    the code keeps its promise: app.js wlCount sends the event's name
+    without credentials or a referrer and reads no cookie.
 """
 import html.parser
 import json
@@ -140,8 +144,8 @@ SECTIONS = ["device", "analytics", "country", "account", "newsletter", "partners
             "sharing", "hosting", "never", "rights", "contact"]
 missing = [s for s in SECTIONS if '<section id="%s">' % s not in body]
 results.append(ok(not missing, "every section is there (missing: %s)" % missing))
-results.append(ok("Last updated 24 November 2026" in text and RP.UPDATED == "2026-11-24",
-                  "the last-updated date reads 24 November 2026"))
+results.append(ok("Last updated 30 November 2026" in text and RP.UPDATED == "2026-11-30",
+                  "the last-updated date reads 30 November 2026"))
 results.append(ok(body.count('href="mailto:hello@wandergrade.com"') >= 3, "hello@wandergrade.com, as a mailto link"))
 results.append(ok(body.count('<!--email_off--><a href="mailto:hello@wandergrade.com">hello@wandergrade.com</a><!--/email_off-->')
                   == body.count("mailto:") and "[email" not in body,
@@ -151,9 +155,28 @@ for words in ["No ads", "nothing sold", "no cookie from WanderGrade unless you s
               "unsubscribe", "commission", "GDPR", "delete", "local storage", "no password", "WMF-Uniq",
               "sign out every device", "marked as visited", "Gmail", "a.nel.cloudflare.com", "Postmark"]:
     results.append(ok(words.lower() in text.lower(), "says “%s”" % words))
+# The globe counts' sentence (round 20 plan Task 9, reworded in its review so it
+# can't be read against the Hosting section, where Render and Cloudflare see
+# every request's IP address) says the count "carries nothing about you",
+# backed by the checks below on wlCount and fxtracker/usecount.py; anywhere
+# else the phrase is still a claim to refuse.
+COUNT_SENTENCE = ("When the Wander List shows the globe, or you make a globe share image, the site adds one to "
+                  "that day's count. The count carries nothing about you (no ID, no cookie, no page address), "
+                  "and the site keeps no IP address with it.")
 claims = [w for w in ["no tracking cookies", "everything that leaves", "nothing about you"]
-          if w in (text + " " + page["desc"]).lower()]
+          if w in (text.replace(COUNT_SENTENCE, "") + " " + page["desc"]).lower()]
 results.append(ok(not claims, "no claim the code breaks (found: %s)" % claims))
+an = re.search(r'<section id="analytics">.*?</section>', body, re.S)
+ans = an.group(0) if an else ""
+results.append(ok(COUNT_SENTENCE in text and ans.count("<p>%s</p>" % COUNT_SENTENCE) == 1
+                  and ans.index("Cloudflare Web Analytics") < ans.index('class="hosts"') < ans.index("When the Wander List"),
+                  "Analytics: the globe counts' sentence, word for word, after Cloudflare's paragraph and its hosts"))
+WC = (re.search(r"^function wlCount\(ev\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+USECOUNT_SRC = open(os.path.join(ROOT, "fxtracker", "usecount.py"), encoding="utf-8").read()
+results.append(ok(WC and 'credentials: "omit"' in WC and 'referrerPolicy: "no-referrer"' in WC and "body: ev," in WC
+                  and "document.cookie" not in WC and "localStorage" not in WC
+                  and re.search(r"^def record\(event, now=None\):", USECOUNT_SRC, re.M),
+                  "the counts send the event's name alone (no cookie, no referrer) and keep only a number a day"))
 
 # The log the Hosting section describes: the request line, with a sign-in
 # link's token taken out (Render keeps the log).

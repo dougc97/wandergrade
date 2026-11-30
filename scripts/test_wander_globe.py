@@ -1,0 +1,873 @@
+"""The Wander List's Map | 🌍 Globe view (round 20). No network, no server
+process: styles.css, index.html and app.js read as text, and app.js's own
+functions run under jsc (scripts/appjs_harness.js).
+
+    /usr/bin/python3 scripts/test_wander_globe.py
+
+What it holds the code to (Task 6, the switch and the box):
+  * index.html's head script reads localStorage "wg_wlview" in its own
+    try/catch and sets html[data-wlv="globe"] before first paint only for the
+    exact string "globe" (anything else, nothing stored, or storage throwing:
+    Map, the default);
+  * styles.css: in Globe view #visitedMap is a near-square box, as tall as
+    the map is wide up to 480px (100cqw of .vmapwrap, which is the existing
+    first outside-media .vmapwrap rule made an inline-size container), 360px
+    where container units are missing; full screen sizes it by the stage;
+    the flat svg is hidden and ＋/－ stay hidden even in full screen;
+  * app.js: wlView/setWlView keep html[data-wlv] (the one source of truth)
+    and wg_wlview in step, and survive a throwing localStorage; the switch
+    (_wlg.ui) is a radiogroup "View" with two radio buttons "Map" and
+    "🌍 Globe" (the emoji aria-hidden), aria-checked + roving tabindex, any
+    arrow key selects and focuses the other one; a click selects; wlgPress
+    (capture pointerdown on #visitedMap) stops a press on the switch before
+    attachMapZoom sees it and clears its click guard, and wlgRelease does the
+    same for that press's pointerup, so a pan left over from earlier can't
+    swallow the switch's click; wlgAttach puts the switch back after every
+    drawMap and draws the globe when Globe is on; renderVisited calls it
+    right after drawMap;
+  * no class name of this round starts ad/adv/sponsor/banner/promo
+    (EasyList).
+Tasks 7-8 (the globe, its story image) are listed at their sections below.
+Task 9, the counts: wlCount posts the event's name alone (no credentials,
+no referrer, never awaited, a failure swallowed); globe_open once per page
+view at the globe's first visible paint, globe_image after a globe story
+image's toBlob; the two pings are the only ones in app.js.
+Task 10, accessibility: wlgLabel names the globe box (role img) from
+visited.size / wishlist.size, set when the box is made, each time it's
+shown and on every renderVisited (wlgAttach); renderVisited notes the
+focused switch button before drawMap rewrites the map and wlgAttach gives
+it focus back (preventScroll); the fixed interim label is gone.
+"""
+import json, os, re, subprocess, sys, tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+P = lambda *a: os.path.join(ROOT, *a)
+ok = lambda c, m: print(("  PASS  " if c else "  FAIL  ") + m) or c
+results = []
+APP = open(P("public", "app.js"), encoding="utf-8").read()
+HTML = open(P("public", "index.html"), encoding="utf-8").read()
+CSS = open(P("public", "styles.css"), encoding="utf-8").read()
+HARNESS = open(P("scripts", "appjs_harness.js"), encoding="utf-8").read()
+JSC = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc"
+HEAD = HTML[HTML.index("<head>"):HTML.index("</head>")]
+
+
+def jsc_run(prog, timeout=120):
+    fd, sp = tempfile.mkstemp(suffix=".js")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(prog)
+    try:
+        r = subprocess.run([JSC, sp], capture_output=True, text=True, timeout=timeout)
+    finally:
+        os.unlink(sp)
+    return r
+
+
+# --- styles.css --------------------------------------------------------------------
+def css_rules(text):
+    """(at-rule preludes joined, or "", normalised selector list, body) for every
+    style rule, through any nesting of @media / @container / @supports."""
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    out, stack, buf, i = [], [], "", 0
+    while i < len(text):
+        c = text[i]
+        if c == "{":
+            pre = " ".join(buf.split())
+            buf = ""
+            if pre.startswith("@") and not pre.startswith(("@font-face", "@page")):
+                stack.append(pre)
+            else:
+                j = text.index("}", i)
+                out.append((" ".join(stack), re.sub(r"\s*,\s*", ", ", pre), text[i + 1:j]))
+                i = j
+        elif c == "}":
+            buf = ""
+            if stack:
+                stack.pop()
+        else:
+            buf += c
+        i += 1
+    return out
+
+
+RULES = css_rules(CSS)
+
+
+def decls(sel, prop):
+    """Every value of `prop`, in order, in the rules whose selector list is exactly `sel` (any media)."""
+    vals = []
+    for m, s, b in RULES:
+        if s == sel:
+            vals += [v.strip() for v in re.findall(r"(?:^|;)\s*%s\s*:\s*([^;]+)" % re.escape(prop), b)]
+    return vals
+
+
+def first_rule(sel):
+    for m, s, b in RULES:
+        if s == sel and m == "":
+            return b
+    return ""
+
+
+def spec(sel):
+    """CSS specificity (ids, classes + attributes + pseudo-classes, types) of one selector."""
+    s = re.sub(r"\[[^\]]*\]", lambda m: " .ATTR ", sel)       # attributes count as classes
+    ids = len(re.findall(r"#[\w-]+", s))
+    cls = len(re.findall(r"\.[\w-]+", s)) + len(re.findall(r"(?<!:):[\w-]+", s))
+    types = len(re.findall(r"(?:^|[\s>+~])([a-zA-Z][\w-]*)", s))
+    return (ids, cls, types)
+
+
+snip = re.search(r'try\{[^}]*wg_wlview[^}]*\}catch\(e\)\{\}', HEAD)        # its own try/catch in the head script
+results.append(ok(snip, "head script reads wg_wlview in its own try/catch"))
+
+
+def run_head_all(vals):
+    prog = """var cases = %s, res = [];
+cases.forEach(function (val) {
+  var attrs = {};
+  var doc = { documentElement: { setAttribute: function (k, v) { attrs[k] = String(v); } } };
+  var ls = { getItem: function (k) { if (val === "THROW") throw new Error("denied"); return k === "wg_wlview" ? val : null; } };
+  (function (document, localStorage) { %s })(doc, ls);
+  res.push("data-wlv" in attrs ? attrs["data-wlv"] : null);
+});
+print(JSON.stringify(res));""" % (json.dumps(vals), snip.group(0) if snip else "")
+    r = jsc_run(prog, 30)
+    try:
+        return json.loads(r.stdout.strip().splitlines()[-1])
+    except Exception:
+        return [("ERR", r.stdout[-300:], r.stderr[-300:])] * len(vals)
+
+
+CASES = (("globe", "globe"), ("Globe", None), ("3d", None), ("", None), (None, None), ("THROW", None))
+got = run_head_all([v for v, _ in CASES]) if snip else [None] * len(CASES)
+for (val, want), g in zip(CASES, got):
+    results.append(ok(snip and g == want, f"pre-paint for wg_wlview={val!r} -> {g!r}"))
+
+results.append(ok(decls('html[data-wlv="globe"] #visitedMap', "height") == ["360px", "min(100cqw, 480px, calc(100svh - 40px))"]
+                  and decls('html[data-wlv="globe"] #visitedMap', "aspect-ratio") == ["auto"]
+                  and re.search(r"position:\s*relative", first_rule(".vmapwrap"))
+                  and re.search(r"container-type:\s*inline-size", first_rule(".vmapwrap")),
+                  "Globe box: near-square, at most 480px, 360px without container units; the container is the "
+                  "existing .vmapwrap rule %r" % decls('html[data-wlv="globe"] #visitedMap', "height")))
+results.append(ok(decls('html[data-wlv="globe"] #visitedMap', "background") == ["var(--mapbg)"]
+                  and decls('html[data-wlv="globe"] #visitedMap', "border-radius") == ["8px"],
+                  "the Globe box wears the flat map's background and corners (the hidden svg had them)"))
+results.append(ok(decls('html[data-wlv="globe"] .mapfs #visitedMap', "height") == ["auto"],
+                  "full screen sizes the globe by the stage"))
+results.append(ok(decls('html[data-wlv="globe"] #visitedMap > svg', "display") == ["none"],
+                  "Globe view hides the flat map's svg (the zoom buttons' own svgs are not direct children)"))
+zsel = 'html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"], html[data-wlv="globe"] #visitedMap .mapzoom [data-z="out"]'
+results.append(ok(decls(zsel, "display") == ["none"]
+                  and spec('html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"]') > spec('.mapfs .map .mapzoom [data-z="in"]'),
+                  "＋/－ hidden in Globe view and stay hidden in full screen %r > %r"
+                  % (spec('html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"]'), spec('.mapfs .map .mapzoom [data-z="in"]'))))
+
+# the switch's place: top left at every width and in both views (anchored to the box's top, which stays put
+# when Globe view makes the box taller: bottom-anchored it jumped 200-285px from under the pointer; top right on
+# phones it hid Europe on the flat map); phones get its two icons, the words visually hidden (still its names).
+# Replaces Doug's approval 1 (top right on phones, bottom from 561px): for his OK at the checkpoint.
+base_r = first_rule(".wlview")
+placed = [(m, s) for m, s, b in RULES if s == ".wlview" and re.search(r"\b(top|right|bottom|left|transform):", b)]
+phone_t = [b for m, s, b in RULES if s == ".wlview .wlvt" and "max-width: 560px" in m]
+phone_i = [b for m, s, b in RULES if s == ".wlview .wlvi, .wlview [data-v=\"map\"] .wlvi" and "max-width: 560px" in m]
+fc = [b for m, s, b in RULES if s == '.wlview button[aria-checked="true"]' and "forced-colors: active" in m]
+results.append(ok(re.search(r"position:\s*absolute", base_r) and re.search(r"z-index:\s*5\b", base_r)
+                  and re.search(r"height:\s*32px", base_r) and re.search(r"background:\s*var\(--card\)", base_r)
+                  and "inset 0 0 0 1px var(--line)" in base_r,
+                  ".wlview: absolute, z-index 5, a 32px card pill with the zoom buttons' 1px line"))
+results.append(ok(re.search(r"top:\s*10px", base_r) and re.search(r"left:\s*10px", base_r) and placed == [("", ".wlview")],
+                  "top 10px, left 10px at every width, in both views (no other rule moves it) %s" % placed))
+results.append(ok(phone_t and re.search(r"clip-path:\s*inset\(50%\)", phone_t[0]) and re.search(r"width:\s*1px", phone_t[0])
+                  and "display" not in phone_t[0] and phone_i and re.search(r"display:\s*inline", phone_i[0]),
+                  "≤560px: the icons only, the words visually hidden (not display none: still the buttons' names)"))
+results.append(ok(fc and re.search(r"background:\s*Highlight", fc[0]) and re.search(r"color:\s*HighlightText", fc[0])
+                  and re.search(r"forced-color-adjust:\s*none", fc[0]),
+                  "forced colours: the checked option in the system's selected colours (the green fill is dropped there)"))
+btn = decls(".wlview button", "height")
+chk = [b for m, s, b in RULES if s == '.wlview button[aria-checked="true"]' and m == ""]
+results.append(ok(btn == ["32px"] and chk and re.search(r"background:\s*var\(--green-fill\)", chk[0])
+                  and re.search(r"color:\s*#fff\b", chk[0]),
+                  "32px-tall buttons; the checked one in the site green with white text"))
+
+# this round's class names (not a diff: app.js already has 21 adv* classes, so the scan is of our own code)
+fn_bodies = re.findall(r"^function (?:wl\w*|setWlView|stayGlobe\w*)\(.*?^\}", APP, re.M | re.S)
+OURS = set(re.findall(r"(?<![\w-])\.((?:wl|stay)[\w-]*)", re.sub(r"/\*.*?\*/", "", CSS, flags=re.S)))
+for body in fn_bodies:
+    for grp in re.findall(r'class="([^"]+)"', body) + re.findall(r'className\s*=\s*"([^"]+)"', body):
+        OURS.update(grp.split())
+results.append(ok(OURS and "wlview" in OURS and not [c for c in OURS if re.match(r"(ad|adv|sponsor|banner|promo)", c)],
+                  "this round's class names %s" % sorted(OURS)))
+
+# app.js wiring: the switch is put back right after every drawMap; one capture-phase press listener
+rv = re.search(r"^function renderVisited\(\).*?^\}", APP, re.M | re.S)
+results.append(ok(rv and re.search(r'\}, "Your travel map"\);\s*wlgAttach\(\$\("visitedMap"\)(, wlFocus)?\);', rv.group(0)),
+                  "renderVisited calls wlgAttach($(\"visitedMap\")) right after drawMap"))
+bv = re.search(r"^function buildVisited\(\).*?^\}", APP, re.M | re.S)
+bvs = bv.group(0) if bv else ""
+results.append(ok(bvs.count('addEventListener("pointerdown", wlgPress, true)') == 1
+                  and bvs.count('addEventListener("pointerup", wlgRelease, true)') == 1
+                  and bvs.count('addEventListener("pointercancel", wlgRelease, true)') == 1
+                  and "wlgUI()" in bvs and bvs.index("wlgUI()") < bvs.rindex("renderVisited();"),
+                  "buildVisited makes the switch before its first render and adds the capture-phase press listeners once"))
+results.append(ok(not re.search(r"\b(wlg\w*|setWlView|wlView|_wlg)\b", (re.search(r"^function drawMap\(.*?^\}", APP, re.M | re.S) or [""])[0])
+                  and not re.search(r"\b(wlg\w*|setWlView|wlView|_wlg)\b", (re.search(r"^function attachMapZoom\(.*?^\}", APP, re.M | re.S) or [""])[0]),
+                  "drawMap and attachMapZoom don't know about the globe view"))
+
+# --- app.js under jsc ----------------------------------------------------------------
+DRIVER = r"""
+// the harness's stub elements have no insertBefore and never set parentNode: give them the DOM's answer
+const __mk0 = document.createElement, __ins = function (c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1);
+  this.children.unshift(c); c.parentNode = this; return c; }, __app = function (c) { const i = this.children.indexOf(c);
+  if (i >= 0) this.children.splice(i, 1); this.children.push(c); c.parentNode = this; return c; };
+const __dom = (e) => { e.insertBefore = __ins; e.appendChild = __app; return e; };
+document.createElement = function () { return __dom(__mk0.apply(this, arguments)); };
+__dom(document.getElementById("visitedMap"));
+var R = {};
+function T(n, f) { try { R[n] = f(); } catch (e) { R[n] = { ERR: String(e) + " " + (e.stack || "").split("\n").slice(0, 3).join(" | ") }; } }
+const de = document.documentElement, host = document.getElementById("visitedMap");
+const st = (b) => [b.getAttribute("aria-checked"), b.getAttribute("tabindex")];
+const LS = globalThis.localStorage;
+T("ui", () => { const ui = wlgUI(), again = wlgUI(); const [m, g] = [_wlg.btns.map, _wlg.btns.globe];
+  return { same: ui === again && ui === _wlg.ui, cls: ui.className, role: ui.getAttribute("role"), label: ui.getAttribute("aria-label"),
+           kids: ui.children.length, first: ui.children[0] === m, second: ui.children[1] === g,
+           m: [m.getAttribute("type"), m.getAttribute("role"), m.innerHTML, m.dataset.v],
+           g: [g.getAttribute("type"), g.getAttribute("role"), g.innerHTML, g.dataset.v] }; });
+T("default", () => { de.removeAttribute("data-wlv"); LS.clear(); wlgSync(); return { view: wlView(), m: st(_wlg.btns.map), g: st(_wlg.btns.globe) }; });
+T("set_globe", () => { setWlView("globe"); return { attr: de.getAttribute("data-wlv"), key: LS.getItem("wg_wlview"), view: wlView(),
+                                                    m: st(_wlg.btns.map), g: st(_wlg.btns.globe) }; });
+T("set_map", () => { setWlView("map"); return { attr: de.getAttribute("data-wlv"), key: LS.getItem("wg_wlview"), view: wlView(),
+                                                m: st(_wlg.btns.map), g: st(_wlg.btns.globe) }; });
+T("throwing_storage", () => { const boom = () => { throw new Error("denied"); };
+  globalThis.localStorage = { getItem: boom, setItem: boom, removeItem: boom, clear: boom };
+  const out = {}; try { setWlView("globe"); out.g = [de.getAttribute("data-wlv"), wlView(), st(_wlg.btns.globe)];
+                        setWlView("map"); out.m = [de.getAttribute("data-wlv"), wlView(), st(_wlg.btns.map)]; }
+  catch (e) { out.threw = String(e); }
+  globalThis.localStorage = LS; return out; });
+T("keys", () => { setWlView("map"); let focused = null; const pd = { n: 0 };
+  _wlg.btns.map.focus = () => { focused = "map"; }; _wlg.btns.globe.focus = () => { focused = "globe"; };
+  const key = (k, t) => { focused = null; const e = { key: k, target: t, preventDefault() { pd.n++; } }; _wlg.ui.onkeydown(e); return [wlView(), focused]; };
+  return { right: key("ArrowRight", _wlg.btns.map), left: key("ArrowLeft", _wlg.btns.globe), down: key("ArrowDown", _wlg.btns.map),
+           up: key("ArrowUp", _wlg.btns.globe), tab: key("Tab", _wlg.btns.map), enter: key("Enter", _wlg.btns.map), pd: pd.n }; });
+T("click", () => { setWlView("map"); _wlg.ui.onclick({ target: _wlg.btns.globe, stopPropagation() {} }); const a = wlView();
+  _wlg.ui.onclick({ target: _wlg.btns.globe, stopPropagation() {} }); const b = wlView();
+  _wlg.ui.onclick({ target: _wlg.btns.map, stopPropagation() {} }); const c = wlView();
+  _wlg.ui.onclick({ target: _wlg.ui, stopPropagation() {} }); return [a, b, c, wlView()]; });
+T("press", () => {
+  // the harness's contains() is always false: give the switch the DOM's answer
+  _wlg.ui.contains = (t) => t === _wlg.ui || t === _wlg.btns.map || t === _wlg.btns.globe;
+  const ev = (t, id) => ({ target: t, currentTarget: host, pointerId: id, sp: 0, stopPropagation() { this.sp++; } });
+  const out = {};
+  for (const v of ["map", "globe"]) { setWlView(v);
+    host._dragJustHappened = true; const a = ev(_wlg.btns.globe, 7); wlgPress(a);
+    const flagAfterDown = host._dragJustHappened;
+    host._dragJustHappened = true; const u = ev(_wlg.btns.globe, 7); wlgRelease(u); const flagAfterUp = host._dragJustHappened;
+    const u2 = ev(_wlg.btns.globe, 7); host._dragJustHappened = true; wlgRelease(u2);        // only that press's first release
+    host._dragJustHappened = true; const o = ev(host, 8); wlgPress(o); const ou = ev(host, 8); wlgRelease(ou);
+    out[v] = { down: [a.sp, flagAfterDown], up: [u.sp, flagAfterUp], again: u2.sp, other: [o.sp, ou.sp] }; }
+  return out; });
+T("attach", () => { let shown = 0; const real = wlgShow; wlgShow = () => { shown++; };
+  const h = document.createElement("div"); setWlView("map"); shown = 0; wlgAttach(h);
+  const map = { has: h.children.indexOf(_wlg.ui) >= 0, shown };
+  de.setAttribute("data-wlv", "globe"); shown = 0; const h2 = document.createElement("div"); wlgAttach(h2);
+  const globe = { has: h2.children.indexOf(_wlg.ui) >= 0, shown };
+  de.removeAttribute("data-wlv"); shown = 0; setWlView("globe"); const viaSet = shown; setWlView("map");
+  wlgShow = real; return { map, globe, viaSet }; });
+print(JSON.stringify(R));
+"""
+r = jsc_run(HARNESS + "\n" + APP + "\n" + DRIVER)
+try:
+    J = json.loads(r.stdout.strip().splitlines()[-1])
+except Exception:
+    J = {}
+    print("jsc output:", r.stdout[-1500:], r.stderr[-1500:])
+G = lambda k: J.get(k) or {}
+errs = {k: v["ERR"] for k, v in J.items() if isinstance(v, dict) and "ERR" in v}
+results.append(ok(J and not errs, "jsc ran every case %s" % (errs or "")))
+u = G("ui")
+results.append(ok(u.get("same") and u.get("cls") == "wlview" and u.get("role") == "radiogroup" and u.get("label") == "View"
+                  and u.get("kids") == 2 and u.get("first") and u.get("second")
+                  and u.get("m") == ["button", "radio", '<span class="wlvi" aria-hidden="true">🗺️</span><span class="wlvt">Map</span>', "map"]
+                  and u.get("g") == ["button", "radio", '<span class="wlvi" aria-hidden="true">🌍</span><span class="wlvt">Globe</span>', "globe"],
+                  "the switch: one radiogroup \"View\" with radio buttons named Map and Globe by their words (icons aria-hidden) %s" % u))
+results.append(ok(G("default") == {"view": "map", "m": ["true", "0"], "g": ["false", "-1"]},
+                  "Map by default: Map checked and the one Tab stop %s" % G("default")))
+results.append(ok(G("set_globe") == {"attr": "globe", "key": "globe", "view": "globe", "m": ["false", "-1"], "g": ["true", "0"]},
+                  "setWlView(\"globe\"): html[data-wlv], wg_wlview, Globe checked and the Tab stop %s" % G("set_globe")))
+results.append(ok(G("set_map") == {"attr": None, "key": None, "view": "map", "m": ["true", "0"], "g": ["false", "-1"]},
+                  "setWlView(\"map\"): attribute and key removed, Map checked %s" % G("set_map")))
+results.append(ok(G("throwing_storage") == {"g": ["globe", "globe", ["true", "0"]], "m": [None, "map", ["true", "0"]]},
+                  "a throwing localStorage: the view still switches %s" % G("throwing_storage")))
+k = G("keys")
+results.append(ok(k.get("right") == ["globe", "globe"] and k.get("left") == ["map", "map"] and k.get("down") == ["globe", "globe"]
+                  and k.get("up") == ["map", "map"] and k.get("tab") == ["map", None] and k.get("enter") == ["map", None]
+                  and k.get("pd") == 4,
+                  "arrows select and focus the other option (ArrowRight on Map -> Globe); Tab/Enter left alone %s" % k))
+results.append(ok(G("click") == ["globe", "globe", "map", "map"], "a click selects that option %s" % G("click")))
+pr = G("press")
+want_press = {"down": [1, False], "up": [1, False], "again": 0, "other": [0, 0]}
+results.append(ok(pr.get("map") == want_press and pr.get("globe") == dict(want_press, other=[1, 1]),
+                  "a press on the switch never reaches attachMapZoom (down and its release stopped, click guard "
+                  "cleared), in both views; a press elsewhere passes in Map view, and is stopped (with its release) "
+                  "in Globe view %s" % pr))
+a = G("attach")
+results.append(ok(a == {"map": {"has": True, "shown": 0}, "globe": {"has": True, "shown": 1}, "viaSet": 1},
+                  "wlgAttach puts the switch in the host and draws the globe only in Globe view; setWlView(\"globe\") draws it %s" % a))
+
+# --- Task 7: the globe view ------------------------------------------------------------
+results.append(ok(decls('html[data-wlv="globe"] #visitedMap', "touch-action") == ["pan-y pinch-zoom !important"],
+                  "Globe view: touch-action pan-y pinch-zoom !important on the host (beats attachMapZoom's inline none; "
+                  "a child can't loosen it; two fingers zoom the page) %r" % decls('html[data-wlv="globe"] #visitedMap', "touch-action")))
+wl_rules = [(m, s, b) for m, s, b in RULES if ".wlglobe" in s]
+results.append(ok(wl_rules and not [s for m, s, b in wl_rules if "touch-action" in b],
+                  "no touch-action in any .wlglobe rule %s" % [s for m, s, b in wl_rules]))
+results.append(ok(decls(".wlglobe", "display") == ["none"] and decls(".wlglobe", "position") == ["absolute"]
+                  and decls(".wlglobe", "inset") == ["0"]
+                  and decls('html[data-wlv="globe"] .wlglobe', "display") == ["block"]
+                  and decls(".wlglobe canvas", "width") == ["100%"] and decls(".wlglobe canvas", "height") == ["100%"],
+                  ".wlglobe: absolute over the whole box, shown only in Globe view; its canvas fills it"))
+mv = re.search(r"const WLG_MOVE_SCALE = ([\d.]+), WLG_SPIN_SHARP = (true|false);", APP)
+results.append(ok(mv and float(mv.group(1)) in (2, 1.5, 1, 0.75)
+                  and re.search(r"const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;", APP),
+                  "the move scale and spin verdict are Task 0's outcomes; 6°/s, repainted every 360/GM_W degrees %s"
+                  % ((mv.groups() if mv else None),)))
+MS = float(mv.group(1)) if mv else None
+results.append(ok(bvs.count('addEventListener("click", wlgHome, true)') == 1
+                  and bvs.count('addEventListener("wheel", wlgStopInGlobe, { capture: true, passive: true })') == 1
+                  and bvs.count('addEventListener("gesturestart", wlgStopInGlobe, true)') == 1
+                  and bvs.count('addEventListener("gesturechange", wlgStopInGlobe, true)') == 1,
+                  "buildVisited: capture-phase ⌂ click, and wheel/gesture stopped while Globe is on (added once)"))
+for fn in ("drawMap", "startGlobe", "drawGlobe", "attachMapZoom", "globeRaster", "globeDraw", "globeGeo", "globeMask"):
+    body = (re.search(r"^function %s\(.*?^\}" % fn, APP, re.M | re.S) or [""])[0]
+    results.append(ok(body and not re.search(r"\b(wlg\w*|_wlg|WLG_\w+)\b", body), "%s knows nothing of the Wander List globe" % fn))
+
+DRIVER7 = r"""
+// the harness's stub elements have no insertBefore and never set parentNode: give them the DOM's answer
+const __mk0 = document.createElement, __ins = function (c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1);
+  this.children.unshift(c); c.parentNode = this; return c; }, __app = function (c) { const i = this.children.indexOf(c);
+  if (i >= 0) this.children.splice(i, 1); this.children.push(c); c.parentNode = this; return c; };
+const __dom = (e) => { e.insertBefore = __ins; e.appendChild = __app; return e; };
+document.createElement = function () { return __dom(__mk0.apply(this, arguments)); };
+__dom(document.getElementById("visitedMap"));
+worldGeo = JSON.parse(read(WORLD_PATH));
+wlgUI();
+var R = {};
+function T(n, f) { try { R[n] = f(); } catch (e) { R[n] = { ERR: String(e) + " " + (e.stack || "").split("\n").slice(0, 3).join(" | ") }; } }
+const de = document.documentElement, host = document.getElementById("visitedMap");
+const r2 = (v) => Math.round(v * 100) / 100;
+const mkCv = () => { const c = document.createElement("canvas"); c.width = 0; c.height = 0; c.draws = 0;
+  c.getContext = () => ({ setTransform() {}, clearRect() {}, drawImage() { c.draws++; } }); return c; };
+const mkBox = (w, h) => { const b = document.createElement("div"); b.clientWidth = w; b.clientHeight = h; b.isConnected = true;
+  b.cap = {}; b.setPointerCapture = (id) => { b.cap[id] = 1; }; b.hasPointerCapture = (id) => !!b.cap[id];
+  b.releasePointerCapture = (id) => { delete b.cap[id]; }; return b; };
+const fresh = (w, h) => { if (_wlg.raf) cancelAnimationFrame(_wlg.raf); Object.assign(_wlg, { box: mkBox(w, h), cv: mkCv(), base: null, baseKey: "",
+  ctr: { lon: 0, lat: 20 }, marks: new Map(), marksSig: "", drag: null, dragRaf: 0, spin: true, raf: 0, spinT: null, vis: true, lastLon: null, scale: 0 }); };
+T("marks", () => { visited = new Set(["FR", "GB-ENG", "JP"]); wishlist = new Set(["JP", "PE", "GB", "-99"]);
+  const m = wlgMarks(); return { FR: m.get("FR"), GB: m.get("GB"), JP: m.get("JP"), PE: m.get("PE"), n99: m.has("-99"), eng: m.has("GB-ENG"), n: m.size }; });
+T("marks_want_parent", () => { visited = new Set(["GB"]); wishlist = new Set(["GB-SCT", "IS"]); const m = wlgMarks();
+  return { GB: m.get("GB"), IS: m.get("IS"), sct: m.has("GB-SCT") }; });
+T("gb_paints", () => { visited = new Set(["GB-SCT"]); wishlist = new Set(); const v = globeViewFor("GB", 400), d = globeRaster(v, 400, 400, { colors: wlgMarks() });
+  const at = (lon, lat) => { const q = globeProject(lon, lat, v), i = (Math.round(q[1]) * 400 + Math.round(q[0])) * 4; return [d[i], d[i + 1], d[i + 2]]; };
+  return { birmingham: at(-1.90, 52.49), omagh: at(-7.30, 54.60) }; });
+T("centre_europe", () => wlgCentre(["FR", "DE", "IT", "ES", "PT"], "US"));
+T("centre_from", () => { const c = wlgCentre([], "AU"), a = countryCentroids().AU; return { c, a }; });
+T("centre_none", () => wlgCentre([], "ZZ"));
+T("centre_antipodes", () => wlgCentre(["EC", "ID"], "US"));
+T("centre_clamp", () => [wlgCentre(["IS", "NO", "FI"], "US").lat, wlgCentre(["AQ"], "US").lat]);
+T("centre_parent", () => { const a = wlgCentre(["GB-SCT", "GB-ENG"], "US"), c = countryCentroids().GB; return [r2(a.lon - c[0]), r2(a.lat - Math.min(45, c[1]))]; });
+T("view", () => { _wlg.ctr = { lon: 12, lat: 30 }; return wlgView(726, 480); });
+T("scale", () => { const out = {}; window.devicePixelRatio = 2; fresh(726, 480);
+  const snap = () => [r2(_wlg.scale), _wlg.base.width, _wlg.base.height, _wlg.cv.width, _wlg.cv.height, _wlg.box.getAttribute("data-drawn")];
+  wlgPaint(true); out.move = snap(); wlgPaint(false); out.sharp = snap();
+  const d0 = _wlg.cv.draws; wlgPaint(false); out.cached = [_wlg.cv.draws - d0, _wlg.base.width];
+  _wlg.box.clientWidth = 1200; _wlg.box.clientHeight = 800; wlgPaint(true); out.fs = snap(); wlgPaint(false); out.fsSharp = snap();
+  window.devicePixelRatio = 3; _wlg.box.clientWidth = 360; _wlg.box.clientHeight = 360; wlgPaint(false); out.dpr3 = snap();
+  window.devicePixelRatio = 1; wlgPaint(true); out.dpr1 = snap();
+  window.devicePixelRatio = 2; _wlg.box.clientWidth = 0; const w0 = _wlg.cv.width, d1 = _wlg.cv.draws; wlgPaint(false);
+  out.hidden = [_wlg.cv.width === w0, _wlg.cv.draws === d1];
+  _wlg.box.clientWidth = 360; _wlg.box.isConnected = false; const d2 = _wlg.cv.draws; wlgPaint(false); out.gone = _wlg.cv.draws === d2;
+  return out; });
+T("show", () => { const out = {}; visited = new Set(["FR", "DE", "IT"]); wishlist = new Set(["PE"]);
+  de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2;
+  Object.assign(_wlg, { box: null, cv: null, startCtr: null, ctr: null, marks: null, marksSig: null, opened: false, base: null, baseKey: "",
+                        spin: true, drag: null, scale: 0 });
+  host.children.length = 0;
+  const paints = [], realPaint = wlgPaint; wlgPaint = (m) => { paints.push(m); _wlg.baseKey = "x"; _wlg.scale = m ? 1.5 : 2; };
+  wlgShow();
+  const b = _wlg.box;
+  out.first = { ctr: _wlg.ctr && [r2(_wlg.ctr.lon), r2(_wlg.ctr.lat)], start: _wlg.startCtr && [r2(_wlg.startCtr.lon), r2(_wlg.startCtr.lat)],
+    want: (() => { const c = wlgCentre(["FR", "DE", "IT"], "US"); return [r2(c.lon), r2(c.lat)]; })(),
+    cls: b && b.className, role: b && b.getAttribute("role"), label: b && b.getAttribute("aria-label"),
+    canvas: b && b.children.length === 1 && b.children[0] === _wlg.cv && _wlg.cv.getAttribute("aria-hidden"),
+    first: host.children[0] === b, paints: paints.slice(), opened: _wlg.opened, sig: _wlg.marksSig };
+  visited.add("JP"); visited.add("AU"); paints.length = 0; wlgShow();
+  out.second = { ctr: [r2(_wlg.ctr.lon), r2(_wlg.ctr.lat)], paints: paints.slice(), sameBox: _wlg.box === b };
+  paints.length = 0; wlgShow(); out.third = paints.slice();
+  _wlg.drag = { id: 1 }; visited.delete("AU"); paints.length = 0; wlgShow(); out.dragging = paints.slice(); _wlg.drag = null;
+  de.removeAttribute("data-wlv"); paints.length = 0; visited.add("NZ"); wlgShow(); out.mapView = paints.slice();
+  wlgPaint = realPaint; return out; });
+T("attach7", () => { const h = document.createElement("div");
+  const realShow = wlgShow; let shown = 0; wlgShow = () => { shown++; };
+  de.removeAttribute("data-wlv"); wlgAttach(h); const map = [h.children[0] === _wlg.box, h.children[h.children.length - 1] === _wlg.ui, shown];
+  de.setAttribute("data-wlv", "globe"); wlgAttach(h); const globe = [h.children[0] === _wlg.box, h.children[h.children.length - 1] === _wlg.ui, shown, h.children.length];
+  wlgShow = realShow; de.removeAttribute("data-wlv"); return { map, globe }; });
+T("press7", () => { de.setAttribute("data-wlv", "globe"); fresh(726, 480);
+  const cv = _wlg.cv; _wlg.box.contains = (t) => t === _wlg.box || t === cv;
+  _wlg.ui.contains = (t) => t === _wlg.ui || t === _wlg.btns.map || t === _wlg.btns.globe;
+  let started = 0; const realStart = wlgDragStart; wlgDragStart = () => { started++; };
+  const zoomBtn = { closest: (s) => (s === ".mapzoom" ? {} : null) }, other = { closest: () => null };
+  const ev = (t, id) => ({ target: t, currentTarget: host, pointerId: id, sp: 0, stopPropagation() { this.sp++; } });
+  const a = ev(cv, 3); wlgPress(a); const onGlobe = [started, a.sp];
+  const z = ev(zoomBtn, 4); wlgPress(z); const onZoom = [started, z.sp];
+  const o = ev(other, 5); wlgPress(o); const ou = ev(other, 5); host._dragJustHappened = true; wlgRelease(ou); const onOther = [started, o.sp, ou.sp, host._dragJustHappened];
+  de.removeAttribute("data-wlv"); const m = ev(cv, 6); wlgPress(m); const inMap = [started, m.sp];
+  wlgDragStart = realStart; return { onGlobe, onZoom, onOther, inMap }; });
+const pe = (type, id, x, y, extra) => Object.assign({ pointerId: id, pointerType: type, button: 0, buttons: 1, clientX: x, clientY: y, sp: 0,
+  stopPropagation() { this.sp++; } }, extra || {});
+T("drag", () => { const out = {}; de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480);
+  _wlg.ctr = { lon: 10, lat: 20 }; const paints = [], realPaint = wlgPaint; wlgPaint = (m) => paints.push(m);
+  wlgDragStart(pe("mouse", 1, 100, 100)); out.started = [!!_wlg.drag, !!_wlg.box.cap[1]];
+  const m0 = pe("mouse", 1, 102, 101); wlgDragMove(m0); out.small = [r2(_wlg.ctr.lon), _wlg.spin, m0.sp];
+  const m1 = pe("mouse", 1, 160, 130); wlgDragMove(m1); out.moved = [r2(_wlg.ctr.lon), r2(_wlg.ctr.lat), _wlg.spin, m1.sp];
+  const m2 = pe("mouse", 2, 400, 400); wlgDragMove(m2); out.otherPtr = [r2(_wlg.ctr.lon), m2.sp];
+  const s2 = pe("touch", 9, 50, 50); wlgDragStart(s2); out.second = _wlg.drag && _wlg.drag.id;
+  const u = pe("mouse", 1, 160, 130, { buttons: 0 }); wlgDragEnd(u);
+  out.end = [r2(_wlg.ctr.lat), _wlg.drag, u.sp, paints[paints.length - 1], !_wlg.box.cap[1]];
+  // touch: a vertical move turns nothing (the page scrolls), a sideways one turns it, never tilts
+  _wlg.spin = true; wlgDragStart(pe("touch", 5, 100, 100));
+  wlgDragMove(pe("touch", 5, 101, 160)); out.tVert = [r2(_wlg.ctr.lon), _wlg.spin];
+  wlgDragMove(pe("touch", 5, 140, 160)); const lonT = r2(_wlg.ctr.lon);
+  wlgDragEnd(pe("touch", 5, 140, 160, { type: "pointercancel" })); out.touch = [lonT, r2(_wlg.ctr.lat), _wlg.drag, _wlg.spin];
+  // a press that never moves leaves the spin on; a right button never drags
+  _wlg.spin = true; wlgDragStart(pe("mouse", 7, 10, 10)); wlgDragEnd(pe("mouse", 7, 10, 10)); out.tap = [_wlg.spin, _wlg.drag];
+  wlgDragStart(pe("mouse", 8, 10, 10, { button: 2 })); out.right = _wlg.drag;
+  // a mouse released where the box never saw it: the next move (no buttons) ends the drag
+  wlgDragStart(pe("mouse", 11, 10, 10)); wlgDragMove(pe("mouse", 11, 40, 10, { buttons: 0 })); out.lost = _wlg.drag;
+  // a drag left without its pointer capture (the box re-inserted) gives way to the next press
+  wlgDragStart(pe("touch", 12, 10, 10)); delete _wlg.box.cap[12]; wlgDragStart(pe("touch", 13, 10, 10)); out.stale = _wlg.drag && _wlg.drag.id;
+  wlgDragEnd(pe("touch", 13, 10, 10));
+  wlgPaint = realPaint; return out; });
+T("spin", () => { const out = {}; de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480);
+  wlgPaint(false); out.first = [r2(_wlg.scale), _wlg.lastLon];
+  wlgSpin(1000); out.f0 = r2(_wlg.ctr.lon);
+  wlgSpin(1050); out.f1 = [r2(_wlg.ctr.lon), _wlg.lastLon];
+  wlgSpin(1100); out.f2 = [r2(_wlg.ctr.lon), r2(_wlg.lastLon), r2(_wlg.scale)];
+  wlgSpin(3000); out.clamp = r2(_wlg.ctr.lon);
+  _wlg.vis = false; wlgSpin(3100); out.off = [r2(_wlg.ctr.lon), r2(_wlg.scale)];
+  _wlg.vis = true; _wlg.spinT = null; const mm = window.matchMedia;
+  window.matchMedia = (q) => ({ matches: /reduce/.test(q), addEventListener() {}, addListener() {} });
+  wlgSpin(4000); wlgSpin(4500); out.reduced = [r2(_wlg.ctr.lon), r2(_wlg.scale)]; window.matchMedia = mm;
+  _wlg.spin = false; _wlg.spinT = null; wlgSpin(5000); wlgSpin(5500); out.stopped = r2(_wlg.ctr.lon);
+  return out; });
+T("home", () => { visited = new Set(["FR", "DE", "IT", "ES", "PT"]); de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480);
+  _wlg.ctr = { lon: 100, lat: 0 }; const hb = {};
+  const ev = (sel) => ({ target: { closest: (s) => (s === sel ? hb : null) }, sp: 0, stopPropagation() { this.sp++; } });
+  const fsE = ev("nothing"); wlgHome(fsE); const fs = [fsE.sp, _wlg.ctr.lon];
+  const e = ev('.mapzoom [data-z="reset"]'); wlgHome(e); const c = wlgCentre([...visited], "US");
+  const home = [e.sp, r2(_wlg.ctr.lon) === r2(c.lon) && r2(_wlg.ctr.lat) === r2(c.lat), r2(_wlg.scale)];
+  de.removeAttribute("data-wlv"); _wlg.ctr = { lon: 100, lat: 0 }; const m = ev('.mapzoom [data-z="reset"]'); wlgHome(m);
+  return { fs, home, map: [m.sp, _wlg.ctr.lon] }; });
+T("marks_order", () => { visited = new Set(["FR", "JP"]); wishlist = new Set(["PE", "FR", "KE"]);
+  return [...wlgMarks()].map(([k, c]) => k + (c === G_HL ? "+" : "*")); });
+T("specks", () => { const sp = wlgSpecks(); return ["TO", "PW", "KI", "MH", "FM", "KY", "CV", "FR", "MT", "SG", "GB", "JP", "BS"].map((i) => i + ":" + (sp && sp.has(i) ? 1 : 0)); });
+T("dots", () => { const arcs = []; let fill = null;
+  const ctx = { setTransform() {}, beginPath() {}, arc(x, y, r) { arcs.push([r2(x), r2(y), r2(r), null]); }, fill() { arcs[arcs.length - 1][3] = this.fillStyle; }, stroke() {} };
+  const cv = { width: 800, getContext: () => ctx }, to = countryCentroids().TO;
+  const view = { lon: to[0], lat: to[1], r: 172, cx: 200, cy: 200, w: 400, h: 400 };
+  wlgDots(cv, view, new Map([["TO", WISH_GLOBE_RGB], ["FR", G_HL], ["PW", G_HL], ["MT", G_HL]]));
+  const away = []; ctx.arc = (x, y, r) => away.push(1);
+  wlgDots(cv, { lon: to[0] + 180, lat: -to[1], r: 172, cx: 200, cy: 200, w: 400, h: 400 }, new Map([["TO", WISH_GLOBE_RGB]]));
+  return { arcs, away: away.length }; });
+T("attach_order", () => { const h = document.createElement("div"), zoom = { cls: "mapzoom" };
+  h.children.length = 0; h.children.push(zoom);
+  h.querySelector = (q) => (q === ".mapzoom" ? zoom : null);
+  Object.defineProperty(h, "firstChild", { get() { return this.children[0] || null; }, configurable: true });
+  h.insertBefore = function (c, ref) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1);
+    const j = ref ? this.children.indexOf(ref) : -1; if (j < 0) this.children.push(c); else this.children.splice(j, 0, c); c.parentNode = this; return c; };
+  const realShow = wlgShow; wlgShow = () => {}; de.removeAttribute("data-wlv"); wlgAttach(h); wlgShow = realShow;
+  return h.children.map((c) => (c === _wlg.ui ? "switch" : c === _wlg.box ? "globe" : c === zoom ? "zoom" : "?")); });
+T("stop_in_globe", () => { const ev = () => ({ sp: 0, stopPropagation() { this.sp++; } });
+  de.setAttribute("data-wlv", "globe"); const a = ev(); wlgStopInGlobe(a); de.removeAttribute("data-wlv"); const b = ev(); wlgStopInGlobe(b); return [a.sp, b.sp]; });
+print(JSON.stringify(R));
+"""
+r7 = jsc_run(HARNESS + "\n" + APP + "\n" + DRIVER7.replace("WORLD_PATH", json.dumps(P("public", "world.geojson"))), 180)
+try:
+    J7 = json.loads(r7.stdout.strip().splitlines()[-1])
+except Exception:
+    J7 = {}
+    print("jsc output (Task 7):", r7.stdout[-1500:], r7.stderr[-1500:])
+G7 = lambda k: J7.get(k) if J7.get(k) is not None else {}
+errs7 = {k: v["ERR"] for k, v in J7.items() if isinstance(v, dict) and "ERR" in v}
+results.append(ok(J7 and not errs7, "jsc ran every Task 7 case %s" % (errs7 or "")))
+mk = G7("marks")
+results.append(ok(mk.get("FR") == [10, 125, 40] and mk.get("GB") == [10, 125, 40] and mk.get("JP") == [10, 125, 40]
+                  and mk.get("PE") == [249, 115, 22] and mk.get("n99") is False and mk.get("eng") is False and mk.get("n") == 4,
+                  "wlgMarks: Been (and Been + Want) in G_HL, Want only warm, England as the UK and Been over its Want, no -99 %s" % mk))
+mp = G7("marks_want_parent")
+results.append(ok(mp == {"GB": [10, 125, 40], "IS": [249, 115, 22], "sct": False},
+                  "a Want on Scotland is the UK's, and the UK's Been wins %s" % mp))
+gp = G7("gb_paints")
+gpo = lambda c: isinstance(c, list) and len(c) == 3 and c[1] > c[0] and c[1] > c[2]
+results.append(ok(gpo(gp.get("birmingham")) and gpo(gp.get("omagh")) and gp.get("birmingham")[1] < 140,
+                  "a Scotland mark paints the whole UK on the globe, England and Northern Ireland in the Been green %s" % gp))
+ce = G7("centre_europe")
+results.append(ok(isinstance(ce, dict) and -10 <= ce.get("lon", 99) <= 20 and 38 <= ce.get("lat", 99) <= 46,
+                  "wlgCentre: the middle of five European countries %s" % ce))
+cf = G7("centre_from")
+results.append(ok(isinstance(cf, dict) and cf.get("c") and abs(cf["c"]["lon"] - cf["a"][0]) <= 2 and abs(cf["c"]["lat"] - cf["a"][1]) <= 2,
+                  "wlgCentre: no Been, the From country's centroid %s" % cf))
+results.append(ok(G7("centre_none") == {"lon": 0, "lat": 20}, "wlgCentre: neither, lon 0 lat 20 %s" % G7("centre_none")))
+ca = G7("centre_antipodes")
+import math
+results.append(ok(isinstance(ca, dict) and all(isinstance(ca.get(k), (int, float)) and math.isfinite(ca[k]) for k in ("lon", "lat")),
+                  "wlgCentre: opposite sides of the Earth still give a finite centre %s" % ca))
+cc = G7("centre_clamp")
+results.append(ok(isinstance(cc, list) and len(cc) == 2 and cc[0] == 45 and cc[1] == -45,
+                  "the start centre's latitude is held within ±45° (Nordics, Antarctica) %s" % cc))
+results.append(ok(G7("centre_parent") == [0, 0], "England and Scotland centre on the UK %s" % G7("centre_parent")))
+vw = G7("view")
+results.append(ok(vw == {"lon": 12, "lat": 30, "r": 206.4, "cx": 363, "cy": 240, "w": 726, "h": 480},
+                  "wlgView: r 0.43 x the short side, centred %s" % vw))
+sc = G7("scale")
+if MS is not None:
+    mvs = min(MS, MS * 480 / 480, 2)
+    fss = round(min(MS, MS * 480 / 800, 2), 2)
+    results.append(ok(sc.get("move") == [mvs, round(726 * mvs), round(480 * mvs), 1452, 960, "globe"]
+                      and sc.get("sharp") == [2, 1452, 960, 1452, 960, "globe"],
+                      "wlgPaint: moving at the move scale, sharp at the screen's density (DPR 2), the visible canvas "
+                      "always round(box x dpr) %s" % sc))
+    results.append(ok(sc.get("cached") == [1, 1452], "the same frame again is one copy from the kept base %s" % sc.get("cached")))
+    results.append(ok(sc.get("fs") == [fss, round(1200 * fss), round(800 * fss), 2400, 1600, "globe"],
+                      "a bigger box (full screen) moves at MOVE_SCALE x 480 / its short side %s" % sc.get("fs")))
+    fsh = min(2, max(1, (1.4e6 / (1200 * 800)) ** 0.5))
+    results.append(ok(sc.get("fsSharp") == [round(fsh, 2), round(1200 * fsh), round(800 * fsh), 2400, 1600, "globe"],
+                      "at rest in a big box (full screen) the frame stays within WLG_SHARP_PX device px (%.2fx), above "
+                      "its move scale %s" % (fsh, sc.get("fsSharp"))))
+    results.append(ok(sc.get("dpr3") == [2, 720, 720, 720, 720, "globe"] and sc.get("dpr1") == [1, 360, 360, 360, 360, "globe"],
+                      "DPR capped at 2; at DPR 1 the move scale is never above it %s %s" % (sc.get("dpr3"), sc.get("dpr1"))))
+    results.append(ok(sc.get("hidden") == [True, True] and sc.get("gone") is True,
+                      "no paint while the box has no width (Map view, a hidden tab) or is out of the page %s" % sc))
+sh = G7("show")
+f1 = sh.get("first") or {}
+results.append(ok(f1.get("ctr") == f1.get("want") and f1.get("start") == f1.get("want") and f1.get("cls") == "wlglobe"
+                  and f1.get("role") == "img" and f1.get("canvas") == "true" and f1.get("first") is True
+                  and f1.get("paints") == [False] and f1.get("opened") is False,
+                  "wlgShow: the box (role img, canvas aria-hidden) first in the map, centred on the Been countries, "
+                  "painted sharp once (opened is the first visible paint's to set, Task 9) %s" % f1))
+s2 = sh.get("second") or {}
+results.append(ok(s2.get("ctr") == f1.get("want") and s2.get("paints") == [False] and s2.get("sameBox") is True
+                  and sh.get("third") == [] and sh.get("dragging") == [True] and sh.get("mapView") == [],
+                  "new marks repaint (sharp; at the move scale mid-drag) but never move the start centre; no change, "
+                  "no paint; nothing in Map view %s" % {k: sh.get(k) for k in ("second", "third", "dragging", "mapView")}))
+a7 = G7("attach7")
+results.append(ok(a7 == {"map": [True, True, 0], "globe": [True, True, 1, 2]},
+                  "wlgAttach: the globe box back first and the switch last after every drawMap, in both views %s" % a7))
+p7 = G7("press7")
+results.append(ok(p7 == {"onGlobe": [1, 1], "onZoom": [1, 0], "onOther": [1, 1, 1, False], "inMap": [1, 0]},
+                  "Globe view: a press on the globe starts a drag and stops there; ⌂/⛶ pass; anything else stopped "
+                  "with its release; Map view never drags %s" % p7))
+dg = G7("drag")
+want_lon = round(10 - 60 / 206.4 / (math.pi / 180), 2)
+want_lat = round(20 + 30 / 206.4 / (math.pi / 180), 2)
+results.append(ok(dg.get("started") == [True, True] and dg.get("small") == [10, True, 1]
+                  and dg.get("moved") == [want_lon, 20, False, 1] and dg.get("otherPtr") == [want_lon, 0]
+                  and dg.get("second") == 1,
+                  "a mouse drag: sideways follows the pointer at once (lon %s), a 3px dead zone, another pointer "
+                  "ignored, a second finger can't take over; the first move stops the spin %s" % (want_lon, dg)))
+results.append(ok(dg.get("end") == [want_lat, None, 1, False, True],
+                  "the drag ends: a mouse's up/down tilts on release (lat %s), sharp repaint, capture released %s" % (want_lat, dg.get("end"))))
+want_lat_t = round(20 + 30 / 206.4 / (math.pi / 180) + 60 / 206.4 / (math.pi / 180), 2)
+results.append(ok(dg.get("tVert") == [want_lon, True] and isinstance(dg.get("touch"), list) and dg["touch"][0] != want_lon
+                  and dg["touch"][1:] == [want_lat_t, None, False],
+                  "touch: a vertical move turns nothing and leaves the spin; once it has gone sideways it turns, and "
+                  "its up/down tilts on release (lat %s, so a phone reaches far-south marks); pointercancel ends it %s %s"
+                  % (want_lat_t, dg.get("tVert"), dg.get("touch"))))
+results.append(ok(dg.get("tap") == [True, None] and dg.get("right") is None and dg.get("lost") is None and dg.get("stale") == 13,
+                  "a press that never moves keeps the spin; a right button never drags; a mouse released unseen ends "
+                  "it; a drag without its capture gives way %s" % {k: dg.get(k) for k in ("tap", "right", "lost", "stale")}))
+sp = G7("spin")
+if MS is not None:
+    sscale = 2 if mv.group(2) == "true" else min(MS, MS * 480 / 480, 2)
+    results.append(ok(sp.get("first") == [2, 0] and sp.get("f0") == 0 and sp.get("f1") == [-0.3, 0]
+                      and sp.get("f2") == [-0.6, -0.6, sscale] and sp.get("clamp") == -1.2,
+                      "idle spin: 6°/s westward from the first frame, repainted only after 360/GM_W degrees, at %s; a "
+                      "long gap counts as 0.1 s %s" % (sscale, sp)))
+    results.append(ok(sp.get("off") == [-1.2, sscale] and sp.get("reduced") == [-1.2, 2] and sp.get("stopped") == -1.2,
+                      "offscreen it pauses (no sharp repaint nobody sees); back on screen with no spin allowed (reduced "
+                      "motion) it sharpens; never under reduced motion; never again once stopped %s" % sp))
+hm = G7("home")
+results.append(ok(hm.get("fs") == [0, 100] and hm.get("home") == [1, True, 2] and hm.get("map") == [0, 100],
+                  "⌂ in Globe view: back to the Been countries' centre, sharp, stopped before the flat map's reset; "
+                  "⛶ and Map view untouched %s" % hm))
+results.append(ok(G7("marks_order") == ["PE*", "KE*", "FR+", "JP+"],
+                  "wlgMarks: Want first, Been last, so a Been dot is drawn over a neighbour's Want dot %s" % G7("marks_order")))
+results.append(ok(G7("specks") == ["TO:1", "PW:1", "KI:1", "MH:1", "FM:1", "KY:1", "CV:1", "FR:0", "MT:0", "SG:0", "GB:0", "JP:0", "BS:0"],
+                  "wlgSpecks: the archipelagos the globe leaves unmarked (spread 1.5° or more, under 6 mask cells); not "
+                  "big countries, nor tiny places globeDraw already dots %s" % G7("specks")))
+dt = G7("dots")
+results.append(ok(isinstance(dt, dict) and len(dt.get("arcs") or []) == 2 and dt["arcs"][0][:3] == [200, 200, 4]
+                  and dt["arcs"][0][3] == "rgb(249,115,22)" and dt["arcs"][1][3] == "rgb(10,125,40)" and dt.get("away") == 0,
+                  "wlgDots: a dot in the mark's colour for each such place on the near side (Tonga at the centre, "
+                  "Palau), radius 4; none for big or already-dotted places, none round the back %s" % dt))
+results.append(ok(G7("attach_order") == ["globe", "switch", "zoom"],
+                  "wlgAttach: the globe first, the switch just before the zoom buttons (top left, so first in the Tab "
+                  "order too) %s" % G7("attach_order")))
+results.append(ok(G7("stop_in_globe") == [1, 0], "wheel and gesture events stop at the map in Globe view only %s" % G7("stop_in_globe")))
+
+# --- Task 8: the share image with one or two globes ---------------------------------------
+dv = (re.search(r"^async function downloadVisitedImage\(.*?^\}", APP, re.M | re.S) or [""])[0]
+results.append(ok(re.search(r"const SHARE_GLOBE_SCALE = 2;", APP)
+                  and 'orientation === "story" && wlView() === "globe"' in dv
+                  and '"wandergrade-wander-list-story-globe.png"' in dv
+                  and '"wandergrade-wander-list-story.png"' in dv and '"wandergrade-wander-list-map.png"' in dv
+                  and "buildVisitedShareSVG(orientation, SHARE_PINS, globe)" in dv
+                  and re.search(r'imageSmoothingQuality = "high"', (re.search(r"^function wlgShareGlobes\(.*?^\}", APP, re.M | re.S) or [""])[0])
+                  and dv.index("drawImage(img") < dv.index("wlgShareGlobes(") < dv.index("fitFlagRows("),
+                  "downloadVisitedImage: Globe view's story gets the globes (after the SVG, before the flags) and a "
+                  "-globe file name; Map view's image and names as before"))
+
+DRIVER8 = r"""
+worldGeo = JSON.parse(read(WORLD_PATH));
+var R = {};
+function T(n, f) { try { R[n] = f(); } catch (e) { R[n] = { ERR: String(e) + " " + (e.stack || "").split("\n").slice(0, 3).join(" | ") }; } }
+const C = countryCentroids(), P = (isos) => isos.map((i) => C[i]);
+const far = (pts, cs) => Math.max(...pts.map((p) => Math.min(...cs.map((c) => Math.acos(Math.max(-1, Math.min(1, tgVec(p).reduce((s, v, k) => s + v * tgVec([c.lon, c.lat])[k], 0)))) / G_RAD))));
+T("split_empty", () => wlgSplit([]));
+T("split_europe", () => wlgSplit(P(["FR", "DE", "IT", "ES", "PT"])).length);
+T("split_one_centre", () => { const c = wlgSplit(P(["FR", "DE", "IT", "ES", "PT"]))[0]; return [c.lon, c.lat]; });
+T("split_three", () => { const pts = P(["US", "FR", "JP"]), cs = wlgSplit(pts); return [cs.length, far(pts, cs), cs[0].lon < cs[1].lon]; });
+T("split_ring", () => { const pts = [...Array(12)].map((_, k) => [-180 + 30 * k, 0]), cs = wlgSplit(pts); return [cs.length, far(pts, cs)]; });
+T("split_world", () => { const pts = P(["IS","NO","AR","ZA","AU","JP","US","BR","IN","EG","NZ","CA","MX","TH","KE","PE","RU","CL","MA","FJ"]), cs = wlgSplit(pts); return far(pts, cs); });
+T("split_fast", () => { const pts = P(Object.keys(C).filter((i) => i !== "AQ" && i !== "-99").slice(0, 200)), t = Date.now(), cs = wlgSplit(pts); return [Date.now() - t, far(pts, cs)]; });
+T("split_all", () => { const pts = P(Object.keys(C).filter((i) => i !== "AQ" && i !== "-99")), cs = wlgSplit(pts); return [pts.length, cs.length, far(pts, cs)]; });
+T("split_dateline", () => { const pts = P(["FJ", "NZ", "TO", "WS"]), cs = wlgSplit(pts); return [cs.length, far(pts, cs)]; });
+T("layout", () => [wlgShareLayout([{ lon: 0, lat: 0 }]), wlgShareLayout([{ lon: -90, lat: 10 }, { lon: 100, lat: 10 }])]);
+const AQM = 'fill="rgba(148,163,184,.10)"';
+T("split_variants", () => { const o = {};
+  for (const [k, isos] of Object.entries({ usOnly: ["US", "CA", "MX", "AU"], ukSpainThai: ["GB", "ES", "FR", "TH", "AU"], eu1: ["FR", "DE", "IT", "ES", "PT", "GR"] })) {
+    const pts = P(isos), cs = wlgSplit(pts); o[k] = [cs.length, Math.round(far(pts, cs))]; }
+  return o; });
+T("svg_globe_noaq", () => { visited = new Set(["FR"]); wishlist = new Set(["PE"]); const s = buildVisitedShareSVG("story", true, true).svg;
+  return { medal: s.includes(AQM), anyPath: (s.match(/<path/g) || []).length }; });
+T("svg_globe_aqwant", () => { visited = new Set(["FR"]); wishlist = new Set(["AQ"]); const s = buildVisitedShareSVG("story", true, true).svg;
+  return { medal: s.includes(AQM), anyPath: (s.match(/<path/g) || []).length, fill: (s.match(/<path d="[^"]*" fill="(#[0-9a-f]+)"/) || [])[1] }; });
+T("svg_globe", () => { visited = new Set(["FR", "AQ"]); wishlist = new Set(["PE"]); const s = buildVisitedShareSVG("story", true, true).svg;
+  return { paths: (s.match(/data-iso=/g) || []).length, medal: s.includes(AQM), been: s.includes('fill="#0a7d28"'), want: s.includes('fill="#f97316"'),
+           anyPath: (s.match(/<path/g) || []).length, flatWant: s.includes('fill="#fb923c"'),
+           wander: s.includes("WANDER LIST"), cta: s.includes("Make your own map"), pins: s.includes("#ff4d57") }; });
+T("svg_flat", () => { visited = new Set(["FR", "AQ"]); wishlist = new Set(["PE"]); const s = buildVisitedShareSVG("story", true).svg, s2 = buildVisitedShareSVG("story", true, false).svg;
+  return { paths: (s.match(/<path/g) || []).length, legendWant: s.includes('fill="#fb923c"'), same: s === s2, globeDots: s.includes('fill="#f97316"') }; });
+T("svg_landscape", () => { const a = buildVisitedShareSVG("map", true).svg, b = buildVisitedShareSVG("map", true, true).svg; return a === b; });
+T("points", () => { visited = new Set(["FR", "GB-ENG", "AQ", "ZZ"]); wishlist = new Set(["GB", "PE", "FR"]); return wlgSharePoints().map((p) => p.join(",")); });
+T("globes", () => {
+  // what downloadVisitedImage draws: one offscreen canvas per globe, round(2.4R x 2) square, copied at 2.4R
+  visited = new Set(["US", "FR", "JP"]); wishlist = new Set(); const calls = [], made = [];
+  const mk0 = document.createElement; document.createElement = function (t) { const e = mk0.apply(this, arguments); if (t === "canvas") made.push(e); return e; };
+  const gd = globeDraw; globeDraw = (cv, view, opts) => calls.push({ w: cv.width, h: cv.height, view, colors: [...opts.colors.keys()].sort().join(",") });
+  const draws = []; const ctx = { set imageSmoothingQuality(v) { this.q = v; }, get imageSmoothingQuality() { return this.q; },
+    drawImage(c, x, y, w, h) { draws.push([made.indexOf(c), Math.round(x), Math.round(y), Math.round(w), Math.round(h), this.q]); } };
+  let n = 0; try { n = wlgShareGlobes(ctx); } finally { globeDraw = gd; document.createElement = mk0; }
+  return { n, calls: calls.map((c) => [c.w, c.h, c.view.r, c.view.cx, c.view.w, c.colors]), draws }; });
+print(JSON.stringify(R));
+"""
+r8 = jsc_run(HARNESS + "\n" + APP + "\n" + DRIVER8.replace("WORLD_PATH", json.dumps(P("public", "world.geojson"))), 180)
+try:
+    J8 = json.loads(r8.stdout.strip().splitlines()[-1])
+except Exception:
+    J8 = {}
+    print("jsc output (Task 8):", r8.stdout[-1500:], r8.stderr[-1500:])
+G8 = lambda k: J8.get(k) if J8.get(k) is not None else {}
+errs8 = {k: v["ERR"] for k, v in J8.items() if isinstance(v, dict) and "ERR" in v}
+results.append(ok(J8 and not errs8, "jsc ran every Task 8 case %s" % (errs8 or "")))
+results.append(ok(G8("split_empty") == [] and G8("split_europe") == 1, "wlgSplit: nothing -> no globe; five European countries -> one globe %s %s"
+                  % (G8("split_empty"), G8("split_europe"))))
+oc = G8("split_one_centre")
+results.append(ok(isinstance(oc, list) and -10 <= oc[0] <= 20 and oc[1] % 5 == 0 and 35 <= oc[1] <= 55,
+                  "its centre: the middle of their longitudes, a latitude on the 5° grid %s" % oc))
+s3 = G8("split_three")
+results.append(ok(isinstance(s3, list) and s3[0] == 2 and s3[1] < 80 and s3[2] is True,
+                  "US, France, Japan: two globes, west first, nothing more than 80° from a centre %s" % s3))
+sr = G8("split_ring")
+results.append(ok(isinstance(sr, list) and sr[0] == 2 and sr[1] < 90, "a ring round the equator: two globes, nothing hidden %s" % sr))
+sw = G8("split_world")
+results.append(ok(isinstance(sw, (int, float)) and sw < 85, "20 countries all round the world: none past 85° on both globes (%s)" % sw))
+sf = G8("split_fast")
+results.append(ok(isinstance(sf, list) and sf[0] < 50 and sf[1] < 85, "200 places split in under 50 ms, none hidden on both %s" % sf))
+sa = G8("split_all")
+results.append(ok(isinstance(sa, list) and sa[1] == 2 and sa[2] < 85, "every centroid: two globes, the farthest %.1f° from one (%s)" % (sa[2] if isinstance(sa, list) else -1, sa)))
+sd = G8("split_dateline")
+results.append(ok(isinstance(sd, list) and sd[0] == 1 and sd[1] < 40, "Pacific islands across the dateline: one globe %s" % sd))
+ly = G8("layout")
+one_ok = isinstance(ly, list) and len(ly) == 2 and len(ly[0]) == 1 and len(ly[1]) == 2
+if one_ok:
+    a1, (b1, b2) = ly[0][0], ly[1]
+    one_ok = ((a1["cx"], a1["cy"], a1["R"], a1["lon"], a1["lat"]) == (540, 1080, 205, 0, 0)
+              and a1["cy"] + a1["R"] == b1["cy"] + b1["R"] == 1285
+              and (b1["cx"], b1["cy"], b1["R"], b1["lon"]) == (305, 1090, 195, -90)
+              and (b2["cx"], b2["cy"], b2["R"], b2["lon"]) == (775, 1090, 195, 100)
+              and all(830 <= g["cy"] - 1.2 * g["R"] and g["cy"] + 1.2 * g["R"] <= 1352 and 0 <= g["cx"] - 1.2 * g["R"]
+                      and g["cx"] + 1.2 * g["R"] <= 1080 for g in (a1, b1, b2))
+              and b1["cx"] + 1.2 * b1["R"] <= b2["cx"] - 1.2 * b2["R"])
+results.append(ok(one_ok, "wlgShareLayout: one globe 540/1080 R205, two at 305 and 775 R195, every disc ending at 1285 (clear "
+                  "of the flags); every halo inside y 830..1352, x 0..1080, the two apart %s" % ly))
+sg = G8("svg_globe")
+results.append(ok(sg.get("paths") == 0 and sg.get("medal") is True and sg.get("been") and sg.get("want")
+                  and sg.get("anyPath") == 1 and sg.get("flatWant") is False and sg.get("pins") is False
+                  and sg.get("wander") and sg.get("cta"),
+                  "the globe story's SVG: no flat country or pin; Antarctica marked, its medallion (the one path: no "
+                  "globe shows it); legend dots #0a7d28 / #f97316; the rest (title, stats, CTA) as the flat story %s" % sg))
+results.append(ok(G8("svg_globe_noaq") == {"medal": False, "anyPath": 0},
+                  "Antarctica unmarked: no medallion on the globe story %s" % G8("svg_globe_noaq")))
+aw = G8("svg_globe_aqwant")
+results.append(ok(aw.get("medal") is True and aw.get("anyPath") == 1 and aw.get("fill") == "#f97316",
+                  "Antarctica on the Want list: its medallion, in the globes' want colour (the legend's) %s" % aw))
+sv = G8("split_variants")
+results.append(ok(isinstance(sv, dict) and sv.get("usOnly", [0])[0] == 2 and sv["usOnly"][1] < 30
+                  and sv.get("ukSpainThai", [0])[0] == 2 and sv["ukSpainThai"][1] < 30
+                  and sv.get("eu1", [0])[0] == 1 and sv["eu1"][1] < 30,
+                  "one globe only when every mark is under 60° from its centre: the US + Australia and a UK, Spain, "
+                  "Thailand + Australia list get two globes, every mark well inside (not one mid-ocean globe with "
+                  "them all on its rim); a European list stays one %s" % sv))
+sfl = G8("svg_flat")
+results.append(ok(isinstance(sfl, dict) and sfl.get("paths", 0) > 150 and sfl.get("legendWant") and sfl.get("same") is True
+                  and sfl.get("globeDots") is False,
+                  "the flat story is as before through the two-argument call (and globe false) %s" % sfl))
+results.append(ok(G8("svg_landscape") is True, "the landscape card never takes the globes"))
+pt = G8("points")
+results.append(ok(isinstance(pt, list) and len(pt) == 3 and len(set(pt)) == 3,
+                  "the split's points: each Been and Want place's centroid once (England as the UK; Antarctica and "
+                  "places without a centroid left out) %s" % pt))
+gl = G8("globes")
+cal, drw = gl.get("calls") or [], gl.get("draws") or []
+want_cal = [[round(2.4 * 195 * 2), round(2.4 * 195 * 2), 195, 1.2 * 195, 2.4 * 195, "FR,JP,US"]] * 2
+results.append(ok(gl.get("n") == 2 and cal == want_cal
+                  and [d[1:] for d in drw] == [[305 - 234, 1090 - 234, 468, 468, "high"], [775 - 234, 1090 - 234, 468, 468, "high"]]
+                  and [d[0] for d in drw] == [0, 1],
+                  "wlgShareGlobes: each globe drawn at SHARE_GLOBE_SCALE into its own canvas round(2.4R x 2) square "
+                  "with the marks' colours, copied at 2.4R round its centre, smoothing high %s" % gl))
+
+
+# --- Task 9: the two anonymous pings -------------------------------------------------------------
+wc = (re.search(r"^function wlCount\(ev\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+results.append(ok(wc and 'fetch("/api/count", {' in wc and 'method: "POST"' in wc and "body: ev," in wc
+                  and "keepalive: true" in wc and 'credentials: "omit"' in wc and 'referrerPolicy: "no-referrer"' in wc
+                  and '"Content-Type": "text/plain"' in wc and ".catch(() => {})" in wc
+                  and not re.search(r"cookie|localStorage|visited|wishlist|travelOrigin|userAgent", wc),
+                  "wlCount posts the event's name alone: no credentials (cookie), no referrer, never awaited, "
+                  "errors swallowed"))
+pings = re.findall(r'\bwlCount\("([^"]*)"\)', APP)
+results.append(ok(sorted(pings) == ["globe_image", "globe_open"], "two pings in all of app.js, one per event %s" % pings))
+wp = (re.search(r"^function wlgPaint\(moving\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+results.append(ok(re.search(r'if \(!_wlg\.opened\) \{ _wlg\.opened = true; wlCount\("globe_open"\); \}', wp)
+                  and wp.index("wlCount(") > wp.index("drawImage(_wlg.base"),
+                  "globe_open: once per page view, at the globe's first visible paint (the switch or the remembered "
+                  "choice; never while the box has no width)"))
+results.append(ok(re.search(r'const blob = await new Promise\(\(r\) => canvas\.toBlob\(r, "image/png"\)\);\s*'
+                            r'if \(globe && blob\) wlCount\("globe_image"\);', dv),
+                  "globe_image: after each globe story image's toBlob succeeds, before the share sheet or download"))
+
+DRIVER9 = r"""
+const __mk0 = document.createElement, __ins = function (c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1);
+  this.children.unshift(c); c.parentNode = this; return c; }, __app = function (c) { const i = this.children.indexOf(c);
+  if (i >= 0) this.children.splice(i, 1); this.children.push(c); c.parentNode = this; return c; };
+const __dom = (e) => { e.insertBefore = __ins; e.appendChild = __app; return e; };
+document.createElement = function () { return __dom(__mk0.apply(this, arguments)); };
+__dom(document.getElementById("visitedMap"));
+worldGeo = JSON.parse(read(WORLD_PATH));
+wlgUI();
+var R = {};
+function T(n, f) { try { R[n] = f(); } catch (e) { R[n] = { ERR: String(e) + " " + (e.stack || "").split("\n").slice(0, 3).join(" | ") }; } }
+const de = document.documentElement, host = document.getElementById("visitedMap");
+const mkCv = () => { const c = document.createElement("canvas"); c.width = 0; c.height = 0;
+  c.getContext = () => ({ setTransform() {}, clearRect() {}, drawImage() {} }); return c; };
+const mkBox = (w, h) => { const b = document.createElement("div"); b.clientWidth = w; b.clientHeight = h; b.isConnected = true; return b; };
+const fresh = (w, h) => Object.assign(_wlg, { box: mkBox(w, h), cv: mkCv(), base: null, baseKey: "", ctr: { lon: 0, lat: 20 },
+  marks: new Map(), marksSig: "", drag: null, dragRaf: 0, spin: false, raf: 0, spinT: null, vis: true, lastLon: null, scale: 0 });
+const calls = [], realFetch = fetch;
+fetch = function (u, o) { calls.push({ u, o: JSON.parse(JSON.stringify(o)) }); return Promise.reject(new Error("offline")); };
+T("ping", () => { calls.length = 0; const r = wlCount("globe_open"); return { ret: r === undefined, calls: calls.slice() }; });
+T("ping_throws", () => { const f = fetch; fetch = () => { throw new Error("no fetch here"); };
+  try { wlCount("globe_image"); return "quiet"; } catch (e) { return "threw " + e; } finally { fetch = f; } });
+T("open_once", () => { de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480); _wlg.opened = false; calls.length = 0;
+  _wlg.box.clientWidth = 0; wlgPaint(false); const hidden = calls.length;
+  _wlg.box.clientWidth = 726; wlgPaint(false); const first = calls.map((c) => c.o.body);
+  wlgPaint(true); _wlg.ctr.lon += 5; wlgPaint(false); fresh(360, 360); wlgPaint(false);
+  return { hidden, first, after: calls.length, opened: _wlg.opened }; });
+T("show_no_ping", () => { calls.length = 0; visited = new Set(["FR"]); wishlist = new Set(); de.setAttribute("data-wlv", "globe");
+  Object.assign(_wlg, { box: null, cv: null, startCtr: null, ctr: null, marks: null, marksSig: null, opened: false, base: null, baseKey: "" });
+  const realPaint = wlgPaint; wlgPaint = () => { _wlg.baseKey = "x"; }; wlgShow(); wlgShow(); wlgPaint = realPaint;
+  return [calls.length, _wlg.opened]; });
+// Task 10
+T("label", () => [wlgLabel(34, 3), wlgLabel(1, 0), wlgLabel(0, 0), wlgLabel(0, 2), wlgLabel(2, 1)]);
+T("label_show", () => { visited = new Set(["FR", "DE"]); wishlist = new Set(["PE"]); de.setAttribute("data-wlv", "globe");
+  Object.assign(_wlg, { box: null, cv: null, startCtr: null, ctr: null, marks: null, marksSig: null, base: null, baseKey: "" });
+  const realPaint = wlgPaint; wlgPaint = () => { _wlg.baseKey = "x"; }; wlgShow(); const a = _wlg.box.getAttribute("aria-label");
+  visited.add("JP"); wlgShow(); const b = _wlg.box.getAttribute("aria-label"); wlgPaint = realPaint; return [a, b]; });
+T("label_attach", () => { visited = new Set(["FR", "DE", "JP", "GB-ENG", "US"]); wishlist = new Set(["PE", "KE"]);
+  de.removeAttribute("data-wlv"); fresh(726, 480); const h = document.createElement("div"); wlgAttach(h);
+  const a = _wlg.box.getAttribute("aria-label"); visited.clear(); wishlist.clear(); wlgAttach(h); const b = _wlg.box.getAttribute("aria-label");
+  return [a, b]; });
+T("focus", () => { const h = document.createElement("div"), got = [];
+  _wlg.btns.map.focus = (o) => got.push(["map", !!(o && o.preventScroll)]); _wlg.btns.globe.focus = (o) => got.push(["globe", !!(o && o.preventScroll)]);
+  de.removeAttribute("data-wlv"); wlgAttach(h, _wlg.btns.globe); const a = got.splice(0);
+  wlgAttach(h, _wlg.btns.map); const b = got.splice(0); wlgAttach(h, null); const c = got.splice(0); wlgAttach(h); const d = got.splice(0);
+  return { a, b, c, d, last: h.children[h.children.length - 1] === _wlg.ui }; });
+T("focused_btn", () => { const out = []; for (const t of [_wlg.btns.map, _wlg.btns.globe, _wlg.ui, host, null, undefined]) { const b = wlgBtnOf(t);
+  out.push(b === _wlg.btns.map ? "map" : b === _wlg.btns.globe ? "globe" : b); } return out; });
+fetch = realFetch;
+print(JSON.stringify(R));
+"""
+r9 = jsc_run(HARNESS + "\n" + APP + "\n" + DRIVER9.replace("WORLD_PATH", json.dumps(P("public", "world.geojson"))), 180)
+try:
+    J9 = json.loads(r9.stdout.strip().splitlines()[-1])
+except Exception:
+    J9 = {}
+    print("jsc output (Tasks 9-10):", r9.stdout[-1500:], r9.stderr[-1500:])
+G9 = lambda k: J9.get(k) if J9.get(k) is not None else {}
+errs9 = {k: v["ERR"] for k, v in J9.items() if isinstance(v, dict) and "ERR" in v}
+results.append(ok(J9 and not errs9, "jsc ran every Task 9-10 case %s" % (errs9 or "")))
+pg = G9("ping")
+results.append(ok(pg == {"ret": True, "calls": [{"u": "/api/count", "o": {"method": "POST", "body": "globe_open", "keepalive": True,
+                                                                        "credentials": "omit", "referrerPolicy": "no-referrer",
+                                                                        "headers": {"Content-Type": "text/plain"}}}]},
+                  "wlCount(\"globe_open\"): one POST of the name alone, keepalive, no credentials, no referrer; a "
+                  "rejected fetch is swallowed %s" % pg))
+results.append(ok(G9("ping_throws") == "quiet", "a fetch that throws never breaks the globe %s" % G9("ping_throws")))
+oo = G9("open_once")
+results.append(ok(oo == {"hidden": 0, "first": ["globe_open"], "after": 1, "opened": True},
+                  "globe_open once per page view: not while the box has no width, then at the first paint, never "
+                  "again (moves, turns, a new size) %s" % oo))
+results.append(ok(G9("show_no_ping") == [0, False], "wlgShow alone never pings (a paint has to show it) %s" % G9("show_no_ping")))
+
+# --- Task 10: labels, keyboard, focus ------------------------------------------------------------------
+lb = G9("label")
+results.append(ok(lb == ["Your travel map on a globe: 34 countries been, 3 want to go",
+                         "Your travel map on a globe: 1 country been, 0 want to go",
+                         "Your travel map on a globe: nothing marked yet",
+                         "Your travel map on a globe: 0 countries been, 2 want to go",
+                         "Your travel map on a globe: 2 countries been, 1 want to go"],
+                  "wlgLabel: the globe's summary %s" % lb))
+results.append(ok(G9("label_show") == ["Your travel map on a globe: 2 countries been, 1 want to go",
+                                       "Your travel map on a globe: 3 countries been, 1 want to go"],
+                  "the globe box is named from the marks when made and each time it's shown %s" % G9("label_show")))
+results.append(ok(G9("label_attach") == ["Your travel map on a globe: 5 countries been, 2 want to go",
+                                         "Your travel map on a globe: nothing marked yet"],
+                  "every renderVisited (wlgAttach) renames it from visited.size / wishlist.size, in Map view too %s"
+                  % G9("label_attach")))
+fc = G9("focus")
+results.append(ok(fc == {"a": [["globe", True]], "b": [["map", True]], "c": [], "d": [], "last": True},
+                  "wlgAttach gives focus back to the switch button that had it before drawMap (without scrolling), "
+                  "and takes it nowhere otherwise %s" % fc))
+results.append(ok(G9("focused_btn") == ["map", "globe", None, None, None, None],
+                  "wlgBtnOf: the switch button an element is (or is in), else null %s" % G9("focused_btn")))
+rvs = rv.group(0) if rv else ""
+results.append(ok("const wlFocus = wlgBtnOf(document.activeElement);" in rvs
+                  and rvs.index("const wlFocus = wlgBtnOf(document.activeElement);") < rvs.index('drawMap("visitedMap"')
+                  and re.search(r'\}, "Your travel map"\);\s*wlgAttach\(\$\("visitedMap"\), wlFocus\);', rvs),
+                  "renderVisited notes the focused switch button before drawMap rewrites the map, and hands it to wlgAttach"))
+results.append(ok(APP.count('"Your travel map on a globe') == 1 and "Your travel map on a globe\")" not in APP,
+                  "the globe's name comes from wlgLabel alone (the interim fixed label is gone)"))
+
+passed = sum(1 for r_ in results if r_)
+print("\n%d/%d passed" % (passed, len(results)))
+sys.exit(0 if passed == len(results) else 1)

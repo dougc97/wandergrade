@@ -1218,9 +1218,11 @@ async function ensureWorld() {
   // One request however many ask at once: a guide landing starts it without
   // waiting (init), and whatever asks next joins it rather than fetching a
   // second copy. A failed fetch clears the slot, so the next caller retries.
-  // ?v= busts the day-long HTTP cache when the geometry changes (bump manually)
+  // ?v= busts the day-long HTTP cache, and sw.js's cache-first copy of any
+  // ?v= URL, when the geometry changes (bump manually). v9: Northern
+  // Ireland's duplicate feature out (2026-11-29).
   if (!_worldReq) {
-    _worldReq = fetch("/world.geojson?v=8").then((r) => r.json()).then((g) => (worldGeo = g))
+    _worldReq = fetch("/world.geojson?v=9").then((r) => r.json()).then((g) => (worldGeo = g))
       .catch((e) => { _worldReq = null; throw e; });
   }
   return _worldReq;
@@ -4122,6 +4124,11 @@ function renderGuideStay(iso, refocus) {
     if (!Array.isArray(s)) s = [{ n: s.near, ll: s.ll }];
     return s.filter((x) => x && x.ll && x.n);
   };
+  // The globe's box under the heading, unless this replaces the country's
+  // own block drawn without one (stayGlobeWanted): asked before holdSizer
+  // takes the stand-in's height.
+  const sg = stayGlobeWanted(host, iso);
+  host.dataset.sg = sg ? "1" : "0";
   // Emptied, not hidden, until the spots load (the visa line's rule): empty
   // it keeps its held height (styles.css). Hidden, the stays column beside
   // the advisory collapsed to the insurance line and the weather chart under
@@ -4135,6 +4142,7 @@ function renderGuideStay(iso, refocus) {
   // without the file.
   if (HW_ANY.has(iso)) host.dataset.hw = vrboOK(iso) ? "vrbo" : "solo";
   else delete host.dataset.hw;
+  stayGlobeKeep(host, iso);
   host.innerHTML = ""; host.hidden = false;
   // The server's data-nostay (no room held for stays that never come) is
   // its own guide's; another guide's stays are held as usual, but for a
@@ -4221,6 +4229,7 @@ function renderGuideStay(iso, refocus) {
       : "";
     host.innerHTML =
       '<h3 class="staytitle">🏨 Where to stay</h3>' +
+      (sg ? '<div class="stayglobe" aria-hidden="true"></div>' : "") +
       chips +
       '<div class="staybtns">' +
         at("https://www.stay22.com/allez/booking?" + q, "stayto", "🏨", "Booking.com", "hotels near") +
@@ -4234,11 +4243,245 @@ function renderGuideStay(iso, refocus) {
       renderGuideStay(iso, document.activeElement === b);
     }));
     host.hidden = false; host.style.minHeight = "";
+    // The globe is a picture: whatever fails drawing it leaves the block.
+    try { stayGlobeMount(host, iso, spots, _staySpotIdx); } catch (e) {}
     if (refocus) {
       const c = host.querySelector('.staychip[data-si="' + _staySpotIdx + '"]');
       if (c) c.focus({ preventScroll: true });
     }
   }).catch(() => { if (!host.firstChild) none(); });
+}
+// ---- Where to stay: the globe (round 17) --------------------------------------
+// The country (the site green) and its stay spots (stay-coords.json: the
+// chips' places) on a still globe, in a fixed box under the heading
+// (styles.css .stayglobe), so drawing it moves nothing. The view centres on
+// the spots' minimax centre (the point whose farthest spot is nearest, not
+// the country's centroid: Chile's sits off the coast so Easter Island
+// shows) and zooms so the farthest spot is 0.35 of the box's short side out,
+// never closer than R 260 (world.geojson's 1024x512 mask, about 3 device px
+// a mask pixel at 2x: its coastlines still look clean) nor wider than the
+// whole Earth (0.43 of the short side). The globe is drawn once per country
+// and size into a kept base; the pins go over it: the other spots small and
+// white, the chosen one (the spot the buttons name) larger, green in a white
+// ring, drawn last. Spots a few km apart are one point at R 260 (Singapore's
+// four, Lisbon and Pena Palace, all five of the Netherlands'): their pins
+// are fanned out round it, each on a fine line back to its spot
+// (stayGlobePins), so every pin shows and every chip tap moves the green
+// one. Zoomed in past the whole Earth, the globe has no gloss and a thin rim
+// (globeDraw's gloss, rimMax). A chip tap or a month draws the block again
+// around the same box (stayGlobeKeep, stayGlobeMount: as the postcard keeps
+// its photo) and only the pins move. Before world.geojson is in: a plain sea
+// disc (data-drawn "disc"), the globe when it lands ("globe"). No drag (a
+// phone's swipe stays the page's), no animation.
+const SG_R_MAX = 260;
+// iso: the country drawn; box: its .stayglobe (data-iso); keep: the box the
+// block was emptied around (this country's; let go once back in the page);
+// spots, idx: the spots and the chosen one; view (viewKey): the fitted view;
+// base (baseKey): the globe without the pins, baseView the view it was drawn
+// in and baseFor its country, density and map; rt: the redraw after a resize;
+// ro: the box's ResizeObserver; pins: as last drawn (the checks read them).
+const _sg = { iso: null, box: null, keep: null, spots: [], idx: 0, view: null, viewKey: "", base: null, baseKey: "",
+              baseView: null, baseFor: "", rt: 0, ro: null, pins: [] };
+// The view for spots ({ll: [lat, lon], n}) in a w x h box: {lon, lat, r, cx, cy, w, h}.
+// The centre starts at tgFit's (a 3-degree grid, latitude within 60) and is
+// then searched for: a step of 3 degrees to the eight neighbours, moving to
+// the one whose farthest spot is nearest, else half the step, to under 0.05.
+// Needs no world.geojson.
+function stayGlobeView(spots, w, h) {
+  const pts = spots.map((s) => [s.ll[1], s.ll[0]]), P = pts.map(tgVec);
+  const near = (lon, lat) => {           // the cosine of the angle to the farthest spot (larger: nearer)
+    const c = tgVec([lon, lat]);
+    let mn = 1;
+    for (const q of P) { const d = c[0] * q[0] + c[1] * q[1] + c[2] * q[2]; if (d < mn) mn = d; }
+    return mn;
+  };
+  const f = tgFit(pts);
+  let lon = f.lon, lat = f.lat, best = near(lon, lat);
+  for (let step = 3; step >= 0.05;) {
+    let bl = lon, bp = lat, bv = best;
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        if (!i && !j) continue;
+        const lo = tgWrap(lon + i * step), la = Math.max(-80, Math.min(80, lat + j * step)), v = near(lo, la);
+        if (v > bv) { bv = v; bl = lo; bp = la; }
+      }
+    }
+    if (bv > best) { lon = bl; lat = bp; best = bv; } else step /= 2;
+  }
+  const s = best <= 0 ? 1 : Math.sqrt(1 - best * best), m = Math.min(w, h);   // the farthest spot's distance on the disc
+  const r = Math.max(0.43 * m, Math.min(SG_R_MAX, 0.7 * m / 2 / Math.max(s, 1e-6)));
+  return { lon, lat, r, cx: w / 2, cy: h / 2, w, h };
+}
+// Whether the stays block draws its globe box (a fixed 240px on a phone, 300
+// from 561px: styles.css .stayglobe). Not where it replaces this country's
+// own block without one: the server's stand-in while a government's list was
+// still on its way (guide_sizers.stay(globe=False)), whose block may yet drop
+// (none()) and then drops no more than before the globe, or a block drawn
+// from it (a chip tap, a month, a new From), so it keeps that block's height.
+// An emptied block not yet refilled (drawn again before the files land: a
+// month clicked while a list is pending) keeps the answer it was emptied with
+// (data-sg). Another country's block has the box (the CSS hold counts it),
+// except while a list is still on its way (this page went out without the
+// box, _sgPend, or the advisories say so) and nothing yet says its stays
+// will show: it may drop too, and then drops no more than before the globe,
+// as the server's stand-in (its hold is base's: styles.css data-sg="0").
+// The page's own stays stand-in went out without the globe's box, read once
+// from it: a government's list was on its way (server.py _guide_sizers).
+let _sgPend = null;
+function stayGlobeWanted(host, iso) {
+  const sz = host.querySelector(".gsizer");
+  if (_sgPend === null && sz && sz.dataset.for === window.__WGGC__) _sgPend = !sz.querySelector(".stayglobe");
+  if (sz ? sz.dataset.for !== iso : host.dataset.for !== iso) {
+    return guideNoBookings(iso) === false || !(_sgPend || (advisories && !dntSettled(advisories)));
+  }
+  if (sz) return !!sz.querySelector(".stayglobe");
+  return host.firstChild ? !!host.querySelector(".stayglobe") : host.dataset.sg !== "0";
+}
+// The drawn box, kept as renderGuideStay empties the block around it for
+// the same country (still alive, detached): stayGlobeMount puts it back. An
+// empty block (drawn again before the files land) keeps the last one kept.
+// Another country's box is let go (its canvas is 2.6MB at 2x).
+function stayGlobeKeep(host, iso) {
+  const b = host.querySelector(".stayglobe");
+  if (b && b.dataset.iso) _sg.keep = b;
+  if (_sg.keep && _sg.keep.dataset.iso !== iso) _sg.keep = null;
+}
+// The block just drawn for iso: its box gets the globe. The kept box (its
+// canvas and pixels) goes back in for the same country; another country's
+// is a new box with a new canvas, observed for its size (the old one's
+// observer goes). Painted on the next frame, and again when world.geojson
+// lands, each only while this box is in the page and still this country's.
+function stayGlobeMount(host, iso, spots, idx) {
+  let box = host.querySelector(".stayglobe");
+  const k = _sg.keep;
+  _sg.keep = null;
+  if (!box) return;
+  if (k && k !== box && !k.isConnected && k.dataset.iso === iso && k.querySelector("canvas")) { box.replaceWith(k); box = k; }
+  if (box !== _sg.box) {
+    if (_sg.ro) { _sg.ro.disconnect(); _sg.ro = null; }
+    _sg.box = box;
+    if (!box.querySelector("canvas")) {
+      const cv = document.createElement("canvas");
+      cv.setAttribute("aria-hidden", "true");
+      box.appendChild(cv);
+    }
+    // A new width (a rotated phone, a resized window, the tab shown again
+    // after it was drawn hidden at 0): drawn again at it.
+    if (window.ResizeObserver) { _sg.ro = new ResizeObserver(() => { if (_sg.box === box) stayGlobePaint(); }); _sg.ro.observe(box); }
+  }
+  box.dataset.iso = iso;
+  _sg.iso = iso; _sg.spots = spots; _sg.idx = idx;
+  const live = () => _sg.box === box && box.isConnected && _sg.iso === iso;
+  requestAnimationFrame(() => { if (live()) stayGlobePaint(); });
+  if (!globeMask()) ensureWorld().then(() => { if (live()) stayGlobePaint(); }, () => {});
+}
+// The pins for spots in a view (a w x h box): {x, y} where each is drawn,
+// {ax, ay} its spot, on (the chosen one, idx), n. Pins nearer each other
+// than SG_PIN_GAP (the chosen one's 8px radius and a small one's 4) are
+// fanned out on a circle round their spots' mean, in the order they lie
+// round it, kept 10px inside the box; a fan that comes near another pin
+// takes it in and fans again. Which one is chosen changes none of it, so a
+// chip tap moves only the green.
+const SG_PIN_GAP = 13;
+function stayGlobePins(spots, view, idx, w, h) {
+  w = w || view.w; h = h || view.h;
+  const pins = [];
+  spots.forEach((s, i) => {
+    const q = globeProject(s.ll[1], s.ll[0], view);
+    if (q[2]) pins.push({ x: q[0], y: q[1], ax: q[0], ay: q[1], on: i === idx, n: s.n });
+  });
+  const n = pins.length, up = pins.map((_, i) => i);
+  const top = (i) => (up[i] === i ? i : (up[i] = top(up[i])));
+  for (let pass = 0; pass <= n; pass++) {
+    let joined = false;
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        if (top(i) !== top(j) && Math.hypot(pins[i].x - pins[j].x, pins[i].y - pins[j].y) < SG_PIN_GAP) { up[top(i)] = top(j); joined = true; }
+      }
+    }
+    if (!joined) break;
+    const groups = new Map();
+    pins.forEach((p, i) => { const k = top(i); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); });
+    for (const g of groups.values()) {
+      if (g.length < 2) continue;
+      let mx = 0, my = 0;
+      for (const p of g) { mx += p.ax; my += p.ay; }
+      mx /= g.length; my /= g.length;
+      const a = (p) => Math.atan2(p.ay - my, p.ax - mx);
+      g.sort((p, q) => a(p) - a(q));
+      const a0 = a(g[0]), rr = Math.max(12, (SG_PIN_GAP + 1) / 2 / Math.sin(Math.PI / g.length));
+      const cx = Math.min(w - 10 - rr, Math.max(10 + rr, mx)), cy = Math.min(h - 10 - rr, Math.max(10 + rr, my));
+      g.forEach((p, t) => { const b = a0 + 2 * Math.PI * t / g.length; p.x = cx + rr * Math.cos(b); p.y = cy + rr * Math.sin(b); });
+    }
+  }
+  return pins;
+}
+// One frame: the base (drawn again only for a new country, size, density or
+// world.geojson's arrival), then the pins. Nothing while the box has no
+// width (a hidden tab, a block none() hid): its observer draws it when it shows.
+// A new size alone (a window dragged wider, a phone turned) puts the globe
+// drawn for the old one in centred as it is (never stretched), its pins with
+// it, and draws the new one once the size has held for 150ms (now: draw it),
+// not once per step of a drag.
+function stayGlobePaint(now) {
+  const box = _sg.box, cv = box && box.isConnected && box.querySelector("canvas");
+  if (!cv) return;
+  const w = box.clientWidth, h = box.clientHeight;
+  if (!w || !h) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2), dw = Math.round(w * dpr), dh = Math.round(h * dpr);
+  if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; }
+  const vk = [_sg.iso, w, h, _sg.spots.map((s) => s.ll.join(",")).join(";")].join("|");
+  if (_sg.viewKey !== vk || !_sg.view) { _sg.view = stayGlobeView(_sg.spots, w, h); _sg.viewKey = vk; }
+  const mask = globeMask() ? 1 : 0, key = [_sg.iso, w, h, dpr, _sg.view.lon, _sg.view.lat, _sg.view.r, mask].join("|");
+  const bfor = [_sg.iso, dpr, mask].join("|");
+  let view = _sg.view, ox = 0, oy = 0;
+  if (_sg.baseKey !== key || !_sg.base) {
+    const b = _sg.base, bv = _sg.baseView;
+    if (!now && b && bv && _sg.baseFor === bfor) {
+      ox = Math.round((dw - b.width) / 2); oy = Math.round((dh - b.height) / 2);
+      view = Object.assign({}, bv, { cx: bv.cx + ox / dpr, cy: bv.cy + oy / dpr, w, h });
+      clearTimeout(_sg.rt);
+      _sg.rt = setTimeout(() => { _sg.rt = 0; if (_sg.box === box && box.isConnected) stayGlobePaint(true); }, 150);
+    } else {
+      clearTimeout(_sg.rt); _sg.rt = 0;
+      const c = b || (_sg.base = document.createElement("canvas"));
+      c.width = dw; c.height = dh;
+      // Zoomed in past the whole Earth (R 260 in a 300px box): no gloss (it
+      // lay over Greenland or Mongolia) and a 4px rim, not R/26 = 10. Not
+      // kept in the small globes' geometry cache (globeGeo): the base is this
+      // globe's own copy, and its entry (9.5MB at 2x) only pushed the Trip
+      // globe's and the badge's out.
+      const o = view.r > Math.min(w, h) / 2 ? { highlight: new Set([_sg.iso]), gloss: false, rimMax: 4 } : { highlight: new Set([_sg.iso]) };
+      const g0 = _gGeo.slice();
+      try { globeDraw(c, view, o); } finally { _gGeo = g0; }
+      _sg.baseKey = key; _sg.baseView = view; _sg.baseFor = bfor;
+    }
+  }
+  const x = cv.getContext("2d");
+  if (!x) return;
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  x.clearRect(0, 0, dw, dh);
+  x.drawImage(_sg.base, ox, oy);
+  x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const TAU = Math.PI * 2, pins = stayGlobePins(_sg.spots, view, _sg.idx, w, h);
+  // a fanned pin: a fine line back to its spot, and a dot on the spot
+  const fanned = pins.filter((p) => p.x !== p.ax || p.y !== p.ay);
+  x.lineWidth = 1; x.strokeStyle = "rgba(6,26,52,.6)";
+  for (const p of fanned) { x.beginPath(); x.moveTo(p.ax, p.ay); x.lineTo(p.x, p.y); x.stroke(); }
+  x.fillStyle = "rgba(6,26,52,.85)";
+  for (const p of fanned) { x.beginPath(); x.arc(p.ax, p.ay, 1.5, 0, TAU); x.fill(); }
+  pins.sort((a, b) => a.on - b.on);      // the chosen one last
+  for (const p of pins) {
+    x.beginPath(); x.arc(p.x, p.y, p.on ? 6 : 3.5, 0, TAU);
+    if (!p.on) { x.fillStyle = "#fff"; x.fill(); x.lineWidth = 1.5; x.strokeStyle = "rgba(6,26,52,.75)"; x.stroke(); continue; }
+    x.fillStyle = "rgb(10,125,40)"; x.fill();
+    x.lineWidth = 2; x.strokeStyle = "#fff"; x.stroke();
+    x.beginPath(); x.arc(p.x, p.y, 7.5, 0, TAU);
+    x.lineWidth = 1; x.strokeStyle = "rgba(6,26,52,.75)"; x.stroke();
+  }
+  _sg.pins = pins;
+  const was = mask ? "globe" : "disc";
+  if (box.dataset.drawn !== was) box.dataset.drawn = was;
 }
 
 // Passport used for visa info = the traveller's home ("From") country.
@@ -7484,8 +7727,9 @@ function countryCentroids() {
     return inn;
   };
   for (const f of worldGeo.features) {
-    // The Northern Ireland subdivision carries iso "GB" (clicking it toggles
-    // the whole-UK mark) — don't let it overwrite the real UK centroid.
+    // A subdivision carrying its country's iso (Northern Ireland's, iso "GB",
+    // was the last; out since 2026-11-29) must not overwrite the country's
+    // centroid.
     if (f.properties.sub && f.properties.iso === f.properties.sub) continue;
     // Area centroid of the LARGEST ring (the mainland). A plain vertex
     // average gets dragged toward vertex-dense coastlines — the US pin used
@@ -7580,8 +7824,8 @@ const G_RAD = Math.PI / 180;
 const G_LAND = [96, 212, 138], G_OCEAN = [38, 122, 202], G_HL = [10, 125, 40];   // G_HL: the site green
 let _gMask = null;
 // The country under each pixel centre of a 1024x512 lon/lat grid: feature
-// index + 1 (0 = sea), isoAt[id] its iso (Northern Ireland's feature says GB
-// too). Built once, by an even-odd scanline fill per polygon (holes stay
+// index + 1 (0 = sea), isoAt[id] its iso (the UK's feature covers Northern
+// Ireland). Built once, by an even-odd scanline fill per polygon (holes stay
 // sea; a later feature, a microstate, wins over an earlier one). Null until
 // world.geojson is in.
 function globeMask() {
@@ -7713,11 +7957,25 @@ function globeGeo(view, devW, devH) {
   return g;
 }
 
+// opts.colors as drawn: iso -> [r, g, b], a guide-only place as its parent
+// (an entry under the parent's own iso wins over a child's; among children,
+// the first), a -99 feature never.
+function globeColorsOf(opts) {
+  const out = new Map();
+  for (const [iso0, c] of (opts && opts.colors) || []) {
+    const iso = GUIDE_PARENT[iso0] || iso0;
+    if (!c || iso === "-99" || (iso0 !== iso && out.has(iso))) continue;
+    out.set(iso, c);
+  }
+  return out;
+}
 // The disc's pixels (RGBA, devW x devH device px, into `out` when given):
-// land, sea and the highlighted countries (opts.highlight, guide-only places
-// as their parent; a -99 feature never), shaded; a white outline round the
-// highlight with a soft glow outside it, and a faint line between other
-// countries. Pure (no canvas), so jsc can test it.
+// land, sea, the coloured countries (opts.colors, filled in their colour)
+// and the highlighted countries (opts.highlight, which wins over a colour;
+// guide-only places as their parent; a -99 feature never), shaded; a white
+// outline round the highlight with a soft glow outside it, and a faint line
+// between countries (a coloured one too: it gets no outline or glow). Pure
+// (no canvas), so jsc can test it.
 function globeRaster(view, devW, devH, opts, out) {
   const d = out || new Uint8ClampedArray(devW * devH * 4);
   if (out) d.fill(0);
@@ -7726,14 +7984,29 @@ function globeRaster(view, devW, devH, opts, out) {
   const g = globeGeo(view, devW, devH);
   const want = new Set([...((opts && opts.highlight) || [])].map((i) => GUIDE_PARENT[i] || i));
   const hl = new Uint8Array(m.isoAt.length);
-  m.isoAt.forEach((iso, id) => { if (id && iso !== "-99" && want.has(iso)) hl[id] = 1; });
+  let anyHl = 0;
+  m.isoAt.forEach((iso, id) => { if (id && iso !== "-99" && want.has(iso)) { hl[id] = 1; anyHl = 1; } });
+  // pal[id]: a 1-based index into cols, one entry per distinct colour (0 = none)
+  const byIso = globeColorsOf(opts), pal = new Uint8Array(m.isoAt.length), cols = [null];
+  if (byIso.size) {
+    const ix = new Map();
+    m.isoAt.forEach((iso, id) => {
+      const c = id && byIso.get(iso);
+      if (!c) return;
+      const k = c[0] + "," + c[1] + "," + c[2];
+      let j = ix.get(k);
+      if (!j) { j = cols.length; cols.push([c[0], c[1], c[2]]); ix.set(k, j); }
+      pal[id] = j;
+    });
+  }
   if (!_gIdb || _gIdb.length < devW * devH) _gIdb = new Int16Array(devW * devH);
   const shift = (view.lon + 180) / 360 * GM_W, idb = _gIdb.subarray(0, devW * devH), ids = m.ids, WM = GM_W - 1;
   idb.fill(-1);
   for (let k = 0; k < g.n; k++) idb[g.pix[k]] = ids[g.row[k] + (((g.colf[k] + shift) | 0) & WM)];
   // Round the highlight, outside it so a thin country stays green: a white
   // line a CSS pixel wide (two device pixels at 2x), then as wide a glow.
-  const ow = Math.max(1, Math.round(g.dpr)), N = idb.length;
+  // With nothing highlighted only the next pixel (the country line) matters.
+  const ow = Math.max(1, Math.round(g.dpr)), N = idb.length, sMax = anyHl ? 2 * ow : 1;
   let id = 0, best = 0, border = 0;
   const look = (q, s) => {               // the neighbour s pixels away (an index into idb, or -1)
     const o = q < 0 || q >= N ? -1 : idb[q];
@@ -7746,11 +8019,11 @@ function globeRaster(view, devW, devH, opts, out) {
     id = idb[p]; best = 0; border = 0;
     const on = hl[id];
     if (!on) {
-      for (let s = 1; s <= 2 * ow && !best; s++) {
+      for (let s = 1; s <= sMax && !best; s++) {
         look(px >= s ? p - s : -1, s); look(px + s < devW ? p + s : -1, s); look(p - s * devW, s); look(p + s * devW, s);
       }
     }
-    const c = on ? G_HL : id ? G_LAND : G_OCEAN, o4 = p * 4;
+    const c = on ? G_HL : pal[id] ? cols[pal[id]] : id ? G_LAND : G_OCEAN, o4 = p * 4;
     let r = c[0] * L, gg = c[1] * L, b = c[2] * L;
     if (best && best <= ow) { r = gg = b = 255; }
     else if (best) { r += (255 - r) * 0.45; gg += (255 - gg) * 0.45; b += (255 - b) * 0.45; }
@@ -7762,9 +8035,14 @@ function globeRaster(view, devW, devH, opts, out) {
 
 // One globe on a canvas whose CSS size is view.w x view.h (its width/height
 // attributes in device pixels, DPR capped at 2 by the caller). opts:
-// {highlight: Set<iso>, dots: ([lon, lat] | {ll, label})[], arcs: {a, b,
-// dashed, label}[], home: [lon, lat]}. Before world.geojson is in: a plain
-// sea disc in the same place. Static: the caller decides when to redraw.
+// {highlight: Set<iso>, colors: Map<iso, [r, g, b]> (0-255: a country
+// filled in its colour, no outline; a place too small to see gets a dot in
+// it; highlight wins for the same place; no colors or an empty Map draws as
+// before), dots: ([lon, lat] | {ll, label})[], arcs: {a, b, dashed,
+// label}[], home: [lon, lat], gloss: false (no gloss highlight; default
+// true), rimMax: the rim's widest in CSS px (default none: R/26)}. Before
+// world.geojson is in: a plain sea disc in the same place. Static: the
+// caller decides when to redraw.
 let _gScratch = null, _gImg = null;
 function globeDraw(canvas, view, opts) {
   opts = opts || {};
@@ -7817,13 +8095,15 @@ function globeDraw(canvas, view, opts) {
   ctx.fillStyle = g;
   ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fill();
   ctx.restore();
-  ctx.beginPath();                                                      // gloss + rim light
-  ctx.ellipse(cx - R * 0.38, cy - R * 0.48, R * 0.42, R * 0.2, -0.5, 0, TAU);
-  ctx.fillStyle = "rgba(255,255,255,.15)";
-  ctx.fill();
+  if (opts.gloss !== false) {                                           // gloss + rim light
+    ctx.beginPath();
+    ctx.ellipse(cx - R * 0.38, cy - R * 0.48, R * 0.42, R * 0.2, -0.5, 0, TAU);
+    ctx.fillStyle = "rgba(255,255,255,.15)";
+    ctx.fill();
+  }
   ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU);
   ctx.strokeStyle = "rgba(195,228,255,.7)";
-  ctx.lineWidth = Math.max(1, R / 26);
+  ctx.lineWidth = Math.min(opts.rimMax || Infinity, Math.max(1, R / 26));
   ctx.stroke();
   const ring = (x, y, rad) => {
     ctx.beginPath(); ctx.arc(x, y, rad, 0, TAU);
@@ -7843,6 +8123,21 @@ function globeDraw(canvas, view, opts) {
       if (!q[2]) continue;
       ring(q[0], q[1], Math.min(9, Math.max(5, R * 0.26)));
       ctx.beginPath(); ctx.arc(q[0], q[1], 1.8, 0, TAU); ctx.fillStyle = "rgb(10,125,40)"; ctx.fill();
+    }
+    // a coloured place too small to see: a dot in its colour, no ring
+    // (a Wander List of Caribbean islands would be a field of 9px circles)
+    const cols = globeColorsOf(opts);
+    if (cols.size) {
+      const hlP = new Set([...(opts.highlight || [])].map((i) => GUIDE_PARENT[i] || i)), rad = Math.min(4, Math.max(2.5, R * 0.04));
+      for (const [iso, c] of cols) {
+        const p = C[iso];
+        if (hlP.has(iso) || !p || (spans[iso] != null && spans[iso] >= 1.5)) continue;
+        const q = globeProject(p[0], p[1], view);
+        if (!q[2]) continue;
+        ctx.beginPath(); ctx.arc(q[0], q[1], rad, 0, TAU);
+        ctx.fillStyle = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")"; ctx.fill();
+        ctx.lineWidth = 1.2; ctx.strokeStyle = "#fff"; ctx.stroke();
+      }
     }
   }
   // route arcs: great circles, the near side only, dashed when estimated
@@ -13877,7 +14172,7 @@ function isVisited(iso) { return loadVisited().has(iso); }
 // Toggle a country in the active list only. Been and Want-to-go can overlap —
 // "I've been to Japan AND want to go back" is a real state (traveler
 // feedback: exclusivity silently stripped been-marks when pasting a bucket
-// list). Overlap paints green with a blue ring.
+// list). Overlap paints green with a warm ring.
 function toggleMark(iso) {
   loadVisited(); loadWishlist();
   const on = visitMode === "visited" ? visited : wishlist;
@@ -14144,11 +14439,23 @@ function buildVisited() {
       // it stays put while the line opens above it. Over the map (561px up)
       // and in full screen the map doesn't move, so this scrolls nothing.
       const map = $("visitedMap"), y0 = map.getBoundingClientRect().top;
-      toggleMark(iso); renderVisited();
+      toggleMapMark(iso); renderVisited();
       const dy = map.getBoundingClientRect().top - y0;
       if (dy) window.scrollBy(0, dy);
     }
   });
+  // The Map | 🌍 Globe switch, made before the first render puts it in the map,
+  // and the capture-phase listeners that keep it and the globe out of
+  // attachMapZoom's reach (wlgPress, wlgRelease; ⌂, wheel and Safari's pinch
+  // in Globe view). Once: #visitedMap itself is never replaced.
+  wlgUI();
+  $("visitedMap").addEventListener("pointerdown", wlgPress, true);
+  $("visitedMap").addEventListener("pointerup", wlgRelease, true);
+  $("visitedMap").addEventListener("pointercancel", wlgRelease, true);
+  $("visitedMap").addEventListener("click", wlgHome, true);
+  $("visitedMap").addEventListener("wheel", wlgStopInGlobe, { capture: true, passive: true });
+  $("visitedMap").addEventListener("gesturestart", wlgStopInGlobe, true);
+  $("visitedMap").addEventListener("gesturechange", wlgStopInGlobe, true);
   $("visitedChips").addEventListener("click", (e) => {
     const chip = e.target.closest(".rm");
     if (chip) {   // remove from whichever list it's in
@@ -14222,7 +14529,469 @@ function clearActiveList() {
   }, CLEAR_UNDO_MS);
 }
 
-const VISITED_COLOR = "#0a7d28", WISH_COLOR = "#2b6cb0";
+// Want to go is warm everywhere (round 20): the flat map's light fill here and
+// in styles.css (#fb923c on dark), the globe's WISH_GLOBE_RGB in both themes.
+// The old blue was almost the small globe's ocean. scripts/test_want_colour.py.
+const VISITED_COLOR = "#0a7d28", WISH_COLOR = "#d9480f";
+const WISH_GLOBE_RGB = [249, 115, 22];   // #f97316
+// Does `set` mark this map feature? Its own code; a subdivision feature's
+// (sub) parent code; and for the UK's feature England, Scotland or Wales
+// too: they're markable (search, Bulk add, a pasted list) but have no shape
+// on the map, so a mark on one paints the UK (Doug, 2026-11-29). The live
+// map and the share image both colour by it.
+function markedIn(set, iso, par) {
+  if (set.has(iso) || (par && set.has(par))) return true;
+  return iso === "GB" && !par && (set.has("GB-ENG") || set.has("GB-SCT") || set.has("GB-WLS"));
+}
+// A tap on the Wander List map. The UK shows marked for England, Scotland
+// or Wales too (markedIn), so while it shows marked in the active list a tap
+// takes every one of those marks off, as its "click to remove" title says,
+// instead of adding a whole-UK mark under them that leaves it painted.
+function toggleMapMark(iso) {
+  const on = visitMode === "visited" ? loadVisited() : loadWishlist();
+  if (iso !== "GB" || !markedIn(on, "GB")) { toggleMark(iso); return; }
+  for (const k of ["GB", "GB-ENG", "GB-SCT", "GB-WLS"]) on.delete(k);
+  if (on === visited) saveVisited(); else saveWishlist();
+}
+
+// ---- Wander List: Map | 🌍 Globe (round 20) ---------------------------------
+// html[data-wlv="globe"] is the one source of truth for the view: index.html's
+// head script sets it before first paint from localStorage wg_wlview (only the
+// exact "globe"; Map is the default), and the switch sets it after. CSS keys
+// the taller box, the hidden flat svg and the hidden ＋/－ off it. drawMap,
+// startGlobe and drawGlobe are never touched: drawMap rewrites #visitedMap's
+// contents on every render, so the switch and the globe are put back after
+// each one (wlgAttach).
+//
+// The globe (wlgShow): your marks on round 16's small globe (globeDraw with
+// per-country colours, wlgMarks), in a box over the hidden flat map. Its own
+// state, the Trip globe's lifecycle copied, never shared with it. A drag turns
+// it: sideways follows the pointer at once, its up/down tilts it when the
+// drag ends (the costly rebuild done once; on touch only once the drag has
+// gone sideways, so far-south or far-north marks can be reached on a phone),
+// and a vertical swipe scrolls the page (the host is touch-action: pan-y
+// pinch-zoom in Globe view, which beats attachMapZoom's inline none;
+// styles.css). It's drawn at WLG_MOVE_SCALE while it moves and sharp after
+// (WLG_SHARP_PX at most: a full-screen globe on a big 2x screen). Untouched, it spins slowly
+// (a turn a minute) until the first drag; never under reducedMotion(), and it
+// pauses offscreen, in a hidden tab and in Map view. ⌂ re-centres it on your
+// Been countries; ⛶ takes the whole map (the globe re-sizes with it). Its
+// presses, wheels and pinches never reach the flat map's zoom; no tap marks a
+// country and nothing has a hover title.
+// Move scale and spin, Task 0's rules on the colours path the globe draws
+// (globe_perf.mjs GP_MODE=colors, 4x CPU, 2026-11-30): a 726x480 frame takes
+// p90 51.8 ms at 2x and 26.5 at 1.5x (the largest scale under 33 ms); a
+// 360x360 one 29.5 ms at 2x, over the 29 ms that is half the time between two
+// spin steps. So 1.5x while it moves, the spin too, sharpened whenever it
+// pauses or stops.
+const WLG_MOVE_SCALE = 1.5, WLG_SPIN_SHARP = false;
+const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;   // one repaint per mask column turned
+// A frame at rest: the screen's density (capped at 2), but at most this many
+// device px (the 726x480 box at 2x, Task 0's measured frame): full screen at
+// 1280, 1248x832 at 2x, was 4.2M, one 271 ms paint at 4x CPU on opening it
+// and on each ⌂ and drag release there. Never under 1 (a bigger box is on a
+// desktop screen).
+const WLG_SHARP_PX = 1.4e6;
+// ui/btns: the switch and its two buttons; uiPtr: a press stopped before
+// attachMapZoom (the switch's, or one over nothing in Globe view), whose
+// release is stopped too. box/cv: the globe's box and canvas; ro/io/vis: its
+// observers and whether it's on screen. ctr: the view's centre {lon, lat};
+// startCtr: where it first opened (kept: marks added later never move it).
+// marks/marksSig: wlgMarks() as drawn; scale: device px per CSS px of the last
+// paint, sharp: a frame at rest's in that box (wlgSharp); base/baseKey: that
+// globe, kept. raf/spinT: the spin's next frame and
+// its clock; spin: false for good after the first drag; lastLon: the
+// longitude last painted. drag/dragRaf: a drag in progress. opened: the globe
+// has been drawn on screen this page view (its one globe_open count sent).
+const _wlg = { ui: null, btns: null, uiPtr: null, box: null, cv: null, ro: null, io: null, vis: false, ctr: null,
+               startCtr: null, marks: null, marksSig: null, scale: 0, sharp: 0, base: null, baseKey: "", raf: 0, spinT: null,
+               spin: true, lastLon: null, drag: null, dragRaf: 0, opened: false };
+function wlView() { return document.documentElement.getAttribute("data-wlv") === "globe" ? "globe" : "map"; }
+const wlgDpr = () => Math.min(window.devicePixelRatio || 1, 2);
+function wlgSharp(w, h) { return Math.min(wlgDpr(), Math.max(1, Math.sqrt(WLG_SHARP_PX / (w * h)))); }
+// One anonymous daily count (server.py POST /api/count, fxtracker/usecount.py):
+// "globe_open" (the first time this page view shows the globe) or
+// "globe_image" (each globe share image made). The event's name and nothing
+// else: no cookie (credentials omit), no page address (no referrer), no ID.
+// Never awaited, and a failure is ignored.
+function wlCount(ev) {
+  try {
+    fetch("/api/count", { method: "POST", body: ev, keepalive: true, credentials: "omit", referrerPolicy: "no-referrer",
+                          headers: { "Content-Type": "text/plain" } }).catch(() => {});
+  } catch (e) {}
+}
+// Your marks as globe colours: Been (with Want or not) in the site green,
+// Want only in the warm colour. England, Scotland and Wales are the UK's
+// (the globe's only shape for them), a Been on any of them over a Want:
+// markedIn, as the flat map colours it. Want first, Been last: a tiny
+// place's dot is drawn in this order, so a Been dot sits over a neighbour's
+// Want dot (Grenada under St Vincent's, otherwise).
+function wlgMarks() {
+  const out = new Map(), V = visited || new Set();
+  for (const iso0 of [...V, ...(wishlist || [])]) {
+    const iso = GUIDE_PARENT[iso0] || iso0;
+    if (iso === "-99" || out.has(iso)) continue;
+    out.set(iso, markedIn(V, iso) ? G_HL : WISH_GLOBE_RGB);
+  }
+  return new Map([...out].sort((a, b) => (a[1] === G_HL) - (b[1] === G_HL)));
+}
+// Marked places the globe would leave with no mark at all: an archipelago
+// spread over 1.5° or more (so globeDraw gives it no dot) whose islands
+// barely reach its 1024x512 mask (fewer than 6 cells: Tonga, Palau, Kiribati,
+// the Marshalls, Micronesia and Cayman none; Cape Verde 2). Counted once.
+let _wlgSpecks = null;
+function wlgSpecks() {
+  if (_wlgSpecks) return _wlgSpecks;
+  const m = globeMask();
+  if (!m) return null;
+  const perId = new Uint32Array(m.isoAt.length + 1), px = {}, spans = placeSpans();
+  for (let i = 0; i < m.ids.length; i++) perId[m.ids[i]]++;
+  m.isoAt.forEach((iso, id) => { if (id && iso) px[iso] = (px[iso] || 0) + perId[id]; });
+  _wlgSpecks = new Set(Object.keys(spans).filter((iso) => spans[iso] >= 1.5 && (px[iso] || 0) < 6));
+  return _wlgSpecks;
+}
+// ... a dot for each of them in its mark's colour, in globeDraw's own dot
+// style (radius 4 at most, a white 1.2px edge), over a canvas just drawn with
+// this view (CSS px; the canvas's density from its width).
+function wlgDots(canvas, view, marks) {
+  const sp = wlgSpecks(), ctx = canvas && canvas.getContext && canvas.getContext("2d");
+  if (!sp || !ctx || !marks || !marks.size) return;
+  const C = countryCentroids(), d = canvas.width / (view.w || view.cx * 2), rad = Math.min(4, Math.max(2.5, view.r * 0.04));
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+  for (const [iso, c] of marks) {
+    const p = sp.has(iso) && C[iso];
+    if (!p) continue;
+    const q = globeProject(p[0], p[1], view);
+    if (!q[2]) continue;
+    ctx.beginPath(); ctx.arc(q[0], q[1], rad, 0, Math.PI * 2);
+    ctx.fillStyle = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")"; ctx.fill();
+    ctx.lineWidth = 1.2; ctx.strokeStyle = "#fff"; ctx.stroke();
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+}
+// Where the globe faces: the middle of these places (the normalised mean of
+// their centroids' unit vectors; places spread evenly round the Earth have
+// none, so then the point nearest the farthest of them, tgFit); with none,
+// the From country; with neither, lon 0 lat 20. The latitude is held within
+// ±45°, so a Nordic or polar list still shows the globe's face, not its pole.
+function wlgCentre(isos, from) {
+  const C = countryCentroids(), pts = [];
+  for (const iso of new Set((isos || []).map((i) => GUIDE_PARENT[i] || i))) if (C[iso]) pts.push(C[iso]);
+  const held = (lon, lat) => ({ lon: tgWrap(lon), lat: Math.max(-45, Math.min(45, lat)) });
+  if (pts.length) {
+    let x = 0, y = 0, z = 0;
+    for (const p of pts) { const v = tgVec(p); x += v[0]; y += v[1]; z += v[2]; }
+    if (Math.hypot(x, y, z) / pts.length < 1e-6) { const f = tgFit(pts); return held(f.lon, f.lat); }
+    return held(Math.atan2(y, x) / G_RAD, Math.atan2(z, Math.hypot(x, y)) / G_RAD);
+  }
+  const o = C[GUIDE_PARENT[from] || from];
+  return o ? held(o[0], o[1]) : { lon: 0, lat: 20 };
+}
+function wlgView(w, h) {
+  const c = _wlg.ctr || { lon: 0, lat: 20 };
+  return { lon: c.lon, lat: c.lat, r: 0.43 * Math.min(w, h), cx: w / 2, cy: h / 2, w, h };
+}
+// One frame: the globe at this density (moving: WLG_MOVE_SCALE, less in a
+// box over 480px, never over a frame at rest's; at rest wlgSharp: the
+// screen's, capped at 2, and WLG_SHARP_PX device px at most), the archipelago
+// dots over it (wlgDots),
+// redrawn only when its size, density, view or marks change, then copied
+// onto the visible canvas at full size. Nothing while the box has no width
+// (Map view, a hidden tab) or is out of the page.
+function wlgPaint(moving) {
+  const box = _wlg.box, cv = _wlg.cv;
+  if (!box || !cv || !box.isConnected) return;
+  const w = box.clientWidth, h = box.clientHeight;
+  if (!w || !h) return;
+  const dpr = wlgDpr(), dw = Math.round(w * dpr), dh = Math.round(h * dpr);
+  if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; }
+  const view = wlgView(w, h);
+  const sharp = wlgSharp(w, h), sc = moving ? Math.min(WLG_MOVE_SCALE, WLG_MOVE_SCALE * 480 / Math.min(w, h), sharp) : sharp;
+  const key = [w, h, sc, view.lon, view.lat, view.r, _wlg.marksSig, globeMask() ? 1 : 0].join("|");
+  if (_wlg.baseKey !== key || !_wlg.base) {
+    const b = _wlg.base || (_wlg.base = document.createElement("canvas")), bw = Math.round(w * sc), bh = Math.round(h * sc);
+    if (b.width !== bw || b.height !== bh) { b.width = bw; b.height = bh; }
+    globeDraw(b, view, { colors: _wlg.marks || new Map() });
+    wlgDots(b, view, _wlg.marks);
+    _wlg.baseKey = key;
+  }
+  const x = cv.getContext("2d");
+  if (!x) return;
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  x.clearRect(0, 0, dw, dh);
+  x.drawImage(_wlg.base, 0, 0, dw, dh);
+  _wlg.scale = sc; _wlg.sharp = sharp;
+  _wlg.lastLon = view.lon;
+  const was = globeMask() ? "globe" : "disc";
+  if (box.getAttribute("data-drawn") !== was) box.setAttribute("data-drawn", was);
+  // the first globe on screen this page view (by the switch or the remembered
+  // choice; a build behind another tab has no width and waits for its paint)
+  if (!_wlg.opened) { _wlg.opened = true; wlCount("globe_open"); }
+}
+// Globe view on (the switch, or a remembered choice after each drawMap):
+// the box made once and put first in the map, the start centre fixed the
+// first time, a sharp repaint when the marks changed (from anywhere: a map
+// card's ✓/★, an account merge, Bulk add, Clear all + Undo, a shared link),
+// the rotation kept, and the spin going. Idempotent.
+function wlgShow() {
+  const host = $("visitedMap");
+  if (!host || wlView() !== "globe") return;
+  if (!_wlg.box) {
+    const box = document.createElement("div"), cv = document.createElement("canvas");
+    box.className = "wlglobe";
+    box.setAttribute("role", "img");
+    cv.setAttribute("aria-hidden", "true");
+    box.appendChild(cv);
+    _wlg.box = box; _wlg.cv = cv;
+    _wlg.vis = !window.IntersectionObserver;
+    if (window.ResizeObserver) {
+      _wlg.ro = new ResizeObserver(() => wlgPaint(!!_wlg.drag || (!!_wlg.raf && !WLG_SPIN_SHARP)));
+      _wlg.ro.observe(box);
+    }
+    if (window.IntersectionObserver) {
+      _wlg.io = new IntersectionObserver((es) => { _wlg.vis = es[es.length - 1].isIntersecting; wlgSpinGo(); });
+      _wlg.io.observe(box);
+    }
+    document.addEventListener("visibilitychange", wlgSpinGo);
+  }
+  if (_wlg.box.parentNode !== host) host.insertBefore(_wlg.box, host.firstChild);
+  wlgName();
+  if (!_wlg.startCtr && worldGeo) {
+    _wlg.startCtr = wlgCentre([...(visited || [])], travelOrigin());
+    if (!_wlg.ctr) _wlg.ctr = { lon: _wlg.startCtr.lon, lat: _wlg.startCtr.lat };
+  }
+  const m = wlgMarks(), sig = [...m].map(([k, c]) => k + (c === G_HL ? "+" : "*")).sort().join(",");
+  const changed = sig !== _wlg.marksSig;
+  _wlg.marks = m; _wlg.marksSig = sig;
+  if (changed || !_wlg.baseKey) wlgPaint(!!_wlg.drag);
+  wlgSpinGo();
+}
+// The globe's name for a screen reader (its box is role img): your marks in
+// words. The chips under the map stay the list itself.
+function wlgLabel(nBeen, nWant) {
+  const head = "Your travel map on a globe";
+  if (!nBeen && !nWant) return head + ": nothing marked yet";
+  return `${head}: ${nBeen} ${nBeen === 1 ? "country" : "countries"} been, ${nWant} want to go`;
+}
+function wlgName() {
+  if (_wlg.box) _wlg.box.setAttribute("aria-label", wlgLabel((visited || new Set()).size, (wishlist || new Set()).size));
+}
+// The idle spin may run: Globe view, on screen, the page shown, painted
+// once, no drag and no reduced motion, and never dragged yet.
+function wlgSpinOK() {
+  return _wlg.spin && !_wlg.drag && _wlg.vis && _wlg.lastLon != null && !!_wlg.ctr && !document.hidden
+    && wlView() === "globe" && !!_wlg.box && _wlg.box.isConnected && !reducedMotion();
+}
+// Start (or resume) the spin when it may run; else stop its frames, and a
+// frame left at the move scale is sharpened (not offscreen or in a hidden
+// tab: nothing shows there; back in view the spin goes on, or this sharpens
+// it then).
+function wlgSpinGo() {
+  if (wlgSpinOK()) {
+    if (!_wlg.raf) { _wlg.spinT = null; _wlg.raf = requestAnimationFrame(wlgSpin); }
+    return;
+  }
+  if (_wlg.raf) { cancelAnimationFrame(_wlg.raf); _wlg.raf = 0; }
+  _wlg.spinT = null;
+  if (!_wlg.drag && _wlg.scale && _wlg.scale !== _wlg.sharp && _wlg.vis && !document.hidden) wlgPaint(false);
+}
+// The spin's frame: westward at WLG_SPIN_DEG_PER_S (a gap over 0.1 s counts
+// as 0.1 s, so a slow frame never jumps it), repainted only once it has
+// turned a mask column since the last paint.
+function wlgSpin(now) {
+  _wlg.raf = 0;
+  if (!wlgSpinOK()) { wlgSpinGo(); return; }
+  if (_wlg.spinT != null) {
+    _wlg.ctr.lon = tgWrap(_wlg.ctr.lon - WLG_SPIN_DEG_PER_S * Math.min(100, now - _wlg.spinT) / 1000);
+    if (Math.abs(tgWrap(_wlg.ctr.lon - _wlg.lastLon)) >= WLG_SPIN_STEP) wlgPaint(!WLG_SPIN_SHARP);
+  }
+  _wlg.spinT = now;
+  _wlg.raf = requestAnimationFrame(wlgSpin);
+}
+// A press on the globe (wlgPress): the drag, the Trip globe's pattern. The
+// box holds the pointer, and its own move/up/cancel handlers stop each event
+// there, so attachMapZoom's handlers on the host never see a globe gesture.
+// A second finger can't take over; a drag left without its pointer (the box
+// re-inserted mid-drag) gives way to the next press.
+function wlgDragStart(e) {
+  const box = _wlg.box;
+  if (!box || e.button !== 0) return;
+  if (_wlg.drag) {
+    let held = false;
+    try { held = box.hasPointerCapture(_wlg.drag.id); } catch (x) {}
+    if (held && _wlg.drag.id !== e.pointerId) return;
+    wlgDragEnd(null);
+  }
+  if (!_wlg.ctr) _wlg.ctr = { lon: 0, lat: 20 };
+  _wlg.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, lon: _wlg.ctr.lon, lat: _wlg.ctr.lat,
+                r: wlgView(box.clientWidth, box.clientHeight).r || 1, mouse: e.pointerType === "mouse", moved: false, lat1: null };
+  wlgSpinGo();                              // paused while pressed
+  try { box.setPointerCapture(e.pointerId); } catch (x) {}
+  box.addEventListener("pointermove", wlgDragMove);
+  box.addEventListener("pointerup", wlgDragEnd);
+  box.addEventListener("pointercancel", wlgDragEnd);
+  box.addEventListener("lostpointercapture", wlgDragEnd);
+}
+function wlgDragMove(ev) {
+  const st = _wlg.drag;
+  if (!st || ev.pointerId !== st.id) return;
+  ev.stopPropagation();
+  if (st.mouse && ev.buttons === 0) { wlgDragEnd(ev); return; }   // released where the box never heard it
+  const dx = ev.clientX - st.x, dy = ev.clientY - st.y;
+  if (!st.moved) {
+    // a touch's up/down is the page's (pan-y): only sideways starts its drag
+    // (then its up/down tilts it too: the browser has left that gesture to us)
+    if (Math.abs(dx) < 3 && (!st.mouse || Math.abs(dy) < 3)) return;
+    st.moved = true;
+    _wlg.spin = false;                      // the first drag stops the spin for good
+    _wlg.box.classList.add("wlgdragging");
+  }
+  _wlg.ctr.lon = tgWrap(st.lon - dx / st.r / G_RAD);
+  st.lat1 = Math.max(-60, Math.min(60, st.lat + dy / st.r / G_RAD));
+  if (!_wlg.dragRaf) _wlg.dragRaf = requestAnimationFrame(() => { _wlg.dragRaf = 0; if (_wlg.drag) wlgPaint(true); });
+}
+function wlgDragEnd(ev) {
+  const st = _wlg.drag, box = _wlg.box;
+  if (!st || (ev && ev.pointerId !== st.id)) return;
+  if (ev) ev.stopPropagation();
+  _wlg.drag = null;
+  box.removeEventListener("pointermove", wlgDragMove);
+  box.removeEventListener("pointerup", wlgDragEnd);
+  box.removeEventListener("pointercancel", wlgDragEnd);
+  box.removeEventListener("lostpointercapture", wlgDragEnd);
+  box.classList.remove("wlgdragging");
+  if (_wlg.dragRaf) { cancelAnimationFrame(_wlg.dragRaf); _wlg.dragRaf = 0; }
+  try { if (box.hasPointerCapture(st.id)) box.releasePointerCapture(st.id); } catch (x) {}
+  if (st.lat1 != null) _wlg.ctr.lat = st.lat1;
+  if (st.moved) wlgPaint(false);
+  wlgSpinGo();                              // a press that never moved: the spin goes on
+}
+// ⌂ in Globe view (capture phase on #visitedMap, before the zoom buttons'
+// own handler): back to the middle of your Been countries, sharp. The flat
+// map's own zoom stays as it was.
+function wlgHome(e) {
+  const t = e.target;
+  if (wlView() !== "globe" || !t || !t.closest || !t.closest('.mapzoom [data-z="reset"]')) return;
+  e.stopPropagation();
+  _wlg.ctr = wlgCentre([...(visited || [])], travelOrigin());
+  wlgPaint(false);
+}
+// Wheel and Safari's pinch over the globe (capture phase): never the flat
+// map's ctrl-wheel zoom or its "⌘ + scroll" hint. Not prevented: the page
+// still scrolls.
+function wlgStopInGlobe(e) { if (wlView() === "globe") e.stopPropagation(); }
+// The switch: a real two-option control (radiogroup + roving tabindex), made once.
+function wlgUI() {
+  if (_wlg.ui) return _wlg.ui;
+  const ui = document.createElement("div");
+  ui.className = "wlview";
+  ui.setAttribute("role", "radiogroup");
+  ui.setAttribute("aria-label", "View");
+  const mk = (v) => {
+    const b = document.createElement("button");
+    b.setAttribute("type", "button");
+    b.setAttribute("role", "radio");
+    b.dataset.v = v;
+    ui.appendChild(b);
+    return b;
+  };
+  _wlg.btns = { map: mk("map"), globe: mk("globe") };
+  // named "Map" and "Globe" by their words; on a phone the words are hidden
+  // (still read) and the pill is its two icons (styles.css .wlvt)
+  _wlg.btns.map.innerHTML = '<span class="wlvi" aria-hidden="true">🗺️</span><span class="wlvt">Map</span>';
+  _wlg.btns.globe.innerHTML = '<span class="wlvi" aria-hidden="true">🌍</span><span class="wlvt">Globe</span>';
+  // The press itself is stopped before attachMapZoom (wlgPress); the click is
+  // the switch's alone.
+  ui.onclick = (e) => {
+    const b = wlgBtnOf(e.target);
+    if (!b) return;
+    e.stopPropagation();
+    setWlView(b.dataset.v);
+  };
+  ui.onkeydown = wlgKey;
+  _wlg.ui = ui;
+  wlgSync();
+  return ui;
+}
+function wlgBtnOf(t) {
+  if (!_wlg.btns || !t) return null;
+  for (const b of [_wlg.btns.map, _wlg.btns.globe]) if (b === t || b.contains(t)) return b;
+  return null;
+}
+function wlgSync() {
+  if (!_wlg.btns) return;
+  const v = wlView();
+  for (const k of ["map", "globe"]) {
+    _wlg.btns[k].setAttribute("aria-checked", String(k === v));
+    _wlg.btns[k].setAttribute("tabindex", k === v ? "0" : "-1");
+  }
+}
+// Any arrow selects and focuses the other option (two options: next and
+// previous are the same one).
+function wlgKey(e) {
+  if (!/^Arrow(Left|Right|Up|Down)$/.test(e.key)) return;
+  const b = wlgBtnOf(e.target);
+  if (!b) return;
+  e.preventDefault();
+  const v = b.dataset.v === "globe" ? "map" : "globe";
+  setWlView(v);
+  _wlg.btns[v].focus();
+}
+function setWlView(v) {
+  const de = document.documentElement;
+  if (v === "globe") de.setAttribute("data-wlv", "globe"); else de.removeAttribute("data-wlv");
+  try { if (v === "globe") localStorage.setItem("wg_wlview", "globe"); else localStorage.removeItem("wg_wlview"); } catch (e) {}
+  wlgSync();
+  if (v === "globe") wlgShow();
+}
+// Capture phase on #visitedMap, so it runs before attachMapZoom's handlers:
+// a press on the switch never starts a pan (once a continent chip has zoomed
+// the map, a press that moves 6px is a pan, and its click guard eats the
+// click), and clears that guard. In Globe view a press on the globe is its
+// drag (wlgDragStart), one on ⌂/⛶ passes untouched (their clicks), and any
+// other press stops here too: none of them is the flat map's.
+function wlgPress(e) {
+  const host = e.currentTarget || $("visitedMap"), t = e.target;
+  if (_wlg.ui && _wlg.ui.contains(t)) {
+    host._dragJustHappened = false;
+    _wlg.uiPtr = e.pointerId;
+    e.stopPropagation();
+    return;
+  }
+  if (wlView() !== "globe" || (t && t.closest && t.closest(".mapzoom"))) return;
+  if (_wlg.box && _wlg.box.contains(t)) wlgDragStart(e);
+  else _wlg.uiPtr = e.pointerId;
+  e.stopPropagation();
+}
+// ... and that press's release (not a drag's: the globe's box stops its
+// own): attachMapZoom's pointerup re-arms the click guard from its own last
+// gesture (a pan earlier, not reset by a press it never saw), which would
+// eat the switch's click.
+function wlgRelease(e) {
+  if (_wlg.uiPtr === null || e.pointerId !== _wlg.uiPtr) return;
+  _wlg.uiPtr = null;
+  (e.currentTarget || $("visitedMap"))._dragJustHappened = false;
+  e.stopPropagation();
+}
+// After every drawMap: the globe's box (first, under the zoom buttons) and
+// the switch (just before the zoom buttons: top left, it comes first in the
+// Tab order too) back inside the host, the box renamed from the marks, a drag in
+// progress given its pointer back, and the globe drawn when Globe is on (a
+// saved Globe choice draws on buildVisited's first render). focusBtn: the
+// switch button that had focus before drawMap rewrote the map (and took it
+// out of the page), given focus back, so a keyboard user isn't dropped to
+// <body> by a render they didn't start (an account merge, a map card's mark).
+function wlgAttach(host, focusBtn) {
+  if (!host || !_wlg.ui) return;
+  if (_wlg.box && _wlg.box.parentNode !== host) host.insertBefore(_wlg.box, host.firstChild);
+  const zoom = host.querySelector(".mapzoom");
+  if (zoom) host.insertBefore(_wlg.ui, zoom); else host.appendChild(_wlg.ui);
+  wlgName();
+  if (_wlg.drag && _wlg.box) { try { _wlg.box.setPointerCapture(_wlg.drag.id); } catch (e) {} }
+  if (wlView() === "globe") wlgShow();
+  if (focusBtn && document.activeElement !== focusBtn) { try { focusBtn.focus({ preventScroll: true }); } catch (e) {} }
+}
+
 function renderVisited() {
   // The first-paint floor under the stats and chips (html[data-vis], set
   // from localStorage before this tab was parsed; styles.css) has done its
@@ -14237,11 +15006,14 @@ function renderVisited() {
     shareBtn.disabled = !canShare;
     shareBtn.title = canShare ? "" : "Mark at least one country first ✓";
   }
+  // drawMap rewrites the map, the switch with it: note which of its buttons
+  // has focus, for wlgAttach to give it back
+  const wlFocus = wlgBtnOf(document.activeElement);
   drawMap("visitedMap", (f) => {
     const iso = f.properties.iso, par = f.properties.sub;
-    // UK home nations paint with their own mark OR the whole-UK mark
-    const been = visited.has(iso) || (par && visited.has(par));
-    const want = wishlist.has(iso) || (par && wishlist.has(par));
+    // England, Scotland or Wales paint the UK; so does the whole-UK mark
+    const been = markedIn(visited, iso, par);
+    const want = markedIn(wishlist, iso, par);
     if (been && want)
       return { fill: VISITED_COLOR, cls: "been both",
                title: f.properties.name + " — been ✓ and want to go again ★" };
@@ -14250,6 +15022,7 @@ function renderVisited() {
     return { fill: "#e0e4e8",
       title: f.properties.name + " — click to mark " + (visitMode === "visited" ? "been" : "want to go") };
   }, "Your travel map");
+  wlgAttach($("visitedMap"), wlFocus);
   // an active continent filter (click a % chip) narrows the country chips too
   const inFilter = (iso) => !contFilter || continentOf(iso) === contFilter;
   // flag + name, like the bulk-add chips: this list is the one place each
@@ -15673,11 +16446,115 @@ function milestoneInfo(n) {
   return { earned, next };
 }
 
+// ---- the globe story image (round 20) ----------------------------------------
+// Globe view's 📸 Share image: the same vertical story, its stats and flags,
+// with globes where the flat map was: one when the marked places fit on one
+// side of the Earth, two side by side (west first) when they don't, so
+// nothing marked is hidden round the back of both. Each globe is globeDraw
+// with the marks' colours (wlgMarks), drawn at SHARE_GLOBE_SCALE device px per
+// story unit and copied onto the card after its SVG, before the flags.
+const SHARE_GLOBE_SCALE = 2;
+// The split's points: each Been and Want place's centroid, once (a home nation
+// as the UK); Antarctica (a marked one has its medallion beside the globes,
+// buildVisitedShareSVG) and places with no centroid left out.
+function wlgSharePoints() {
+  const C = countryCentroids(), seen = new Set(), out = [];
+  for (const iso0 of [...(visited || []), ...(wishlist || [])]) {
+    const iso = GUIDE_PARENT[iso0] || iso0;
+    if (iso === "AQ" || iso === "-99" || seen.has(iso) || !C[iso]) continue;
+    seen.add(iso);
+    out.push([C[iso][0], C[iso][1]]);
+  }
+  return out;
+}
+// Points ([lon, lat]) -> the globes' centres {lon, lat}: none for none; one
+// when their longitudes span 150° or less and none is 60° or more from its
+// centre (at 80° a US + Australia list was one mid-Pacific globe, every mark
+// on its rim); else the two halves (a cut at each point's longitude, the rest
+// of the Earth the other half) whose worst point is nearest its nearer centre,
+// among cuts within 3° of the best the one whose points sit nearest their
+// centres on average (ties: the first), west first. A group's centre: the
+// middle of the shortest arc covering its longitudes, and the latitude on a
+// 5° grid from -60 to 60 whose farthest point is nearest (ties: nearest the
+// group's mean latitude).
+function wlgSplit(pts) {
+  if (!pts || !pts.length) return [];
+  const V = pts.map(tgVec), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const arc = (ix) => {                     // [middle, span] of the shortest arc covering ix's longitudes
+    const ls = ix.map((i) => pts[i][0]).sort((a, b) => a - b);
+    let gap = 360 - (ls[ls.length - 1] - ls[0]), start = ls[0];
+    for (let k = 1; k < ls.length; k++) if (ls[k] - ls[k - 1] > gap) { gap = ls[k] - ls[k - 1]; start = ls[k]; }
+    return [tgWrap(start + (360 - gap) / 2), 360 - gap];
+  };
+  const centre = (ix) => {                  // cos: the cosine of its farthest point's angle
+    const lon = arc(ix)[0], mlat = ix.reduce((t, i) => t + pts[i][1], 0) / ix.length;
+    let best = null;
+    for (let lat = -60; lat <= 60; lat += 5) {
+      const c = tgVec([lon, lat]);
+      let mn = 1;
+      for (const i of ix) { const d = dot(c, V[i]); if (d < mn) mn = d; }
+      if (!best || mn > best.cos + 1e-12 || (mn > best.cos - 1e-12 && Math.abs(lat - mlat) < Math.abs(best.lat - mlat)))
+        best = { lon, lat, cos: mn };
+    }
+    return best;
+  };
+  const all = pts.map((_, i) => i), one = centre(all);
+  if (arc(all)[1] <= 150 && one.cos > Math.cos(60 * G_RAD)) return [{ lon: one.lon, lat: one.lat }];
+  const cuts = [];
+  for (const L of new Set(pts.map((p) => p[0]))) {
+    const A = [], B = [];
+    for (const i of all) ((((pts[i][0] - L) % 360) + 360) % 360 < 180 ? A : B).push(i);
+    if (!A.length || !B.length) continue;
+    const a = centre(A), b = centre(B), va = tgVec([a.lon, a.lat]), vb = tgVec([b.lon, b.lat]);
+    let worst = 0, sum = 0;                 // degrees from each point to its nearer centre
+    for (const i of all) {
+      const d = Math.acos(Math.min(1, Math.max(dot(va, V[i]), dot(vb, V[i])))) / G_RAD;
+      if (d > worst) worst = d;
+      sum += d;
+    }
+    cuts.push({ worst, mean: sum / all.length, a, b });
+  }
+  if (!cuts.length) return [{ lon: one.lon, lat: one.lat }];
+  const low = Math.min(...cuts.map((c) => c.worst));
+  let best = null;
+  for (const c of cuts) if (c.worst <= low + 3 && (!best || c.mean < best.mean)) best = c;
+  return [best.a, best.b].map((c) => ({ lon: c.lon, lat: c.lat })).sort((p, q) => p.lon - q.lon);
+}
+// Where the globes go on the 1080x1920 story (its units): where the flat map
+// was, between the continent lines and the flags, each halo (1.2R) inside it;
+// one globe's disc ends where two's do (1285), clear of the flags (~1312).
+function wlgShareLayout(centres) {
+  if (centres.length >= 2)
+    return [{ cx: 305, cy: 1090, R: 195, lon: centres[0].lon, lat: centres[0].lat },
+            { cx: 775, cy: 1090, R: 195, lon: centres[1].lon, lat: centres[1].lat }];
+  const c = centres[0] || { lon: 0, lat: 20 };
+  return [{ cx: 540, cy: 1080, R: 205, lon: c.lon, lat: c.lat }];
+}
+// The globes onto the story's canvas (ctx in story units); with no place to
+// centre on, one globe facing the From country. Returns how many.
+function wlgShareGlobes(ctx) {
+  let cs = wlgSplit(wlgSharePoints());
+  if (!cs.length) cs = [wlgCentre([], travelOrigin())];
+  const colors = wlgMarks(), lay = wlgShareLayout(cs);
+  for (const g of lay) {
+    const s = 2.4 * g.R, oc = document.createElement("canvas"), view = { lon: g.lon, lat: g.lat, r: g.R, cx: 1.2 * g.R, cy: 1.2 * g.R, w: s, h: s };
+    oc.width = oc.height = Math.round(s * SHARE_GLOBE_SCALE);
+    globeDraw(oc, view, { colors });
+    wlgDots(oc, view, colors);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(oc, g.cx - 1.2 * g.R, g.cy - 1.2 * g.R, s, s);
+  }
+  return lay.length;
+}
+
 // orientation: "landscape" (1200x630, for X/LinkedIn/FB) or "story" (1080x1920,
 // for Instagram/TikTok Stories). Returns { svg, W, H, flag } — flags are drawn
-// on the canvas afterward (SVG can't render emoji).
-function buildVisitedShareSVG(orientation, withPins) {
-  const story = orientation === "story";
+// on the canvas afterward (SVG can't render emoji). globe (the story only):
+// no flat map or pins (downloadVisitedImage draws the globes in that band),
+// the Antarctica medallion only when Antarctica is marked (no globe shows
+// it: it's left out of their split), and the legend in the globe's colours.
+function buildVisitedShareSVG(orientation, withPins, globe) {
+  const story = orientation === "story", globeArt = story && !!globe;
   const W = story ? STORY_W : SHARE_W, H = story ? STORY_H : SHARE_H;
   const n = visited.size, m = wishlist.size;
   const pct = worldPct(visited);
@@ -15690,21 +16567,22 @@ function buildVisitedShareSVG(orientation, withPins) {
   const mapW = story ? 1040 : 960, latTop = 80, latBot = -56;
   const mapH = Math.round((mapW * (latTop - latBot)) / 360);
   let paths = "";
-  // same home-nation rules as the live map: the subdivisions replace the UK
-  // outline (when present) and paint with their own mark or the whole-UK mark
+  // same rules as the live map: a subdivision feature (none since
+  // 2026-11-29) replaces the UK outline, and markedIn colours (England,
+  // Scotland or Wales paint the UK)
   const hasSubs = worldGeo.features.some((x) => x.properties.sub);
-  for (const f of worldGeo.features) {
+  for (const f of globeArt ? [] : worldGeo.features) {
     const iso = f.properties.iso, par = f.properties.sub;
     if (!par && iso === "GB" && hasSubs) continue;
     // Antarctica projects BELOW the map crop, and unlike the live map there's
     // no viewBox here to clip it — flat-drawn it smears across the card as a
     // full-width band. It gets the polar medallion below instead.
     if (iso === "AQ") continue;
-    const marked = visited.has(iso) || (par && visited.has(par));
-    const wished = wishlist.has(iso) || (par && wishlist.has(par));
-    const fill = marked ? "#34d27b" : wished ? "#4f9bf0" : "#243449";
-    // been + want-to-go-again reads as green with a blue ring, like the live map
-    const stroke = marked && wished ? 'stroke="#4f9bf0" stroke-width="2.4"' : 'stroke="#0c1422" stroke-width="0.9"';
+    const marked = markedIn(visited, iso, par);
+    const wished = markedIn(wishlist, iso, par);
+    const fill = marked ? "#34d27b" : wished ? "#fb923c" : "#243449";
+    // been + want-to-go-again reads as green with a warm ring, like the live map
+    const stroke = marked && wished ? 'stroke="#fb923c" stroke-width="2.4"' : 'stroke="#0c1422" stroke-width="0.9"';
     const g = f.geometry, polys = g.type === "MultiPolygon" ? g.coordinates : [g.coordinates];
     let d = "";
     for (const poly of polys) for (const ring of poly)
@@ -15714,12 +16592,14 @@ function buildVisitedShareSVG(orientation, withPins) {
   // Antarctica medallion — same polar-view inset as the live travel map,
   // bottom-left of the map band, colored by its mark.
   let medal = "";
-  const aqF = worldGeo.features.find((x) => x.properties.iso === "AQ");
+  const aqF = globeArt && !visited.has("AQ") && !wishlist.has("AQ") ? null : worldGeo.features.find((x) => x.properties.iso === "AQ");
   if (aqF) {
     const mcx = 64, mcy = mapH - 58, mR = 46;
     const aqBeen = visited.has("AQ"), aqWant = wishlist.has("AQ");
-    const mFill = aqBeen ? "#34d27b" : aqWant ? "#4f9bf0" : "#243449";
-    const mStroke = aqBeen && aqWant ? ' stroke="#4f9bf0" stroke-width="2.4"' : ' stroke="#0c1422" stroke-width="0.9"';
+    // on the globe story, in the globes' colours (its legend's)
+    const cB = globeArt ? "#0a7d28" : "#34d27b", cW = globeArt ? "#f97316" : "#fb923c";
+    const mFill = aqBeen ? cB : aqWant ? cW : "#243449";
+    const mStroke = aqBeen && aqWant ? ` stroke="${cW}" stroke-width="2.4"` : ' stroke="#0c1422" stroke-width="0.9"';
     let d = "";
     for (const poly of aqF.geometry.coordinates)
       for (const ring of poly) {
@@ -15739,7 +16619,7 @@ function buildVisitedShareSVG(orientation, withPins) {
   // scrapbook metaphor (pins sit at centroids, not cities), and they're what
   // makes micro places like Singapore visible on the card at all.
   let pins = "";
-  if (withPins) {
+  if (withPins && !globeArt) {
     const cen = countryCentroids();
     for (const iso of visited) {
       const c = cen[iso];
@@ -15793,10 +16673,14 @@ function buildVisitedShareSVG(orientation, withPins) {
       ${badge ? pill(cx, 610, badge, "middle") : ""}
       ${statLine ? `<text x="${cx}" y="${badge ? 700 : 660}" text-anchor="middle" font-family="${font}" font-size="36" fill="#9fb3cd">${esc(statLine)}</text>` : ""}
       ${contLines}
-      <g transform="translate(${(W - mapW) / 2},900)">${paths}${pins}${medal}</g>
+      ${globeArt ? (medal ? `<g transform="translate(${(W - mapW) / 2},900)">${medal}</g>` : "") : `<g transform="translate(${(W - mapW) / 2},900)">${paths}${pins}${medal}</g>`}
       ${listLine ? `<text x="${cx}" y="1580" text-anchor="middle" font-family="${font}" font-size="34" fill="#9fb3cd">✦ ${esc(listLine)}</text>` : ""}
-      <circle cx="${cx - 168}" cy="1660" r="9" fill="#34d27b"/><text x="${cx - 150}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">been</text>
-      <circle cx="${cx + 14}" cy="1660" r="9" fill="#4f9bf0"/><text x="${cx + 32}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">want to go</text>
+      ${globeArt
+    // the globe's own colours (G_HL, WISH_GLOBE_RGB), not the flat card's
+    ? `<circle cx="${cx - 168}" cy="1660" r="9" fill="#0a7d28"/><text x="${cx - 150}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">been</text>
+      <circle cx="${cx + 14}" cy="1660" r="9" fill="#f97316"/><text x="${cx + 32}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">want to go</text>`
+    : `<circle cx="${cx - 168}" cy="1660" r="9" fill="#34d27b"/><text x="${cx - 150}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">been</text>
+      <circle cx="${cx + 14}" cy="1660" r="9" fill="#fb923c"/><text x="${cx + 32}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">want to go</text>`}
       <text x="${cx}" y="1772" text-anchor="middle" font-family="${font}" font-size="32" fill="#8fa3bd">Make your own map →</text>
       <text x="${cx}" y="1822" text-anchor="middle" font-family="${font}" font-size="42" font-weight="800" fill="#7fd99a">${host}</text>`;
     // flags fill the band between the map (~1315) and the wishlist line (1580)
@@ -15815,7 +16699,7 @@ function buildVisitedShareSVG(orientation, withPins) {
       <rect x="0" y="${H - 48}" width="${W}" height="48" fill="#000000"/>
       <rect x="0" y="${H - 49}" width="${W}" height="1.5" fill="#1c2940"/>
       <circle cx="68" cy="${H - 24}" r="7" fill="#34d27b"/><text x="83" y="${H - 18}" font-family="${font}" font-size="19" font-weight="600" fill="#9fb3cd">been</text>
-      <circle cx="152" cy="${H - 24}" r="7" fill="#4f9bf0"/><text x="167" y="${H - 18}" font-family="${font}" font-size="19" font-weight="600" fill="#9fb3cd">want to go</text>
+      <circle cx="152" cy="${H - 24}" r="7" fill="#fb923c"/><text x="167" y="${H - 18}" font-family="${font}" font-size="19" font-weight="600" fill="#9fb3cd">want to go</text>
       <text x="${W - 60}" y="${H - 18}" text-anchor="end" font-family="${font}" font-size="19" font-weight="700" fill="#7fd99a">Make your own map → ${host}</text>`;
     flag = { x: 60, y: H - 64, size: 30, align: "left", maxH: 36 };
   }
@@ -16172,7 +17056,9 @@ async function downloadVisitedImage(orientation) {
   try {
     await ensureWorld();
     loadVisited(); loadWishlist();
-    const { svg, W, H, flag } = buildVisitedShareSVG(orientation, SHARE_PINS);
+    // Globe view shares globes (the story only), named -globe
+    const globe = orientation === "story" && wlView() === "globe";
+    const { svg, W, H, flag } = buildVisitedShareSVG(orientation, SHARE_PINS, globe);
     const blobUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
     const img = new Image();
     await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = blobUrl; });
@@ -16182,6 +17068,7 @@ async function downloadVisitedImage(orientation) {
     ctx.scale(SHARE_SCALE, SHARE_SCALE);
     ctx.drawImage(img, 0, 0, W, H);
     URL.revokeObjectURL(blobUrl);
+    if (globe) wlgShareGlobes(ctx);
     // Flag emojis of EVERY country you've been to (canvas fillText renders
     // emoji where the SVG path can't), alphabetical. The size shrinks until
     // all of them fit the reserved band — no more "+62" truncation.
@@ -16203,7 +17090,9 @@ async function downloadVisitedImage(orientation) {
       });
     }
     const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
-    const name = orientation === "story" ? "wandergrade-wander-list-story.png" : "wandergrade-wander-list-map.png";
+    if (globe && blob) wlCount("globe_image");
+    const name = globe ? "wandergrade-wander-list-story-globe.png"
+      : orientation === "story" ? "wandergrade-wander-list-story.png" : "wandergrade-wander-list-map.png";
     const file = new File([blob], name, { type: "image/png" });
     // Native share sheet on phones (posts straight to socials); download elsewhere.
     if (navigator.canShare && navigator.canShare({ files: [file] })) {

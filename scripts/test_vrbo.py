@@ -140,7 +140,9 @@ PICK = ["PT", "MX", "AU", "TH", "MA", "AE", "MU", "PH", "LK", "GB-ENG", "JP", "K
 DATES = {"checkin": "2026-11-15", "checkout": "2026-11-18"}
 prog = "\n".join([js_const("esc"), REGION_JS, js_const("STAY22_AID"), js_const("HW_CAMREF"), js_const("HW_COUNTRY"),
                   js_fn("hostelworldURL"), js_const("HW_ANY"), "let _hwFailed = false;",
-                  "let _staySpotIdx = 0, _staySpotIso = null, _ssrNoStay = null;", js_fn("renderGuideStay")]) + """
+                  "let _staySpotIdx = 0, _staySpotIso = null, _ssrNoStay = null;",
+                  # the globe box's helpers (round 17): its host stub has no querySelector, as holdSizer's
+                  "function stayGlobeWanted() { return true; }", "function stayGlobeKeep() {}", "function stayGlobeMount() {}", js_fn("renderGuideStay")]) + """
 const COORDS = %s, HWC = %s, DATES = %s, PICK = %s, out = {};
 let host = null, ccGuideIso = null, advisories = null;
 const window = {}, $ = (id) => (id === "guideStay" ? host : null), holdSizer = () => {};

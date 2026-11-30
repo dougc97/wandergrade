@@ -57,7 +57,16 @@ country page, unnamed.
     the countries renderGuideStay marks data-hw: 245px beside Vrbo on a
     phone up to 442px, 160 from 561 to 651px, 199 without Vrbo from 900 to
     922px, the bands worked out from the start widths and the column; on a
-    phone a row of buttons with .stayhw fills its rows.
+    phone a row of buttons with .stayhw fills its rows; every hold counts
+    the globe box (+250 on a phone, +310 from 561px);
+  * the globe box (round 17): right under the heading in the drawn block
+    and the stand-in alike (one box, no id, aria-hidden); the stand-in
+    leaves it out on request (globe=False: a government's list still on its
+    way), and a block drawn over this country's own block without a box
+    (the stand-in, or its own earlier draw) draws none (stayGlobeWanted),
+    while an empty host or another country's block gets it; its fixed
+    heights (240 on a phone, 300 from 561px: centred up to 480 wide, the
+    column's width from 900px), contained, on the maps' ground.
 """
 import html
 import json
@@ -72,6 +81,7 @@ from fxtracker import guide_sizers  # noqa: E402
 
 ok = lambda c, m: print(("  PASS  " if c else "  FAIL  ") + m) or c
 results = []
+BOX = '<div class="stayglobe" aria-hidden="true"></div>'   # the globe's box (round 17), drawn and stand-in alike
 JSC = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc"
 with open(os.path.join(ROOT, "public", "app.js"), encoding="utf-8") as f:
     APP = f.read()
@@ -114,6 +124,7 @@ REGION_JS = "\n".join([js_const("REGIONS"), js_const("ISO_REGION"), js_const("EX
 prog = "\n".join([js_const("esc"), REGION_JS, js_const("STAY22_AID"), js_const("HW_CAMREF"), js_const("HW_COUNTRY"),
                   js_fn("hostelworldURL"), js_const("HW_ANY"), "let _hwFailed = false;",
                   "let _staySpotIdx = 0, _staySpotIso = null, _ssrNoStay = null;",
+                  "let _sgPend = null;", js_fn("stayGlobeWanted"), "function stayGlobeKeep() {}", "function stayGlobeMount() {}",
                   js_fn("renderGuideStay")]) + """
 const COORDS = %s, HWC = %s, DATES = %s, PICK = %s, out = {};
 let host = null, ccGuideIso = null, advisories = null, focused = [];
@@ -250,7 +261,7 @@ def check_state(iso, h, i):
     hw_ok = (b[-1]["place"] == sp[i]["n"] and b[-1]["href"] == hw_city_url(iso, page) and b[-1]["cls"] == "stayto stayhw"
              and b[-1]["heard"] == "Hostelworld hostels near %s (opens in a new tab)" % sp[i]["n"]) if page \
         else b[-1]["html"] == (HW_OFF if iso in HW_CITY else HW) % HW_URL[iso]
-    return (h.startswith('<h3 class="staytitle">🏨 Where to stay</h3>') and "near" not in h.split("</h3>")[0]
+    return (h.startswith('<h3 class="staytitle">🏨 Where to stay</h3>' + BOX) and "near" not in h.split("</h3>")[0]
             and [x["href"] for x in named][: len(expect(iso, i))] == expect(iso, i)
             and all(x["place"] == sp[i]["n"] and x["title"] == sp[i]["n"] and x["rel"] == "sponsored nofollow noopener"
                     and x["target"] == "_blank" for x in named)
@@ -300,7 +311,7 @@ et_b = buttons(et.get("first", ""))
 results.append(ok(et and not et["kbd"] and "staychip" not in et.get("first", "")
                   and [x["place"] for x in et_b] == ["Bale Mountains National Park", None]
                   and et_b[-1]["html"] == HW % HW_URL["ET"]
-                  and et.get("first", "").startswith('<h3 class="staytitle">🏨 Where to stay</h3><div class="staybtns">'),
+                  and et.get("first", "").startswith('<h3 class="staytitle">🏨 Where to stay</h3>' + BOX + '<div class="staybtns">'),
                   "one spot (Ethiopia): no chips, the heading alone, Booking.com names Bale Mountains National Park,"
                   " Hostelworld main's plain button (a national park: no city page)"))
 
@@ -337,6 +348,7 @@ ALL = sorted(i for i in COORDS if isinstance(COORDS[i], list) and spots(i))
 prog_all = "\n".join([js_const("esc"), REGION_JS, js_const("STAY22_AID"), js_const("HW_CAMREF"), js_const("HW_COUNTRY"),
                       js_fn("hostelworldURL"), js_const("HW_ANY"), "let _hwFailed = false;",
                   "let _staySpotIdx = 0, _staySpotIso = null, _ssrNoStay = null;",
+                      "let _sgPend = null;", js_fn("stayGlobeWanted"), "function stayGlobeKeep() {}", "function stayGlobeMount() {}",
                       js_fn("renderGuideStay")]) + """
 const COORDS = %s, HWC = %s, DATES = %s, ALL = %s, out = {};
 let host = null, ccGuideIso = null, advisories = null;
@@ -378,12 +390,12 @@ for iso in sorted(COORDS):
     b = buttons(h)
     hw_named = sp[0]["n"] in HWC.get(iso, {})
     hw_cls = "stayto stayhw" if any(x["n"] in HWC.get(iso, {}) for x in sp) else ""
-    if (not h.startswith('<div class="gsizer"') or '<div class="staytitle">🏨 Where to stay</div>' not in h
+    if (not h.startswith('<div class="gsizer"') or '<div class="staytitle">🏨 Where to stay</div>' + BOX not in h
             or [x["place"] for x in b] != [sp[0]["n"]] * (2 if vr else 1) + [sp[0]["n"] if hw_named else None]
             or [x["cls"] for x in b] != ["stayto"] + (["stayto stayvr"] if vr else []) + [hw_cls]
             or ("staychip" in h) is not (len(sp) > 1) or "near" in h.split('<div class="staychips">')[0].split("staybtns")[0]):
         bad.append(iso)
-results.append(ok(not bad, "every country's stand-in: the heading alone, Booking.com (and Vrbo where vrbo()) naming the first"
+results.append(ok(not bad, "every country's stand-in: the heading and the globe box, Booking.com (and Vrbo where vrbo()) naming the first"
                   " spot, Hostelworld naming it where it has a city page, .stayhw where any spot has one, main's plain"
                   " button elsewhere; chips only for two spots or more (wrong: %s)" % bad[:8]))
 # Every chip of every country, drawn by the stand-in's rule: a chip tap that
@@ -424,21 +436,198 @@ bands = {"phone": int((13 + 17) * EM + GAP + 30 - 0.001),
          "mid": int((19 + 13 + 12) * EM + 2 * GAP + 42 - 0.001),
          "wide": int(((19 + 12) * EM + GAP + 35) * 2 - 0.001)}
 flat = re.sub(r"\s+", " ", CSS)
-holds = {"phone": "@media (max-width: %dpx) { #guideStay[data-hw=\"vrbo\"]:empty { min-height: 245px; } }" % bands["phone"],
-         "mid": "@media (min-width: 561px) and (max-width: %dpx) { #guideStay[data-hw=\"vrbo\"]:empty { min-height: 160px; } }"
+holds = {"phone": "@media (max-width: %dpx) { #guideStay[data-hw=\"vrbo\"]:empty { min-height: 495px; } }" % bands["phone"],
+         "mid": "@media (min-width: 561px) and (max-width: %dpx) { #guideStay[data-hw=\"vrbo\"]:empty { min-height: 470px; } }"
                 % bands["mid"],
-         "wide": "@media (min-width: 900px) and (max-width: %dpx) { #guideStay[data-hw=\"solo\"]:empty { min-height: 199px; } }"
+         "wide": "@media (min-width: 900px) and (max-width: %dpx) { #guideStay[data-hw=\"solo\"]:empty { min-height: 509px; } }"
                  % bands["wide"]}
 fill = re.search(r"@media \(max-width: 560px\) \{[^{}]*\.staybtn\.stayhw \{[^}]*\}\s*"
                  r"\.staybtns:has\(> \.stayhw\) > \.stayto \{ max-width: none; \}\s*\}", CSS)
 results.append(ok(bands == {"phone": 442, "mid": 651, "wide": 922} and all(h in flat for h in holds.values()) and fill,
-                  "styles.css holds the marked countries' empty block at their own medians in the bands where"
-                  " Hostelworld's fixed width adds a row (to %(phone)dpx beside Vrbo 245, 561-%(mid)dpx 160, 900-%(wide)dpx"
-                  " without Vrbo 199), and on a phone the buttons of a row with .stayhw fill their rows (%(miss)s)"
+                  "styles.css holds the marked countries' empty block at their own medians plus the globe box in the"
+                  " bands where Hostelworld's fixed width adds a row (to %(phone)dpx beside Vrbo 245+250, 561-%(mid)dpx"
+                  " 160+310, 900-%(wide)dpx without Vrbo 199+310), and on a phone the buttons of a row with .stayhw fill"
+                  " their rows (%(miss)s)"
                   % dict(bands, miss=[k for k, h in holds.items() if h not in flat] + ([] if fill else ["fill"]))))
 with open(os.path.join(ROOT, "fxtracker", "guide_sizers.py"), encoding="utf-8") as f:
     SIZERS = f.read()
 results.append(ok(not any("staynear" in t for t in (CSS, APP, SIZERS)), "no .staynear left (styles.css, app.js, guide_sizers)"))
+
+# --- the globe box (round 17) ----------------------------------------------------------------
+# The stand-in leaves it out on request (a government's list still on its way:
+# server.py _guide_sizers), and otherwise has it once, right under the heading.
+pt = guide_sizers.stay("PT")
+results.append(ok(pt.count(BOX) == 1 and guide_sizers.stay("PT", globe=False) == pt.replace(BOX, "", 1)
+                  and BOX not in guide_sizers.stay("PT", globe=False),
+                  "stand-in: the box once, under the heading; globe=False is the same block without it"))
+# Every empty-block hold counts the box: +250 on a phone (240 and its 10px gap), +310 from 561px (300 + 10).
+results.append(ok(re.search(r"^#guideStay:empty \{ min-height: 425px; \}", CSS, re.M)
+                  and re.search(r"@media \(max-width: 560px\) \{[^{}]*(?:\{[^}]*\}[^{}]*)*?#guideStay:empty \{ min-height: 449px; \}", CSS)
+                  and "@media (min-width: 900px) { #guideStay:empty { min-height: 470px; } }" in flat
+                  and not re.search(r"#guideStay(?:\[data-hw=[^\]]*\])?:empty \{ min-height: (?:115|199|160|245)px; \}", CSS),
+                  "the empty block's holds count the globe box: 425 (561-899), 449 on a phone, 470 from 900px"))
+# stayGlobeWanted, and what renderGuideStay draws with it (under jsc).
+prog_sg = "\n".join([js_const("esc"), REGION_JS, js_const("STAY22_AID"), js_const("HW_CAMREF"), js_const("HW_COUNTRY"),
+                     js_fn("hostelworldURL"), js_const("HW_ANY"), "let _hwFailed = false;",
+                     "let _staySpotIdx = 0, _staySpotIso = null, _ssrNoStay = null;",
+                     "let _sgPend = null;", js_fn("stayGlobeWanted"), "function stayGlobeKeep() {}", "function stayGlobeMount() {}",
+                     js_fn("holdSizer"), js_fn("renderGuideStay")]) + """
+const COORDS = %s, HWC = %s, DATES = %s, out = {};
+let host = null, ccGuideIso = null, advisories = null;
+const document = { activeElement: null }, window = {}, $ = (id) => (id === "guideStay" ? host : null);
+const guideNoBookings = () => false, dntSettled = () => true, stayDates = () => DATES;
+const ensureStayCoords = () => Promise.resolve(COORDS), ensureBookingsKnown = () => Promise.resolve(null);
+const ensureHwCities = () => Promise.resolve(HWC);
+// A host holding a block: the server's stand-in (.gsizer data-for) or a drawn one (data-for on the host),
+// with or without the globe box; what it holds follows its innerHTML.
+const mk = (kind, iso, box) => {
+  const blk = { dataset: { for: iso }, querySelector: (q) => (q === ".stayglobe" && box ? {} : null) };
+  return { _html: kind ? "x" : "", _sz: kind === "sizer", _box: kind === "drawn" && box, hidden: false, style: {},
+    dataset: kind === "drawn" ? { for: iso } : {}, offsetHeight: 0,
+    get innerHTML() { return this._html; },
+    set innerHTML(v) { this._html = v; this._sz = false; this._box = v.includes("stayglobe"); },
+    get firstChild() { return this._html ? {} : null; },
+    querySelectorAll: () => [],
+    querySelector(q) { return q === ".gsizer" ? (this._sz ? blk : null) : q === ".stayglobe" && this._box ? {} : null; } };
+};
+(async () => {
+  out.wanted = {
+    sizer_nobox: stayGlobeWanted(mk("sizer", "PT", false), "PT"),
+    sizer_box: stayGlobeWanted(mk("sizer", "PT", true), "PT"),
+    empty: stayGlobeWanted(mk(null, null, false), "PT"),
+    other_sizer: stayGlobeWanted(mk("sizer", "JP", false), "PT"),
+    other_drawn: stayGlobeWanted(mk("drawn", "JP", false), "PT"),
+    drawn_nobox: stayGlobeWanted(mk("drawn", "PT", false), "PT"),
+    drawn_box: stayGlobeWanted(mk("drawn", "PT", true), "PT") };
+  for (const [name, kind, box] of [["nobox", "sizer", false], ["box", "sizer", true], ["empty", null, false]]) {
+    host = mk(kind, "PT", box); ccGuideIso = "PT";
+    renderGuideStay("PT");
+    // drawn again before the files land (a month click while a list is pending): the same answer
+    const again = host.innerHTML === "" ? (renderGuideStay("PT"), 1) : 0;
+    for (let k = 0; k < 20; k++) await null;
+    const first = host.innerHTML;
+    renderGuideStay("PT");                     // and over its own drawn block (a chip tap, a month)
+    for (let k = 0; k < 20; k++) await null;
+    out[name] = [first, again, host.innerHTML === first];
+  }
+  print(JSON.stringify(out));
+})();""" % (json.dumps({"PT": COORDS["PT"]}), json.dumps({"PT": HWC["PT"]}), json.dumps(DATES))
+try:
+    p_sg = subprocess.run([JSC, "-e", prog_sg], capture_output=True, text=True, timeout=30)
+    sg = json.loads(p_sg.stdout) if p_sg.stdout.strip() else {"error": p_sg.stderr[:300]}
+except Exception as e:  # noqa: BLE001
+    sg = {"error": str(e)}
+results.append(ok(sg.get("wanted") == {"sizer_nobox": False, "sizer_box": True, "empty": True, "other_sizer": True,
+                                       "other_drawn": True, "drawn_nobox": False, "drawn_box": True},
+                  "stayGlobeWanted: no box only over this country's own block without one (its stand-in or its own"
+                  " draw); an empty host or another country's block gets it (%s)" % sg))
+results.append(ok(sg.get("nobox", [""])[0].startswith('<h3 class="staytitle">🏨 Where to stay</h3><div class="staychips">')
+                  and "stayglobe" not in sg["nobox"][0] and sg["nobox"][1] == 1
+                  and sg.get("box", [""])[0].startswith('<h3 class="staytitle">🏨 Where to stay</h3>' + BOX)
+                  and sg.get("empty", [""])[0].startswith('<h3 class="staytitle">🏨 Where to stay</h3>' + BOX)
+                  and sg["empty"][1] == 1 and all(sg[k][2] for k in ("nobox", "box", "empty")),
+                  "over Portugal's stand-in without the box the drawn block has none, drawn twice before the files land"
+                  " too, and drawn again over itself; with the box, or on an empty host, it has it, and keeps it"))
+
+# While a government's list is on its way, another country's block drawn in-app gets no box either (the
+# server's rule for its own stand-in): this page went out without it (_sgPend, read once from its own
+# stand-in), or the advisories say a list is pending; unless that country's stays are already known to show.
+prog_pend = "\n".join([js_const("esc"), REGION_JS, js_const("STAY22_AID"), js_const("HW_CAMREF"), js_const("HW_COUNTRY"),
+                       js_fn("hostelworldURL"), js_const("HW_ANY"), "let _hwFailed = false;",
+                       "let _staySpotIdx = 0, _staySpotIso = null, _ssrNoStay = null;",
+                       js_const("_sgPend"), js_fn("stayGlobeWanted"), "function stayGlobeKeep() {}", "function stayGlobeMount() {}",
+                       js_fn("holdSizer"), js_const("dntSettled"), js_fn("renderGuideStay")]) + """
+const COORDS = %s, HWC = %s, DATES = %s, out = {};
+let host = null, ccGuideIso = null, advisories = null, known = null;
+const document = { activeElement: null }, window = { __WGGC__: PAGE }, $ = (id) => (id === "guideStay" ? host : null);
+const guideNoBookings = () => known, stayDates = () => DATES;
+const ensureStayCoords = () => Promise.resolve(COORDS), ensureBookingsKnown = () => Promise.resolve(null);
+const ensureHwCities = () => Promise.resolve(HWC);
+const mk = (kind, iso, box) => {
+  const blk = { dataset: { for: iso }, querySelector: (q) => (q === ".stayglobe" && box ? {} : null) };
+  return { _html: kind ? "x" : "", _sz: kind === "sizer", hidden: false, style: {}, dataset: {}, offsetHeight: 0,
+    get innerHTML() { return this._html; }, set innerHTML(v) { this._html = v; this._sz = false; },
+    get firstChild() { return this._html ? {} : null; }, querySelectorAll: () => [],
+    querySelector(q) { return q === ".gsizer" ? (this._sz ? blk : null) : q === ".stayglobe" && this._html.includes("stayglobe") ? {} : null; } };
+};
+(async () => {
+  out.own = stayGlobeWanted(mk("sizer", "PT", BOXED), "PT");
+  out.pend = _sgPend;
+  known = null; out.sa_unknown = stayGlobeWanted(mk(null, null, false), "SA");
+  known = true; out.sa_none = stayGlobeWanted(mk(null, null, false), "SA");
+  known = false; out.jp_known = stayGlobeWanted(mk(null, null, false), "JP");
+  advisories = { dnt_pending: ["ca"] }; known = null; out.adv_pending = stayGlobeWanted(mk(null, null, false), "SA");
+  advisories = { dnt_pending: ["ca"], dnt_failed: ["ca"] }; out.adv_failed = stayGlobeWanted(mk(null, null, false), "SA");
+  advisories = {}; out.adv_settled = stayGlobeWanted(mk(null, null, false), "SA");
+  // drawn in-app for Japan while unknown: no box, data-sg "0" (the CSS hold for it is base's)
+  advisories = PAGE_ADV; known = null; host = mk("drawn", "PT", true); host.dataset.for = "PT"; ccGuideIso = "JP";
+  renderGuideStay("JP");
+  out.sg_attr = host.dataset.sg;
+  known = false;
+  for (let k = 0; k < 20; k++) await null;
+  out.jp_html = host.innerHTML.slice(0, 120);
+  print(JSON.stringify(out));
+})();""" % (json.dumps({"JP": COORDS["JP"]}), json.dumps({"JP": HWC.get("JP", {})}), json.dumps(DATES))
+pend = {}
+for name, page, boxed, adv in [("served_pending", "PT", "false", "null"), ("served_full", "PT", "true", "{ dnt_pending: ['de'] }"),
+                               ("full_settled", "PT", "true", "null")]:
+    src = prog_pend.replace("PAGE_ADV", adv).replace("BOXED", boxed).replace("PAGE", json.dumps(page), 1)
+    try:
+        pp = subprocess.run([JSC, "-e", src], capture_output=True, text=True, timeout=30)
+        pend[name] = json.loads(pp.stdout) if pp.stdout.strip() else {"error": pp.stderr[:300]}
+    except Exception as e:  # noqa: BLE001
+        pend[name] = {"error": str(e)}
+sp_, sf_, fs_ = pend["served_pending"], pend["served_full"], pend["full_settled"]
+results.append(ok(sp_.get("own") is False and sp_.get("pend") is True and sp_.get("sa_unknown") is False
+                  and sp_.get("sa_none") is False and sp_.get("jp_known") is True
+                  and sf_.get("pend") is False and sf_.get("sa_unknown") is True and sf_.get("adv_pending") is False
+                  and sf_.get("adv_failed") is True and sf_.get("adv_settled") is True,
+                  "stayGlobeWanted, a list on its way: a page served without the box draws none for another country"
+                  " until its stays are known to show (Japan: box); a page served with it draws one, unless the"
+                  " advisories say a list is pending (a failed one is not waited for) (%s)" % pend))
+results.append(ok(sp_.get("sg_attr") == "0" and sp_.get("jp_html", "").startswith('<h3 class="staytitle">🏨 Where to stay</h3><div class="staychips">')
+                  and sf_.get("sg_attr") == "0" and "stayglobe" not in sf_.get("jp_html", "x")
+                  and fs_.get("sg_attr") == "1" and fs_.get("jp_html", "").startswith('<h3 class="staytitle">🏨 Where to stay</h3>' + BOX),
+                  "an in-app switch to Japan while a list is on its way: emptied with data-sg=\"0\" and drawn without the"
+                  " box; with every list in hand: data-sg=\"1\", the box (%s)"
+                  % {k: (v.get("sg_attr"), v.get("jp_html", "")[:70]) for k, v in pend.items()}))
+# Their holds: base's, after every other #guideStay:empty hold (same specificity as the data-hw ones: later wins).
+sg0 = ['#guideStay[data-sg="0"]:empty { min-height: 115px; }',
+       '@media (max-width: 560px) { #guideStay[data-sg="0"]:empty { min-height: 199px; } }',
+       '@media (max-width: 442px) { #guideStay[data-sg="0"][data-hw="vrbo"]:empty { min-height: 245px; } }',
+       '@media (min-width: 561px) and (max-width: 651px) { #guideStay[data-sg="0"][data-hw="vrbo"]:empty { min-height: 160px; } }',
+       '@media (min-width: 900px) { #guideStay[data-sg="0"]:empty { min-height: 160px; } }',
+       '@media (min-width: 900px) and (max-width: 922px) { #guideStay[data-sg="0"][data-hw="solo"]:empty { min-height: 199px; } }']
+pos = [flat.find(x) for x in sg0]
+last_other = max(m.start() for m in re.finditer(r"#guideStay(?:\[data-hw=[^\]]*\])?:empty \{ min-height", flat))
+results.append(ok(all(p_ >= 0 for p_ in pos) and pos == sorted(pos) and min(pos) > last_other,
+                  "styles.css: an in-app block without the box (data-sg=\"0\") is held at base's heights (115, 199 on a"
+                  " phone, 245 beside Vrbo to 442px, 160 561-651px beside Vrbo, 160 from 900px, 199 900-922px without"
+                  " Vrbo), after every other hold (%s)" % pos))
+
+
+def media_rules(media, sel):
+    """The body of each `sel` rule inside a media block written exactly `media`, with the block's whole text."""
+    out = []
+    for m in re.finditer(re.escape(media) + r" \{\n(.*?)\n\}", CSS, re.S):
+        r = re.search(r"(?:^|\n)\s*%s \{([^}]*)\}" % re.escape(sel), m.group(1))
+        if r:
+            out.append((re.sub(r"\s+", " ", r.group(1)).strip(), m.group(1)))
+    return out
+
+
+sgb, sgc = rule(".stayglobe"), rule(".stayglobe canvas")
+m561, m900 = media_rules("@media (min-width: 561px)", ".stayglobe"), media_rules("@media (min-width: 900px)", ".stayglobe")
+results.append(ok(all(x in sgb for x in ("height: 240px", "margin: 0 0 10px", "contain: size layout paint",
+                                          "background: var(--mapbg)", "overflow: hidden", "position: relative"))
+                  and "position: absolute" in sgc and "inset: 0" in sgc
+                  and len(m561) == 1 and all(x in m561[0][0] for x in ("width: min(100%, 480px)", "height: 300px",
+                                                                      "margin-left: auto", "margin-right: auto"))
+                  and len(m900) == 1 and all(x in m900[0][0] for x in ("width: auto", "margin-left: 0", "margin-right: 0"))
+                  and not any(c in blk for _r, blk in m561 + m900 for c in (".guidegrid", ".staycol", ".farecol")),
+                  "styles.css: the globe box 240px on a phone, 300 from 561px centred up to 480 wide, the column's width"
+                  " from 900px; contained, on the maps' ground, the canvas laid over it; its media blocks its own (%s | %s"
+                  " | %s | %s)" % (sgb, sgc, [r for r, _b in m561], [r for r, _b in m900])))
 
 print("\n%d/%d passed" % (sum(bool(r) for r in results), len(results)))
 sys.exit(0 if all(results) else 1)
