@@ -209,7 +209,9 @@ NONE = sorted(i for i in coords if isinstance(coords[i], list) and coords[i] and
 DATES = {"checkin": "2026-11-15", "checkout": "2026-11-18"}
 STAY_JS = "\n".join([js_const("esc"), REGION_JS, js_const("STAY22_AID"), js_const("HW_CAMREF"), hw_block,
                      js_fn("hostelworldURL"), js_const("HW_ANY"), "let _hwFailed = false;",
-                     "let _staySpotIdx = 0, _staySpotIso = null, _ssrNoStay = null;", js_fn("renderGuideStay")])
+                     "let _staySpotIdx = 0, _staySpotIso = null, _ssrNoStay = null;",
+                     # the globe box's helpers (round 17): the host stubs have no querySelector, as holdSizer's
+                     "function stayGlobeWanted() { return true; }", "function stayGlobeKeep() {}", "function stayGlobeMount() {}", js_fn("renderGuideStay")])
 prog = STAY_JS + """
 const COORDS = %s, HWC = %s, DATES = %s, PICK = %s, NONE = %s, out = {}, none = {}, hint = {};
 let host = null, ccGuideIso = null, advisories = null, HW = HWC;

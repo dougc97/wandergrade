@@ -294,9 +294,16 @@ results.append(ok(served.get("dnt_pending") == ["de"] and "dnt_failed" not in se
                   "dnt_pending names the list on its way; it hasn't failed (%s)" % {k: served.get(k) for k in ("dnt_pending", "dnt_failed")}))
 results.append(ok('data-nostay' not in tab(page("SA")) and 'data-for="SA"' in (block(page("SA"), "guideStay") or ""),
                   "Saudi Arabia before Germany's list: its stays stand-in stays (held, not known)"))
+# The stays' globe box (round 17) only with every list in hand: a block that a pending list later
+# drops (none()) drops no more than it did before the globe.
+pend = server._guide_sizers("PT", 1).get("GUIDE_STAY") or ""
+results.append(ok("staytitle" in pend and "stayglobe" not in pend,
+                  "a list on its way: Portugal's stays stand-in without the globe box"))
 gate["event"].set()
 settle()
 results.append(ok("de" in server._adv_cache and not server._adv_dnt()["unknown"], "the list lands in the cache"))
+results.append(ok('<div class="stayglobe" aria-hidden="true"></div>' in (server._guide_sizers("PT", 1).get("GUIDE_STAY") or ""),
+                  "every list in hand: the stand-in has the globe box"))
 results.append(ok('data-nostay="1"' in tab(page("SA")), "and Saudi Arabia's next render knows: data-nostay"))
 # Germany's list failing: one fetch per backoff, then no stays drawn at all.
 gate["mode"] = "fail"

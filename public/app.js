@@ -4122,6 +4122,11 @@ function renderGuideStay(iso, refocus) {
     if (!Array.isArray(s)) s = [{ n: s.near, ll: s.ll }];
     return s.filter((x) => x && x.ll && x.n);
   };
+  // The globe's box under the heading, unless this replaces the country's
+  // own block drawn without one (stayGlobeWanted): asked before holdSizer
+  // takes the stand-in's height.
+  const sg = stayGlobeWanted(host, iso);
+  host.dataset.sg = sg ? "1" : "0";
   // Emptied, not hidden, until the spots load (the visa line's rule): empty
   // it keeps its held height (styles.css). Hidden, the stays column beside
   // the advisory collapsed to the insurance line and the weather chart under
@@ -4135,6 +4140,7 @@ function renderGuideStay(iso, refocus) {
   // without the file.
   if (HW_ANY.has(iso)) host.dataset.hw = vrboOK(iso) ? "vrbo" : "solo";
   else delete host.dataset.hw;
+  stayGlobeKeep(host);
   host.innerHTML = ""; host.hidden = false;
   // The server's data-nostay (no room held for stays that never come) is
   // its own guide's; another guide's stays are held as usual, but for a
@@ -4221,6 +4227,7 @@ function renderGuideStay(iso, refocus) {
       : "";
     host.innerHTML =
       '<h3 class="staytitle">🏨 Where to stay</h3>' +
+      (sg ? '<div class="stayglobe" aria-hidden="true"></div>' : "") +
       chips +
       '<div class="staybtns">' +
         at("https://www.stay22.com/allez/booking?" + q, "stayto", "🏨", "Booking.com", "hotels near") +
@@ -4234,12 +4241,34 @@ function renderGuideStay(iso, refocus) {
       renderGuideStay(iso, document.activeElement === b);
     }));
     host.hidden = false; host.style.minHeight = "";
+    // The globe is a picture: whatever fails drawing it leaves the block.
+    try { stayGlobeMount(host, iso, spots, _staySpotIdx); } catch (e) {}
     if (refocus) {
       const c = host.querySelector('.staychip[data-si="' + _staySpotIdx + '"]');
       if (c) c.focus({ preventScroll: true });
     }
   }).catch(() => { if (!host.firstChild) none(); });
 }
+// ---- Where to stay: the globe (round 17) --------------------------------------
+// Whether the stays block draws its globe box (a fixed 240px on a phone, 300
+// from 561px: styles.css .stayglobe). Not where it replaces this country's
+// own block without one: the server's stand-in while a government's list was
+// still on its way (guide_sizers.stay(globe=False)), whose block may yet drop
+// (none()) and then drops no more than before the globe, or a block drawn
+// from it (a chip tap, a month, a new From), so it keeps that block's height.
+// An emptied block not yet refilled (drawn again before the files land: a
+// month clicked while a list is pending) keeps the answer it was emptied with
+// (data-sg). Any other block, or none, has the box: the CSS hold counts it.
+function stayGlobeWanted(host, iso) {
+  const sz = host.querySelector(".gsizer");
+  if (sz ? sz.dataset.for !== iso : host.dataset.for !== iso) return true;
+  if (sz) return !!sz.querySelector(".stayglobe");
+  return host.firstChild ? !!host.querySelector(".stayglobe") : host.dataset.sg !== "0";
+}
+// The drawn box, kept as renderGuideStay empties the block (filled in round 17's Task 3).
+function stayGlobeKeep(host) {}
+// The globe drawn into the block's box (filled in round 17's Task 3).
+function stayGlobeMount(host, iso, spots, idx) {}
 
 // Passport used for visa info = the traveller's home ("From") country.
 function guidePassport() { return originIso(); }

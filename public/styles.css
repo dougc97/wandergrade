@@ -1879,6 +1879,23 @@ html[data-theme="dark"] .fvband.high { background: #3a151c; }
 /* Travel Guide "Where to stay" Stay22 map. */
 .guidestay { margin-top: 20px; }
 .staytitle { font-size: 18px; font-weight: 800; margin: 0 0 8px; }
+/* The country and its stay spots on a globe (app.js stayGlobeMount), under
+   the heading. A fixed box from the first paint (guide_sizers.stay draws it
+   in the stand-in, and every #guideStay:empty hold counts it: +250 on a
+   phone, +310 from 561px), the canvas laid over it, so drawing it moves
+   nothing: the column's width x 240 on a phone, centred up to 480 x 300
+   from 561px, the right column's width x 300 from 900px. Static (no drag:
+   a phone's swipe stays the page's). The globe looks the same in both
+   themes; its box is the maps' ground. */
+.stayglobe { position: relative; height: 240px; margin: 0 0 10px; border-radius: 12px; overflow: hidden;
+  background: var(--mapbg); contain: size layout paint; }
+.stayglobe canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+@media (min-width: 561px) {
+  .stayglobe { width: min(100%, 480px); height: 300px; margin-left: auto; margin-right: auto; }
+}
+@media (min-width: 900px) {
+  .stayglobe { width: auto; margin-left: 0; margin-right: 0; }
+}
 /* Compact stay-provider buttons (replaced the embedded Stay22 map). */
 .staychips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }
 .staychip { border: 1px solid var(--line); background: var(--card2); border-radius: 999px;
@@ -3563,13 +3580,15 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
    245 on a phone up to 442px and 160 from 561 to 651px; without it
    ("solo", 43) 199 from 900 to 922px. Their third band, 435 to 523px
    without Vrbo, keeps the phone's 199: their median there (199 to 470px,
-   then 160) is nearer it than main's (154, then 115) was. */
-#guideStay:empty { min-height: 115px; }
+   then 160) is nearer it than main's (154, then 115) was. Each hold here
+   adds the globe's box and its gap (.stayglobe, round 17): 250 on a phone,
+   310 from 561px. */
+#guideStay:empty { min-height: 425px; }
 @media (min-width: 561px) and (max-width: 651px) {
-  #guideStay[data-hw="vrbo"]:empty { min-height: 160px; }
+  #guideStay[data-hw="vrbo"]:empty { min-height: 470px; }
 }
 @media (min-width: 900px) and (max-width: 922px) {
-  #guideStay[data-hw="solo"]:empty { min-height: 199px; }
+  #guideStay[data-hw="solo"]:empty { min-height: 509px; }
 }
 #guideInsurance:empty { min-height: 67px; }
 @media (max-width: 560px) {
@@ -3579,11 +3598,11 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
   #bestDetail.loading { min-height: 302px; }
   #tab-guide[data-hz="1"] #bestDetail.loading { min-height: 328px; }
   #tab-guide[data-hz="2"] #bestDetail.loading { min-height: 353px; }
-  #guideStay:empty { min-height: 199px; }
+  #guideStay:empty { min-height: 449px; }
   #guideInsurance:empty { min-height: 84px; }
 }
 @media (max-width: 442px) {
-  #guideStay[data-hw="vrbo"]:empty { min-height: 245px; }
+  #guideStay[data-hw="vrbo"]:empty { min-height: 495px; }
 }
 /* The fare column's blocks (fares by month, FX) fill from two fetches in
    either order, and the fares strip, arriving last, sat on top and pushed
@@ -3657,7 +3676,7 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
   #guideVisa:empty { min-height: 60px; }
 }
 @media (min-width: 900px) {
-  #guideStay:empty { min-height: 160px; }
+  #guideStay:empty { min-height: 470px; }
 }
 /* The advisory block runs with its level (data-level, the server's snapshot
    of it): at Level 1 it is mostly the badge and its links (133px at 768, 211

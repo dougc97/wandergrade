@@ -2057,7 +2057,12 @@ def _guide_sizers(iso, level, no_bookings=False):
         lvl_now = int((items.get(iso) or {}).get("level") or 0)
         us4 = level == 4 or lvl_now == 4
         if not us4 and not no_bookings:
-            out["GUIDE_STAY"] = guide_sizers.stay(iso)
+            # The globe's box only with every list in hand. While one is on
+            # its way (the first readers after a restart; the page goes out
+            # no-store, _guide_cache) the stays may yet drop (app.js none()),
+            # and a block without the box drops no more than it did before
+            # the globe; app.js draws none over this stand-in (stayGlobeWanted).
+            out["GUIDE_STAY"] = guide_sizers.stay(iso, globe=not _adv_dnt()["unknown"])
         if not us4 or any(guide_sizers.level_of(iso, its) != 4 for _p, its in others.values()):
             out["GUIDE_INSURANCE"] = guide_sizers.insurance(iso)
     except Exception as e:   # a hint only: never the page
