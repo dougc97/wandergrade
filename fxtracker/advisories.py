@@ -72,6 +72,8 @@ ALIASES = {
     "south sudan": "SS", "sudan": "SD",
     "equatorial guinea": "GQ", "guinea bissau": "GW",
     "united kingdom": "GB", "great britain": "GB",
+    # was world.geojson's own name for its Northern Ireland feature (out 2026-11-29)
+    "northern ireland": "GB",
     "united states": "US", "united states of america": "US",
     "laos": "LA", "syria": "SY", "vietnam": "VN", "brunei": "BN",
     "moldova": "MD", "tanzania": "TZ", "venezuela": "VE", "bolivia": "BO",

@@ -1085,7 +1085,8 @@ def main(only=None, rain_only=False, elev_only=False, station_only=False):
         pass
     feats = [f for f in geo_data["features"]
              if f["properties"].get("iso") and f["properties"]["iso"] != "-99"
-             # Northern Ireland carries iso "GB"; the UK is its own feature.
+             # a subdivision carrying its country's iso (Northern Ireland's, out
+             # 2026-11-29) is not the country
              and not (f["properties"].get("sub") and f["properties"]["sub"] == f["properties"]["iso"])
              and (not only or f["properties"]["iso"] in only)]
     print("computing climate for {0} countries...".format(len(feats)))

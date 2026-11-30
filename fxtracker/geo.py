@@ -106,8 +106,9 @@ def country_centroids(world=None):
     out = {}
     for f in world["features"]:
         props = f["properties"]
-        # The Northern Ireland subdivision carries iso "GB"; it must not
-        # overwrite the real UK centroid.
+        # A subdivision carrying its country's iso (Northern Ireland's, iso
+        # "GB", was the last; out 2026-11-29) must not overwrite the
+        # country's centroid.
         if props.get("sub") and props.get("iso") == props.get("sub"):
             continue
         ring = largest_ring(f["geometry"])
