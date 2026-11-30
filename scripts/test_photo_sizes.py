@@ -233,6 +233,14 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     heroHost.clientWidth = 1158; heroImg.clientHeight = 300;
     return r;
   });
+  T("phonePano", () => {       // a panorama on a 3x phone (Giza, ar 2.4: 528 CSS px, its 1280 in 1584 device px) stays too
+    scr(390, 844, 3); heroHost.clientWidth = 360; heroImg.clientHeight = 220;
+    const keep = heroUrls; heroUrls = [big("Pano.jpg", 10104, 2.4), s1];
+    heroIdx = 0; heroImg._photo = null; LOADS.length = 0; showHero(); flush();
+    const r = LOADS.map(px);
+    heroUrls = keep; heroHost.clientWidth = 1158; heroImg.clientHeight = 300;
+    return r;
+  });
   T("heroWait", () => {        // the sharp copy waits for the first copy, 800ms and the next slide's warm load
     scr(1512, 860, 2); heroIdx = 0; heroImg._photo = null; LOADS.length = 0; TIMERS.length = 0;
     showHero();
@@ -416,6 +424,8 @@ results.append(ok(js.get("saveData") == [1920, 1280], "Save-Data on: no sharper 
 results.append(ok(js.get("lean") == [1920, 1920], "a connection rated below 4G: no sharper copy is fetched (%s)" % js.get("lean")))
 results.append(ok(js.get("phone3x") == [960, 1920],
                   "a 3x phone's carousel keeps its 960 (1.125x of 1080 device px), the next slide warmed (a panorama, 1920): no second copy (%s)" % js.get("phone3x")))
+results.append(ok(js.get("phonePano") == [1280, 960],
+                  "a panorama on a 3x phone keeps its first 1280 (1584 device px, 1.24x), the next slide warmed at 960: no second copy (%s)" % js.get("phonePano")))
 hw = g("heroWait")
 results.append(ok(hw.get("afterLoad") == [] and hw.get("afterTimer") == [3840] and 800 in (hw.get("timers") or [])
                   and hw.get("held") == [1280, 1920],

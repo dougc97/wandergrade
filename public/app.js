@@ -5197,17 +5197,19 @@ function heroSrc(i, mode) {
 }
 // The slide on show's sharper copy, after its first copy is in, it has been
 // on screen 800ms and the next slide is warmed (showHero): only where the
-// first copy is drawn past 1.15x (a Retina desktop's 1920px in 2316 device
-// px; not a 3x phone's 960 in 1080, 1.125x), never behind the open viewer
-// (closeLightbox asks again), never on a lean connection. A slide change
-// cancels it (heroCancel): clicking through used to pile up 3840px loads
-// ahead of the next slide.
+// first copy is drawn past 1.15x at up to 2 device px per CSS px (a Retina
+// desktop's 1920px in 2316 device px). A 3x phone's third device pixel is
+// never a second copy (its 960 in 1080, or Egypt's Giza panorama's 1280 in
+// 1584, cost +90% photo bytes): bigger sizes load for the viewer and wide
+// screens only. Never behind the open viewer (closeLightbox asks again),
+// never on a lean connection. A slide change cancels it (heroCancel):
+// clicking through used to pile up 3840px loads ahead of the next slide.
 function heroSharpen() {
   const host = $("guideHero"), img = host && host.querySelector(".heroimg"), p = heroUrls[heroIdx];
   if (!img || !p || img._photo !== p || !img._ready || img._swap || dataLean()) return;
   const lb = $("lightbox");
   if (lb && !lb.hidden) return;
-  if (heroDrawW(p) * Math.min(window.devicePixelRatio || 1, 3) <= photoDetail(p, img.src) * 1.15) return;
+  if (heroDrawW(p) * Math.min(window.devicePixelRatio || 1, 2) <= photoDetail(p, img.src) * 1.15) return;
   img._swap = photoSwap(img, p, [heroSrc(heroIdx)], img.src, () => img._photo === p);
 }
 function heroCancel(img) {
