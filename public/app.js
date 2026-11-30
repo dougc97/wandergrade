@@ -13656,7 +13656,7 @@ function isVisited(iso) { return loadVisited().has(iso); }
 // Toggle a country in the active list only. Been and Want-to-go can overlap —
 // "I've been to Japan AND want to go back" is a real state (traveler
 // feedback: exclusivity silently stripped been-marks when pasting a bucket
-// list). Overlap paints green with a blue ring.
+// list). Overlap paints green with a warm ring.
 function toggleMark(iso) {
   loadVisited(); loadWishlist();
   const on = visitMode === "visited" ? visited : wishlist;
@@ -14001,7 +14001,11 @@ function clearActiveList() {
   }, CLEAR_UNDO_MS);
 }
 
-const VISITED_COLOR = "#0a7d28", WISH_COLOR = "#2b6cb0";
+// Want to go is warm everywhere (round 20): the flat map's light fill here and
+// in styles.css (#fb923c on dark), the globe's WISH_GLOBE_RGB in both themes.
+// The old blue was almost the small globe's ocean. scripts/test_want_colour.py.
+const VISITED_COLOR = "#0a7d28", WISH_COLOR = "#d9480f";
+const WISH_GLOBE_RGB = [249, 115, 22];   // #f97316
 function renderVisited() {
   // The first-paint floor under the stats and chips (html[data-vis], set
   // from localStorage before this tab was parsed; styles.css) has done its
@@ -15481,9 +15485,9 @@ function buildVisitedShareSVG(orientation, withPins) {
     if (iso === "AQ") continue;
     const marked = visited.has(iso) || (par && visited.has(par));
     const wished = wishlist.has(iso) || (par && wishlist.has(par));
-    const fill = marked ? "#34d27b" : wished ? "#4f9bf0" : "#243449";
-    // been + want-to-go-again reads as green with a blue ring, like the live map
-    const stroke = marked && wished ? 'stroke="#4f9bf0" stroke-width="2.4"' : 'stroke="#0c1422" stroke-width="0.9"';
+    const fill = marked ? "#34d27b" : wished ? "#fb923c" : "#243449";
+    // been + want-to-go-again reads as green with a warm ring, like the live map
+    const stroke = marked && wished ? 'stroke="#fb923c" stroke-width="2.4"' : 'stroke="#0c1422" stroke-width="0.9"';
     const g = f.geometry, polys = g.type === "MultiPolygon" ? g.coordinates : [g.coordinates];
     let d = "";
     for (const poly of polys) for (const ring of poly)
@@ -15497,8 +15501,8 @@ function buildVisitedShareSVG(orientation, withPins) {
   if (aqF) {
     const mcx = 64, mcy = mapH - 58, mR = 46;
     const aqBeen = visited.has("AQ"), aqWant = wishlist.has("AQ");
-    const mFill = aqBeen ? "#34d27b" : aqWant ? "#4f9bf0" : "#243449";
-    const mStroke = aqBeen && aqWant ? ' stroke="#4f9bf0" stroke-width="2.4"' : ' stroke="#0c1422" stroke-width="0.9"';
+    const mFill = aqBeen ? "#34d27b" : aqWant ? "#fb923c" : "#243449";
+    const mStroke = aqBeen && aqWant ? ' stroke="#fb923c" stroke-width="2.4"' : ' stroke="#0c1422" stroke-width="0.9"';
     let d = "";
     for (const poly of aqF.geometry.coordinates)
       for (const ring of poly) {
@@ -15575,7 +15579,7 @@ function buildVisitedShareSVG(orientation, withPins) {
       <g transform="translate(${(W - mapW) / 2},900)">${paths}${pins}${medal}</g>
       ${listLine ? `<text x="${cx}" y="1580" text-anchor="middle" font-family="${font}" font-size="34" fill="#9fb3cd">✦ ${esc(listLine)}</text>` : ""}
       <circle cx="${cx - 168}" cy="1660" r="9" fill="#34d27b"/><text x="${cx - 150}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">been</text>
-      <circle cx="${cx + 14}" cy="1660" r="9" fill="#4f9bf0"/><text x="${cx + 32}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">want to go</text>
+      <circle cx="${cx + 14}" cy="1660" r="9" fill="#fb923c"/><text x="${cx + 32}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">want to go</text>
       <text x="${cx}" y="1772" text-anchor="middle" font-family="${font}" font-size="32" fill="#8fa3bd">Make your own map →</text>
       <text x="${cx}" y="1822" text-anchor="middle" font-family="${font}" font-size="42" font-weight="800" fill="#7fd99a">${host}</text>`;
     // flags fill the band between the map (~1315) and the wishlist line (1580)
@@ -15594,7 +15598,7 @@ function buildVisitedShareSVG(orientation, withPins) {
       <rect x="0" y="${H - 48}" width="${W}" height="48" fill="#000000"/>
       <rect x="0" y="${H - 49}" width="${W}" height="1.5" fill="#1c2940"/>
       <circle cx="68" cy="${H - 24}" r="7" fill="#34d27b"/><text x="83" y="${H - 18}" font-family="${font}" font-size="19" font-weight="600" fill="#9fb3cd">been</text>
-      <circle cx="152" cy="${H - 24}" r="7" fill="#4f9bf0"/><text x="167" y="${H - 18}" font-family="${font}" font-size="19" font-weight="600" fill="#9fb3cd">want to go</text>
+      <circle cx="152" cy="${H - 24}" r="7" fill="#fb923c"/><text x="167" y="${H - 18}" font-family="${font}" font-size="19" font-weight="600" fill="#9fb3cd">want to go</text>
       <text x="${W - 60}" y="${H - 18}" text-anchor="end" font-family="${font}" font-size="19" font-weight="700" fill="#7fd99a">Make your own map → ${host}</text>`;
     flag = { x: 60, y: H - 64, size: 30, align: "left", maxH: 36 };
   }

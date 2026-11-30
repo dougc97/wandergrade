@@ -434,7 +434,7 @@ button.pcclose:hover { color: var(--ink); }
 }  /* literal 📍 pushpin cursor; image-set gives a crisp 2x asset on hi-DPI */
 .chip2.rm { cursor: pointer; }
 .chip2.rm:hover { background: #fdecef; color: var(--red); }
-.chip2.rm.w { background: #e3f0fb; color: #1763a6; }
+.chip2.rm.w { background: #fdeadb; color: #9a3412; }
 .chiprow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
 .chiplabel { font-size: 12px; font-weight: 700; color: var(--gray); margin-right: 2px; }
 
@@ -788,9 +788,11 @@ html.mapfs-open, html.mapfs-open body { overflow: hidden; }
    white unvisited landmass), the share card's bright pair on dark theme so
    your marks glow instead of receding — one green across site and export. */
 .map svg path.been { fill: #0a7d28; }
-.map svg path.want { fill: #2b6cb0; }
-/* been AND want-to-go-again: green fill with a blue ring */
-.map svg path.both { stroke: #2b6cb0; stroke-width: 1.8; }
+.map svg path.want { fill: #d9480f; }
+/* been AND want-to-go-again: green fill with a warm ring. Want to go is warm
+   everywhere (round 20): the old blue was almost the small globe's ocean.
+   scripts/test_want_colour.py holds every shade to its contrast checks. */
+.map svg path.both { stroke: #d9480f; stroke-width: 1.8; }
 .map svg path:hover { stroke: #222; stroke-width: 0.9; }
 /* Outside the chosen region (drawMap): a quiet shape, neither data nor "no data". */
 .map svg path.out { fill: var(--mapout); }
@@ -2165,12 +2167,12 @@ html[data-theme="dark"] { --doodle: 0.10; }
 }
 html[data-theme="dark"] .status.err { background: #3a151c; }
 html[data-theme="dark"] .chip2.rm:hover { background: #3a151c; }
-html[data-theme="dark"] .chip2.rm.w { background: #16304a; color: #7fb3e6; }
+html[data-theme="dark"] .chip2.rm.w { background: #3b2210; color: #fdba74; }
 html[data-theme="dark"] .visited-tag { background: #4a5158; }
 html[data-theme="dark"] .map svg path { stroke: var(--card); }
 html[data-theme="dark"] .map svg path.been { fill: #34d27b; }
-html[data-theme="dark"] .map svg path.want { fill: #4f9bf0; }
-html[data-theme="dark"] .map svg path.both { stroke: #4f9bf0; }
+html[data-theme="dark"] .map svg path.want { fill: #fb923c; }
+html[data-theme="dark"] .map svg path.both { stroke: #fb923c; }
 /* Unmarked countries on the travel map: the light-theme grey stayed in dark
    mode, where "been" (#34d27b) was 1.5:1 against it and the whole map glared.
    The fill is set inline by renderVisited (dotFor compares against that
