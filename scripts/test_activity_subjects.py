@@ -22,7 +22,11 @@ may carry "sp", its stay place, which act_places reads before "p" (Doug's
 call); all thirteen keep, in "sp", the very place act_places gave them, and
 take a new "p", as do seven rows with a parenthetical that showed the town
 but not the thing named (Bobo-Dioulasso's mosque was a market, Abomey's
-palaces an empty street, Copán's ruins the town square).
+palaces an empty street, Copán's ruins the town square). The 2026-11-30
+photo audit (batch 1, Doug's calls; scripts/test_photo_batch1.py) pinned 20
+more rows to sharper Commons files; three of them have no parenthetical
+(Niger's Aïr, Nicaragua's lake, Greenland's dog sledding) and keep their
+stay place in "sp" the same way, so SP holds sixteen.
 
   1. public/activities.json keeps its format: one line, compact separators,
      unescaped UTF-8, no trailing newline, keys in sorted order (an activity
@@ -33,7 +37,7 @@ palaces an empty street, Copán's ruins the town square).
      the "p") unless it is one of the pins frozen below as pictures rather
      than places; every "sp" is a place name (no File:) and is what
      gen_stay_spots.act_places gives its row, so none is shadowed by a
-     parenthetical, and the thirteen are pinned (SP);
+     parenthetical, and the sixteen are pinned (SP);
   3. the Python mirror of activitySubject below gives app.js's own answer,
      run under jsc, for every row and for an edge-case table, so neither can
      drift silently (and scripts/dev/activity_thumb_audit.py's copy agrees),
@@ -108,7 +112,7 @@ FIXED = {
     "CL:2": ("Wine country (Casablanca)", "Casablanca, Chile"),             # Casablanca, Morocco
     "CM:3": ("Highlands (Ring Road)", "Lake Oku"),                          # Ring road: a map of London's M25
     "CO:2": ("Coffee region (Salento)", "Salento, Quindío"),                # Salento, Italy (satellite view)
-    "DJ:1": ("Whale sharks (Gulf of Tadjoura)", "Arta, Djibouti"),          # a labelled map of the gulf
+    "DJ:1": ("Whale sharks (Gulf of Tadjoura)", "File:Plage de l'île Moucha avec des groupes d'oiseaux marins le long de la mer émeraude, Djibouti.jpg"),  # a labelled map of the gulf, then (photos/batch1) Arta's 920 px view of it (Commons has no whale shark from Djibouti)
     "EG:0": ("Pyramids (Giza)", "Great Pyramid of Giza"),                   # Giza: the Grand Egyptian Museum
     "ET:2": ("Danakil Depression", "Dallol (hydrothermal system)"),         # The_Danakil_Desert.png, a map
     "GQ:1": ("Rainforest & beaches (Bioko)", "Riaba"),                      # Bioko.png, a map
@@ -122,10 +126,10 @@ FIXED = {
     "KP:2": ("DMZ from the north", "File:2016-10-16 buildings with visitors and soldiers at the border of North and South Korea at Panmunjom, from North Korean side.jpg"),  # the JSA seen from the South (sp)
     "KW:2": ("Grand Mosque", "File:Kuwait City Grand Mosque Exterior South Facade 3.jpg"),  # Congregational mosque: Mecca's Great Mosque, then (8533fea) the west facade at night, no dome or minaret, a car park (sp)
     "LU:3": ("Wine villages (Moselle)", "Wormeldange"),                     # Moselle: Schweich, Germany
-    "ML:3": ("Niger River life", "Lake Débo"),                               # Niamey, in Niger (sp)
+    "ML:3": ("Niger River life", "File:Pirogue 010.jpg"),                    # Niamey, in Niger, then (photos/batch1) Lake Débo's 900 px island (sp)
     "MW:2": ("Boat safari (Liwonde)", "File:Liwonde Park - view of Shire River.jpg"),  # Liwonde: the town's market (the park's page has no image)
     "MW:3": ("Treks (Mt Mulanje)", "Chambe Peak"),                          # a rendered Landsat terrain model
-    "MZ:3": ("Safari (Gorongosa)", "Gorongosa National Park"),              # Gorongosa town's council building
+    "MZ:3": ("Safari (Gorongosa)", "File:African Elephant - Loxodonta africana, Gorongosa National Park, Mozambique (32440062318).jpg"),  # Gorongosa town's council building, then (photos/batch1) the park's 962 px gate
     "NI:0": ("Colonial cities (Granada, León)", "León Viejo"),              # Granada, Spain
     "NP:3": ("Safari (Chitwan)", "Chitwan National Park"),                  # Chitwan District: Gaindakot town
     "PA:1": ("Old town nightlife (Casco Viejo)", "San Felipe, Panama"),     # Casco Viejo, Bilbao
@@ -144,7 +148,7 @@ FIXED = {
     "TW:3": ("Hot springs", "Thermal Valley"),                              # Hot spring: Yellowstone's Grand Prismatic
     "UG:2": ("Nile rafting (Jinja)", "File:River Nile rafting in Jinja, Uganda.jpg"),  # Jinja: a street
     "UG:3": ("Chimps (Kibale)", "File:013 Alpha male chimpanzee at Kibale forest National Park Photo by Giles Laurent.jpg"),  # Kibale -> Kibaale, another place: a road in Kibaale District
-    "UY:2": ("Wine country (Carmelo)", "Carmelo, Uruguay"),                 # Carmelo: an Italian architect's portrait
+    "UY:2": ("Wine country (Carmelo)", "File:Puente de Carmelo.jpg"),       # Carmelo: an Italian architect's portrait, then (photos/batch1) a 765 px seafront
     "VN:0": ("Bays & islands (Ha Long)", "File:Karst HaLongBay Vietnam (pixinn.net).jpg"),  # Hạ Long city: a museum facade, then (c05e183) Bai Tu Long Bay (the bay's lead photo is on photo-skip.json)
     "XK:2": ("Via Dinarica hiking", "Bjeshkët e Nemuna National Park"),     # Prijevor, in Montenegro (sp)
     "YE:0": ("Dragon-blood trees (Socotra)", "Socotra Governorate"),        # Socotra_satview.jpg, a satellite view
@@ -194,12 +198,15 @@ PICTURE_PINS = {"IS:1": "Northern lights"}
 # Rows with no parenthetical whose photo changed on 2026-11-01 without moving
 # their "Where to stay" chip: "sp" is exactly the place act_places gave the
 # row at 938bbb9 (its old "p", or its title where it had none), so
-# gen_stay_spots asks Wikipedia for the same title as before.
+# gen_stay_spots asks Wikipedia for the same title as before. The last three
+# rows joined on 2026-11-30 (photos/batch1), each with what act_places gave it
+# at a012f9f: NE:1's old "p", NI:3's and GL:3's titles.
 SP = {
     "AE:1": "Desert safari", "BS:2": "Blue hole", "BW:2": "Kalahari Desert", "BW:3": "Makgadikgadi Pan",
     "JM:3": "Jamaican Blue Mountain Coffee", "KP:2": "Korean Demilitarized Zone", "KW:2": "Grand Mosque",
     "ML:3": "Niger River", "PG:1": "Kokoda Track", "PY:0": "Jesuit missions among the Guaraní",
     "SE:1": "Stockholm Archipelago", "TJ:0": "M41 highway", "XK:2": "Via Dinarica",
+    "NE:1": "Aïr Mountains", "NI:3": "Lake Nicaragua", "GL:3": "Dog sledding",
 }
 
 rows = [(iso, i, x) for iso in acts for i, x in enumerate(acts[iso].get("activities") or [])]
