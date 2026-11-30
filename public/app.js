@@ -13932,12 +13932,17 @@ function buildVisited() {
     }
   });
   // The Map | 🌍 Globe switch, made before the first render puts it in the map,
-  // and the capture-phase press listeners that keep it out of attachMapZoom's
-  // reach (wlgPress, wlgRelease). Once: #visitedMap itself is never replaced.
+  // and the capture-phase listeners that keep it and the globe out of
+  // attachMapZoom's reach (wlgPress, wlgRelease; ⌂, wheel and Safari's pinch
+  // in Globe view). Once: #visitedMap itself is never replaced.
   wlgUI();
   $("visitedMap").addEventListener("pointerdown", wlgPress, true);
   $("visitedMap").addEventListener("pointerup", wlgRelease, true);
   $("visitedMap").addEventListener("pointercancel", wlgRelease, true);
+  $("visitedMap").addEventListener("click", wlgHome, true);
+  $("visitedMap").addEventListener("wheel", wlgStopInGlobe, { capture: true, passive: true });
+  $("visitedMap").addEventListener("gesturestart", wlgStopInGlobe, true);
+  $("visitedMap").addEventListener("gesturechange", wlgStopInGlobe, true);
   $("visitedChips").addEventListener("click", (e) => {
     const chip = e.target.closest(".rm");
     if (chip) {   // remove from whichever list it's in
@@ -14042,11 +14047,252 @@ function toggleMapMark(iso) {
 // exact "globe"; Map is the default), and the switch sets it after. CSS keys
 // the taller box, the hidden flat svg and the hidden ＋/－ off it. drawMap,
 // startGlobe and drawGlobe are never touched: drawMap rewrites #visitedMap's
-// contents on every render, so the switch is put back after each one
-// (wlgAttach). The globe itself lives in wlgShow (round 20 Task 7).
-const _wlg = { ui: null, btns: null, uiPtr: null };   // the switch, its two buttons, a press on it
+// contents on every render, so the switch and the globe are put back after
+// each one (wlgAttach).
+//
+// The globe (wlgShow): your marks on round 16's small globe (globeDraw with
+// per-country colours, wlgMarks), in a box over the hidden flat map. Its own
+// state, the Trip globe's lifecycle copied, never shared with it. A drag turns
+// it: sideways follows the pointer at once, a mouse's up/down tilts it when
+// the drag ends (the costly rebuild done once), touch never tilts, and a
+// vertical swipe scrolls the page (the host is touch-action: pan-y in Globe
+// view, which beats attachMapZoom's inline none; styles.css). It's drawn at
+// WLG_MOVE_SCALE while it moves and sharp after. Untouched, it spins slowly
+// (a turn a minute) until the first drag; never under reducedMotion(), and it
+// pauses offscreen, in a hidden tab and in Map view. ⌂ re-centres it on your
+// Been countries; ⛶ takes the whole map (the globe re-sizes with it). Its
+// presses, wheels and pinches never reach the flat map's zoom; no tap marks a
+// country and nothing has a hover title.
+// Move scale and spin, Task 0's rules on the colours path the globe draws
+// (globe_perf.mjs GP_MODE=colors, 4x CPU, 2026-11-30): a 726x480 frame takes
+// p90 51.8 ms at 2x and 26.5 at 1.5x (the largest scale under 33 ms); a
+// 360x360 one 29.5 ms at 2x, over the 29 ms that is half the time between two
+// spin steps. So 1.5x while it moves, the spin too, sharpened whenever it
+// pauses or stops.
+const WLG_MOVE_SCALE = 1.5, WLG_SPIN_SHARP = false;
+const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;   // one repaint per mask column turned
+// ui/btns: the switch and its two buttons; uiPtr: a press stopped before
+// attachMapZoom (the switch's, or one over nothing in Globe view), whose
+// release is stopped too. box/cv: the globe's box and canvas; ro/io/vis: its
+// observers and whether it's on screen. ctr: the view's centre {lon, lat};
+// startCtr: where it first opened (kept: marks added later never move it).
+// marks/marksSig: wlgMarks() as drawn; scale: device px per CSS px of the last
+// paint; base/baseKey: that globe, kept. raf/spinT: the spin's next frame and
+// its clock; spin: false for good after the first drag; lastLon: the
+// longitude last painted. drag/dragRaf: a drag in progress. opened: the globe
+// has been shown this page view.
+const _wlg = { ui: null, btns: null, uiPtr: null, box: null, cv: null, ro: null, io: null, vis: false, ctr: null,
+               startCtr: null, marks: null, marksSig: null, scale: 0, base: null, baseKey: "", raf: 0, spinT: null,
+               spin: true, lastLon: null, drag: null, dragRaf: 0, opened: false };
 function wlView() { return document.documentElement.getAttribute("data-wlv") === "globe" ? "globe" : "map"; }
-function wlgShow() {}
+const wlgDpr = () => Math.min(window.devicePixelRatio || 1, 2);
+// Your marks as globe colours: Been (with Want or not) in the site green,
+// Want only in the warm colour. England, Scotland and Wales are the UK's
+// (the globe's only shape for them), a Been on any of them over a Want:
+// markedIn, as the flat map colours it.
+function wlgMarks() {
+  const out = new Map(), V = visited || new Set();
+  for (const iso0 of [...V, ...(wishlist || [])]) {
+    const iso = GUIDE_PARENT[iso0] || iso0;
+    if (iso === "-99" || out.has(iso)) continue;
+    out.set(iso, markedIn(V, iso) ? G_HL : WISH_GLOBE_RGB);
+  }
+  return out;
+}
+// Where the globe faces: the middle of these places (the normalised mean of
+// their centroids' unit vectors; places spread evenly round the Earth have
+// none, so then the point nearest the farthest of them, tgFit); with none,
+// the From country; with neither, lon 0 lat 20. The latitude is held within
+// ±45°, so a Nordic or polar list still shows the globe's face, not its pole.
+function wlgCentre(isos, from) {
+  const C = countryCentroids(), pts = [];
+  for (const iso of new Set((isos || []).map((i) => GUIDE_PARENT[i] || i))) if (C[iso]) pts.push(C[iso]);
+  const held = (lon, lat) => ({ lon: tgWrap(lon), lat: Math.max(-45, Math.min(45, lat)) });
+  if (pts.length) {
+    let x = 0, y = 0, z = 0;
+    for (const p of pts) { const v = tgVec(p); x += v[0]; y += v[1]; z += v[2]; }
+    if (Math.hypot(x, y, z) / pts.length < 1e-6) { const f = tgFit(pts); return held(f.lon, f.lat); }
+    return held(Math.atan2(y, x) / G_RAD, Math.atan2(z, Math.hypot(x, y)) / G_RAD);
+  }
+  const o = C[GUIDE_PARENT[from] || from];
+  return o ? held(o[0], o[1]) : { lon: 0, lat: 20 };
+}
+function wlgView(w, h) {
+  const c = _wlg.ctr || { lon: 0, lat: 20 };
+  return { lon: c.lon, lat: c.lat, r: 0.43 * Math.min(w, h), cx: w / 2, cy: h / 2, w, h };
+}
+// One frame: the globe at this density (moving: WLG_MOVE_SCALE, less in a
+// box over 480px, never over the screen's; else the screen's, capped at 2),
+// redrawn only when its size, density, view or marks change, then copied
+// onto the visible canvas at full size. Nothing while the box has no width
+// (Map view, a hidden tab) or is out of the page.
+function wlgPaint(moving) {
+  const box = _wlg.box, cv = _wlg.cv;
+  if (!box || !cv || !box.isConnected) return;
+  const w = box.clientWidth, h = box.clientHeight;
+  if (!w || !h) return;
+  const dpr = wlgDpr(), dw = Math.round(w * dpr), dh = Math.round(h * dpr);
+  if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; }
+  const view = wlgView(w, h);
+  const sc = moving ? Math.min(WLG_MOVE_SCALE, WLG_MOVE_SCALE * 480 / Math.min(w, h), dpr) : dpr;
+  const key = [w, h, sc, view.lon, view.lat, view.r, _wlg.marksSig, globeMask() ? 1 : 0].join("|");
+  if (_wlg.baseKey !== key || !_wlg.base) {
+    const b = _wlg.base || (_wlg.base = document.createElement("canvas")), bw = Math.round(w * sc), bh = Math.round(h * sc);
+    if (b.width !== bw || b.height !== bh) { b.width = bw; b.height = bh; }
+    globeDraw(b, view, { colors: _wlg.marks || new Map() });
+    _wlg.baseKey = key;
+  }
+  const x = cv.getContext("2d");
+  if (!x) return;
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  x.clearRect(0, 0, dw, dh);
+  x.drawImage(_wlg.base, 0, 0, dw, dh);
+  _wlg.scale = sc;
+  _wlg.lastLon = view.lon;
+  const was = globeMask() ? "globe" : "disc";
+  if (box.getAttribute("data-drawn") !== was) box.setAttribute("data-drawn", was);
+}
+// Globe view on (the switch, or a remembered choice after each drawMap):
+// the box made once and put first in the map, the start centre fixed the
+// first time, a sharp repaint when the marks changed (from anywhere: a map
+// card's ✓/★, an account merge, Bulk add, Clear all + Undo, a shared link),
+// the rotation kept, and the spin going. Idempotent.
+function wlgShow() {
+  const host = $("visitedMap");
+  if (!host || wlView() !== "globe") return;
+  if (!_wlg.box) {
+    const box = document.createElement("div"), cv = document.createElement("canvas");
+    box.className = "wlglobe";
+    box.setAttribute("role", "img");
+    box.setAttribute("aria-label", "Your travel map on a globe");
+    cv.setAttribute("aria-hidden", "true");
+    box.appendChild(cv);
+    _wlg.box = box; _wlg.cv = cv;
+    _wlg.vis = !window.IntersectionObserver;
+    if (window.ResizeObserver) {
+      _wlg.ro = new ResizeObserver(() => wlgPaint(!!_wlg.drag || (!!_wlg.raf && !WLG_SPIN_SHARP)));
+      _wlg.ro.observe(box);
+    }
+    if (window.IntersectionObserver) {
+      _wlg.io = new IntersectionObserver((es) => { _wlg.vis = es[es.length - 1].isIntersecting; wlgSpinGo(); });
+      _wlg.io.observe(box);
+    }
+    document.addEventListener("visibilitychange", wlgSpinGo);
+  }
+  if (_wlg.box.parentNode !== host) host.insertBefore(_wlg.box, host.firstChild);
+  if (!_wlg.startCtr && worldGeo) {
+    _wlg.startCtr = wlgCentre([...(visited || [])], travelOrigin());
+    if (!_wlg.ctr) _wlg.ctr = { lon: _wlg.startCtr.lon, lat: _wlg.startCtr.lat };
+  }
+  const m = wlgMarks(), sig = [...m].map(([k, c]) => k + (c === G_HL ? "+" : "*")).sort().join(",");
+  const changed = sig !== _wlg.marksSig;
+  _wlg.marks = m; _wlg.marksSig = sig;
+  if (changed || !_wlg.baseKey) wlgPaint(!!_wlg.drag);
+  _wlg.opened = true;
+  wlgSpinGo();
+}
+// The idle spin may run: Globe view, on screen, the page shown, painted
+// once, no drag and no reduced motion, and never dragged yet.
+function wlgSpinOK() {
+  return _wlg.spin && !_wlg.drag && _wlg.vis && _wlg.lastLon != null && !!_wlg.ctr && !document.hidden
+    && wlView() === "globe" && !!_wlg.box && _wlg.box.isConnected && !reducedMotion();
+}
+// Start (or resume) the spin when it may run; else stop its frames, and a
+// frame left at the move scale is sharpened (not in a hidden tab: nothing
+// shows there; the spin repaints when it comes back).
+function wlgSpinGo() {
+  if (wlgSpinOK()) {
+    if (!_wlg.raf) { _wlg.spinT = null; _wlg.raf = requestAnimationFrame(wlgSpin); }
+    return;
+  }
+  if (_wlg.raf) { cancelAnimationFrame(_wlg.raf); _wlg.raf = 0; }
+  _wlg.spinT = null;
+  if (!_wlg.drag && _wlg.scale && _wlg.scale !== wlgDpr() && !document.hidden) wlgPaint(false);
+}
+// The spin's frame: westward at WLG_SPIN_DEG_PER_S (a gap over 0.1 s counts
+// as 0.1 s, so a slow frame never jumps it), repainted only once it has
+// turned a mask column since the last paint.
+function wlgSpin(now) {
+  _wlg.raf = 0;
+  if (!wlgSpinOK()) { wlgSpinGo(); return; }
+  if (_wlg.spinT != null) {
+    _wlg.ctr.lon = tgWrap(_wlg.ctr.lon - WLG_SPIN_DEG_PER_S * Math.min(100, now - _wlg.spinT) / 1000);
+    if (Math.abs(tgWrap(_wlg.ctr.lon - _wlg.lastLon)) >= WLG_SPIN_STEP) wlgPaint(!WLG_SPIN_SHARP);
+  }
+  _wlg.spinT = now;
+  _wlg.raf = requestAnimationFrame(wlgSpin);
+}
+// A press on the globe (wlgPress): the drag, the Trip globe's pattern. The
+// box holds the pointer, and its own move/up/cancel handlers stop each event
+// there, so attachMapZoom's handlers on the host never see a globe gesture.
+// A second finger can't take over; a drag left without its pointer (the box
+// re-inserted mid-drag) gives way to the next press.
+function wlgDragStart(e) {
+  const box = _wlg.box;
+  if (!box || e.button !== 0) return;
+  if (_wlg.drag) {
+    let held = false;
+    try { held = box.hasPointerCapture(_wlg.drag.id); } catch (x) {}
+    if (held && _wlg.drag.id !== e.pointerId) return;
+    wlgDragEnd(null);
+  }
+  if (!_wlg.ctr) _wlg.ctr = { lon: 0, lat: 20 };
+  _wlg.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, lon: _wlg.ctr.lon, lat: _wlg.ctr.lat,
+                r: wlgView(box.clientWidth, box.clientHeight).r || 1, mouse: e.pointerType === "mouse", moved: false, lat1: null };
+  wlgSpinGo();                              // paused while pressed
+  try { box.setPointerCapture(e.pointerId); } catch (x) {}
+  box.addEventListener("pointermove", wlgDragMove);
+  box.addEventListener("pointerup", wlgDragEnd);
+  box.addEventListener("pointercancel", wlgDragEnd);
+  box.addEventListener("lostpointercapture", wlgDragEnd);
+}
+function wlgDragMove(ev) {
+  const st = _wlg.drag;
+  if (!st || ev.pointerId !== st.id) return;
+  ev.stopPropagation();
+  if (st.mouse && ev.buttons === 0) { wlgDragEnd(ev); return; }   // released where the box never heard it
+  const dx = ev.clientX - st.x, dy = ev.clientY - st.y;
+  if (!st.moved) {
+    // a touch's up/down is the page's (pan-y): only sideways turns it
+    if (Math.abs(dx) < 3 && (!st.mouse || Math.abs(dy) < 3)) return;
+    st.moved = true;
+    _wlg.spin = false;                      // the first drag stops the spin for good
+    _wlg.box.classList.add("wlgdragging");
+  }
+  _wlg.ctr.lon = tgWrap(st.lon - dx / st.r / G_RAD);
+  if (st.mouse) st.lat1 = Math.max(-60, Math.min(60, st.lat + dy / st.r / G_RAD));
+  if (!_wlg.dragRaf) _wlg.dragRaf = requestAnimationFrame(() => { _wlg.dragRaf = 0; if (_wlg.drag) wlgPaint(true); });
+}
+function wlgDragEnd(ev) {
+  const st = _wlg.drag, box = _wlg.box;
+  if (!st || (ev && ev.pointerId !== st.id)) return;
+  if (ev) ev.stopPropagation();
+  _wlg.drag = null;
+  box.removeEventListener("pointermove", wlgDragMove);
+  box.removeEventListener("pointerup", wlgDragEnd);
+  box.removeEventListener("pointercancel", wlgDragEnd);
+  box.removeEventListener("lostpointercapture", wlgDragEnd);
+  box.classList.remove("wlgdragging");
+  if (_wlg.dragRaf) { cancelAnimationFrame(_wlg.dragRaf); _wlg.dragRaf = 0; }
+  try { if (box.hasPointerCapture(st.id)) box.releasePointerCapture(st.id); } catch (x) {}
+  if (st.lat1 != null) _wlg.ctr.lat = st.lat1;
+  if (st.moved) wlgPaint(false);
+  wlgSpinGo();                              // a press that never moved: the spin goes on
+}
+// ⌂ in Globe view (capture phase on #visitedMap, before the zoom buttons'
+// own handler): back to the middle of your Been countries, sharp. The flat
+// map's own zoom stays as it was.
+function wlgHome(e) {
+  const t = e.target;
+  if (wlView() !== "globe" || !t || !t.closest || !t.closest('.mapzoom [data-z="reset"]')) return;
+  e.stopPropagation();
+  _wlg.ctr = wlgCentre([...(visited || [])], travelOrigin());
+  wlgPaint(false);
+}
+// Wheel and Safari's pinch over the globe (capture phase): never the flat
+// map's ctrl-wheel zoom or its "⌘ + scroll" hint. Not prevented: the page
+// still scrolls.
+function wlgStopInGlobe(e) { if (wlView() === "globe") e.stopPropagation(); }
 // The switch: a real two-option control (radiogroup + roving tabindex), made once.
 function wlgUI() {
   if (_wlg.ui) return _wlg.ui;
@@ -14112,29 +14358,41 @@ function setWlView(v) {
 // Capture phase on #visitedMap, so it runs before attachMapZoom's handlers:
 // a press on the switch never starts a pan (once a continent chip has zoomed
 // the map, a press that moves 6px is a pan, and its click guard eats the
-// click), and clears that guard.
+// click), and clears that guard. In Globe view a press on the globe is its
+// drag (wlgDragStart), one on ⌂/⛶ passes untouched (their clicks), and any
+// other press stops here too: none of them is the flat map's.
 function wlgPress(e) {
-  const host = e.currentTarget || $("visitedMap");
-  if (_wlg.ui && _wlg.ui.contains(e.target)) {
+  const host = e.currentTarget || $("visitedMap"), t = e.target;
+  if (_wlg.ui && _wlg.ui.contains(t)) {
     host._dragJustHappened = false;
     _wlg.uiPtr = e.pointerId;
     e.stopPropagation();
+    return;
   }
+  if (wlView() !== "globe" || (t && t.closest && t.closest(".mapzoom"))) return;
+  if (_wlg.box && _wlg.box.contains(t)) wlgDragStart(e);
+  else _wlg.uiPtr = e.pointerId;
+  e.stopPropagation();
 }
-// ... and that press's release: attachMapZoom's pointerup re-arms the click
-// guard from its own last gesture (a pan earlier, not reset by a press it
-// never saw), which would eat the switch's click.
+// ... and that press's release (not a drag's: the globe's box stops its
+// own): attachMapZoom's pointerup re-arms the click guard from its own last
+// gesture (a pan earlier, not reset by a press it never saw), which would
+// eat the switch's click.
 function wlgRelease(e) {
   if (_wlg.uiPtr === null || e.pointerId !== _wlg.uiPtr) return;
   _wlg.uiPtr = null;
   (e.currentTarget || $("visitedMap"))._dragJustHappened = false;
   e.stopPropagation();
 }
-// After every drawMap: the switch back inside the host, and the globe drawn
-// when Globe is on (a saved Globe choice draws on buildVisited's first render).
+// After every drawMap: the globe's box (first, under the zoom buttons) and
+// the switch back inside the host, a drag in progress given its pointer back,
+// and the globe drawn when Globe is on (a saved Globe choice draws on
+// buildVisited's first render).
 function wlgAttach(host) {
   if (!host || !_wlg.ui) return;
+  if (_wlg.box && _wlg.box.parentNode !== host) host.insertBefore(_wlg.box, host.firstChild);
   host.appendChild(_wlg.ui);
+  if (_wlg.drag && _wlg.box) { try { _wlg.box.setPointerCapture(_wlg.drag.id); } catch (e) {} }
   if (wlView() === "globe") wlgShow();
 }
 
