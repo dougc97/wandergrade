@@ -1,14 +1,17 @@
 // stay_globe_check.mjs — the guide's "Where to stay" globe (round 17): drawn, a chip tap moving only the pin,
-// month clicks, world.geojson landing late, fast guide switching, the first reader after a restart, both themes,
-// and cold layout shift.
+// month clicks, world.geojson landing late, fast guide switching, the first reader after a restart, an in-app
+// switch while a list is on its way, both themes, cold layout shift, memory over guide switches, and a resize.
 //   SG_BASE=http://127.0.0.1:11720 SG_CASE=draw SG_W=390 CDP_TIMEOUT=50 node cdp.mjs ./stay_globe_check.mjs
 // Env:
 //   SG_BASE    the local server (never production)
-//   SG_CASE    draw | chip | month | late_world | stay_globe_switch_race | restart | theme | cls
+//   SG_CASE    draw | chip | month | late_world | stay_globe_switch_race | restart | inapp_pending | theme | cls | mem | resize
 //   SG_W       viewport width (below 768: a phone, touch + a phone UA, 2x)
 //   SG_GUIDES  draw / theme: guide slugs, comma list (draw: egypt,portugal,ethiopia; theme: portugal)
 //   SG_GUIDE   cls / restart: one guide slug (cls: egypt; restart: portugal)
 //   SG_END     restart: allowed | dnt — the third /api/advisories answer is clean, or marks Portugal dnt ["ca"]
+//   SG_TO      inapp_pending: the ISO switched to in-app (default SA: dnt ["de"] once the lists land; JP: stays)
+//   SG_KEEPBOX=1  inapp_pending: the page as served with the box (an edge copy from before the restart), the
+//              advisories alone saying a list is pending
 //   SG_SCROLL  cls / restart: px to scroll to once the page is that tall ('' = stay at the top)
 //   SG_BASELINE=1  a tree without the globe (the merge base): cls and restart only report, never fail on the box
 //   SG_SHOTS   theme: the folder for the PNGs (default shots/ beside cdp.mjs)
@@ -26,7 +29,19 @@ const BASELINE = process.env.SG_BASELINE === '1';
 const results = [];
 const ok = (c, m) => { results.push(!!c); console.log((c ? '  PASS  ' : '  FAIL  ') + m); return !!c; };
 const BOX = '<div class="stayglobe" aria-hidden="true"></div>';
-const SLUG_ISO = { egypt: 'EG', portugal: 'PT', ethiopia: 'ET', japan: 'JP', russia: 'RU', singapore: 'SG', chile: 'CL' };
+const SLUG_ISO = { egypt: 'EG', portugal: 'PT', ethiopia: 'ET', japan: 'JP', russia: 'RU', singapore: 'SG', chile: 'CL', netherlands: 'NL' };
+const PIN_GAP = 13;   // app.js SG_PIN_GAP: drawn pins at least this far apart
+// A pending answer as a server with Canada's and Germany's lists still on their way gives it: dnt_pending, and
+// none of their marks yet.
+const PEND = ['ca', 'de'];
+const pendingAnswer = (j) => {
+  const o = JSON.parse(JSON.stringify(j));
+  o.dnt_pending = PEND.slice(); delete o.dnt_failed;
+  for (const it of o.items || []) if (Array.isArray(it.dnt)) { it.dnt = it.dnt.filter((s) => !PEND.includes(s)); if (!it.dnt.length) delete it.dnt; }
+  const un = o.dnt_unlisted || {};
+  for (const k of Object.keys(un)) { if (Array.isArray(un[k])) { un[k] = un[k].filter((s) => !PEND.includes(s)); if (!un[k].length) delete un[k]; } else delete un[k]; }
+  return o;
+};
 
 async function intercept({ send, on, sleep }, opt = {}) {
   let wiki = null;
@@ -83,7 +98,7 @@ const RECORDER = `if (location.protocol.startsWith('http')) {
       const r = [Math.round(st.getBoundingClientRect().height * 10) / 10,
         sz ? (sz.querySelector('.stayglobe') ? 'sizer+box' : 'sizer') : st.firstChild ? (b ? 'drawn+box' : 'drawn') : 'empty',
         st.hidden ? 'hidden' : '', st.style.minHeight || '', b ? Math.round(b.getBoundingClientRect().height * 10) / 10 : null,
-        b ? (b.dataset.iso || '') : null, b ? (b.dataset.drawn || '') : null, g, sgi, pins];
+        b ? (b.dataset.iso || '') : null, b ? (b.dataset.drawn || '') : null, g, sgi, pins, st.dataset.sg || ''];
       const k = JSON.stringify(r);
       if (k !== last) { window.__rec.push([Math.round(performance.now())].concat(r)); last = k; }
     }
@@ -102,7 +117,8 @@ const STATE = `(() => {
   const r = b.getBoundingClientRect();
   Object.assign(o, { boxW: Math.round(r.width * 10) / 10, boxH: Math.round(r.height * 10) / 10, iso: b.dataset.iso || null, drawn: b.dataset.drawn || null,
     cvW: cv ? cv.width : null, cvH: cv ? cv.height : null, dpr: Math.min(devicePixelRatio || 1, 2), cvAria: cv ? cv.getAttribute('aria-hidden') : null });
-  try { o.guide = ccGuideIso; o.sgIso = _sg.iso; o.pins = _sg.pins.map((p) => ({ n: p.n, on: p.on, x: +p.x.toFixed(2), y: +p.y.toFixed(2) }));
+  try { o.guide = ccGuideIso; o.sgIso = _sg.iso; o.pins = _sg.pins.map((p) => ({ n: p.n, on: p.on, x: +p.x.toFixed(2), y: +p.y.toFixed(2), ax: +p.ax.toFixed(2), ay: +p.ay.toFixed(2) }));
+    o.gap = 1e9; for (const p of o.pins) for (const q of o.pins) if (p !== q) o.gap = Math.min(o.gap, +Math.hypot(p.x - q.x, p.y - q.y).toFixed(2));
     o.spots = (_stayCoords && _stayCoords[ccGuideIso] || []).filter((x) => x && x.ll && x.n).map((x) => x.n); o.idx = _staySpotIdx; } catch (e) { o.err = String(e); }
   if (cv && cv.width) {
     const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
@@ -136,14 +152,25 @@ export default async (ctx) => {
     opt.doc = (t) => t.replace(BOX, '');
     opt.adv = (j, n) => {
       const o = JSON.parse(JSON.stringify(j));
-      if (n < 2) { o.dnt_pending = ['ca', 'de']; return o; }
+      if (n < 2) return pendingAnswer(j);
       delete o.dnt_pending; delete o.dnt_failed;
       if (END === 'dnt') for (const it of o.items || []) if (it.iso === 'PT') it.dnt = ['ca'];
       return o;
     };
   }
+  const TO = process.env.SG_TO || 'SA';
+  if (CASE === 'inapp_pending') {
+    if (process.env.SG_KEEPBOX !== '1') opt.doc = (t) => t.replace(BOX, '');
+    opt.adv = (j, n) => {
+      if (n < 2) return pendingAnswer(j);
+      const o = JSON.parse(JSON.stringify(j));   // the lists in hand: Saudi Arabia dnt ["de"], Japan clear
+      delete o.dnt_pending; delete o.dnt_failed;
+      return o;
+    };
+  }
   const st = await intercept(ctx, opt);
   await setSize(W, H, PHONE);
+  if (CASE === 'mem' || CASE === 'resize') await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 2, mobile: PHONE });
 
   if (CASE === 'draw') {
     for (const slug of (process.env.SG_GUIDES || 'egypt,portugal,ethiopia').split(',')) {
@@ -162,6 +189,8 @@ export default async (ctx) => {
       ok(s.pins && s.pins.length === s.spots.length && chosen.length === 1 && chosen[0].n === s.spots[s.idx]
          && s.pins.every((p) => s.spots.includes(p.n)),
         `${tag} ${slug}: a pin per spot (${(s.pins || []).length}/${(s.spots || []).length}), the chosen one ${chosen.map((p) => p.n)}`);
+      ok(s.pins && (s.pins.length < 2 || s.gap >= PIN_GAP) && s.pins.every((p) => p.x >= 8 && p.y >= 8 && p.x <= s.boxW - 8 && p.y <= s.boxH - 8),
+        `${tag} ${slug}: every pin shows: the drawn pins at least ${PIN_GAP}px apart (closest ${s.gap}), 8px inside the box`);
       ok(!!sizer && !!drawn && sizer[1] === drawn[1], `${tag} ${slug}: #guideStay stand-in ${sizer && sizer[1]}px == drawn ${drawn && drawn[1]}px`);
     }
   } else if (CASE === 'chip') {
@@ -288,6 +317,75 @@ export default async (ctx) => {
       ok(!sizer || !drawn || sizer[1] === drawn[1], `${tag} ${slug}: #guideStay stand-in ${sizer && sizer[1]} == drawn ${drawn && drawn[1]}`);
       ok(BASELINE || !s.box || s.drawn === 'globe', `${tag} ${slug}: the globe drawn (${s.drawn})`);
     }
+  } else if (CASE === 'inapp_pending') {
+    // Portugal cold while Canada's and Germany's lists are on their way, then an in-app switch through the guide
+    // picker to TO (Saudi Arabia: no stays once Germany's list lands): its block must be held as before the globe,
+    // with no box, so when it drops it drops no more than on base (compare the CLS line with SG_BASELINE=1's).
+    await nav(url('portugal'), 400);
+    await wait(evaluate, sleep, `(() => { try { return !!(advisories && advisories.dnt_pending && advisories.dnt_pending.length) && ccGuideIso === 'PT'; } catch (e) { return false; } })()`, 8000);
+    const sw = await evaluate(`(() => { const sel = document.getElementById('bestCountry'); fillGuideCountries(); sel.value = ${JSON.stringify(TO)};
+      if (sel.value !== ${JSON.stringify(TO)}) return { err: 'no option' }; sel.dispatchEvent(new Event('change'));
+      const st = document.getElementById('guideStay');
+      return { t: Math.round(performance.now()), g: ccGuideIso, pending: !!(advisories && advisories.dnt_pending && advisories.dnt_pending.length),
+        sg: st.dataset.sg || '', box: !!st.querySelector('.stayglobe'), h: Math.round(st.getBoundingClientRect().height * 10) / 10 }; })()`);
+    await sleep(300);
+    const sc = await evaluate(`(() => { const e = document.getElementById('guideStay'); scrollTo(0, e.getBoundingClientRect().top + scrollY - 120); return { t: Math.round(performance.now()), sy: Math.round(scrollY) }; })()`);
+    let fin = null; const t0 = Date.now();
+    while (Date.now() - t0 < 30000) {
+      fin = await evaluate(`(() => { const st = document.getElementById('guideStay'); return { hidden: st.hidden || getComputedStyle(st).display === 'none', drawn: !!st.firstChild && !st.querySelector('.gsizer'), box: !!st.querySelector('.stayglobe'), h: Math.round(st.getBoundingClientRect().height * 10) / 10 }; })()`);
+      if (fin.hidden || fin.drawn) break;
+      await sleep(250);
+    }
+    await sleep(800);
+    const shifts = (await evaluate('window.__shifts')) || [], rec = (await evaluate('window.__rec')) || [];
+    const after = shifts.filter((x) => x.t > sc.t + 600), clsAfter = +after.reduce((a, x) => a + x.v, 0).toFixed(5);
+    const toFrames = rec.filter((r) => r[0] > sw.t - 20 && r[8] === TO);
+    console.log('INAPP ' + JSON.stringify({ to: TO, w: W, keepbox: process.env.SG_KEEPBOX === '1', sw, sc, fin, clsAfter, after: after.slice(0, 6), adv: st.adv, doc: st.doc, rec: toFrames.slice(0, 8) }));
+    ok(sw && sw.g === TO && sw.pending, `${tag} PT -> ${TO} in-app while a list is on its way (${JSON.stringify(sw)})`);
+    ok(st.adv.length >= 3 && st.adv[0].pending && st.adv[1].pending && !st.adv[st.adv.length - 1].pending, `${tag}: two answers pending, then clean (${st.adv.length} asked)`);
+    const emptyTo = toFrames.filter((r) => r[2] === 'empty');
+    if (TO === 'SA') ok(fin && fin.hidden, `${tag} ${TO}: the block hidden once Germany's list lands (${JSON.stringify(fin)})`);
+    else ok(fin && fin.drawn && !fin.hidden, `${tag} ${TO}: the block drawn once the lists land (${JSON.stringify(fin)})`);
+    if (!BASELINE) ok(emptyTo.length > 0 && emptyTo.every((r) => r[11] === '0') && !fin.box && !toFrames.some((r) => r[2] === 'drawn+box' || r[5] != null),
+      `${tag} ${TO}: emptied with data-sg="0" (${emptyTo.map((r) => r[1] + '/' + r[11]).slice(0, 3)}), held as before the globe, never a box`);
+    console.log('CLS ' + JSON.stringify({ case: CASE, to: TO, w: W, keepbox: process.env.SG_KEEPBOX === '1', clsAfter }));
+  } else if (CASE === 'mem') {
+    // Portugal, then in-app to Japan, Egypt, Chile and Singapore (2x): the small globes' shared geometry cache keeps
+    // nothing of the stays globe's, and the box let go when another country's comes.
+    const step = async (iso) => { await evaluate(`(() => { const sel = document.getElementById('bestCountry'); fillGuideCountries(); sel.value = '${iso}'; sel.dispatchEvent(new Event('change')); return 1; })()`);
+      await wait(evaluate, sleep, `(() => { const b = document.querySelector('#guideStay .stayglobe'); return !!b && b.dataset.iso === '${iso}' && b.dataset.drawn === 'globe'; })()`, 12000); await sleep(300); };
+    const M = `(() => { const geo = _gGeo.map((g) => g.key.split('|').slice(0, 2).join('x')); let mb = 0; for (const g of _gGeo) mb += (g.pix.byteLength + g.colf.byteLength + g.row.byteLength + g.lum.byteLength) / 1048576;
+      return { geo, geoMB: +mb.toFixed(2), keep: !!_sg.keep, base: _sg.base ? [_sg.base.width, _sg.base.height] : null, heap: performance.memory ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1) : null }; })()`;
+    await nav(url('portugal'), 1500);
+    await wait(evaluate, sleep, drawnGlobe);
+    await sleep(300);
+    const m0 = await evaluate(M);
+    for (const iso of ['JP', 'EG', 'CL', 'SG']) await step(iso);
+    const m1 = await evaluate(M), s = await evaluate(STATE);
+    console.log('MEM ' + JSON.stringify({ w: W, m0, m1 }));
+    ok(s.iso === 'SG' && s.drawn === 'globe' && s.cvW === Math.round(s.boxW * 2), `${tag}: ends on Singapore's globe at 2x (${s.iso}, ${s.cvW}x${s.cvH})`);
+    ok(JSON.stringify(m1.geo) === JSON.stringify(m0.geo) && !m1.keep,
+      `${tag}: after five guides the shared geometry cache is as it was (${JSON.stringify(m0.geo)} -> ${JSON.stringify(m1.geo)}, ${m1.geoMB} MB) and no old box is kept (${m1.keep})`);
+  } else if (CASE === 'resize') {
+    // The window dragged from W down in 16 steps of 20px (2x): the globe is drawn again once, when the size holds,
+    // not once a step; it ends sharp at the new size.
+    await nav(url('portugal'), 1500);
+    await wait(evaluate, sleep, drawnGlobe);
+    await sleep(300);
+    await evaluate(COUNT_RASTER);
+    const frames = [];
+    for (let k = 1; k <= 16; k++) {
+      await send('Emulation.setDeviceMetricsOverride', { width: W - 20 * k, height: H, deviceScaleFactor: 2, mobile: PHONE });
+      await sleep(40);
+      frames.push(await evaluate(`(() => { const b = document.querySelector('#guideStay .stayglobe'), cv = b && b.querySelector('canvas'); return cv ? [Math.round(b.clientWidth), cv.width] : null; })()`));
+    }
+    await sleep(600);
+    const s = await evaluate(STATE), gr = await evaluate('window.__gr'), bk = await evaluate('_sg.baseKey.split("|").slice(1, 3).join("x")');
+    console.log('RESIZE ' + JSON.stringify({ w: W, gr, frames, bk, box: [s.boxW, s.boxH], cv: [s.cvW, s.cvH] }));
+    ok(gr <= 2, `${tag}: ${gr} globe draw(s) for a 16-step drag (one when the size holds)`);
+    ok(frames.every((f) => f && f[1] === f[0] * 2), `${tag}: the canvas matched the box at 2x at every step (never stretched: ${JSON.stringify(frames.slice(0, 4))}...)`);
+    ok(s.cvW === Math.round(s.boxW * 2) && bk === `${Math.round(s.boxW)}x${Math.round(s.boxH)}` && s.drawn === 'globe' && s.pins.length === s.spots.length,
+      `${tag}: ends sharp at the new size (base ${bk}, box ${s.boxW}x${s.boxH}, canvas ${s.cvW}x${s.cvH})`);
   } else if (CASE === 'theme') {
     const dir = process.env.SG_SHOTS || fileURLToPath(new URL('./shots/', import.meta.url));
     fs.mkdirSync(dir, { recursive: true });

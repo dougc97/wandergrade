@@ -1346,6 +1346,11 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
    (it left "Things to do in X": it is about timing) ends the right column,
    under the fares and FX (Doug, 2026-11-28: with it under the fold the right
    column was the shorter on all 190 guides, its blank up 51% at 1280). The
+   stays globe (round 17, +310px) then made the right column the taller on
+   most guides (68 of 80 sampled at 1000 and 1280), so the grid's height now
+   follows it: its holds (.farecol.loading, #guideFx 86px, #guideInsurance,
+   the season stand-ins) must stay exact, or a late change there moves the
+   rule, the newsletter box and the footer under the grid. The
    trip and AI buttons that had row 1 on the right sit beside "Things to do
    in X" now (.actwrap, below), so the stays start level with the visa line.
    A spanning item's extra height goes to the row that has room for it: row 3
@@ -3677,6 +3682,29 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
 }
 @media (min-width: 900px) {
   #guideStay:empty { min-height: 470px; }
+}
+/* Another country's stays drawn in-app while a government's list is still on
+   its way (app.js stayGlobeWanted: data-sg="0") get no globe box, as the
+   server's own stand-in then (guide_sizers.stay(globe=False)): if a list
+   rules the country out the block drops no more than before the globe
+   (0.28 vs 0.59 at 390 for a switch to Saudi Arabia). So its hold is the one
+   from before the box. After every hold above: same specificity as the
+   data-hw ones, so later wins; with data-hw too it is more specific. */
+#guideStay[data-sg="0"]:empty { min-height: 115px; }
+@media (max-width: 560px) {
+  #guideStay[data-sg="0"]:empty { min-height: 199px; }
+}
+@media (max-width: 442px) {
+  #guideStay[data-sg="0"][data-hw="vrbo"]:empty { min-height: 245px; }
+}
+@media (min-width: 561px) and (max-width: 651px) {
+  #guideStay[data-sg="0"][data-hw="vrbo"]:empty { min-height: 160px; }
+}
+@media (min-width: 900px) {
+  #guideStay[data-sg="0"]:empty { min-height: 160px; }
+}
+@media (min-width: 900px) and (max-width: 922px) {
+  #guideStay[data-sg="0"][data-hw="solo"]:empty { min-height: 199px; }
 }
 /* The advisory block runs with its level (data-level, the server's snapshot
    of it): at Level 1 it is mostly the badge and its links (133px at 768, 211
