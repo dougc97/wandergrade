@@ -296,9 +296,10 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
     const names0 = [a.home, a.full];
     ok(a.home && a.full && t0.buttons.includes(a.home) && t0.buttons.includes(a.full), `⌂ "${a.home}" and ⛶ "${a.full}" named in the tree`);
     // Tab into the switch from the stop before it, through it in one Tab, and Shift+Tab back
-    await evaluate(`(function(){ const map = document.getElementById('visitedMap');
-      const t = [...map.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')].filter((e) => e.tabIndex >= 0 && !e.disabled && e.getClientRects().length);
-      const i = t.indexOf(_wlg.btns[wlView()]); (t[i - 1] || document.body).focus(); return i; })()`);
+    // (the stop before it in the page: the switch is the map's first, before ⛶/⌂)
+    await evaluate(`(function(){
+      const t = [...document.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')].filter((e) => e.tabIndex >= 0 && !e.disabled && e.getClientRects().length);
+      const i = t.indexOf(_wlg.btns[wlView()]); (t[i - 1] || document.body).focus({ preventScroll: true }); return i; })()`);
     await key('Tab', 'Tab', 9);
     const f1 = (await evaluate(st)).focus;
     await key('Tab', 'Tab', 9);
@@ -466,7 +467,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
         const hs = []; for (let k = 0; k <= 6; k++) hs.push([g.rect.cx + 30 - 10 * k, g.rect.cy]);
         await tchSwipe(hs);
         const g0 = await evaluate(gst);
-        ok(chip && g0.zoomed && g0.touch === 'pan-y' && g0.spin === false,
+        ok(chip && g0.zoomed && g0.touch === 'pan-y pinch-zoom' && g0.spin === false,
            `a continent chip (${chip}) zoomed the flat map (inline ${await evaluate(`document.getElementById('visitedMap').style.touchAction`)}), the host's computed touch-action is ${g0.touch}`);
         const vs = []; for (let k = 0; k <= 12; k++) vs.push([g0.rect.cx, g0.rect.cy + 60 - 10 * k]);
         await tchSwipe(vs);
@@ -550,8 +551,9 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       const g1 = await evaluate(gst), d1 = await evaluate(disc);
       ok(g1.fs && g1.cv[0] * g1.cv[1] > g0.cv[0] * g0.cv[1] && sizeOK(g1) && Math.abs(d1.w - d1.h) <= 2 && g1.boxIn && g1.uiIn,
          `⛶: a bigger globe (${g0.cv} -> ${g1.cv}, box ${g1.box}), the disc round (${d1.w}x${d1.h}), box and switch in the map`);
-      const px = g1.box[0] * g1.box[1] * g1.scale * g1.scale;
-      ok(g1.scale === g1.sharp && (px <= 1.4e6 * 1.01 || g1.scale === 1), `its frame at rest ${g1.scale.toFixed(2)}x: ${Math.round(px)} device px (at most 1.4M, or 1x)`);
+      // a frame at rest in this box (wlgSharp; the idle spin may still be drawing at the move scale here)
+      const px = g1.box[0] * g1.box[1] * g1.sharp * g1.sharp;
+      ok(px <= 1.4e6 * 1.01 || g1.sharp === 1, `its frame at rest ${g1.sharp.toFixed(2)}x: ${Math.round(px)} device px (at most 1.4M, or 1x); drawn now at ${g1.scale.toFixed(2)}x`);
       if (process.env.WG_SHOT === '1') console.log('  shot ' + await shot(`wg-globe-fs-${W}-${dark ? 'dark' : 'light'}`));
       await evaluate(`(function(){ document.querySelector('.mapfs-close').click(); return 1; })()`);
       await sleep(600);
@@ -769,7 +771,13 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       await evaluate(`(function(){ setWlView('map'); return 1; })()`);
       await sleep(300);
       const nameM = await make();
-      const ke = await evaluate(`(function(){ const c = countryCentroids().KE; return [Math.round((20 + (c[0] + 180) / 360 * 1040) * 4), Math.round((900 + (80 - c[1]) / 136 * 393) * 4)]; })()`);
+      if (process.env.WG_SHOT === '1') {
+        const p = await evaluate(`(async function(){ const b = window.__png; const r = new FileReader();
+          return await new Promise((res) => { r.onload = () => res(r.result.split(',')[1]); r.readAsDataURL(b); }); })()`);
+        const fs = await import('node:fs'); const path = await import('node:path'); const { fileURLToPath } = await import('node:url');
+        const out = path.dirname(fileURLToPath(import.meta.url)) + `/shots/wg-share-map-${W}.png`; fs.writeFileSync(out, Buffer.from(p, 'base64')); console.log('  shot ' + out);
+      }
+      const ke =await evaluate(`(function(){ const c = countryCentroids().KE; return [Math.round((20 + (c[0] + 180) / 360 * 1040) * 4), Math.round((900 + (80 - c[1]) / 136 * 393) * 4)]; })()`);
       const M = await read([flagsBox, [ke[0] - 2, ke[1] - 2, ke[0] + 3, ke[1] + 3]]);
       const fG = G.boxes[G.boxes.length - 1], fM = M.boxes[0], kp = M.boxes[1].mean;
       console.log('  map image: ' + JSON.stringify({ name: nameM, w: M.w, h: M.h, flags: [fG.lit, fM.lit], KE: kp }));

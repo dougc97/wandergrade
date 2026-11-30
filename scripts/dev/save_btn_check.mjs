@@ -150,18 +150,22 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep }) => {
       ok(Math.abs(g.save.r - g.map.r) < 0.6 && Math.abs(g.tip.r - g.map.r) < 0.6,
          `phone: right-aligned to the map's edge (row ${g.save.r}, ⓘ ${g.tip.r}, map ${g.map.r})`);
     }
-    // Keyboard: Clear all -> Save this map -> ⓘ -> the map's first control, ring visible.
+    // Keyboard: Clear all -> Save this map -> ⓘ -> the map's first controls, ring visible. With the
+    // Wander List's Map | Globe switch (round 20: top left, before the zoom buttons) its checked
+    // option is the map's first stop (one, roving tabindex), then full screen.
     const tab = async () => { for (const type of ['keyDown', 'keyUp'])
       await send('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 }); };
     await evaluate(`(function(){ document.getElementById('visitedClear').focus(); return 1; })()`);
+    const sw = await evaluate(`(function(){ const b = document.querySelector('#visitedMap .wlview [aria-checked="true"]'); return b ? 'wlview:' + b.dataset.v : null; })()`);
     const order = [];
     let ring = null;
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < (sw ? 4 : 3); i++) {
       await tab();
-      order.push(await evaluate(`(function(){ const a = document.activeElement; return a.id || (a.closest('.mapzoom') ? 'zoom:' + a.dataset.z : a.className); })()`));
+      order.push(await evaluate(`(function(){ const a = document.activeElement; return a.id || (a.closest('.mapzoom') ? 'zoom:' + a.dataset.z : a.closest('.wlview') ? 'wlview:' + a.dataset.v : a.className); })()`));
       if (i === 0) ring = await evaluate(`(function(){ const s = getComputedStyle(document.activeElement); return s.outlineStyle + ' ' + s.outlineWidth + ' ' + s.outlineColor + ' ' + document.activeElement.matches(':focus-visible'); })()`);
     }
-    ok(order[0] === 'visitedSave' && order[1] === 'muted' && order[2] === 'zoom:fs', 'Tab order: Clear all -> Save this map -> ⓘ -> full screen ' + JSON.stringify(order));
+    const want = ['visitedSave', 'muted'].concat(sw ? [sw] : [], ['zoom:fs']);
+    ok(JSON.stringify(order) === JSON.stringify(want), 'Tab order: Clear all -> Save this map -> ⓘ -> ' + (sw ? 'the Map | Globe switch -> ' : '') + 'full screen ' + JSON.stringify(order));
     ok(/^solid 2px /.test(ring || '') && / true$/.test(ring || ''), 'focus ring: 2px solid (' + ring + ')');
     // Full screen: only the map moves into the overlay; the button stays behind it.
     const fsr = await evaluate(`(async function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click();
