@@ -16186,71 +16186,393 @@ function milestoneInfo(n) {
 // with the marks' colours (wlgMarks), drawn at SHARE_GLOBE_SCALE device px per
 // story unit and copied onto the card after its SVG, before the flags.
 const SHARE_GLOBE_SCALE = 2;
-// The split's points: each Been and Want place's centroid, once (a home nation
-// as the UK); Antarctica (a marked one has its medallion beside the globes,
-// buildVisitedShareSVG) and places with no centroid left out.
-function wlgSharePoints() {
+// The split (round 20b). A mark is a marked place's points: its centroid, and
+// for a big place the edge of its main land (wlgExtent), so Canada's,
+// Russia's or Alaska's far edges count, not just a dot in the middle. A mark's
+// angle from a globe's centre: its farthest point's, each edge point first
+// pulled WLG_EDGE_SLACK degrees in toward the centroid (so a true edge sits
+// at most 15° farther out than the worst mark: counted in full, the far tips
+// of the Americas pushed Greece and Sweden out to the rim of a 34-place
+// list's globe to keep themselves in). The globes' centres make the worst
+// mark's angle as small as it can be (minimax), each mark whole on its nearer
+// globe. One globe when that worst is under WLG_ONE_MAX: past 45° a mark is
+// 70% of the way out and squashed to 70% of its width (and a big place's
+// edge to half), while two globes are 95% the size of one (wlgShareLayout)
+// and, on 1500 random lists, put the worst 12° or more nearer the middle
+// whenever one globe's is past 40° (20-30° nearer typically). A US + Japan
+// list's best single globe is at 49°, the two on opposite rims; the US with
+// western Europe stays one Atlantic globe (43°).
+const WLG_ONE_MAX = 45, WLG_EDGE_SLACK = 15;
+// A place's points: its centroid, then up to 12 points round the edge of
+// its main land (the place's farthest vertex in each 30° direction from the
+// centroid, one 2.5° or more from every other kept point). Its main land: its
+// largest polygon, and any other at least 15% that size, 2 square degrees or
+// more and within 45° of it (Alaska yes; French Guiana, an ocean from France,
+// Hawaii, islands and atolls no). Small places keep the centroid alone; a
+// place with a centroid and no geometry (Bonaire) is its centroid. Made the
+// first time a place is asked for, then kept; null with no centroid.
+let _wlgExt = null;
+function wlgExtent(iso) {
+  const C = countryCentroids(), c = C[iso];
+  if (!c) return null;
+  if (!_wlgExt) {
+    _wlgExt = { feat: {}, pts: {} };
+    for (const f of worldGeo.features) {
+      const i = f.properties.iso;
+      if (!(f.properties.sub && i === f.properties.sub) && !_wlgExt.feat[i]) _wlgExt.feat[i] = f;
+    }
+  }
+  if (_wlgExt.pts[iso]) return _wlgExt.pts[iso];
+  const f = _wlgExt.feat[iso], pts = [c];
+  if (f) {
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], gap = Math.cos(2.5 * G_RAD), near = Math.cos(45 * G_RAD);
+    const poly = (ring) => {                // its outer ring, centroid and area (square degrees at its latitude)
+      let a2 = 0, cx = 0, cy = 0;
+      for (let i = 0; i < ring.length - 1; i++) {
+        const cr = ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
+        a2 += cr; cx += (ring[i][0] + ring[i + 1][0]) * cr; cy += (ring[i][1] + ring[i + 1][1]) * cr;
+      }
+      const m = a2 ? [cx / (3 * a2), cy / (3 * a2)] : ring[0];
+      return { ring, c: m, a: (Math.abs(a2) / 2) * Math.cos(m[1] * G_RAD) };
+    };
+    const ps = (f.geometry.type === "MultiPolygon" ? f.geometry.coordinates : [f.geometry.coordinates]).map((p) => poly(p[0]));
+    const big = ps.reduce((b, p) => (p.a > b.a ? p : b)), vb = tgVec(big.c), P = [], V = [];
+    for (const p of ps)
+      if (p === big || (p.a >= 0.15 * big.a && p.a >= 2 && dot(tgVec(p.c), vb) >= near))
+        for (const q of p.ring) { P.push(q); V.push(tgVec(q)); }
+    const l = c[0] * G_RAD, f0 = c[1] * G_RAD, kept = [tgVec(c)];
+    const E = [-Math.sin(l), Math.cos(l), 0], N = [-Math.sin(f0) * Math.cos(l), -Math.sin(f0) * Math.sin(l), Math.cos(f0)];
+    for (let k = 0; k < 12; k++) {
+      const ca = Math.cos(k * 30 * G_RAD), sa = Math.sin(k * 30 * G_RAD);
+      const d = [ca * E[0] + sa * N[0], ca * E[1] + sa * N[1], ca * E[2] + sa * N[2]];
+      let bi = -1, bd = -Infinity;
+      for (let i = 0; i < V.length; i++) { const s = dot(V[i], d); if (s > bd) { bd = s; bi = i; } }
+      if (bi >= 0 && kept.every((v) => dot(v, V[bi]) < gap)) { kept.push(V[bi]); pts.push([P[bi][0], P[bi][1]]); }
+    }
+  }
+  return (_wlgExt.pts[iso] = pts);
+}
+// The split's marks: each Been and Want place once (a home nation as the
+// UK), its points (wlgExtent); Antarctica (a marked one has its medallion
+// beside the globes, buildVisitedShareSVG) and places with no centroid left
+// out.
+function wlgMarkPts(isos) {
   const C = countryCentroids(), seen = new Set(), out = [];
-  for (const iso0 of [...(visited || []), ...(wishlist || [])]) {
+  for (const iso0 of isos) {
     const iso = GUIDE_PARENT[iso0] || iso0;
     if (iso === "AQ" || iso === "-99" || seen.has(iso) || !C[iso]) continue;
     seen.add(iso);
-    out.push([C[iso][0], C[iso][1]]);
+    out.push(wlgExtent(iso));
   }
   return out;
 }
-// Points ([lon, lat]) -> the globes' centres {lon, lat}: none for none; one
-// when their longitudes span 150° or less and none is 60° or more from its
-// centre (at 80° a US + Australia list was one mid-Pacific globe, every mark
-// on its rim); else the two halves (a cut at each point's longitude, the rest
-// of the Earth the other half) whose worst point is nearest its nearer centre,
-// among cuts within 3° of the best the one whose points sit nearest their
-// centres on average (ties: the first), west first. A group's centre: the
-// middle of the shortest arc covering its longitudes, and the latitude on a
-// 5° grid from -60 to 60 whose farthest point is nearest (ties: nearest the
-// group's mean latitude).
-function wlgSplit(pts) {
-  if (!pts || !pts.length) return [];
-  const V = pts.map(tgVec), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-  const arc = (ix) => {                     // [middle, span] of the shortest arc covering ix's longitudes
-    const ls = ix.map((i) => pts[i][0]).sort((a, b) => a - b);
-    let gap = 360 - (ls[ls.length - 1] - ls[0]), start = ls[0];
-    for (let k = 1; k < ls.length; k++) if (ls[k] - ls[k - 1] > gap) { gap = ls[k] - ls[k - 1]; start = ls[k]; }
-    return [tgWrap(start + (360 - gap) / 2), 360 - gap];
-  };
-  const centre = (ix) => {                  // cos: the cosine of its farthest point's angle
-    const lon = arc(ix)[0], mlat = ix.reduce((t, i) => t + pts[i][1], 0) / ix.length;
-    let best = null;
-    for (let lat = -60; lat <= 60; lat += 5) {
-      const c = tgVec([lon, lat]);
-      let mn = 1;
-      for (const i of ix) { const d = dot(c, V[i]); if (d < mn) mn = d; }
-      if (!best || mn > best.cos + 1e-12 || (mn > best.cos - 1e-12 && Math.abs(lat - mlat) < Math.abs(best.lat - mlat)))
-        best = { lon, lat, cos: mn };
-    }
-    return best;
-  };
-  const all = pts.map((_, i) => i), one = centre(all);
-  if (arc(all)[1] <= 150 && one.cos > Math.cos(60 * G_RAD)) return [{ lon: one.lon, lat: one.lat }];
-  const cuts = [];
-  for (const L of new Set(pts.map((p) => p[0]))) {
-    const A = [], B = [];
-    for (const i of all) ((((pts[i][0] - L) % 360) + 360) % 360 < 180 ? A : B).push(i);
-    if (!A.length || !B.length) continue;
-    const a = centre(A), b = centre(B), va = tgVec([a.lon, a.lat]), vb = tgVec([b.lon, b.lat]);
-    let worst = 0, sum = 0;                 // degrees from each point to its nearer centre
-    for (const i of all) {
-      const d = Math.acos(Math.min(1, Math.max(dot(va, V[i]), dot(vb, V[i])))) / G_RAD;
-      if (d > worst) worst = d;
-      sum += d;
-    }
-    cuts.push({ worst, mean: sum / all.length, a, b });
+function wlgSharePoints() {
+  return wlgMarkPts([...(visited || []), ...(wishlist || [])]);
+}
+// The smallest circle round the points of marks ix (Welzl's algorithm, on a
+// fixed shuffle so it's the same every time): its centre, a unit vector, held
+// within 60° of the equator (past that the best longitude on the 60° circle).
+// Welzl needs them inside a hemisphere: when they aren't all within 88° of
+// seed, seed is the answer.
+function wlgCap(X, Y, Z, of, ix, seed) {
+  let n = 0;
+  for (const k of ix) n += of[k + 1] - of[k];
+  const id = new Int32Array(n);
+  for (let q = 0, i = 0; i < ix.length; i++) for (let j = of[ix[i]]; j < of[ix[i] + 1]; j++) id[q++] = j;
+  if (seed) for (let i = 0; i < n; i++) { const j = id[i]; if (seed[0] * X[j] + seed[1] * Y[j] + seed[2] * Z[j] < 0.035) return seed; }
+  for (let i = n - 1, s = 7; i > 0; i--) {
+    s = (s * 1103515245 + 12345) & 0x7fffffff;
+    const r = s % (i + 1), t = id[i]; id[i] = id[r]; id[r] = t;
   }
-  if (!cuts.length) return [{ lon: one.lon, lat: one.lat }];
-  const low = Math.min(...cuts.map((c) => c.worst));
+  let cx = X[id[0]], cy = Y[id[0]], cz = Z[id[0]], h = 1;
+  const on2 = (a, b) => {                   // the circle with a and b at the ends of a diameter
+    const x = X[a] + X[b], y = Y[a] + Y[b], z = Z[a] + Z[b], m = Math.hypot(x, y, z);
+    if (m < 1e-12) return;
+    cx = x / m; cy = y / m; cz = z / m; h = cx * X[a] + cy * Y[a] + cz * Z[a];
+  };
+  const on3 = (a, b, d) => {                // the circle through a, b and d
+    const ux = X[b] - X[a], uy = Y[b] - Y[a], uz = Z[b] - Z[a], vx = X[d] - X[a], vy = Y[d] - Y[a], vz = Z[d] - Z[a];
+    let x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+    const m = Math.hypot(x, y, z);
+    if (m < 1e-15) return;
+    x /= m; y /= m; z /= m;
+    if (x * X[a] + y * Y[a] + z * Z[a] < 0) { x = -x; y = -y; z = -z; }
+    cx = x; cy = y; cz = z; h = cx * X[a] + cy * Y[a] + cz * Z[a];
+  };
+  for (let i = 1; i < n; i++) {             // each point not yet inside (by 1e-12) widens the circle
+    const p = id[i];
+    if (cx * X[p] + cy * Y[p] + cz * Z[p] >= h - 1e-12) continue;
+    cx = X[p]; cy = Y[p]; cz = Z[p]; h = 1;
+    for (let j = 0; j < i; j++) {
+      const q = id[j];
+      if (cx * X[q] + cy * Y[q] + cz * Z[q] >= h - 1e-12) continue;
+      on2(p, q);
+      for (let k = 0; k < j; k++) { const r = id[k]; if (cx * X[r] + cy * Y[r] + cz * Z[r] < h - 1e-12) on3(p, q, r); }
+    }
+  }
+  const zmax = Math.sin(60 * G_RAD);
+  if (Math.abs(cz) <= zmax) return [cx, cy, cz];
+  const zz = cz > 0 ? zmax : -zmax, rr = Math.cos(60 * G_RAD);
+  // a point's cosine from a centre on that circle is within rr * its distance from the axis of zz * its z: one
+  // that is never under the lowest such ceiling is never the farthest, so it's left out
+  let ceil = 2, nf = 0;
+  for (let i = 0; i < n; i++) { const j = id[i]; ceil = Math.min(ceil, zz * Z[j] + rr * Math.hypot(X[j], Y[j])); }
+  for (let i = 0; i < n; i++) { const j = id[i]; if (zz * Z[j] - rr * Math.hypot(X[j], Y[j]) <= ceil) id[nf++] = j; }
+  const worst = (lo) => {
+    const x = rr * Math.cos(lo), y = rr * Math.sin(lo);
+    let mn = 1;
+    for (let i = 0; i < nf; i++) { const j = id[i], d = x * X[j] + y * Y[j] + zz * Z[j]; if (d < mn) mn = d; }
+    return mn;
+  };
+  let bl = 0, bv = -2;
+  for (let k = 0; k < 120; k++) { const v = worst(k * 3 * G_RAD); if (v > bv) { bv = v; bl = k * 3 * G_RAD; } }
+  for (let st = 1.5 * G_RAD; st > 0.01 * G_RAD; st /= 2) {
+    const a = worst(bl - st), b = worst(bl + st);
+    if (a > bv && a >= b) { bv = a; bl -= st; } else if (b > bv) { bv = b; bl += st; }
+  }
+  return [rr * Math.cos(bl), rr * Math.sin(bl), zz];
+}
+// An edge point b (a unit vector, t radians from its place's centroid a)
+// pulled d radians in toward a along their great circle; null when it's no
+// farther out than that.
+function wlgPull(a, b, t, d) {
+  if (t <= d) return null;
+  const s = Math.sin(t), wa = Math.sin(d) / s, wb = Math.sin(t - d) / s;
+  return [wa * a[0] + wb * b[0], wa * a[1] + wb * b[1], wa * a[2] + wb * b[2]];
+}
+// Marks (each a place's points, centroid first: wlgMarkPts; a bare [lon, lat]
+// is a mark of one point) -> the globes' centres {lon, lat}, west first: none
+// for none. The edges pulled WLG_EDGE_SLACK in (wlgPull), then wlgSplitPts.
+// Should a place's true edge still be 89° or more from both centres, within
+// a degree of round the back (a list round the whole world, its worst past
+// 74°: 2-3% of random lists, none of 40 places or fewer), the split again
+// with the edges pulled 10°, then 5°, then not at all, until none is; else
+// the one that leaves least at the rim. Nothing is ever hidden round the back
+// of both globes.
+function wlgSplit(marks) {
+  if (!marks || !marks.length) return [];
+  const M = marks.length, A = [], B = [];    // each mark's centroid, and its edges [unit vector, radians out], as unit vectors
+  for (const m0 of marks) {
+    const m = typeof m0[0] === "number" ? [m0] : m0, a = tgVec(m[0]), e = [];
+    for (let i = 1; i < m.length; i++) {
+      const b = tgVec(m[i]);
+      e.push([b, Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])))]);
+    }
+    A.push(a); B.push(e);
+  }
+  let best = null;                          // { cs, rim: the cosine of the true point farthest from both centres }
+  for (const d of [WLG_EDGE_SLACK, 10, 5, 0]) {
+    const X = [], Y = [], Z = [], of = new Int32Array(M + 1), dr = d * G_RAD;
+    for (let k = 0; k < M; k++) {
+      of[k] = X.length; X.push(A[k][0]); Y.push(A[k][1]); Z.push(A[k][2]);
+      for (const [b, t] of B[k]) { const p = wlgPull(A[k], b, t, dr); if (p) { X.push(p[0]); Y.push(p[1]); Z.push(p[2]); } }
+    }
+    of[M] = X.length;
+    const cs = wlgSplitPts(Float64Array.from(X), Float64Array.from(Y), Float64Array.from(Z), of);
+    let rim = 1;
+    for (let k = 0; k < M; k++)
+      for (let i = -1; i < B[k].length; i++) {
+        const v = i < 0 ? A[k] : B[k][i][0];
+        let near = -1;
+        for (const c of cs) near = Math.max(near, c[0] * v[0] + c[1] * v[1] + c[2] * v[2]);
+        if (near < rim) rim = near;
+      }
+    if (!best || rim > best.rim) best = { cs, rim };
+    if (best.rim > Math.cos(89 * G_RAD)) break;
+  }
+  return best.cs.map((c) => ({ lon: Math.atan2(c[1], c[0]) / G_RAD, lat: Math.asin(Math.max(-1, Math.min(1, c[2]))) / G_RAD }))
+    .sort((p, q) => p.lon - q.lon);
+}
+// The centres the split starts from, 20° apart (|lat| ≤ 60; every point
+// within 15° of one), as unit vectors: made once.
+let _wlgGrid = null;
+function wlgGrid() {
+  if (!_wlgGrid) {
+    _wlgGrid = [];
+    for (let la = -60; la <= 60; la += 20) {
+      const k = Math.round(18 * Math.cos(la * G_RAD));
+      for (let j = 0; j < k; j++) _wlgGrid.push(tgVec([-180 + ((j + 0.5) * 360) / k, la]));
+    }
+  }
+  return _wlgGrid;
+}
+// cg[g * M + k]: the cosine of mark k's farthest point (points X, Y, Z: mark
+// k's are of[k] up to of[k + 1]) from centre G[g].
+function wlgGridCos(X, Y, Z, of, G) {
+  const M = of.length - 1, cg = new Float64Array(G.length * M);
+  for (let g = 0; g < G.length; g++) {
+    const gx = G[g][0], gy = G[g][1], gz = G[g][2], o = g * M;
+    for (let k = 0; k < M; k++) {
+      let v = 1;
+      for (let j = of[k]; j < of[k + 1]; j++) { const d = gx * X[j] + gy * Y[j] + gz * Z[j]; if (d < v) v = d; }
+      cg[o + k] = v;
+    }
+  }
+  return cg;
+}
+// The 8 best pairs of centres (cg: wlgGridCos, NG centres, M marks) by their
+// worst mark, each mark on its nearer centre: { v (that worst's cosine), a,
+// b }, each a different split of the marks with both centres used, none more
+// than 10° worse than the best; best first. U, the marks a leaves at or past
+// the bar (thr), must each be inside it from b.
+function wlgPairs(cg, NG, M, g1) {
+  const top = [], U = new Int32Array(M), gp = new Uint8Array(M), MARG = 10 * G_RAD;
+  // the bar starts 10° past the best pair with g1 (the best single centre) in it, which the loop finds anyway
+  let thr = -2, v0 = -2;
+  for (let b = 0; b < NG; b++) {
+    if (b === g1) continue;
+    let v = 1, na = 0;
+    for (let k = 0; k < M && v > v0; k++) {
+      const x = cg[g1 * M + k], y = cg[b * M + k];
+      if (x >= y) { na++; if (x < v) v = x; } else if (y < v) v = y;
+    }
+    if (v > v0 && na && na < M) v0 = v;
+  }
+  if (v0 > -2) thr = Math.cos(Math.min(Math.PI, Math.acos(Math.min(1, v0)) + MARG)) - 1e-12;
+  for (let a = 0; a < NG; a++) {
+    const oa = a * M;
+    let nu = 0;
+    for (let k = 0; k < M; k++) if (cg[oa + k] <= thr) U[nu++] = k;
+    for (let b = a + 1; b < NG; b++) {
+      const ob = b * M;
+      let t = 0;
+      while (t < nu && cg[ob + U[t]] > thr) t++;
+      if (t < nu) { const u = U[t]; U[t] = U[0]; U[0] = u; continue; }   // that mark is tried first for the next b
+      let v = 1, na = 0;
+      for (let k = 0; k < M && v > thr; k++) {
+        const x = cg[oa + k], y = cg[ob + k];
+        if (x >= y) { na++; if (x < v) v = x; } else if (y < v) v = y;
+      }
+      if (v <= thr || !na || na === M) continue;
+      const flip = cg[oa] >= cg[ob] ? 0 : 1;   // the split, the first mark's side as 0, and a hash of it
+      let hs = 0;
+      for (let k = 0; k < M; k++) { gp[k] = (cg[oa + k] >= cg[ob + k] ? 0 : 1) ^ flip; hs = (Math.imul(hs, 31) + gp[k] + 1) | 0; }
+      let dup = -1;
+      for (let i = 0; i < top.length && dup < 0; i++) {
+        if (top[i].hs !== hs) continue;
+        let same = true;
+        for (let k = 0; k < M && same; k++) same = top[i].g[k] === gp[k];
+        if (same) dup = i;
+      }
+      if (dup >= 0) { if (top[dup].v >= v) continue; top.splice(dup, 1); }
+      top.push({ v, a, b, hs, g: gp.slice() });
+      top.sort((p, q) => q.v - p.v);
+      if (top.length > 8) top.length = 8;
+      thr = Math.max(top.length === 8 ? top[7].v : -2, Math.cos(Math.min(Math.PI, Math.acos(Math.min(1, top[0].v)) + MARG)));
+      nu = 0;
+      for (let k = 0; k < M; k++) if (cg[oa + k] <= thr) U[nu++] = k;
+    }
+  }
+  const bar = top.length ? Math.cos(Math.min(Math.PI, Math.acos(Math.min(1, top[0].v)) + MARG)) : 2;
+  return top.filter((q, i) => !i || q.v > bar);   // one let in before the best was found
+}
+// The minimax centres of marks (points X, Y, Z: mark k's are of[k] up to
+// of[k + 1]; a mark's angle: its farthest point's), as unit vectors. One
+// globe, the smallest circle round every point (wlgCap), when its worst is
+// under WLG_ONE_MAX. Else two: the 8 best pairs of grid centres (wlgPairs),
+// each settled (wlgSettle).
+function wlgSplitPts(X, Y, Z, of) {
+  const M = of.length - 1, G = wlgGrid(), cg = wlgGridCos(X, Y, Z, of, G);
+  let g1 = 0, v1 = -2;                      // the grid centre whose worst mark is nearest
+  for (let g = 0; g < G.length; g++) {
+    let mn = 1;
+    for (let k = 0; k < M; k++) if (cg[g * M + k] < mn) mn = cg[g * M + k];
+    if (mn > v1) { v1 = mn; g1 = g; }
+  }
+  let one = G[g1];
+  if (Math.acos(Math.max(-1, Math.min(1, v1))) / G_RAD - 16 < WLG_ONE_MAX || M < 2) {
+    const all = [];
+    for (let k = 0; k < M; k++) all.push(k);
+    one = wlgCap(X, Y, Z, of, all, G[g1]);
+    let w = 1;
+    for (let j = 0; j < X.length; j++) w = Math.min(w, one[0] * X[j] + one[1] * Y[j] + one[2] * Z[j]);
+    if (Math.acos(Math.max(-1, Math.min(1, w))) / G_RAD < WLG_ONE_MAX || M < 2) return [one];
+  }
+  const top = wlgPairs(cg, G.length, M, g1);
+  if (!top.length) return [one];
+  return wlgSettle(X, Y, Z, of, top.map((c) => {
+    const g = new Uint8Array(M);
+    for (let k = 0; k < M; k++) g[k] = cg[c.a * M + k] >= cg[c.b * M + k] ? 0 : 1;
+    return { g, sa: G[c.a], sb: G[c.b] };
+  }));
+}
+// Settle each split (cands: { g, each mark's globe, 0 or 1; sa, sb, its
+// globes' seeds }): every globe re-centred on the smallest circle round its
+// own marks (wlgCap) and the marks re-dealt to the nearer until none moves,
+// then one of the worse globe's outermost marks moved to the other when that
+// lowers the worst, and round again. The lowest worst wins; within 0.5° of
+// it, the lowest mean angle (ties: the first). Returns the two centres.
+function wlgSettle(X, Y, Z, of, cands) {
+  const M = of.length - 1, deg = (v) => Math.acos(Math.max(-1, Math.min(1, v))) / G_RAD;
+  // the split g's globes: each one's marks (A, B), centre (ca, cb) and worst mark's cosine (wa, wb); every
+  // mark's farthest point's cosine from each centre (ma, mb) only when needed (both)
+  const caps = (g, sa, sb) => {
+    const A = [], B = [];
+    for (let k = 0; k < M; k++) (g[k] ? B : A).push(k);
+    const ca = wlgCap(X, Y, Z, of, A, sa), cb = wlgCap(X, Y, Z, of, B, sb);
+    let wa = 1, wb = 1;
+    for (const k of A) for (let j = of[k]; j < of[k + 1]; j++) { const p = ca[0] * X[j] + ca[1] * Y[j] + ca[2] * Z[j]; if (p < wa) wa = p; }
+    for (const k of B) for (let j = of[k]; j < of[k + 1]; j++) { const q = cb[0] * X[j] + cb[1] * Y[j] + cb[2] * Z[j]; if (q < wb) wb = q; }
+    return { A, B, ca, cb, wa, wb, ma: null, mb: null };
+  };
+  const both = (S) => {                     // S's ma and mb, made when it's where the split is
+    if (S.ma) return S;
+    S.ma = new Float64Array(M); S.mb = new Float64Array(M);
+    for (let k = 0; k < M; k++) {
+      let u = 1, w = 1;
+      for (let j = of[k]; j < of[k + 1]; j++) {
+        const p = S.ca[0] * X[j] + S.ca[1] * Y[j] + S.ca[2] * Z[j], q = S.cb[0] * X[j] + S.cb[1] * Y[j] + S.cb[2] * Z[j];
+        if (p < u) u = p;
+        if (q < w) w = q;
+      }
+      S.ma[k] = u; S.mb[k] = w;
+    }
+    return S;
+  };
+  // a split settled from here once needn't be again (where it goes next depends only on the split): a
+  // candidate that reaches one another has is dropped, and a move to one isn't tried
+  const seen = new Set(), key = (g) => { let s = ""; for (let k = 0; k < M; k++) s += g[k] ^ g[0]; return s; };
+  const sols = [];
+  for (const cand of cands) {
+    const g = cand.g.slice(), h = new Uint8Array(M), own = new Set([key(g)]);
+    if (seen.has(key(g))) continue;
+    seen.add(key(g));
+    let S = caps(g, cand.sa, cand.sb), dup = false;
+    for (let it = 0; it < 16; it++) {
+      both(S);
+      let moved = false, n0 = 0;
+      for (let k = 0; k < M; k++) { h[k] = S.ma[k] >= S.mb[k] ? 0 : 1; if (h[k] !== g[k]) moved = true; if (!h[k]) n0++; }
+      if (moved && n0 && n0 < M) {
+        const kh = key(h);
+        if (own.has(kh)) break;             // round in a circle: it stays where it is
+        if (seen.has(kh)) { dup = true; break; }
+        g.set(h); seen.add(kh); own.add(kh);
+        S = caps(g, S.ca, S.cb);
+        continue;
+      }
+      const w = Math.min(S.wa, S.wb), side = S.wa <= S.wb ? S.A : S.B, mc = S.wa <= S.wb ? S.ma : S.mb;
+      if (side.length < 2) break;
+      let next = null;
+      for (const k of side) {
+        if (mc[k] > w + 1e-9) continue;
+        h.set(g); h[k] ^= 1;
+        if (seen.has(key(h))) continue;
+        const T = caps(h, S.ca, S.cb);
+        if (Math.min(T.wa, T.wb) > w + 1e-9) { next = T; g.set(h); seen.add(key(g)); own.add(key(g)); break; }
+      }
+      if (!next) break;
+      S = next;
+    }
+    if (dup) continue;
+    both(S);
+    let w = 1, sum = 0;
+    for (let k = 0; k < M; k++) { const d = Math.max(S.ma[k], S.mb[k]); if (d < w) w = d; sum += deg(d); }
+    sols.push({ worst: deg(w), mean: sum / M, ca: S.ca, cb: S.cb });
+  }
+  const low = Math.min(...sols.map((q) => q.worst));
   let best = null;
-  for (const c of cuts) if (c.worst <= low + 3 && (!best || c.mean < best.mean)) best = c;
-  return [best.a, best.b].map((c) => ({ lon: c.lon, lat: c.lat })).sort((p, q) => p.lon - q.lon);
+  for (const q of sols) if (q.worst <= low + 0.5 && (!best || q.mean < best.mean)) best = q;
+  return [best.ca, best.cb];
 }
 // Where the globes go on the 1080x1920 story (its units): where the flat map
 // was, between the continent lines and the flags, each halo (1.2R) inside it;

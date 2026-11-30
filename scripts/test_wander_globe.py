@@ -634,7 +634,9 @@ const C = countryCentroids(), P = (isos) => isos.map((i) => C[i]);
 const far = (pts, cs) => Math.max(...pts.map((p) => Math.min(...cs.map((c) => Math.acos(Math.max(-1, Math.min(1, tgVec(p).reduce((s, v, k) => s + v * tgVec([c.lon, c.lat])[k], 0)))) / G_RAD))));
 T("split_empty", () => wlgSplit([]));
 T("split_europe", () => wlgSplit(P(["FR", "DE", "IT", "ES", "PT"])).length);
-T("split_one_centre", () => { const c = wlgSplit(P(["FR", "DE", "IT", "ES", "PT"]))[0]; return [c.lon, c.lat]; });
+T("split_one_centre", () => { const pts = P(["FR", "DE", "IT", "ES", "PT"]), c = wlgSplit(pts)[0];
+  let b = 180; for (let la = 20; la <= 70; la += 0.1) for (let lo = -30; lo <= 40; lo += 0.1) b = Math.min(b, far(pts, [{ lon: lo, lat: la }]));
+  return [c.lon, c.lat, far(pts, [c]), b]; });
 T("split_three", () => { const pts = P(["US", "FR", "JP"]), cs = wlgSplit(pts); return [cs.length, far(pts, cs), cs[0].lon < cs[1].lon]; });
 T("split_ring", () => { const pts = [...Array(12)].map((_, k) => [-180 + 30 * k, 0]), cs = wlgSplit(pts); return [cs.length, far(pts, cs)]; });
 T("split_world", () => { const pts = P(["IS","NO","AR","ZA","AU","JP","US","BR","IN","EG","NZ","CA","MX","TH","KE","PE","RU","CL","MA","FJ"]), cs = wlgSplit(pts); return far(pts, cs); });
@@ -658,7 +660,8 @@ T("svg_globe", () => { visited = new Set(["FR", "AQ"]); wishlist = new Set(["PE"
 T("svg_flat", () => { visited = new Set(["FR", "AQ"]); wishlist = new Set(["PE"]); const s = buildVisitedShareSVG("story", true).svg, s2 = buildVisitedShareSVG("story", true, false).svg;
   return { paths: (s.match(/<path/g) || []).length, legendWant: s.includes('fill="#fb923c"'), same: s === s2, globeDots: s.includes('fill="#f97316"') }; });
 T("svg_landscape", () => { const a = buildVisitedShareSVG("map", true).svg, b = buildVisitedShareSVG("map", true, true).svg; return a === b; });
-T("points", () => { visited = new Set(["FR", "GB-ENG", "AQ", "ZZ"]); wishlist = new Set(["GB", "PE", "FR"]); return wlgSharePoints().map((p) => p.join(",")); });
+T("points", () => { visited = new Set(["FR", "GB-ENG", "AQ", "ZZ"]); wishlist = new Set(["GB", "PE", "FR"]);
+  return wlgSharePoints().map((m) => [m[0].join(",") === C[["FR", "GB", "PE"][0]].join(",") ? "FR" : m[0].join(",") === C.GB.join(",") ? "GB" : m[0].join(",") === C.PE.join(",") ? "PE" : "?", m.length]); });
 T("globes", () => {
   // what downloadVisitedImage draws: one offscreen canvas per globe, round(2.4R x 2) square, copied at 2.4R
   visited = new Set(["US", "FR", "JP"]); wishlist = new Set(); const calls = [], made = [];
@@ -682,8 +685,9 @@ results.append(ok(J8 and not errs8, "jsc ran every Task 8 case %s" % (errs8 or "
 results.append(ok(G8("split_empty") == [] and G8("split_europe") == 1, "wlgSplit: nothing -> no globe; five European countries -> one globe %s %s"
                   % (G8("split_empty"), G8("split_europe"))))
 oc = G8("split_one_centre")
-results.append(ok(isinstance(oc, list) and -10 <= oc[0] <= 20 and oc[1] % 5 == 0 and 35 <= oc[1] <= 55,
-                  "its centre: the middle of their longitudes, a latitude on the 5° grid %s" % oc))
+results.append(ok(isinstance(oc, list) and -10 <= oc[0] <= 20 and 35 <= oc[1] <= 55 and oc[2] <= oc[3] + 0.05,
+                  "its centre: the smallest circle round them (farthest %.2f°, a 0.1° grid's best %.2f°) %s"
+                  % (oc[2] if isinstance(oc, list) else -1, oc[3] if isinstance(oc, list) else -1, oc)))
 s3 = G8("split_three")
 results.append(ok(isinstance(s3, list) and s3[0] == 2 and s3[1] < 80 and s3[2] is True,
                   "US, France, Japan: two globes, west first, nothing more than 80° from a centre %s" % s3))
@@ -734,9 +738,9 @@ results.append(ok(isinstance(sfl, dict) and sfl.get("paths", 0) > 150 and sfl.ge
                   "the flat story is as before through the two-argument call (and globe false) %s" % sfl))
 results.append(ok(G8("svg_landscape") is True, "the landscape card never takes the globes"))
 pt = G8("points")
-results.append(ok(isinstance(pt, list) and len(pt) == 3 and len(set(pt)) == 3,
-                  "the split's points: each Been and Want place's centroid once (England as the UK; Antarctica and "
-                  "places without a centroid left out) %s" % pt))
+results.append(ok(isinstance(pt, list) and [x[0] for x in pt] == ["FR", "GB", "PE"] and all(x[1] >= 1 for x in pt),
+                  "the split's marks: each Been and Want place once, its centroid first (England as the UK; Antarctica "
+                  "and places without a centroid left out) %s" % pt))
 gl = G8("globes")
 cal, drw = gl.get("calls") or [], gl.get("draws") or []
 want_cal = [[round(2.4 * 195 * 2), round(2.4 * 195 * 2), 195, 1.2 * 195, 2.4 * 195, "FR,JP,US"]] * 2
@@ -746,6 +750,287 @@ results.append(ok(gl.get("n") == 2 and cal == want_cal
                   "wlgShareGlobes: each globe drawn at SHARE_GLOBE_SCALE into its own canvas round(2.4R x 2) square "
                   "with the marks' colours, copied at 2.4R round its centre, smoothing high %s" % gl))
 
+
+# --- Round 20b: the share image's globe centres -----------------------------------------------------
+# wlgSplit picks the centres by minimax: the worst mark's angle from its globe's centre as small as it can be,
+# a big place counted by the edge of its main land (wlgExtent), its edge points pulled WLG_EDGE_SLACK (15°)
+# in; one globe when that worst is under WLG_ONE_MAX (45°). The shipped round 20 split is kept here, verbatim,
+# as the reference (OLD_SPLIT: it took each place's centroid).
+OLD_SPLIT = r"""
+function oldSplit(pts) {
+  if (!pts || !pts.length) return [];
+  const V = pts.map(tgVec), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const arc = (ix) => {                     // [middle, span] of the shortest arc covering ix's longitudes
+    const ls = ix.map((i) => pts[i][0]).sort((a, b) => a - b);
+    let gap = 360 - (ls[ls.length - 1] - ls[0]), start = ls[0];
+    for (let k = 1; k < ls.length; k++) if (ls[k] - ls[k - 1] > gap) { gap = ls[k] - ls[k - 1]; start = ls[k]; }
+    return [tgWrap(start + (360 - gap) / 2), 360 - gap];
+  };
+  const centre = (ix) => {                  // cos: the cosine of its farthest point's angle
+    const lon = arc(ix)[0], mlat = ix.reduce((t, i) => t + pts[i][1], 0) / ix.length;
+    let best = null;
+    for (let lat = -60; lat <= 60; lat += 5) {
+      const c = tgVec([lon, lat]);
+      let mn = 1;
+      for (const i of ix) { const d = dot(c, V[i]); if (d < mn) mn = d; }
+      if (!best || mn > best.cos + 1e-12 || (mn > best.cos - 1e-12 && Math.abs(lat - mlat) < Math.abs(best.lat - mlat)))
+        best = { lon, lat, cos: mn };
+    }
+    return best;
+  };
+  const all = pts.map((_, i) => i), one = centre(all);
+  if (arc(all)[1] <= 150 && one.cos > Math.cos(60 * G_RAD)) return [{ lon: one.lon, lat: one.lat }];
+  const cuts = [];
+  for (const L of new Set(pts.map((p) => p[0]))) {
+    const A = [], B = [];
+    for (const i of all) ((((pts[i][0] - L) % 360) + 360) % 360 < 180 ? A : B).push(i);
+    if (!A.length || !B.length) continue;
+    const a = centre(A), b = centre(B), va = tgVec([a.lon, a.lat]), vb = tgVec([b.lon, b.lat]);
+    let worst = 0, sum = 0;                 // degrees from each point to its nearer centre
+    for (const i of all) {
+      const d = Math.acos(Math.min(1, Math.max(dot(va, V[i]), dot(vb, V[i])))) / G_RAD;
+      if (d > worst) worst = d;
+      sum += d;
+    }
+    cuts.push({ worst, mean: sum / all.length, a, b });
+  }
+  if (!cuts.length) return [{ lon: one.lon, lat: one.lat }];
+  const low = Math.min(...cuts.map((c) => c.worst));
+  let best = null;
+  for (const c of cuts) if (c.worst <= low + 3 && (!best || c.mean < best.mean)) best = c;
+  return [best.a, best.b].map((c) => ({ lon: c.lon, lat: c.lat })).sort((p, q) => p.lon - q.lon);
+}
+"""
+results.append(ok(re.search(r"const WLG_ONE_MAX = 45, WLG_EDGE_SLACK = 15;", APP)
+                  and "function oldSplit" not in APP,
+                  "the split's two numbers: one globe under 45°, edges pulled 15° in"))
+DRIVER8B = r"""
+worldGeo = JSON.parse(read(WORLD_PATH));
+var R = {};
+function T(n, f) { try { R[n] = f(); } catch (e) { R[n] = { ERR: String(e) + " " + (e.stack || "").split("\n").slice(0, 3).join(" | ") }; } }
+const C = countryCentroids();
+const ISOS = Object.keys(C).filter((i) => i !== "AQ" && i !== "-99");
+const now = () => (typeof preciseTime === "function" ? preciseTime() * 1000 : Date.now());
+const r1 = (v) => Math.round(v * 10) / 10;
+const dotv = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const ang = (p, c) => Math.acos(Math.max(-1, Math.min(1, dotv(tgVec(p), tgVec([c.lon, c.lat]))))) / G_RAD;
+// the test's own pull: e moved d degrees toward c along their great circle (null within d)
+function pull(c, e, d) {
+  const A = tgVec(c), B = tgVec(e), t = Math.acos(Math.max(-1, Math.min(1, dotv(A, B))));
+  if (t <= d * G_RAD) return null;
+  const u = t - d * G_RAD, x = [0, 1, 2].map((i) => (Math.sin(t - u) * A[i] + Math.sin(u) * B[i]) / Math.sin(t));
+  return [Math.atan2(x[1], x[0]) / G_RAD, Math.atan2(x[2], Math.hypot(x[0], x[1])) / G_RAD];
+}
+const pulled = (m) => [m[0]].concat(m.slice(1).map((e) => pull(m[0], e, 15)).filter(Boolean));
+const mAng = (m, c) => Math.max(...m.map((p) => ang(p, c)));
+const worstOf = (marks, cs) => Math.max(...marks.map((m) => Math.min(...cs.map((c) => mAng(m, c)))));   // each whole on its nearer globe
+// obj: the split's own measure (centroids, edges pulled 15° in); cen: centroids alone; full: edges in full;
+// rim: any extent point's angle from the NEARER centre (90+ = round the back of both)
+const meas = (full, cs) => ({ obj: worstOf(full.map(pulled), cs), cen: worstOf(full.map((m) => [m[0]]), cs), full: worstOf(full, cs),
+  rim: Math.max(...full.map((m) => Math.max(...m.map((p) => Math.min(...cs.map((c) => ang(p, c))))))) });
+const markOf = (iso) => wlgMarkPts([iso])[0];
+const sideOf = (iso, cs) => { const m = pulled(markOf(iso)), a = cs.map((c) => mAng(m, c)); return a.indexOf(Math.min(...a)); };
+const brute1 = (marks) => { let b = 180, at = null;           // the best single centre on a 1° grid, |lat| <= 60
+  for (let la = -60; la <= 60; la++) for (let lo = -180; lo < 180; lo++) { const c = { lon: lo, lat: la }, w = Math.max(...marks.map((m) => mAng(m, c))); if (w < b) { b = w; at = c; } }
+  return [r1(b), at]; };
+const OUT = (cs) => cs.map((c) => [r1(c.lon), r1(c.lat)]);
+const run = (isos) => { const full = wlgMarkPts(isos), cs = wlgSplit(full), old = oldSplit(full.map((m) => m[0])), M = meas(full, cs), O = meas(full, old);
+  return { n: cs.length, cs: OUT(cs), obj: r1(M.obj), cen: r1(M.cen), full: r1(M.full), rim: r1(M.rim),
+           old: { n: old.length, cs: OUT(old), obj: r1(O.obj), cen: r1(O.cen), full: r1(O.full), rim: r1(O.rim) }, _cs: cs }; };
+const LIST = ["AR","AT","BS","BO","BA","BR","CA","CL","CN","CO","CZ","DO","GB-ENG","FR","DE","GR","GT","HU","IS","IT",
+  "JP","MX","MA","PE","PL","PT","PR","SK","ES","SE","CH","TH","US","VN"], WANT = ["NZ", "KE", "PE"];
+T("fx_a", () => { const r = run(LIST.concat(WANT));
+  r.amer = [...new Set(["US","CA","MX","BR","AR","CL","PE","CO","BO","GT","DO","BS","PR"].map((i) => sideOf(i, r._cs)))];
+  r.asia = [...new Set(["CN","JP","TH","VN","KE","NZ"].map((i) => sideOf(i, r._cs)))]; delete r._cs; return r; });
+T("fx_b", () => { const isos = ["US","CA","MX","JP"], r = run(isos);
+  r.na = [...new Set(["US","CA","MX"].map((i) => sideOf(i, r._cs)))]; r.jp = sideOf("JP", r._cs);
+  r.jpOff = r1(ang(C.JP, r._cs[r.jp])); r.one = brute1(wlgMarkPts(isos).map(pulled)); delete r._cs; return r; });
+T("fx_c", () => { const r = run(["FR","DE","IT","ES","PT","NL","BE","AT","CH","GR"]); delete r._cs; return r; });
+T("fx_d", () => { const f = run(["FR"]), u = run(["US"]), ru = run(["RU"]);
+  const fo = r1(ang(C.FR, f._cs[0])); [f, u, ru].forEach((x) => delete x._cs); return { fr: f, frOff: fo, us: u, ru }; });
+T("fx_e", () => { const r = run(["ES","NZ"]); delete r._cs; return r; });
+// lists people have: how many globes each gets, and its worst
+T("fx_real", () => { const L = { usEurope: ["US","GB","FR","IT","ES"], safariEurope: ["KE","TZ","ZA","GB","FR"], usOnly: ["US"],
+    northAmerica: ["US","CA","MX"], seAsiaAu: ["TH","VN","KH","LA","MY","SG","ID","AU"], eastAsiaOceania: ["JP","KR","CN","TH","AU","NZ"],
+    americas: ["MX","US","CA","BR","AR","PE"], pacific: ["AU","NZ","FJ","US"] }, out = {};
+  for (const [k, isos] of Object.entries(L)) { const r = run(isos); out[k] = [r.n, r.obj, r.rim]; }
+  return out; });
+T("fx_f", () => { visited = new Set(); wishlist = new Set(); const calls = [];
+  const gd = globeDraw; globeDraw = (cv, view) => calls.push([r1(view.lon), r1(view.lat)]);
+  const ctx = { drawImage() {} }; let n = 0; try { n = wlgShareGlobes(ctx); } finally { globeDraw = gd; }
+  const w = wlgCentre([], travelOrigin()); return { split: wlgSplit([]), marks: wlgSharePoints().length, n, calls, want: [r1(w.lon), r1(w.lat)] }; });
+T("extents", () => { const X = {}; for (const i of Object.keys(C)) X[i] = wlgExtent(i); const pt = (iso) => X[iso] || [];
+  const big = Object.keys(X).filter((i) => X[i].slice(1).some((p) => ang(p, { lon: X[i][0][0], lat: X[i][0][1] }) > 15)).sort();
+  return { usAlaska: pt("US").some((p) => p[0] < -140 && p[1] > 55), usHawaii: pt("US").some((p) => p[1] < 23),
+           frGuiana: pt("FR").some((p) => p[0] < -6), caNorth: pt("CA").some((p) => p[1] > 65),
+           idWide: pt("ID").some((p) => p[0] < 100) && pt("ID").some((p) => p[0] > 135),
+           small: ["BE","SG","KI","FJ","MT","PF","FM","BQ"].map((i) => (X[i] || []).length), none: wlgExtent("ZZ"),
+           first: Object.keys(X).every((i) => X[i][0] === C[i]), far: r1(Math.max(...Object.keys(X).map((i) => Math.max(...X[i].map((p) => ang(p, { lon: X[i][0][0], lat: X[i][0][1] })))))),
+           n: Object.keys(X).length, big }; });
+T("pull", () => { const P = (c, e) => { const a = tgVec(c), b = tgVec(e), v = wlgPull(a, b, Math.acos(Math.min(1, dotv(a, b))), 15 * G_RAD);
+    return v && [r1(Math.atan2(v[1], v[0]) / G_RAD), r1(Math.atan2(v[2], Math.hypot(v[0], v[1])) / G_RAD), r1(Math.hypot(...v) * 1e6) / 1e6]; };
+  return [P([0, 0], [20, 0]), P([0, 0], [10, 0]), P([0, 0], [0, 40]), P([170, 0], [-170, 0])]; });
+// the split with every edge pulled 15° in and nothing else (wlgSplit's first pass) -> { the true points' rim, the centres }
+const firstPass = (full) => { const X = [], Y = [], Z = [], of = [];
+  for (const m of full) { of.push(X.length); for (const p of pulled(m)) { const v = tgVec(p); X.push(v[0]); Y.push(v[1]); Z.push(v[2]); } }
+  of.push(X.length);
+  const cs = wlgSplitPts(Float64Array.from(X), Float64Array.from(Y), Float64Array.from(Z), Int32Array.from(of))
+    .map((c) => ({ lon: Math.atan2(c[1], c[0]) / G_RAD, lat: Math.asin(Math.max(-1, Math.min(1, c[2]))) / G_RAD }));
+  return meas(full, cs).rim; };
+T("cap", () => { let s = 99; const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+  let bad = 0, worstGain = 0;
+  for (let t = 0; t < 60; t++) {
+    const c0 = [-180 + 360 * rnd(), -45 + 90 * rnd()], spread = 5 + 60 * rnd(), n = 2 + Math.floor(rnd() * 40), pts = [];
+    while (pts.length < n) { const p = [c0[0] + (rnd() - 0.5) * 3 * spread, Math.max(-85, Math.min(85, c0[1] + (rnd() - 0.5) * 2 * spread))];
+      if (ang(p, { lon: c0[0], lat: c0[1] }) <= spread) pts.push([tgWrap(p[0]), p[1]]); }
+    const Xs = new Float64Array(n), Ys = new Float64Array(n), Zs = new Float64Array(n), of = new Int32Array(n + 1), ix = [];
+    pts.forEach((p, i) => { const v = tgVec(p); Xs[i] = v[0]; Ys[i] = v[1]; Zs[i] = v[2]; of[i] = i; ix.push(i); }); of[n] = n;
+    const v = wlgCap(Xs, Ys, Zs, of, ix), c = { lon: Math.atan2(v[1], v[0]) / G_RAD, lat: Math.asin(v[2]) / G_RAD };
+    if (Math.abs(c.lat) > 59.9) continue;                       // held at 60°: not the free optimum
+    const w = Math.max(...pts.map((p) => ang(p, c)));
+    for (let k = 0; k < 16; k++) { const a = k * Math.PI / 8, q = { lon: c.lon + 0.05 * Math.cos(a) / Math.cos(c.lat * G_RAD), lat: c.lat + 0.05 * Math.sin(a) };
+      const g = w - Math.max(...pts.map((p) => ang(p, q))); if (g > worstGain) worstGain = g; if (g > 1e-6) bad++; } }
+  return { bad, worstGain }; });
+T("cap_held", () => { const pts = [[0, 75], [120, 75], [-120, 75]], n = 3, Xs = new Float64Array(n), Ys = new Float64Array(n), Zs = new Float64Array(n), of = new Int32Array([0, 1, 2, 3]);
+  pts.forEach((p, i) => { const v = tgVec(p); Xs[i] = v[0]; Ys[i] = v[1]; Zs[i] = v[2]; });
+  const v = wlgCap(Xs, Ys, Zs, of, [0, 1, 2]); return r1(Math.asin(v[2]) / G_RAD); });
+// mainland: every vertex of each place's largest polygon (countryCentroids' choice), as unit vectors, once
+const LAND = {};
+for (const f of worldGeo.features) { const polys = f.geometry.type === "MultiPolygon" ? f.geometry.coordinates : [f.geometry.coordinates];
+  let best = null, ba = -1; for (const p of polys) { let a = 0; const r = p[0]; for (let i = 0; i < r.length - 1; i++) a += r[i][0] * r[i + 1][1] - r[i + 1][0] * r[i][1]; a = Math.abs(a); if (a > ba) { ba = a; best = r; } }
+  if (best && !LAND[f.properties.iso]) LAND[f.properties.iso] = best.map(tgVec); }
+// the fuzz's lists: the round 20 gate's generator (GATE: its float product loses bits, so its lists repeat every
+// 306 after the 225th, about 530 different lists in 1500) or the same LCG done exactly in 32 bits (1500 different)
+function FUZZ(gate) {
+  let seed = 12345; const rnd = gate ? () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+    : () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) / 16777216; };
+  const seen = new Set();
+  const D = { objN: [], objO: [], cenN: [], cenO: [], fullN: [], fullO: [], rimN: [], rimO: [], landN: [], ms: [], msOld: [] };
+  let one = 0, worseObj = 0, worseCen = 0, worseFull = 0, worst = null, ex = { obj: null, cen: null }, retry = { n: 0, before: 0, after: 0, worse: 0, fewest: 999 };
+  for (let t = 0; t < 1500; t++) {
+    const k = 1 + Math.floor(rnd() * (t % 3 === 0 ? 120 : 30)), pick = new Set();
+    while (pick.size < k) pick.add(ISOS[Math.floor(rnd() * ISOS.length)]);
+    const list = [...pick], full = wlgMarkPts(list);
+    seen.add(list.slice().sort().join());
+    const t0 = now(), cs = wlgSplit(full), t1 = now(), old = oldSplit(full.map((m) => m[0])), t2 = now();
+    const N = meas(full, cs), O = meas(full, old), CV = cs.map((c) => tgVec([c.lon, c.lat]));
+    let land = 0;
+    for (const iso of list) for (const v of (LAND[GUIDE_PARENT[iso] || iso] || [])) { let b = -1; for (const c of CV) b = Math.max(b, dotv(c, v)); land = Math.max(land, Math.acos(Math.max(-1, Math.min(1, b))) / G_RAD); }
+    D.objN.push(N.obj); D.objO.push(O.obj); D.cenN.push(N.cen); D.cenO.push(O.cen); D.fullN.push(N.full); D.fullO.push(O.full);
+    D.rimN.push(N.rim); D.rimO.push(O.rim); D.landN.push(land); D.ms.push(t1 - t0); D.msOld.push(t2 - t1);
+    if (cs.length === 1) one++;
+    if (N.obj > O.obj + 1) { worseObj++; if (!ex.obj) ex.obj = [t, r1(N.obj), r1(O.obj), list.slice(0, 8).join(",")]; }
+    if (N.cen > O.cen + 1) { worseCen++; if (!ex.cen || N.cen - O.cen > ex.cen[1] - ex.cen[2]) ex.cen = [t, r1(N.cen), r1(O.cen), list.length, list.slice(0, 8).join(",")]; }
+    if (N.full > O.full + 1) worseFull++;
+    if (!worst || N.rim > worst[0]) worst = [r1(N.rim), list.length, list.slice(0, 8).join(",")];
+    const r15 = firstPass(full);            // a true point 89° or more out after the first pass: the split was redone
+    if (r15 >= 89) { retry.n++; retry.before = Math.max(retry.before, r15); retry.after = Math.max(retry.after, N.rim); retry.fewest = Math.min(retry.fewest, full.length); if (N.rim > r15 + 1e-9) retry.worse++; }
+  }
+  const q = (a, p) => { const s = a.slice().sort((x, y) => x - y); return r1(s[Math.min(s.length - 1, Math.floor(p * s.length))]); };
+  const dist = {};
+  for (const [k2, a] of Object.entries(D)) dist[k2] = [q(a, 0.5), q(a, 0.9), q(a, 0.95), q(a, 0.99), r1(Math.max(...a))];
+  return { one, two: 1500 - one, distinct: seen.size, worseObj, worseCen, worseFull, ex, worstRim: worst, retry, dist }; }
+T("fuzz", () => FUZZ(false));
+T("fuzz_gate", () => FUZZ(true));
+T("timing", () => { const m = wlgMarkPts(ISOS.slice(0, 200)), ts = [];
+  for (let i = 0; i < 20; i++) { const t0 = now(); wlgSplit(m); ts.push(now() - t0); }
+  const s = ts.slice().sort((a, b) => a - b); return { marks: m.length, first: r1(ts[0]), median: r1(s[10]), max: r1(s[19]) }; });
+T("determinism", () => { const a = wlgMarkPts(LIST.concat(WANT)), b = wlgMarkPts(ISOS.slice(0, 150));
+  return JSON.stringify(wlgSplit(a)) === JSON.stringify(wlgSplit(a)) && JSON.stringify(wlgSplit(b)) === JSON.stringify(wlgSplit(b)); });
+print(JSON.stringify(R));
+"""
+t8b0 = __import__("time").time()
+r8b = jsc_run(HARNESS + "\n" + APP + "\n" + OLD_SPLIT + "\n" + DRIVER8B.replace("WORLD_PATH", json.dumps(P("public", "world.geojson"))), 600)
+try:
+    J8B = json.loads(r8b.stdout.strip().splitlines()[-1])
+except Exception:
+    J8B = {}
+    print("jsc output (round 20b):", r8b.stdout[-1500:], r8b.stderr[-1500:])
+G8B = lambda k: J8B.get(k) if J8B.get(k) is not None else {}
+errs8b = {k: v["ERR"] for k, v in J8B.items() if isinstance(v, dict) and "ERR" in v}
+results.append(ok(J8B and not errs8b, "jsc ran every round 20b case (%.1f s) %s" % (__import__("time").time() - t8b0, errs8b or "")))
+fa = G8B("fx_a")
+results.append(ok(fa.get("n") == 2 and isinstance(fa.get("obj"), (int, float)) and fa["obj"] <= 66 and len(fa.get("amer") or []) == 1
+                  and len(fa.get("asia") or []) == 1 and fa["amer"] != fa["asia"] and fa.get("rim", 99) < 90,
+                  "(a) the 34 Been + 3 Want seed: two globes, the worst %s° (was %s°; centroids alone %s°, was %s°; edges in "
+                  "full %s°, was %s°), the Americas on one globe and Kenya, Asia and New Zealand on the other %s"
+                  % (fa.get("obj"), (fa.get("old") or {}).get("obj"), fa.get("cen"), (fa.get("old") or {}).get("cen"),
+                     fa.get("full"), (fa.get("old") or {}).get("full"), fa)))
+fb = G8B("fx_b")
+results.append(ok(fb.get("n") == 2 and fb.get("obj", 99) <= 25 and len(fb.get("na") or []) == 1 and fb["na"][0] != fb.get("jp")
+                  and fb.get("jpOff", 99) <= 1 and (fb.get("one") or [0])[0] >= 45,
+                  "(b) US, Canada, Mexico + Want Japan: the best single globe has a mark %s° out (45 or more), so two "
+                  "globes, North America on one and Japan at the other's centre; the worst %s° (was one globe at %s, "
+                  "the worst %s°) %s" % ((fb.get("one") or [None])[0], fb.get("obj"), (fb.get("old") or {}).get("cs"),
+                                         (fb.get("old") or {}).get("obj"), fb)))
+fc8 = G8B("fx_c")
+results.append(ok(fc8.get("n") == 1 and fc8.get("obj", 99) < 20,
+                  "(c) ten European countries with Greece: one globe, the worst %s° %s" % (fc8.get("obj"), fc8)))
+fd = G8B("fx_d")
+results.append(ok((fd.get("fr") or {}).get("n") == 1 and fd.get("frOff", 99) <= 0.5 and (fd.get("us") or {}).get("n") == 1
+                  and (fd.get("us") or {}).get("full", 99) <= (fd.get("us") or {}).get("obj", 0) + 15
+                  and (fd.get("ru") or {}).get("n") == 1,
+                  "(d) one country: one globe; France's on its centroid (%s° off); the US's round the lower 48 and Alaska "
+                  "(%s, its edges %s° out), Russia's %s %s" % (fd.get("frOff"), (fd.get("us") or {}).get("cs"),
+                  (fd.get("us") or {}).get("full"), (fd.get("ru") or {}).get("cs"), fd)))
+fe = G8B("fx_e")
+results.append(ok(fe.get("n") == 2 and fe.get("full", 99) <= 10 and fe.get("cen", 99) <= 10,
+                  "(e) Spain + New Zealand (antipodes): two globes, each place within %s° of its centre (edges in full) %s"
+                  % (fe.get("full"), fe)))
+fr8 = G8B("fx_real")
+results.append(ok(isinstance(fr8, dict) and [fr8.get(k, [0])[0] for k in ("usEurope", "safariEurope", "usOnly", "northAmerica", "seAsiaAu")] == [1] * 5
+                  and [fr8.get(k, [0])[0] for k in ("eastAsiaOceania", "americas", "pacific")] == [2] * 3
+                  and all(v[2] < 60 for v in fr8.values()),
+                  "lists people have, [globes, worst, edges in full]: the US with western Europe, a safari with Europe, the US "
+                  "alone, North America and Southeast Asia with Australia one globe; East Asia with Oceania, the Americas and "
+                  "the Pacific two; nothing past 60° %s" % fr8))
+ff = G8B("fx_f")
+results.append(ok(ff.get("split") == [] and ff.get("marks") == 0 and ff.get("n") == 1 and ff.get("calls") == [ff.get("want")],
+                  "(f) nothing marked: no split, one globe facing the From country as before %s" % ff))
+ex8 = G8B("extents")
+results.append(ok(ex8.get("usAlaska") is True and ex8.get("usHawaii") is False and ex8.get("frGuiana") is False
+                  and ex8.get("caNorth") is True and ex8.get("idWide") is True and ex8.get("small") == [1] * 8
+                  and ex8.get("first") is True and ex8.get("far", 99) < 60 and "none" in ex8 and ex8["none"] is None,
+                  "wlgExtent: the centroid first, then the edge of the main land: Alaska in, Hawaii and French Guiana out, "
+                  "Canada's north, Indonesia from Sumatra to Papua; small places and archipelagos the centroid alone; "
+                  "places whose edges count (past 15°): %s %s" % (ex8.get("big"), {k: v for k, v in ex8.items() if k != "big"})))
+pl = G8B("pull")
+results.append(ok(pl == [[5, 0, 1], None, [0, 25, 1], [175, 0, 1]],
+                  "wlgPull: an edge moved 15° in toward its centroid along their great circle (a unit vector), none "
+                  "within 15° (across the dateline too) %s" % pl))
+cp = G8B("cap")
+results.append(ok(cp.get("bad") == 0, "wlgCap: the smallest circle (no 0.05° move of its centre lowers its farthest point, 60 random "
+                  "sets) %s" % cp))
+results.append(ok(G8B("cap_held") == 60, "wlgCap holds the centre within 60° of the equator %s" % G8B("cap_held")))
+for fzk, fzname in (("fuzz", "1500 random lists"), ("fuzz_gate", "the round 20 gate's 1500 lists")):
+    fz = G8B(fzk)
+    dz = fz.get("dist") or {}
+    results.append(ok(fz.get("worseObj") == 0 and dz.get("objN") and dz["objN"][2] < dz["objO"][2] and dz["objN"][4] < dz["objO"][4],
+                      "%s (%s different): the worst mark (the split's own measure) never more than 1° worse than the "
+                      "round 20 split's, p95 and max lower: new p50/p90/p95/p99/max %s, old %s; one globe %s, two %s"
+                      % (fzname, fz.get("distinct"), dz.get("objN"), dz.get("objO"), fz.get("one"), fz.get("two"))))
+    rt = fz.get("retry") or {}
+    results.append(ok(rt.get("n", 0) > 0 and rt.get("worse") == 0 and rt.get("after", 99) < 89 and rt.get("fewest", 0) > 40,
+                      "%s: the %s lists whose first pass (edges pulled 15° in) left a true point %.2f° out at worst are "
+                      "split again with less pull: every one now under 89° (worst %.2f°), none worse, none of 40 places or "
+                      "fewer %s"
+                      % (fzname, rt.get("n"), rt.get("before", -1), rt.get("after", -1), rt)))
+    results.append(ok(dz.get("rimN") and dz["rimN"][4] < 90 and dz.get("landN") and dz["landN"][4] < 90,
+                      "%s: nothing marked round the back of both globes: every extent point %s and every mainland vertex "
+                      "%s (p50/p90/p95/p99/max) under 90° from the nearer centre (the round 20 split's extent points: %s) "
+                      "worst list %s" % (fzname, dz.get("rimN"), dz.get("landN"), dz.get("rimO"), fz.get("worstRim"))))
+    results.append(ok(dz.get("fullN") and dz["fullN"][2] < dz["fullO"][2] and dz["fullN"][4] < dz["fullO"][4]
+                      and dz.get("cenN") and dz["cenN"][0] <= dz["cenO"][0] and dz["cenN"][1] <= dz["cenO"][1],
+                      "%s, other measures: edges in full new %s vs old %s (%s lists more than 1° worse); centroids alone "
+                      "new %s vs old %s, better to p90 (%s lists more than 1° worse, worst %s: the price of keeping big "
+                      "countries' edges in front)" % (fzname, dz.get("fullN"), dz.get("fullO"), fz.get("worseFull"),
+                                                      dz.get("cenN"), dz.get("cenO"), fz.get("worseCen"), (fz.get("ex") or {}).get("cen"))))
+dz = (G8B("fuzz") or {}).get("dist") or {}
+tm = G8B("timing")
+results.append(ok(tm.get("marks") == 200 and tm.get("max", 99) <= 20,
+                  "200 places split in %s ms at most under jsc (first %s, median %s; random lists p50/p95/max %s ms, the "
+                  "round 20 split %s ms)" % (tm.get("max"), tm.get("first"), tm.get("median"), dz.get("ms"), dz.get("msOld"))))
+results.append(ok(G8B("determinism") is True, "the same marks give the same centres"))
 
 # --- Task 9: the two anonymous pings -------------------------------------------------------------
 wc = (re.search(r"^function wlCount\(ev\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
