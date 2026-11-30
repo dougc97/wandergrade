@@ -69,6 +69,10 @@
     // came and took Hidden gems and the map row with it (CLS 0.057 at 768).
     try{var pc=q.get("pc")||localStorage.getItem("fx_pickcount");
       if(pc==="10"||pc==="20")document.documentElement.setAttribute("data-pc",pc);}catch(e){}
+    // The Wander List's remembered 🌍 Globe view: its near-square box (styles.css
+    // html[data-wlv]) from first paint, so a returning Globe visitor never sees
+    // the map box grow. Only the exact "globe"; anything else is Map, the default.
+    try{if(localStorage.getItem("wg_wlview")==="globe")document.documentElement.setAttribute("data-wlv","globe")}catch(e){}
     // The header buttons app.js reveals, decided now so the header is its
     // final height at first paint (each late button re-wrapped the title and
     // moved the whole tab below: +62px at 768-895). A signed-in visitor's

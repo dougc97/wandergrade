@@ -13928,6 +13928,13 @@ function buildVisited() {
       if (dy) window.scrollBy(0, dy);
     }
   });
+  // The Map | 🌍 Globe switch, made before the first render puts it in the map,
+  // and the capture-phase press listeners that keep it out of attachMapZoom's
+  // reach (wlgPress, wlgRelease). Once: #visitedMap itself is never replaced.
+  wlgUI();
+  $("visitedMap").addEventListener("pointerdown", wlgPress, true);
+  $("visitedMap").addEventListener("pointerup", wlgRelease, true);
+  $("visitedMap").addEventListener("pointercancel", wlgRelease, true);
   $("visitedChips").addEventListener("click", (e) => {
     const chip = e.target.closest(".rm");
     if (chip) {   // remove from whichever list it's in
@@ -14006,6 +14013,109 @@ function clearActiveList() {
 // The old blue was almost the small globe's ocean. scripts/test_want_colour.py.
 const VISITED_COLOR = "#0a7d28", WISH_COLOR = "#d9480f";
 const WISH_GLOBE_RGB = [249, 115, 22];   // #f97316
+
+// ---- Wander List: Map | 🌍 Globe (round 20) ---------------------------------
+// html[data-wlv="globe"] is the one source of truth for the view: index.html's
+// head script sets it before first paint from localStorage wg_wlview (only the
+// exact "globe"; Map is the default), and the switch sets it after. CSS keys
+// the taller box, the hidden flat svg and the hidden ＋/－ off it. drawMap,
+// startGlobe and drawGlobe are never touched: drawMap rewrites #visitedMap's
+// contents on every render, so the switch is put back after each one
+// (wlgAttach). The globe itself lives in wlgShow (round 20 Task 7).
+const _wlg = { ui: null, btns: null, uiPtr: null };   // the switch, its two buttons, a press on it
+function wlView() { return document.documentElement.getAttribute("data-wlv") === "globe" ? "globe" : "map"; }
+function wlgShow() {}
+// The switch: a real two-option control (radiogroup + roving tabindex), made once.
+function wlgUI() {
+  if (_wlg.ui) return _wlg.ui;
+  const ui = document.createElement("div");
+  ui.className = "wlview";
+  ui.setAttribute("role", "radiogroup");
+  ui.setAttribute("aria-label", "View");
+  const mk = (v) => {
+    const b = document.createElement("button");
+    b.setAttribute("type", "button");
+    b.setAttribute("role", "radio");
+    b.dataset.v = v;
+    ui.appendChild(b);
+    return b;
+  };
+  _wlg.btns = { map: mk("map"), globe: mk("globe") };
+  _wlg.btns.map.textContent = "Map";
+  _wlg.btns.globe.innerHTML = '<span aria-hidden="true">🌍 </span>Globe';   // named "Globe"
+  // The press itself is stopped before attachMapZoom (wlgPress); the click is
+  // the switch's alone.
+  ui.onclick = (e) => {
+    const b = wlgBtnOf(e.target);
+    if (!b) return;
+    e.stopPropagation();
+    setWlView(b.dataset.v);
+  };
+  ui.onkeydown = wlgKey;
+  _wlg.ui = ui;
+  wlgSync();
+  return ui;
+}
+function wlgBtnOf(t) {
+  if (!_wlg.btns || !t) return null;
+  for (const b of [_wlg.btns.map, _wlg.btns.globe]) if (b === t || b.contains(t)) return b;
+  return null;
+}
+function wlgSync() {
+  if (!_wlg.btns) return;
+  const v = wlView();
+  for (const k of ["map", "globe"]) {
+    _wlg.btns[k].setAttribute("aria-checked", String(k === v));
+    _wlg.btns[k].setAttribute("tabindex", k === v ? "0" : "-1");
+  }
+}
+// Any arrow selects and focuses the other option (two options: next and
+// previous are the same one).
+function wlgKey(e) {
+  if (!/^Arrow(Left|Right|Up|Down)$/.test(e.key)) return;
+  const b = wlgBtnOf(e.target);
+  if (!b) return;
+  e.preventDefault();
+  const v = b.dataset.v === "globe" ? "map" : "globe";
+  setWlView(v);
+  _wlg.btns[v].focus();
+}
+function setWlView(v) {
+  const de = document.documentElement;
+  if (v === "globe") de.setAttribute("data-wlv", "globe"); else de.removeAttribute("data-wlv");
+  try { if (v === "globe") localStorage.setItem("wg_wlview", "globe"); else localStorage.removeItem("wg_wlview"); } catch (e) {}
+  wlgSync();
+  if (v === "globe") wlgShow();
+}
+// Capture phase on #visitedMap, so it runs before attachMapZoom's handlers:
+// a press on the switch never starts a pan (once a continent chip has zoomed
+// the map, a press that moves 6px is a pan, and its click guard eats the
+// click), and clears that guard.
+function wlgPress(e) {
+  const host = e.currentTarget || $("visitedMap");
+  if (_wlg.ui && _wlg.ui.contains(e.target)) {
+    host._dragJustHappened = false;
+    _wlg.uiPtr = e.pointerId;
+    e.stopPropagation();
+  }
+}
+// ... and that press's release: attachMapZoom's pointerup re-arms the click
+// guard from its own last gesture (a pan earlier, not reset by a press it
+// never saw), which would eat the switch's click.
+function wlgRelease(e) {
+  if (_wlg.uiPtr === null || e.pointerId !== _wlg.uiPtr) return;
+  _wlg.uiPtr = null;
+  (e.currentTarget || $("visitedMap"))._dragJustHappened = false;
+  e.stopPropagation();
+}
+// After every drawMap: the switch back inside the host, and the globe drawn
+// when Globe is on (a saved Globe choice draws on buildVisited's first render).
+function wlgAttach(host) {
+  if (!host || !_wlg.ui) return;
+  host.appendChild(_wlg.ui);
+  if (wlView() === "globe") wlgShow();
+}
+
 function renderVisited() {
   // The first-paint floor under the stats and chips (html[data-vis], set
   // from localStorage before this tab was parsed; styles.css) has done its
@@ -14033,6 +14143,7 @@ function renderVisited() {
     return { fill: "#e0e4e8",
       title: f.properties.name + " — click to mark " + (visitMode === "visited" ? "been" : "want to go") };
   }, "Your travel map");
+  wlgAttach($("visitedMap"));
   // an active continent filter (click a % chip) narrows the country chips too
   const inFilter = (iso) => !contFilter || continentOf(iso) === contFilter;
   // flag + name, like the bulk-add chips: this list is the one place each

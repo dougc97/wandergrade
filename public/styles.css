@@ -733,6 +733,25 @@ html[data-theme="dark"] .chdown, html[data-theme="dark"] .fxmark.fxup { color: #
   background: none; border-radius: 0; }
 .map .mapzoom button svg path, html[data-theme] .map .mapzoom button svg path,
 .map .mapzoom button svg path:hover { fill: none; stroke: currentColor; stroke-width: 2.2; cursor: pointer; }
+/* The Wander List's Map | 🌍 Globe switch (app.js _wlg.ui, put back inside
+   #visitedMap after every drawMap, so it goes into full screen with the map).
+   A card pill with the zoom buttons' 1px line and 32px height; the checked
+   option in the site green, held 3px inside the pill by a card-coloured ring
+   (the .vsave look: flush, it ran into a marked country's same green).
+   Phones: top right, just left of ⌂/⛶ (right 10 + 32 + an 8px gap). From
+   561px "Save this map" (.vsave) holds that spot, so the switch sits at the
+   bottom of the box, centred over the South Atlantic (lon -20 = 44.4%).
+   Absolute, so it moves nothing. */
+.wlview { position: absolute; z-index: 5; display: flex; height: 32px; border-radius: 8px;
+  background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
+.wlview button { font: inherit; font-weight: 700; font-size: 14px; line-height: 1; height: 32px;
+  padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--ink);
+  white-space: nowrap; cursor: pointer; }
+.wlview button[aria-checked="true"] { background: var(--green-fill); color: #fff;
+  box-shadow: inset 0 0 0 1px var(--line), inset 0 0 0 3px var(--card); }
+.wlview button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+@media (max-width: 560px) { .wlview { top: 10px; right: 50px; } }
+@media (min-width: 561px) { .wlview { left: 44.4%; bottom: 10px; transform: translateX(-50%); } }
 
 /* Full-screen map (openMapFullscreen): the map element moves into this
    overlay. Above the page and its sticky bits, below tooltips (.wgtip 2000)
@@ -2194,8 +2213,22 @@ html[data-theme="dark"] .bars .col.best .fill { outline-color: var(--gray); }
 .vrow { margin-top: 10px; }
 /* The map and its "Save this map" button (.vsave, below) in one box: the
    button's corner is measured from the map's, and the box is the grid cell. */
-.vmapwrap { position: relative; }
+.vmapwrap { position: relative; container-type: inline-size; }
 .vmapwrap > .map { margin-top: 0; }
+/* 🌍 Globe view (html[data-wlv], set before first paint from wg_wlview by
+   index.html's head script, then by the switch): a near-square box, as tall
+   as the map is wide up to 480px (100cqw = .vmapwrap's width; 360px where
+   container units are missing), so a remembered Globe choice paints at its
+   final height and only the reader's own press moves what is below. Full
+   screen sizes it by the stage. The flat map's svg stays in the DOM (drawMap
+   owns it) but hidden; ＋/－ mean nothing on a globe, even in full screen.
+   The box wears the flat map's own background (it came from the svg), so it
+   reads as the map box before the globe draws into it. */
+html[data-wlv="globe"] #visitedMap { aspect-ratio: auto; height: 360px; height: min(100cqw, 480px);
+  background: var(--mapbg); border-radius: 8px; }
+html[data-wlv="globe"] .mapfs #visitedMap { height: auto; }
+html[data-wlv="globe"] #visitedMap > svg { display: none; }
+html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"], html[data-wlv="globe"] #visitedMap .mapzoom [data-z="out"] { display: none; }
 @media (min-width: 900px) {
   .vrow { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 18px; align-items: start; }
   .vrow > .visitedstats { margin-top: 0; }
