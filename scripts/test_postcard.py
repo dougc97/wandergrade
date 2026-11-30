@@ -27,10 +27,22 @@ What it holds the code to:
     resolves null and is asked again on the next open;
   * the grade tables' click (pcRowClick): a row, a badge or the name opens
     the postcard; cmd/ctrl/shift/middle on the name is left to the browser;
-  * the globe badge (round 16): one aria-hidden 144px canvas.pcglobe inside
-    a row postcard's .pcphoto, none on a map card; styles.css puts it 72x72
-    6px in from the bottom-left, under the credit ⓘ, taking no taps, and
-    centres the flag right of it above 600px; pcRender draws it, still.
+  * the globe badge (round 16, moved in round 18): one aria-hidden
+    canvas.pcglobe in a row postcard, outside its photo box (after the words,
+    before the ✕), none on a map card; styles.css shows it from 960px as a
+    fixed 96-112px box in the card's right-hand space, narrower as a 72px
+    badge over the photo's bottom-left corner (beside the words 601-959px,
+    the flag then centred right of it; the strip on top at 600px and
+    below), under the credit ⓘ, taking no taps; pcRender draws it, still,
+    from globeBadge's cache (per country, screen density and size), at the
+    size shown;
+  * the facts' ⓘ (round 18): on a row postcard, at the end of the facts line
+    right after the last fact (before any held empty line), one, with the
+    same tip, no longer in the buttons row; held hidden in its slot (pcwait)
+    while a fact before it still waits, so it shows once, in its final
+    place; its touch target off the last fact and the buttons; a map card keeps it in its
+    buttons row (its facts wrap as a row, the map's own fact a line to
+    itself: there it would add a line).
     scripts/dev/postcard_check.mjs drives the rest in headless Chrome.
 """
 import html, json, os, re, subprocess, sys, tempfile
@@ -69,6 +81,7 @@ T("c", () => postcardFacts("JP", { rowHasMonth: false, mapFact: null }));
 setOrigin("DE");
 T("d", () => postcardFacts("JP", { rowHasMonth: false, mapFact: null }));
 T("d_html", () => card("JP"));
+T("d_map", () => card("JP", { secondary: true, mapFact: "💱 x" }));
 visaMatrix = FIX.matrix;
 T("d2", () => postcardFacts("JP", { rowHasMonth: false, mapFact: null }));
 T("d2_want", () => "🛂 " + VISA_META[visaInfo("JP", "DE").status].label);
@@ -257,31 +270,110 @@ ng = js.get("noguide")
 results.append(ok(isinstance(ng, list) and ng[0] is False and "Full guide" not in ng[1] and "Add to trip" in txt(ng[1]),
                   "a place with no guide (Tonga) gets no Full guide →, as the old map card"))
 
-# The globe badge (round 16): a row's postcard only, inside its photo box, decorative.
-BADGE = '<canvas class="pcglobe" width="144" height="144" aria-hidden="true"></canvas>'
+# The globe badge (round 16; round 18 took it off the photo): a row's postcard only, outside its
+# photo box, after the words and before the ✕, decorative.
+BADGE_RE = r'<canvas class="pcglobe" width="\d+" height="\d+" aria-hidden="true"></canvas>'
 pbox = lambda h: (re.search(r'<div class="pcphoto[^"]*">(.*?)</div>', h, re.S) or re.search("$^", "")) if isinstance(h, str) else None
-for k, what in (("e0", "no photo"), ("f", "a photo"), ("e1", "on the trip")):
+for k, what in (("e0", "no photo"), ("f", "a photo"), ("e1", "on the trip"), ("ph_html", "the loader's photo")):
     h = S(k); b = pbox(h)
-    results.append(ok(h.count("pcglobe") == 1 and b and BADGE in b.group(1),
-                      "a row's postcard (%s): one globe badge canvas, 144x144, aria-hidden, inside .pcphoto (%d)" % (what, h.count("pcglobe"))))
-results.append(ok("pcglobe" in S("ph_html"), "the loader's photo keeps the badge beside it"))
-fb = pbox(S("f"))
-results.append(ok(fb and fb.group(1).find("pcglobe") < fb.group(1).find("pcimg"), "the badge comes before the photo in the box (the photo is added at the end)"))
+    results.append(ok(h.count("pcglobe") == 1 and re.search(BADGE_RE, h) and b and "pcglobe" not in b.group(1),
+                      "a row's postcard (%s): one aria-hidden globe canvas, not inside .pcphoto (%d)" % (what, h.count("pcglobe"))))
+    gi, bi, xi = h.find("pcglobe"), h.find('<div class="pcbody">'), h.find('class="pcclose"')
+    results.append(ok(0 <= bi < gi < xi, "  ... after the words (.pcbody) and before the ✕ (%d < %d < %d)" % (bi, gi, xi)))
 results.append(ok("pcglobe" not in S("h_html") and "pcglobe" not in (ng[1] if isinstance(ng, list) else "x pcglobe"),
                   "a map card (secondary) has no badge: it sits under its own map"))
+
+# The facts' ⓘ (round 18): on a row postcard, right after the last fact, inside the facts line.
+def facts_p(h):
+    m = re.search(r'<p class="pcfacts">(.*?)</p>', h, re.S) if isinstance(h, str) else None
+    return m.group(1) if m else ""
+def btns(h):
+    m = re.search(r'<div class="pcbtns">(.*?)</div>', h, re.S) if isinstance(h, str) else None
+    return m.group(1) if m else ""
+INFO_RE = r'<span class="muted pcinfo(?: pcwait)?" data-tip="([^"]*)" title="">ⓘ</span>'
+for k, what in (("e0", "US reader"), ("e1", "on the trip"), ("f", "a photo"), ("d_html", "DE reader, visa pending"), ("hold_jp", "a held fact filled in")):
+    h = S(k); fp, bt = facts_p(h), btns(h)
+    m = re.search(INFO_RE, fp)
+    last = max(fp.rfind('class="pcfact'), 0)
+    results.append(ok(h.count("pcinfo") == 1 and m and "pcinfo" not in bt,
+                      "a row's postcard (%s): one ⓘ, inside .pcfacts, none in .pcbtns" % what))
+    results.append(ok(m and fp.find("pcinfo") > last and not re.search(r'class="pcfact', fp[fp.find("pcinfo"):]),
+                      "  ... right after the last fact (%s)" % (fp[fp.find("pcinfo") - 60:fp.find("pcinfo") + 10] if m else fp[-120:])))
+hf1 = hf[1] if isinstance(hf, list) else ""
+fp = facts_p(hf1)
+results.append(ok(fp.find("pcinfo") >= 0 and fp.find("pchold") > fp.find("pcinfo"),
+                  "a held empty line comes after the ⓘ, which stays on the last fact's line (%s)" % fp[-200:]))
+tip_e0 = re.search(INFO_RE, facts_p(S("e0")))
+results.append(ok(tip_e0 and "💰" in html.unescape(tip_e0.group(1)) and "🛂" in html.unescape(tip_e0.group(1)) and "📅" in html.unescape(tip_e0.group(1)),
+                  "  ... with the one tip covering every fact (%r)" % (tip_e0 and html.unescape(tip_e0.group(1))[:80])))
+hh_b, hh_f = btns(S("h_html")), facts_p(S("h_html"))
+results.append(ok(re.search(INFO_RE, hh_b) and "pcinfo" not in hh_f and S("h_html").count("pcinfo") == 1,
+                  "a map card keeps its ⓘ in its buttons row (its facts wrap; the map's own fact is a line to itself)"))
+# While a fact before it still waits ("🛂 …" for a non-US reader's late visa table), the ⓘ is held hidden
+# in its slot (pcwait), so it shows once, in its final place, instead of jumping right as the fact fills in.
+PW = lambda h: 'class="muted pcinfo pcwait"' in h
+results.append(ok(PW(S("d_html")) and 'class="pcfact pcpend"' in S("d_html"),
+                  "a fact still waiting: the ⓘ is held hidden in its place (pcwait) (%s)" % facts_p(S("d_html"))[-160:]))
+results.append(ok(not [k for k in ("e0", "e1", "f", "hold_jp", "ph_html") if "pcwait" in S(k)] and all(S(k) for k in ("e0", "e1", "f", "hold_jp", "ph_html")),
+                  "  ... nothing waiting: a plain ⓘ (no pcwait)"))
+results.append(ok("pcpend" in S("d_map") and "pcwait" not in S("d_map") and re.search(INFO_RE, btns(S("d_map"))),
+                  "  ... a map card's ⓘ (at the end of its buttons, nothing before it fills in) never waits"))
+
 CSS = open(P("public", "styles.css"), encoding="utf-8").read()
-def rule(sel, css=CSS):
+CSSNC = re.sub(r"/\*.*?\*/", "", CSS, flags=re.S)
+def rule(sel, css=CSSNC):
     m = re.search(r"(?:^|[}\s])" + re.escape(sel) + r"\s*\{([^}]*)\}", css)
     return {k.strip(): v.strip() for k, v in (d.split(":", 1) for d in m.group(1).split(";") if ":" in d)} if m else {}
+def media(q, css=CSSNC):
+    """The body of every @media block whose query is q, joined."""
+    out, i = [], 0
+    while True:
+        i = css.find("@media " + q + " {", i)
+        if i < 0: return "\n".join(out)
+        j, depth = css.index("{", i) + 1, 1
+        k = j
+        while depth:
+            depth += {"{": 1, "}": -1}.get(css[k], 0); k += 1
+        out.append(css[j:k - 1]); i = k
 pg, pcr = rule(".pcglobe"), rule(".pcphoto a.pccredit[data-tip]")
-results.append(ok(pg.get("position") == "absolute" and pg.get("width") == "72px" and pg.get("height") == "72px"
-                  and pg.get("left") == "6px" and pg.get("bottom") == "6px", ".pcglobe: absolute, 72x72, 6px in from the bottom-left (%s)" % pg))
+BESIDE_Q, NARROW_Q = "(min-width: 960px)", "(min-width: 601px) and (max-width: 959.98px)"
+narrow_css = media(NARROW_Q)
+outside = CSSNC.replace(narrow_css, "") if narrow_css else CSSNC
+results.append(ok(".pcphoto:has(.pcglobe)" not in CSSNC and not re.search(r"padding-left:\s*78px", outside)
+                  and re.search(r"\.postcard:not\(\.pcmap\) \.pcphoto\s*\{\s*padding-left:\s*78px;?\s*\}", narrow_css or ""),
+                  "the photo's 78px left padding (the flag clear of the badge) only where the badge is on the photo beside the words (601-959px)"))
 zg, zc = pg.get("z-index"), pcr.get("z-index")
 results.append(ok(zg and zc and zg.isdigit() and zc.isdigit() and int(zg) < int(zc), "the badge sits under the credit ⓘ (z-index %s < %s)" % (zg, zc)))
 results.append(ok(pg.get("pointer-events") == "none", "the badge takes no clicks (%s)" % pg.get("pointer-events")))
-mq = re.search(r"@media \(min-width: 601px\) \{\s*\.pcphoto:has\(\.pcglobe\)\s*\{([^}]*)\}", CSS)
-results.append(ok(mq and re.search(r"padding-left:\s*78px", mq.group(1)),
-                  "above 600px the flag centres in the space right of the badge (padding-left 78px on .pcphoto:has(.pcglobe)) (%s)" % (mq and mq.group(1))))
+results.append(ok(pg.get("position") == "absolute" and pg.get("width") == "72px" and pg.get("height") == "72px"
+                  and pg.get("left") == "18px" and pg.get("top") == "calc(50% - 22px)",
+                  "601-959px: a 72px badge 6px in from the bottom-left of the photo (12px in, centred in the card) (%s)" % pg))
+wide, phone = rule(".pcglobe", media(BESIDE_Q)), rule(".pcglobe", media("(max-width: 600px)"))
+px = lambda v: int(v[:-2]) if isinstance(v, str) and re.fullmatch(r"\d+px", v) else None
+results.append(ok(wide.get("position") == "static" and px(wide.get("width")) and 96 <= px(wide.get("width")) <= 112
+                  and wide.get("height") == wide.get("width") and wide.get("flex") == "none",
+                  "from 960px: a static, fixed %s box beside the words (96-112px, flex: none) (%s)" % (wide.get("width"), wide)))
+results.append(ok(phone.get("left") == "16px" and phone.get("top") == "52px" and "width" not in phone,
+                  "600px and below: the 72px badge over the photo strip's bottom-left corner (16px, 52px) (%s)" % phone))
+mq = re.search(r'PC_BADGE_MQ = window\.matchMedia \? window\.matchMedia\("([^"]+)"\)', APP)
+pxs = re.search(r"pcBadgePx = \(\) => \(PC_BADGE_MQ && PC_BADGE_MQ\.matches \? (\d+) : (\d+)\)", APP)
+results.append(ok(mq and mq.group(1) == BESIDE_Q and pxs and int(pxs.group(1)) == px(wide.get("width")) and pxs.group(2) == "72",
+                  "app.js draws the badge at the size styles.css shows (%s: %s / 72px) (%s, %s)"
+                  % (BESIDE_Q, wide.get("width"), mq and mq.group(1), pxs and pxs.groups())))
+# The facts' ⓘ: a waiting one hidden with its slot kept (so nothing after it moves and the line's
+# room for it is the same); its touch target (the [data-tip]::after rule, -9px all round elsewhere) kept
+# off its neighbours: not over the last fact (5px margin before it) nor the buttons (the body's 7px gap
+# + their 1px margin below the facts line), still 24px or more across.
+pw = rule(".pcfacts .pcinfo.pcwait")
+results.append(ok(pw == {"visibility": "hidden"}, "a waiting ⓘ is hidden, its slot kept (visibility: hidden) (%s)" % pw))
+pi, pa = rule(".pcfacts .pcinfo"), rule(".postcard .pcfacts .pcinfo[data-tip]::after")
+iv = [float(v) for v in re.findall(r"(-?\d+(?:\.\d+)?)px", pa.get("inset", ""))]
+gap = (px(rule(".pcbody").get("gap")) or 0) + (px(rule(".pcbtns").get("margin-top")) or 0)
+results.append(ok(len(iv) == 4 and px(pi.get("margin-left")) and -iv[3] < px(pi.get("margin-left")) and gap and -iv[2] < gap
+                  and px(pi.get("width")) - iv[1] - iv[3] >= 24 and -iv[0] >= 9 and -iv[1] >= 9,
+                  "the ⓘ's touch target clear of the last fact (%s < margin %s) and the buttons (%s < gap %spx), %spx across (%s)"
+                  % (len(iv) == 4 and -iv[3], pi.get("margin-left"), len(iv) == 4 and -iv[2], gap,
+                     len(iv) == 4 and px(pi.get("width") or "0px") - iv[1] - iv[3], pa)))
 def body(name):
     i = APP.find("\nfunction " + name + "(")
     j = APP.find("\nfunction ", i + 10)
@@ -290,6 +382,9 @@ results.append(ok("pcBadge(" in body("pcRender") and "pcBadge(" not in body("ren
                   "the row postcard draws its badge (pcRender), a map card doesn't"))
 gb = body("globeBadge")
 results.append(ok(gb and "requestAnimationFrame" not in gb and "requestAnimationFrame" not in body("pcBadge"), "the badge is drawn once, static (no animation frame)"))
+results.append(ok(re.search(r"function globeBadge\(iso, size\)", APP) and re.search(r"key = iso \+ \"\|\" \+ dpr \+ \"\|\" \+ size", gb)
+                  and re.search(r"globeBadge\(iso, \w+\)", body("pcBadge")),
+                  "globeBadge draws the size asked for, cached per country, screen density and size; pcBadge asks for the shown size"))
 
 # The delegate's decision
 results.append(ok(js.get("click") == ["toggle", "toggle", "browser", "toggle", ""],

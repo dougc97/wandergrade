@@ -485,11 +485,18 @@ export default async (ctx) => {
 
   if (CASE === 'visa' || CASE === 'photo') {
     // A late visa table (non-US reader) or a late photo: the card fills in place, its height and the
-    // rows under it don't move, and no layout shift is recorded.
+    // rows under it don't move, and no layout shift is recorded; the facts' ⓘ (visa) is held hidden while the
+    // fact waits, then shows once, in its final place (a fact filling in before it would otherwise push it).
     const a = list[0], b = list[1];
     // PC_DROP: the late table turns out to have nothing for this country (the Faroes, Greenland, Jersey):
     // the fact shown waiting keeps its line, empty, instead of the card losing a line.
     if (process.env.PC_DROP) await evaluate(`(() => { const orig = visaInfo; visaInfo = (i, p) => (i === '${a}' ? null : orig(i, p)); })()`);
+    // The facts' ⓘ, every frame: held hidden while a fact before it waits, so it shows once, where it ends up.
+    await evaluate(`(() => { window.__ix = []; window.__ixOn = true; let last = '';
+      const f = () => { const i = document.querySelector('tr.pcrow .pcinfo');
+        if (i) { const k = getComputedStyle(i).visibility + '@' + Math.round(i.getBoundingClientRect().left * 10) / 10; if (k !== last) { window.__ix.push(k); last = k; } }
+        if (window.__ixOn) requestAnimationFrame(f); };
+      requestAnimationFrame(f); return 1; })()`);
     await click(`#topCards tr[data-iso="${a}"] td.rank`);
     const t0 = await evaluate('performance.now()');
     const m = (q) => evaluate(`(() => { const c = document.querySelector('tr.pcrow .postcard'); const nx = document.querySelector('#topCards tr[data-iso="${b}"]');
@@ -501,6 +508,12 @@ export default async (ctx) => {
     await sleep(CASE === 'photo' ? 5500 : 3500);   // the lookup and then the image, each held 2 s
     const after = await m();
     const sh = await evaluate(`window.__shifts.filter((x) => x.t > ${t0} + 400)`);
+    const ix = await evaluate(`(() => { window.__ixOn = false; return window.__ix; })()`);
+    if (CASE === 'visa') {
+      const shown = [...new Set(ix.filter((k) => k.startsWith('visible@')))];
+      ok(ix.length && ix[0].startsWith('hidden@') && shown.length === 1 && ix[ix.length - 1].startsWith('visible@'),
+         `${tag}: the facts' ⓘ held hidden while the visa fact waited, then shown once, in one place (${ix.join(' → ')})`);
+    }
     if (CASE === 'visa' && process.env.PC_DROP) ok(/…/.test(before.visa || '') && before.pend > 0 && after.visa === null && after.pend === 0 && after.hold === 'visa',
                             `${tag}: the visa fact waited ("${before.visa}"), then had nothing to say: its line held empty (hold: ${after.hold})`);
     else if (CASE === 'visa') ok(/…/.test(before.visa || '') && before.pend > 0 && after.visa && !/…/.test(after.visa) && after.pend === 0,
@@ -559,14 +572,35 @@ export default async (ctx) => {
     else ok(g.photo[0] + g.photo[2] <= g.body[0] + 1 && Math.abs(g.photo[1] - g.body[1]) < 40, `${tag}: the photo on the left (${JSON.stringify(g)})`);
     ok(g.card[0] >= g.table[0] - 1 && g.card[1] <= g.table[1] + 1, `${tag}: the card stays inside the table (${g.card} in ${g.table})`);
     ok(g.sw <= g.cw, `${tag}: no sideways scroll with it open (${g.sw} <= ${g.cw})`);
+    // The facts' ⓘ (round 18): right after the last fact, on its line (one line each up to 760px), one
+    // Tab stop named "More info", a touch target of 24px or more, clear of the last fact and the buttons;
+    // none in the buttons row.
+    await waitFor(`!document.querySelector('tr.pcrow .pcpend')`, 8000);
+    await sleep(200);
+    const i = await evaluate(`(() => { const c = document.querySelector('tr.pcrow .postcard'), i = c.querySelector('.pcinfo'); if (!i) return null;
+      const fs = [...c.querySelectorAll('.pcfact')], last = fs[fs.length - 1].getBoundingClientRect(), r = i.getBoundingClientRect(), a = getComputedStyle(i, '::after');
+      const ins = ['top', 'right', 'bottom', 'left'].map((k) => parseFloat(a[k]) || 0);
+      const hr = { l: r.left + ins[3], t: r.top + ins[0], r: r.right - ins[1], b: r.bottom - ins[2] };
+      const over = (q) => Math.min(hr.r, q.right) - Math.max(hr.l, q.left) > 0.05 && Math.min(hr.b, q.bottom) - Math.max(hr.t, q.top) > 0.05;
+      return { n: c.querySelectorAll('.pcinfo').length, inFacts: !!i.closest('.pcfacts'), inBtns: !!i.closest('.pcbtns'), gap: Math.round(r.left - last.right),
+        sameLine: Math.abs((r.top + r.bottom) / 2 - (last.top + last.bottom) / 2) <= 3, lines: new Set(fs.map((f) => Math.round(f.getBoundingClientRect().top))).size,
+        tab: i.tabIndex, role: i.getAttribute('role'), label: i.getAttribute('aria-label'), hit: [Math.round(r.width - ins[1] - ins[3]), Math.round(r.height - ins[0] - ins[2])],
+        overLast: over(last), overBtns: [...c.querySelectorAll('.pcbtns > *')].some((b) => over(b.getBoundingClientRect())),
+        factsH: Math.round(c.querySelector('.pcfacts').getBoundingClientRect().height * 10) / 10, lineH: Math.round(parseFloat(getComputedStyle(c.querySelector('.pcfacts')).lineHeight) * 10) / 10 }; })()`);
+    ok(i && i.n === 1 && i.inFacts && !i.inBtns && i.gap >= 0 && i.gap <= 8 && i.sameLine, `${tag}: the facts' ⓘ right after the last fact, on its line (${JSON.stringify(i)})`);
+    ok(i && i.factsH <= (W <= 760 ? i.lines : 1) * i.lineH + 0.5, `${tag}: the ⓘ adds no line (${i && i.factsH}px for ${W <= 760 ? i && i.lines : 1} line(s) of ${i && i.lineH}px)`);
+    ok(i && i.tab === 0 && i.role === 'button' && i.label === 'More info' && i.hit[0] >= 24 && i.hit[1] >= 24, `${tag}: a Tab stop, "More info", touch target ${i && i.hit.join('x')}`);
+    ok(i && !i.overLast && !i.overBtns, `${tag}: its touch target clear of the last fact and the buttons (${i && JSON.stringify({ overLast: i.overLast, overBtns: i.overBtns })})`);
     return finish();
   }
 
   if (CASE === 'globe') {
-    // The globe badge (round 16) on a row's postcard: drawn (opaque pixels, some the highlight green),
-    // 72x72 at 6px from the photo box's bottom-left, under the credit ⓘ (still what a tap there hits),
-    // the flag centred beside it above 600px; redrawn rows keep it; a map card has none; opening a
-    // postcard adds no layout shift. PC_BASELINE=1 (a base tree, no badge): only the shift is measured.
+    // The globe badge (round 16; round 18 moved it): drawn (opaque pixels, some the highlight green);
+    // from 960px a 104x104 box in the card's right-hand space (right of the words, left of the ✕,
+    // vertically centred, over no text), narrower 72x72 at 6px from the photo's bottom-left, under the
+    // credit ⓘ (still what a tap there hits), the flag centred beside it from 601px (in the plain photo
+    // from 960px); redrawn rows keep it; a map card has none; opening a postcard adds no layout shift.
+    // PC_BASELINE=1 (a base tree): only the shift is measured.
     const a = list[0];
     const cls0 = await evaluate('window.__cls');
     await click(`#topCards tr[data-iso="${a}"] td.rank`);
@@ -575,22 +609,30 @@ export default async (ctx) => {
     console.log('OPENCLS ' + JSON.stringify({ before: cls0, after: cls1, delta: +(cls1 - cls0).toFixed(5) }));
     ok(cls1 - cls0 === 0, `${tag}: opening a postcard adds no layout shift (${cls0} → ${cls1})`);
     if (process.env.PC_BASELINE) return finish();
+    const BESIDE = W >= 960, PX = BESIDE ? 104 : 72;
     const badge = (sel) => `(() => { const c = document.querySelector('${sel} canvas.pcglobe'); if (!c || !c.getAttribute('data-drawn')) return null;
       const x = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let op = 0, hl = 0;
       for (let i = 0; i < x.length; i += 4) { if (x[i + 3] > 200) op++; if (x[i + 3] > 200 && x[i] < 40 && x[i + 1] > 70 && x[i + 1] < 160 && x[i + 2] < 70) hl++; }
-      const box = c.closest('.pcphoto'), p = box.getBoundingClientRect(), r = c.getBoundingClientRect(), f = box.querySelector('.pcflag').getBoundingClientRect();
+      const card = c.closest('.postcard'), box = card.querySelector('.pcphoto'), p = box.getBoundingClientRect(), r = c.getBoundingClientRect(), f = box.querySelector('.pcflag').getBoundingClientRect();
+      const k = card.getBoundingClientRect(), b = card.querySelector('.pcbody').getBoundingClientRect(), xb = card.querySelector('.pcclose').getBoundingClientRect();
+      const over = (q) => q.width && r.left < q.right - 0.5 && q.left < r.right - 0.5 && r.top < q.bottom - 0.5 && q.top < r.bottom - 0.5;
+      const texts = [...card.querySelectorAll('.pcline, .pcfl, .pcfact, .pcbtn, .pcinfo')].map((e) => e.getBoundingClientRect());
       return { n: document.querySelectorAll('${sel} canvas.pcglobe').length, drawn: c.getAttribute('data-drawn'), w: c.width, h: c.height, op, hl, px: c.width * c.height,
-        left: Math.round(r.left - p.left), bottom: Math.round(p.bottom - r.bottom), cw: Math.round(r.width), ch: Math.round(r.height),
+        inPhoto: !!c.closest('.pcphoto'), left: Math.round(r.left - p.left), bottom: Math.round(p.bottom - r.bottom), cw: Math.round(r.width), ch: Math.round(r.height),
+        rightOfWords: Math.round(r.left - b.right), toX: Math.round(xb.left - r.right), mid: Math.round((r.top + r.bottom) / 2 - (k.top + k.bottom) / 2),
+        overText: texts.some(over), overX: over(xb), overPhoto: over(p),
         flagC: Math.round((f.left + f.right) / 2 - p.left), boxW: Math.round(p.width), boxH: Math.round(p.height), aria: c.getAttribute('aria-hidden'),
         z: getComputedStyle(c).zIndex, pe: getComputedStyle(c).pointerEvents, dpr: devicePixelRatio }; })()`;
     const g = await waitFor(badge('tr.pcrow'), 10000);
-    if (!ok(g && g.drawn === a, `${tag}: ${a}'s postcard has its globe badge drawn (${JSON.stringify(g)})`)) return finish();
-    ok(g.n === 1 && g.aria === 'true' && g.w === Math.round(72 * Math.min(g.dpr, 2)) && g.h === g.w, `${tag}: one badge, aria-hidden, ${g.w}px backing for ${g.dpr}x (DPR capped at 2)`);
+    if (!ok(g && g.drawn === a + '|' + PX, `${tag}: ${a}'s postcard has its globe badge drawn at ${PX}px (${JSON.stringify(g)})`)) return finish();
+    ok(g.n === 1 && g.aria === 'true' && !g.inPhoto && g.w === Math.round(PX * Math.min(g.dpr, 2)) && g.h === g.w, `${tag}: one badge, aria-hidden, outside .pcphoto, ${g.w}px backing for ${g.dpr}x (DPR capped at 2)`);
     ok(g.op > g.px * 0.35 && g.hl > 0, `${tag}: the badge has the globe's pixels (${g.op} of ${g.px} opaque) and the highlight green (${g.hl})`);
-    ok(g.cw === 72 && g.ch === 72 && g.left === 6 && g.bottom === 6, `${tag}: 72x72, 6px in from the photo box's bottom-left (${g.cw}x${g.ch} at ${g.left},${g.bottom})`);
+    if (BESIDE) ok(g.cw === 104 && g.ch === 104 && !g.overPhoto && g.rightOfWords >= 10 && g.toX >= 0 && Math.abs(g.mid) <= 1 && !g.overText && !g.overX,
+                   `${tag}: 104x104 in the right-hand space: right of the words (${g.rightOfWords}px), left of the ✕ (${g.toX}px), centred (${g.mid}), over no text or ✕`);
+    else ok(g.cw === 72 && g.ch === 72 && g.left === 6 && g.bottom === 6 && !g.overText && !g.overX, `${tag}: 72x72, 6px in from the photo's bottom-left (${g.cw}x${g.ch} at ${g.left},${g.bottom})`);
     ok(g.pe === 'none', `${tag}: the badge takes no taps (${g.pe})`);
-    const wantFlag = W > 600 ? 78 + (g.boxW - 78) / 2 : g.boxW / 2;
-    ok(Math.abs(g.flagC - wantFlag) <= 2, `${tag}: the flag centres ${W > 600 ? 'in the space right of the badge' : 'in the strip'} (${g.flagC} vs ${wantFlag})`);
+    const wantFlag = W > 600 && !BESIDE ? 78 + (g.boxW - 78) / 2 : g.boxW / 2;
+    ok(Math.abs(g.flagC - wantFlag) <= 2, `${tag}: the flag centres ${W > 600 && !BESIDE ? 'in the space right of the badge' : 'in the photo'} (${g.flagC} vs ${wantFlag})`);
     const ph = await waitFor(`(() => { const i = document.querySelector('tr.pcrow img.pcimg.in'), c = document.querySelector('tr.pcrow .pccredit'); if (!i || !c) return null;
       const r = c.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       return { hit: !!(hit && hit.closest('.pccredit')), z: getComputedStyle(c).zIndex }; })()`, 9000);
@@ -598,13 +640,13 @@ export default async (ctx) => {
     // A redraw of the open card (Add to trip) keeps a drawn badge.
     await click('tr.pcrow .pctrip');
     const g2 = await evaluate(badge('tr.pcrow'));
-    ok(g2 && g2.drawn === a && g2.op === g.op, `${tag}: after 🧳 Add to trip redraws the card, the badge is still drawn (${g2 && g2.op} opaque)`);
+    ok(g2 && g2.drawn === a + '|' + PX && g2.op === g.op, `${tag}: after 🧳 Add to trip redraws the card, the badge is still drawn (${g2 && g2.op} opaque)`);
     await click('tr.pcrow .pctrip');
     // Another row: its own country.
     const b = list[1];
     await click(`#topCards tr[data-iso="${b}"] td.rank`);
     const g3 = await waitFor(badge('tr.pcrow'), 8000);
-    ok(g3 && g3.drawn === b && g3.n === 1, `${tag}: ${b}'s postcard draws ${b} (${g3 && g3.drawn})`);
+    ok(g3 && g3.drawn === b + '|' + PX && g3.n === 1, `${tag}: ${b}'s postcard draws ${b} (${g3 && g3.drawn})`);
     await press('Escape');
     // Hidden gems rows too.
     await evaluate(`(() => { const d = document.getElementById('gemsBox'); if (d) { d.open = true; d.dispatchEvent(new Event('toggle')); } })()`);
@@ -613,7 +655,7 @@ export default async (ctx) => {
     if (gl.length) {
       await click(`#gemRows tr[data-iso="${gl[0]}"] td.rank`);
       const g4 = await waitFor(badge('#gemRows tr.pcrow'), 8000);
-      ok(g4 && g4.drawn === gl[0], `${tag}: a Hidden gems row's postcard has the badge too (${g4 && g4.drawn})`);
+      ok(g4 && g4.drawn === gl[0] + '|' + PX, `${tag}: a Hidden gems row's postcard has the badge too (${g4 && g4.drawn})`);
       await press('Escape');
     }
     // A map card: none.
