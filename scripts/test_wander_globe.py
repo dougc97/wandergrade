@@ -27,6 +27,11 @@ What it holds the code to (Task 6, the switch and the box):
     right after drawMap;
   * no class name of this round starts ad/adv/sponsor/banner/promo
     (EasyList).
+Tasks 7-8 (the globe, its story image) are listed at their sections below.
+Task 9, the counts: wlCount posts the event's name alone (no credentials,
+no referrer, never awaited, a failure swallowed); globe_open once per page
+view at the globe's first visible paint, globe_image after a globe story
+image's toBlob; the two pings are the only ones in app.js.
 """
 import json, os, re, subprocess, sys, tempfile
 
@@ -183,7 +188,7 @@ results.append(ok(OURS and "wlview" in OURS and not [c for c in OURS if re.match
 
 # app.js wiring: the switch is put back right after every drawMap; one capture-phase press listener
 rv = re.search(r"^function renderVisited\(\).*?^\}", APP, re.M | re.S)
-results.append(ok(rv and re.search(r'\}, "Your travel map"\);\s*wlgAttach\(\$\("visitedMap"\)\);', rv.group(0)),
+results.append(ok(rv and re.search(r'\}, "Your travel map"\);\s*wlgAttach\(\$\("visitedMap"\)(, wlFocus)?\);', rv.group(0)),
                   "renderVisited calls wlgAttach($(\"visitedMap\")) right after drawMap"))
 bv = re.search(r"^function buildVisited\(\).*?^\}", APP, re.M | re.S)
 bvs = bv.group(0) if bv else ""
@@ -510,9 +515,9 @@ sh = G7("show")
 f1 = sh.get("first") or {}
 results.append(ok(f1.get("ctr") == f1.get("want") and f1.get("start") == f1.get("want") and f1.get("cls") == "wlglobe"
                   and f1.get("role") == "img" and f1.get("canvas") == "true" and f1.get("first") is True
-                  and f1.get("paints") == [False] and f1.get("opened") is True,
+                  and f1.get("paints") == [False] and f1.get("opened") is False,
                   "wlgShow: the box (role img, canvas aria-hidden) first in the map, centred on the Been countries, "
-                  "painted sharp once %s" % f1))
+                  "painted sharp once (opened is the first visible paint's to set, Task 9) %s" % f1))
 s2 = sh.get("second") or {}
 results.append(ok(s2.get("ctr") == f1.get("want") and s2.get("paints") == [False] and s2.get("sameBox") is True
                   and sh.get("third") == [] and sh.get("dragging") == [True] and sh.get("mapView") == [],
@@ -666,6 +671,83 @@ results.append(ok(gl.get("n") == 2 and cal == want_cal
                   and [d[0] for d in drw] == [0, 1],
                   "wlgShareGlobes: each globe drawn at SHARE_GLOBE_SCALE into its own canvas round(2.4R x 2) square "
                   "with the marks' colours, copied at 2.4R round its centre, smoothing high %s" % gl))
+
+
+# --- Task 9: the two anonymous pings -------------------------------------------------------------
+wc = (re.search(r"^function wlCount\(ev\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+results.append(ok(wc and 'fetch("/api/count", {' in wc and 'method: "POST"' in wc and "body: ev," in wc
+                  and "keepalive: true" in wc and 'credentials: "omit"' in wc and 'referrerPolicy: "no-referrer"' in wc
+                  and '"Content-Type": "text/plain"' in wc and ".catch(() => {})" in wc
+                  and not re.search(r"cookie|localStorage|visited|wishlist|travelOrigin|userAgent", wc),
+                  "wlCount posts the event's name alone: no credentials (cookie), no referrer, never awaited, "
+                  "errors swallowed"))
+pings = re.findall(r'\bwlCount\("([^"]*)"\)', APP)
+results.append(ok(sorted(pings) == ["globe_image", "globe_open"], "two pings in all of app.js, one per event %s" % pings))
+wp = (re.search(r"^function wlgPaint\(moving\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+results.append(ok(re.search(r'if \(!_wlg\.opened\) \{ _wlg\.opened = true; wlCount\("globe_open"\); \}', wp)
+                  and wp.index("wlCount(") > wp.index("drawImage(_wlg.base"),
+                  "globe_open: once per page view, at the globe's first visible paint (the switch or the remembered "
+                  "choice; never while the box has no width)"))
+results.append(ok(re.search(r'const blob = await new Promise\(\(r\) => canvas\.toBlob\(r, "image/png"\)\);\s*'
+                            r'if \(globe && blob\) wlCount\("globe_image"\);', dv),
+                  "globe_image: after each globe story image's toBlob succeeds, before the share sheet or download"))
+
+DRIVER9 = r"""
+const __mk0 = document.createElement, __ins = function (c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1);
+  this.children.unshift(c); c.parentNode = this; return c; }, __app = function (c) { const i = this.children.indexOf(c);
+  if (i >= 0) this.children.splice(i, 1); this.children.push(c); c.parentNode = this; return c; };
+const __dom = (e) => { e.insertBefore = __ins; e.appendChild = __app; return e; };
+document.createElement = function () { return __dom(__mk0.apply(this, arguments)); };
+__dom(document.getElementById("visitedMap"));
+worldGeo = JSON.parse(read(WORLD_PATH));
+wlgUI();
+var R = {};
+function T(n, f) { try { R[n] = f(); } catch (e) { R[n] = { ERR: String(e) + " " + (e.stack || "").split("\n").slice(0, 3).join(" | ") }; } }
+const de = document.documentElement, host = document.getElementById("visitedMap");
+const mkCv = () => { const c = document.createElement("canvas"); c.width = 0; c.height = 0;
+  c.getContext = () => ({ setTransform() {}, clearRect() {}, drawImage() {} }); return c; };
+const mkBox = (w, h) => { const b = document.createElement("div"); b.clientWidth = w; b.clientHeight = h; b.isConnected = true; return b; };
+const fresh = (w, h) => Object.assign(_wlg, { box: mkBox(w, h), cv: mkCv(), base: null, baseKey: "", ctr: { lon: 0, lat: 20 },
+  marks: new Map(), marksSig: "", drag: null, dragRaf: 0, spin: false, raf: 0, spinT: null, vis: true, lastLon: null, scale: 0 });
+const calls = [], realFetch = fetch;
+fetch = function (u, o) { calls.push({ u, o: JSON.parse(JSON.stringify(o)) }); return Promise.reject(new Error("offline")); };
+T("ping", () => { calls.length = 0; const r = wlCount("globe_open"); return { ret: r === undefined, calls: calls.slice() }; });
+T("ping_throws", () => { const f = fetch; fetch = () => { throw new Error("no fetch here"); };
+  try { wlCount("globe_image"); return "quiet"; } catch (e) { return "threw " + e; } finally { fetch = f; } });
+T("open_once", () => { de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480); _wlg.opened = false; calls.length = 0;
+  _wlg.box.clientWidth = 0; wlgPaint(false); const hidden = calls.length;
+  _wlg.box.clientWidth = 726; wlgPaint(false); const first = calls.map((c) => c.o.body);
+  wlgPaint(true); _wlg.ctr.lon += 5; wlgPaint(false); fresh(360, 360); wlgPaint(false);
+  return { hidden, first, after: calls.length, opened: _wlg.opened }; });
+T("show_no_ping", () => { calls.length = 0; visited = new Set(["FR"]); wishlist = new Set(); de.setAttribute("data-wlv", "globe");
+  Object.assign(_wlg, { box: null, cv: null, startCtr: null, ctr: null, marks: null, marksSig: null, opened: false, base: null, baseKey: "" });
+  const realPaint = wlgPaint; wlgPaint = () => { _wlg.baseKey = "x"; }; wlgShow(); wlgShow(); wlgPaint = realPaint;
+  return [calls.length, _wlg.opened]; });
+fetch = realFetch;
+print(JSON.stringify(R));
+"""
+r9 = jsc_run(HARNESS + "\n" + APP + "\n" + DRIVER9.replace("WORLD_PATH", json.dumps(P("public", "world.geojson"))), 180)
+try:
+    J9 = json.loads(r9.stdout.strip().splitlines()[-1])
+except Exception:
+    J9 = {}
+    print("jsc output (Tasks 9-10):", r9.stdout[-1500:], r9.stderr[-1500:])
+G9 = lambda k: J9.get(k) if J9.get(k) is not None else {}
+errs9 = {k: v["ERR"] for k, v in J9.items() if isinstance(v, dict) and "ERR" in v}
+results.append(ok(J9 and not errs9, "jsc ran every Task 9-10 case %s" % (errs9 or "")))
+pg = G9("ping")
+results.append(ok(pg == {"ret": True, "calls": [{"u": "/api/count", "o": {"method": "POST", "body": "globe_open", "keepalive": True,
+                                                                        "credentials": "omit", "referrerPolicy": "no-referrer",
+                                                                        "headers": {"Content-Type": "text/plain"}}}]},
+                  "wlCount(\"globe_open\"): one POST of the name alone, keepalive, no credentials, no referrer; a "
+                  "rejected fetch is swallowed %s" % pg))
+results.append(ok(G9("ping_throws") == "quiet", "a fetch that throws never breaks the globe %s" % G9("ping_throws")))
+oo = G9("open_once")
+results.append(ok(oo == {"hidden": 0, "first": ["globe_open"], "after": 1, "opened": True},
+                  "globe_open once per page view: not while the box has no width, then at the first paint, never "
+                  "again (moves, turns, a new size) %s" % oo))
+results.append(ok(G9("show_no_ping") == [0, False], "wlgShow alone never pings (a paint has to show it) %s" % G9("show_no_ping")))
+
 
 passed = sum(1 for r_ in results if r_)
 print("\n%d/%d passed" % (passed, len(results)))

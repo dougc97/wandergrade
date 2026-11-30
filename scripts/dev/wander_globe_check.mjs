@@ -45,6 +45,10 @@
 //   share_image    Globe view: 📸 saves wandergrade-wander-list-story-globe.png, 4320x7680, globe pixels (sea, land,
 //                  Been, Want) in the band y 3320-5400 at each globe's centre, the flags band as full as Map view's;
 //                  Map view: wandergrade-wander-list-story.png as before, a Want-only place #fb923c.
+//  The counts (Task 9):
+//   counts         a cold Globe load sends one POST /api/count "globe_open" (no credentials, no referrer, 204);
+//                  Map and back, a drag, ⛶ in and out: no second one; a globe story image sends "globe_image",
+//                  Map view's image nothing; GET /api/count (no-store) shows today's two numbers up by one each.
 // Prints PASS/FAIL lines; the cdp.mjs errors list must be empty too.
 const LIST = ["AR","AT","BS","BO","BA","BR","CA","CL","CN","CO","CZ","DO","GB-ENG","FR","DE","GR","GT","HU","IS","IT",
   "JP","MX","MA","PE","PL","PT","PR","SK","ES","SE","CH","TH","US","VN"];
@@ -53,7 +57,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
   const base = process.env.WG_BASE || 'http://127.0.0.1:8950', W = +(process.env.WG_W || 1280), phone = W <= 560;
   const kase = process.env.WG_CASE || 'switch', dark = process.env.WG_DARK === '1';
   const GLOBE = ['draw', 'drag', 'touch_scroll', 'spin', 'home', 'fs', 'isolation', 'marks_change_elsewhere', 'resize_mid_drag', 'heavy_traveller',
-    'share_image'];
+    'share_image', 'counts'];
   const seedObj = process.env.WG_SEED ? JSON.parse(process.env.WG_SEED)
     : kase === 'draw' ? { fx_visited: ['FR', 'DE', 'JP'], fx_wishlist: ['PE'], wg_wlview: 'globe' }
     : Object.assign({ fx_visited: LIST, fx_wishlist: WANT }, GLOBE.includes(kase) || kase === 'prepaint' ? { wg_wlview: 'globe' } : {});
@@ -666,6 +670,62 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       ok(fM.lit > 2000 && Math.abs(fG.lit - fM.lit) <= fM.lit * 0.05, `the flags band as full in the globe image as in Map view's (${fG.lit} vs ${fM.lit} bright px)`);
       if (seedObj.fx_wishlist && seedObj.fx_wishlist.includes('KE') && !(seedObj.fx_visited || []).includes('KE'))
         ok(Math.abs(kp[0] - 251) <= 14 && Math.abs(kp[1] - 146) <= 14 && Math.abs(kp[2] - 60) <= 14, `Map view: Kenya (Want only) in #fb923c ${JSON.stringify(kp)}`);
+    } else if (kase === 'counts') {
+      // every /api/count call the page makes, from before its first script, with its answer's status
+      await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__counts = []; (function () { const f = window.fetch;
+        window.fetch = function (u, o) { const p = f.apply(this, arguments);
+          if (String(u).indexOf('/api/count') >= 0) { const rec = { u: String(u), method: o && o.method, body: o && o.body, cred: o && o.credentials,
+              keep: o && o.keepalive, ref: o && o.referrerPolicy, st: null };
+            window.__counts.push(rec); p.then((r) => { rec.st = r.status; }, (e) => { rec.st = 'err ' + e; }); }
+          return p; }; })();` });
+      const today = new Date().toISOString().slice(0, 10);
+      const report = async () => { const r = await fetch(base + '/api/count'); const j = await r.json();
+        const d = (j.days || []).find((x) => x.d === today) || {};
+        return { st: r.status, cc: r.headers.get('cache-control'), n: [d.globe_open || 0, d.globe_image || 0], days: (j.days || []).length }; };
+      const counts = () => evaluate(`JSON.parse(JSON.stringify(window.__counts))`);
+      const r0 = await report();
+      await load();
+      await sleep(800);
+      let c = await counts();
+      ok(c.length === 1 && c[0].u === '/api/count' && c[0].method === 'POST' && c[0].body === 'globe_open' && c[0].cred === 'omit'
+         && c[0].keep === true && c[0].ref === 'no-referrer' && c[0].st === 204,
+         `a Globe load: one globe_open ping, no credentials, no referrer, answered 204 ${JSON.stringify(c)}`);
+      await evaluate(`(function(){ setWlView('map'); return 1; })()`);
+      await sleep(300);
+      await evaluate(`(function(){ setWlView('globe'); return 1; })()`);
+      await sleep(400);
+      const g = await evaluate(gst);
+      if (!phone) {
+        await mouse('mouseMoved', g.rect.cx, g.rect.cy, 0); await mouse('mousePressed', g.rect.cx, g.rect.cy);
+        for (let i = 1; i <= 6; i++) { await mouse('mouseMoved', g.rect.cx + 10 * i, g.rect.cy); await sleep(16); }
+        await mouse('mouseReleased', g.rect.cx + 60, g.rect.cy, 0);
+      } else await tchSwipe([[g.rect.cx, g.rect.cy], [g.rect.cx + 30, g.rect.cy], [g.rect.cx + 60, g.rect.cy]]);
+      await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
+      await sleep(500);
+      await evaluate(`(function(){ document.querySelector('.mapfs-close').click(); return 1; })()`);
+      await sleep(500);
+      c = await counts();
+      ok(c.length === 1, `Map and back, a drag, ⛶ in and out: still one ping (${c.length})`);
+      await sleep(300);
+      const r1 = await report();
+      ok(r1.st === 200 && r1.cc === 'no-store' && r1.days === 30 && r1.n[0] === r0.n[0] + 1 && r1.n[1] === r0.n[1],
+         `GET /api/count: no-store, 30 days, today's globe opens ${r0.n[0]} -> ${r1.n[0]}, images ${r0.n[1]} -> ${r1.n[1]}`);
+      const make = () => evaluate(`(async function(){ navigator.canShare = () => false; window.__dl = null;
+        HTMLAnchorElement.prototype.click = function () { if (this.download) window.__dl = this.download; };
+        await downloadVisitedImage('story'); return window.__dl; })()`);
+      const n1 = await make();
+      await sleep(500);
+      c = await counts();
+      ok(n1 === 'wandergrade-wander-list-story-globe.png' && c.length === 2 && c[1].body === 'globe_image' && c[1].cred === 'omit'
+         && c[1].ref === 'no-referrer' && c[1].st === 204, `a globe story image (${n1}): one globe_image ping ${JSON.stringify(c[1])}`);
+      await evaluate(`(function(){ setWlView('map'); return 1; })()`);
+      await sleep(300);
+      const n2 = await make();
+      await sleep(500);
+      c = await counts();
+      ok(n2 === 'wandergrade-wander-list-story.png' && c.length === 2, `Map view's story image (${n2}): no ping (${c.length})`);
+      const r2 = await report();
+      ok(r2.n[0] === r0.n[0] + 1 && r2.n[1] === r0.n[1] + 1, `today's counts: opens ${r0.n[0]} -> ${r2.n[0]}, images ${r0.n[1]} -> ${r2.n[1]}`);
     }
   } else {
     ok(false, 'unknown WG_CASE ' + kase);

@@ -14080,12 +14080,23 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;   // one repaint per m
 // paint; base/baseKey: that globe, kept. raf/spinT: the spin's next frame and
 // its clock; spin: false for good after the first drag; lastLon: the
 // longitude last painted. drag/dragRaf: a drag in progress. opened: the globe
-// has been shown this page view.
+// has been drawn on screen this page view (its one globe_open count sent).
 const _wlg = { ui: null, btns: null, uiPtr: null, box: null, cv: null, ro: null, io: null, vis: false, ctr: null,
                startCtr: null, marks: null, marksSig: null, scale: 0, base: null, baseKey: "", raf: 0, spinT: null,
                spin: true, lastLon: null, drag: null, dragRaf: 0, opened: false };
 function wlView() { return document.documentElement.getAttribute("data-wlv") === "globe" ? "globe" : "map"; }
 const wlgDpr = () => Math.min(window.devicePixelRatio || 1, 2);
+// One anonymous daily count (server.py POST /api/count, fxtracker/usecount.py):
+// "globe_open" (the first time this page view shows the globe) or
+// "globe_image" (each globe share image made). The event's name and nothing
+// else: no cookie (credentials omit), no page address (no referrer), no ID.
+// Never awaited, and a failure is ignored.
+function wlCount(ev) {
+  try {
+    fetch("/api/count", { method: "POST", body: ev, keepalive: true, credentials: "omit", referrerPolicy: "no-referrer",
+                          headers: { "Content-Type": "text/plain" } }).catch(() => {});
+  } catch (e) {}
+}
 // Your marks as globe colours: Been (with Want or not) in the site green,
 // Want only in the warm colour. England, Scotland and Wales are the UK's
 // (the globe's only shape for them), a Been on any of them over a Want:
@@ -14151,6 +14162,9 @@ function wlgPaint(moving) {
   _wlg.lastLon = view.lon;
   const was = globeMask() ? "globe" : "disc";
   if (box.getAttribute("data-drawn") !== was) box.setAttribute("data-drawn", was);
+  // the first globe on screen this page view (by the switch or the remembered
+  // choice; a build behind another tab has no width and waits for its paint)
+  if (!_wlg.opened) { _wlg.opened = true; wlCount("globe_open"); }
 }
 // Globe view on (the switch, or a remembered choice after each drawMap):
 // the box made once and put first in the map, the start centre fixed the
@@ -14188,7 +14202,6 @@ function wlgShow() {
   const changed = sig !== _wlg.marksSig;
   _wlg.marks = m; _wlg.marksSig = sig;
   if (changed || !_wlg.baseKey) wlgPaint(!!_wlg.drag);
-  _wlg.opened = true;
   wlgSpinGo();
 }
 // The idle spin may run: Globe view, on screen, the page shown, painted
@@ -16475,6 +16488,7 @@ async function downloadVisitedImage(orientation) {
       });
     }
     const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
+    if (globe && blob) wlCount("globe_image");
     const name = globe ? "wandergrade-wander-list-story-globe.png"
       : orientation === "story" ? "wandergrade-wander-list-story.png" : "wandergrade-wander-list-map.png";
     const file = new File([blob], name, { type: "image/png" });
