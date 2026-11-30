@@ -126,18 +126,97 @@ T("raster_agrees", () => {
   }
   return { n, bad: bad.length, ex: bad.slice(0, 3) };
 });
-T("ring", () => {
-  // the tiny-place ring: a quarter of the radius on the 72px badge, never over 9px on a big globe
-  const arcs = [];
-  const ctx = new Proxy({}, { get: (o, k) => (k === "arc" ? (x, y, r) => arcs.push(r)
-    : k === "createRadialGradient" ? () => ({ addColorStop() {} }) : k === "createImageData" ? (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) })
+// recordDraw(devSize, view, opts) -> {arcs: [{r, fill}]}: globeDraw on a devSize-square fake canvas (a Proxy ctx, and
+// document.createElement handing out a fake scratch canvas), each arc's radius with the fillStyle in force at the
+// fill() that paints it (null: stroked only). The scratch canvas is dropped first, so no earlier fake is reused.
+const recordDraw = (devSize, view, opts) => {
+  const arcs = []; let path = [];
+  const ctx = new Proxy({}, { get: (o, k) => (k === "arc" ? (x, y, r) => { const a = { r, fill: null }; arcs.push(a); path.push(a); }
+    : k === "beginPath" ? () => { path = []; }
+    : k === "fill" ? () => { for (const a of path) if (a.fill == null) a.fill = String(o.fillStyle); }
+    : k === "createRadialGradient" ? () => ({ addColorStop() {} }) : k === "createImageData" ? (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) })
     : k in o ? o[k] : () => {}), set: (o, k, v) => { o[k] = v; return true; } });
   const cv = (w) => ({ width: w, height: w, getContext: () => ctx });
   document.createElement = () => cv(10);
-  const ringR = (iso, size) => { arcs.length = 0; const v = globeViewFor(iso, size); globeDraw(cv(size * 2), v, { highlight: new Set([iso]) });
+  _gScratch = null; _gImg = null;
+  globeDraw(cv(devSize), view, opts);
+  return { arcs };
+};
+T("ring", () => {
+  // the tiny-place ring: a quarter of the radius on the 72px badge, never over 9px on a big globe
+  const ringR = (iso, size) => { const v = globeViewFor(iso, size), arcs = recordDraw(size * 2, v, { highlight: new Set([iso]) }).arcs.map((a) => a.r);
     return arcs.filter((r) => r > 2.5 && Math.abs(r - v.r) > 1e-6 && Math.abs(r - v.r * 1.2) > 1e-6); };
   return { badge: ringR("MC", 72), big: ringR("MC", 380), sg: ringR("SG", 300), fr: ringR("FR", 300) };
 });
+
+// ---- golden pins (Task 1 of the rounds 17 + 20 plan): the highlight-only output, as recorded before per-country
+// colours, so the Trip route globe and the postcard badge (72px phone, 104px from 960px: pcBadgePx) stay byte-identical.
+// FNV-1a 32 over the RGBA bytes (golden_raster) or the UTF-16 code units of a call log (golden_draw_calls).
+const fnv = (d) => { let h = 0x811c9dc5; for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16); };
+const fnvStr = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16); };
+const trip = [{ lon: 103.5, lat: 13.5, r: 174.6, cx: 140, cy: 140, w: 280, h: 280, hl: ["KH", "TH", "VN"] },
+              { lon: -20, lat: 30, r: 120.4, cx: 140, cy: 140, w: 280, h: 280, hl: ["FR", "JP", "US"] }];
+// drawLog(devSize, view, opts) -> string: globeDraw on a devSize-square fake canvas whose Proxy ctx logs every call
+// (name + args) and every property set (name=value), the scratch canvas's prefixed "s.", a gradient's addColorStop
+// as "grad."; numbers rounded to 0.01, strings and booleans verbatim, any object (ImageData, a canvas, a gradient)
+// as <o:WxH> (the bytes are golden_raster's job).
+const drawLog = (devSize, view, opts) => {
+  const log = [];
+  const fmt = (a) => (typeof a === "number" ? String(Math.round(a * 100) / 100) : typeof a === "string" || typeof a === "boolean" ? String(a)
+    : a == null ? String(a) : `<o:${a.width | 0}x${a.height | 0}>`);
+  const mk = (pre) => new Proxy({}, {
+    get: (o, k) => {
+      if (typeof k !== "string") return undefined;
+      if (k in o) return o[k];
+      return (...args) => {
+        log.push(pre + k + "(" + args.map(fmt).join(",") + ")");
+        if (k === "createRadialGradient" || k === "createLinearGradient") return { addColorStop: (...a) => log.push(pre + "grad.addColorStop(" + a.map(fmt).join(",") + ")") };
+        if (k === "createImageData") return { width: args[0], height: args[1], data: new Uint8ClampedArray(args[0] * args[1] * 4) };
+        return undefined;
+      };
+    },
+    set: (o, k, v) => { o[k] = v; log.push(pre + String(k) + "=" + fmt(v)); return true; } });
+  const main = mk(""), scr = mk("s.");
+  document.createElement = () => ({ width: 10, height: 10, getContext: () => scr });
+  _gScratch = null; _gImg = null;
+  globeDraw({ width: devSize, height: devSize, getContext: () => main }, view, opts);
+  return log.join(";");
+};
+T("golden_raster", () => {
+  const o = {};
+  for (const iso of ["FR", "MC", "GB-ENG", "JP", "FJ"]) for (const px of [72, 104]) for (const dpr of [1, 2]) {
+    const n = Math.round(px * dpr);
+    o[`${iso}|${px}|${dpr}`] = fnv(globeRaster(globeViewFor(iso, px), n, n, { highlight: new Set([iso]) }));
+  }
+  trip.forEach((v, k) => [1, 2].forEach((d) => { o[`trip${k}|${d}`] = fnv(globeRaster(v, 280 * d, 280 * d, { highlight: new Set(v.hl) })); }));
+  o["empty|104|2"] = fnv(globeRaster(globeViewFor("FR", 104), 208, 208, { highlight: new Set() }));
+  return o;
+});
+T("golden_draw_calls", () => ({ mc: fnvStr(drawLog(144, globeViewFor("MC", 72), { highlight: new Set(["MC"]) })),
+                                mc104: fnvStr(drawLog(208, globeViewFor("MC", 104), { highlight: new Set(["MC"]) })),
+                                trip: fnvStr(drawLog(560, trip[0], { highlight: new Set(["KH", "TH", "VN", "SG"]) })) }));
+
+// ---- per-country colours (opts.colors: iso -> [r, g, b]), the Wander List globe's marks
+{
+  const A = [249, 115, 22], B = [10, 125, 40], fr = globeViewFor("FR", 200);
+  const R = (o, v = fr) => globeRaster(v, 200, 200, o);
+  const px = (d, x, y) => [d[(y * 200 + x) * 4], d[(y * 200 + x) * 4 + 1], d[(y * 200 + x) * 4 + 2]];
+  const at = (d, lon, lat, v = fr) => { const q = globeProject(lon, lat, v); return px(d, Math.round(q[0]), Math.round(q[1])); };
+  const diffCount = (a, b) => { let n = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++; return n; };
+  T("colors_fill", () => px(R({ colors: new Map([["FR", A]]) }), 100, 100));        // centre of France
+  T("colors_inside_only", () => { const a = R({}), b = R({ colors: new Map([["FR", A], ["DE", A]]) }), idb = _gIdb, m = globeMask();
+    let out = 0; for (let p = 0; p < 40000; p++) if (a[p*4] !== b[p*4] || a[p*4+1] !== b[p*4+1] || a[p*4+2] !== b[p*4+2]) { const iso = m.isoAt[idb[p]]; if (iso !== "FR" && iso !== "DE") out++; } return out; });
+  T("colors_parent", () => diffCount(R({ colors: new Map([["GB-ENG", A]]) }, globeViewFor("GB", 200)), R({ colors: new Map([["GB", A]]) }, globeViewFor("GB", 200))));
+  T("colors_n99", () => diffCount(R({ colors: new Map([["-99", A]]) }), R({})));
+  T("colors_empty_map", () => diffCount(R({ highlight: new Set(["FR"]), colors: new Map() }), R({ highlight: new Set(["FR"]) })));
+  T("colors_and_highlight", () => { const d = R({ highlight: new Set(["FR"]), colors: new Map([["FR", A], ["ES", A]]) }); return { fr: px(d, 100, 100), es: at(d, -3.70, 40.42) }; });   // Madrid: ~4.6px from France, past its 2px glow
+  T("colors_green_no_outline", () => { const a = R({}), b = R({ colors: new Map([["ES", B]]) }), m = globeMask(); let out = 0;
+    for (let p = 0; p < 40000; p++) if (m.isoAt[_gIdb[p]] !== "ES" && (a[p*4] !== b[p*4] || a[p*4+1] !== b[p*4+1] || a[p*4+2] !== b[p*4+2])) out++; return out; });
+  const tiny = Object.keys(placeSpans()).filter((i) => placeSpans()[i] < 1.5 && i !== "-99");
+  T("colors_many_tiny", () => { const view = { lon: -60, lat: 15, r: 200, cx: 240, cy: 240, w: 480, h: 480 }, C = countryCentroids();
+    const rec = recordDraw(960, view, { colors: new Map(tiny.concat(["GB-ENG", "GB-SCT", "-99"]).map((i) => [i, A])) });
+    return { R: view.r, arcs: rec.arcs, near: tiny.filter((i) => C[i] && globeProject(C[i][0], C[i][1], view)[2]).length, tiny: tiny.length }; });
+}
 print(JSON.stringify(out));
 """
 
@@ -153,6 +232,10 @@ results.append(ok("error" not in js, "app.js ran under jsc %s" % js.get("error",
 if "error" in js:
     print("\n%d/%d passed" % (sum(1 for x in results if x), len(results)))
     sys.exit(1)
+if "--record" in sys.argv:
+    # paste into GOLDEN below, on a tree whose highlight-only output is the one to keep
+    print(json.dumps({"raster": js.get("golden_raster"), "draw_calls": js.get("golden_draw_calls")}, indent=1, sort_keys=True))
+    sys.exit(0)
 errs = {k: v["error"] for k, v in js.items() if isinstance(v, dict) and "error" in v}
 results.append(ok(not errs, "every case ran %s" % (json.dumps(errs)[:900] if errs else "")))
 G = lambda k: js.get(k) if not (isinstance(js.get(k), dict) and "error" in js.get(k)) else None
@@ -219,6 +302,51 @@ results.append(ok(len(rg.get("badge") or []) == 1 and 7 < rg["badge"][0] < 8 and
                   and all(len(rg.get(k) or []) == 1 and rg[k][0] <= 9 for k in ("big", "sg")),
                   "the tiny-place ring: %.1fpx on the 72px badge (as before), at most 9px on a big globe (Monaco %s, Singapore %s), none for France"
                   % ((rg.get("badge") or [0])[0], rg.get("big"), rg.get("sg"))))
+
+# Recorded with --record on origin/main 6b10493 (round 18: the 72px phone badge, 104px from 960px), before
+# per-country colours: the Trip route globe and the postcard badge must keep these bytes and these calls.
+GOLDEN = {
+    "raster": {
+        "FJ|104|1": "92010c5d", "FJ|104|2": "133f73b2", "FJ|72|1": "5bdf551b", "FJ|72|2": "7efda4bb",
+        "FR|104|1": "9d43f155", "FR|104|2": "a08159cd", "FR|72|1": "89cfba5e", "FR|72|2": "977feb2",
+        "GB-ENG|104|1": "9f3f34ca", "GB-ENG|104|2": "404b4092", "GB-ENG|72|1": "880da97f", "GB-ENG|72|2": "a04c9024",
+        "JP|104|1": "5f8db53c", "JP|104|2": "7f6dc266", "JP|72|1": "c6ce9ecb", "JP|72|2": "12fa187b",
+        "MC|104|1": "2930f617", "MC|104|2": "7c14d540", "MC|72|1": "4cfb3870", "MC|72|2": "142ee06e",
+        "empty|104|2": "535154b5",
+        "trip0|1": "d8240b9a", "trip0|2": "2ae49de0", "trip1|1": "a784bd89", "trip1|2": "18bb415",
+    },
+    "draw_calls": {"mc": "8b3f7e8d", "mc104": "4b267366", "trip": "a91bea50"},
+}
+gr = G("golden_raster") or {}
+bad = sorted(k for k in GOLDEN["raster"] if gr.get(k) != GOLDEN["raster"][k])
+results.append(ok(gr == GOLDEN["raster"], "highlight-only raster bytes as before (Trip, badge) %s" % (bad[:6] if bad else "")))
+gd = G("golden_draw_calls") or {}
+results.append(ok(gd == GOLDEN["draw_calls"], "highlight-only globeDraw calls as before (Trip, badge 72/104) %s" % ("" if gd == GOLDEN["draw_calls"] else gd)))
+
+# Per-country colours (opts.colors): filled colour x light inside the country only, no outline or glow, the
+# highlight wins for the same place, a guide-only place colours its parent, -99 never, an empty Map = no colours;
+# a coloured place too small to see gets a dot in its colour (no ring).
+cf = G("colors_fill") or [0, 0, 0]
+results.append(ok(cf[0] >= 150 and cf[0] > cf[1] > cf[2], "a coloured country is filled in its colour, shaded (France's centre %s)" % cf))
+results.append(ok(G("colors_inside_only") == 0, "colouring France and Germany changes no pixel outside them: no outline, no glow (%s)" % G("colors_inside_only")))
+results.append(ok(G("colors_parent") == 0, "England coloured = the UK coloured (GUIDE_PARENT) (%s pixels differ)" % G("colors_parent")))
+results.append(ok(G("colors_n99") == 0, "a -99 feature is never coloured (%s pixels differ)" % G("colors_n99")))
+results.append(ok(G("colors_empty_map") == 0, "an empty colours Map draws as no colours (%s pixels differ)" % G("colors_empty_map")))
+ch = G("colors_and_highlight") or {}
+chf, che = ch.get("fr") or [0, 0, 0], ch.get("es") or [0, 0, 0]
+results.append(ok(chf[1] > chf[0] and chf[1] > chf[2] and che[0] > che[1] > che[2],
+                  "the highlight wins over a colour for the same place (France %s), a neighbour keeps its colour (Madrid %s)" % (chf, che)))
+results.append(ok(G("colors_green_no_outline") == 0,
+                  "a country in the Been green is still not outlined (%s pixels outside Spain changed)" % G("colors_green_no_outline")))
+mt = G("colors_many_tiny") or {}
+arcs, RR = mt.get("arcs") or [], mt.get("R") or 0
+last_own = max([k for k, a in enumerate(arcs) if a["r"] >= RR] or [-1])
+rest = arcs[last_own + 1:]
+results.append(ok(last_own >= 0 and all(a["r"] < RR for a in rest) and len(rest) == mt.get("near") and mt.get("near", 0) > 0
+                  and all(a["r"] <= 4 and a["fill"] == "rgb(249,115,22)" for a in rest),
+                  "every coloured tiny place on the near side gets one dot (r <= 4, its colour, no 9px ring): %d dots for %s near of %s tiny%s"
+                  % (len(rest), mt.get("near"), mt.get("tiny"), "" if all(a["r"] <= 4 and a["fill"] == "rgb(249,115,22)" for a in rest)
+                     else " " + json.dumps([a for a in rest if not (a["r"] <= 4 and a["fill"] == "rgb(249,115,22)")][:4]))))
 
 # Doug's spin globe and the flat maps: byte for byte as on main (186e43e).
 def fn_src(name):

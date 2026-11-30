@@ -7447,11 +7447,25 @@ function globeGeo(view, devW, devH) {
   return g;
 }
 
+// opts.colors as drawn: iso -> [r, g, b], a guide-only place as its parent
+// (an entry under the parent's own iso wins over a child's; among children,
+// the first), a -99 feature never.
+function globeColorsOf(opts) {
+  const out = new Map();
+  for (const [iso0, c] of (opts && opts.colors) || []) {
+    const iso = GUIDE_PARENT[iso0] || iso0;
+    if (!c || iso === "-99" || (iso0 !== iso && out.has(iso))) continue;
+    out.set(iso, c);
+  }
+  return out;
+}
 // The disc's pixels (RGBA, devW x devH device px, into `out` when given):
-// land, sea and the highlighted countries (opts.highlight, guide-only places
-// as their parent; a -99 feature never), shaded; a white outline round the
-// highlight with a soft glow outside it, and a faint line between other
-// countries. Pure (no canvas), so jsc can test it.
+// land, sea, the coloured countries (opts.colors, filled in their colour)
+// and the highlighted countries (opts.highlight, which wins over a colour;
+// guide-only places as their parent; a -99 feature never), shaded; a white
+// outline round the highlight with a soft glow outside it, and a faint line
+// between countries (a coloured one too: it gets no outline or glow). Pure
+// (no canvas), so jsc can test it.
 function globeRaster(view, devW, devH, opts, out) {
   const d = out || new Uint8ClampedArray(devW * devH * 4);
   if (out) d.fill(0);
@@ -7460,14 +7474,29 @@ function globeRaster(view, devW, devH, opts, out) {
   const g = globeGeo(view, devW, devH);
   const want = new Set([...((opts && opts.highlight) || [])].map((i) => GUIDE_PARENT[i] || i));
   const hl = new Uint8Array(m.isoAt.length);
-  m.isoAt.forEach((iso, id) => { if (id && iso !== "-99" && want.has(iso)) hl[id] = 1; });
+  let anyHl = 0;
+  m.isoAt.forEach((iso, id) => { if (id && iso !== "-99" && want.has(iso)) { hl[id] = 1; anyHl = 1; } });
+  // pal[id]: a 1-based index into cols, one entry per distinct colour (0 = none)
+  const byIso = globeColorsOf(opts), pal = new Uint8Array(m.isoAt.length), cols = [null];
+  if (byIso.size) {
+    const ix = new Map();
+    m.isoAt.forEach((iso, id) => {
+      const c = id && byIso.get(iso);
+      if (!c) return;
+      const k = c[0] + "," + c[1] + "," + c[2];
+      let j = ix.get(k);
+      if (!j) { j = cols.length; cols.push([c[0], c[1], c[2]]); ix.set(k, j); }
+      pal[id] = j;
+    });
+  }
   if (!_gIdb || _gIdb.length < devW * devH) _gIdb = new Int16Array(devW * devH);
   const shift = (view.lon + 180) / 360 * GM_W, idb = _gIdb.subarray(0, devW * devH), ids = m.ids, WM = GM_W - 1;
   idb.fill(-1);
   for (let k = 0; k < g.n; k++) idb[g.pix[k]] = ids[g.row[k] + (((g.colf[k] + shift) | 0) & WM)];
   // Round the highlight, outside it so a thin country stays green: a white
   // line a CSS pixel wide (two device pixels at 2x), then as wide a glow.
-  const ow = Math.max(1, Math.round(g.dpr)), N = idb.length;
+  // With nothing highlighted only the next pixel (the country line) matters.
+  const ow = Math.max(1, Math.round(g.dpr)), N = idb.length, sMax = anyHl ? 2 * ow : 1;
   let id = 0, best = 0, border = 0;
   const look = (q, s) => {               // the neighbour s pixels away (an index into idb, or -1)
     const o = q < 0 || q >= N ? -1 : idb[q];
@@ -7480,11 +7509,11 @@ function globeRaster(view, devW, devH, opts, out) {
     id = idb[p]; best = 0; border = 0;
     const on = hl[id];
     if (!on) {
-      for (let s = 1; s <= 2 * ow && !best; s++) {
+      for (let s = 1; s <= sMax && !best; s++) {
         look(px >= s ? p - s : -1, s); look(px + s < devW ? p + s : -1, s); look(p - s * devW, s); look(p + s * devW, s);
       }
     }
-    const c = on ? G_HL : id ? G_LAND : G_OCEAN, o4 = p * 4;
+    const c = on ? G_HL : pal[id] ? cols[pal[id]] : id ? G_LAND : G_OCEAN, o4 = p * 4;
     let r = c[0] * L, gg = c[1] * L, b = c[2] * L;
     if (best && best <= ow) { r = gg = b = 255; }
     else if (best) { r += (255 - r) * 0.45; gg += (255 - gg) * 0.45; b += (255 - b) * 0.45; }
@@ -7496,9 +7525,12 @@ function globeRaster(view, devW, devH, opts, out) {
 
 // One globe on a canvas whose CSS size is view.w x view.h (its width/height
 // attributes in device pixels, DPR capped at 2 by the caller). opts:
-// {highlight: Set<iso>, dots: ([lon, lat] | {ll, label})[], arcs: {a, b,
-// dashed, label}[], home: [lon, lat]}. Before world.geojson is in: a plain
-// sea disc in the same place. Static: the caller decides when to redraw.
+// {highlight: Set<iso>, colors: Map<iso, [r, g, b]> (0-255: a country
+// filled in its colour, no outline; a place too small to see gets a dot in
+// it; highlight wins for the same place; no colors or an empty Map draws as
+// before), dots: ([lon, lat] | {ll, label})[], arcs: {a, b, dashed,
+// label}[], home: [lon, lat]}. Before world.geojson is in: a plain sea disc
+// in the same place. Static: the caller decides when to redraw.
 let _gScratch = null, _gImg = null;
 function globeDraw(canvas, view, opts) {
   opts = opts || {};
@@ -7577,6 +7609,21 @@ function globeDraw(canvas, view, opts) {
       if (!q[2]) continue;
       ring(q[0], q[1], Math.min(9, Math.max(5, R * 0.26)));
       ctx.beginPath(); ctx.arc(q[0], q[1], 1.8, 0, TAU); ctx.fillStyle = "rgb(10,125,40)"; ctx.fill();
+    }
+    // a coloured place too small to see: a dot in its colour, no ring
+    // (a Wander List of Caribbean islands would be a field of 9px circles)
+    const cols = globeColorsOf(opts);
+    if (cols.size) {
+      const hlP = new Set([...(opts.highlight || [])].map((i) => GUIDE_PARENT[i] || i)), rad = Math.min(4, Math.max(2.5, R * 0.04));
+      for (const [iso, c] of cols) {
+        const p = C[iso];
+        if (hlP.has(iso) || !p || (spans[iso] != null && spans[iso] >= 1.5)) continue;
+        const q = globeProject(p[0], p[1], view);
+        if (!q[2]) continue;
+        ctx.beginPath(); ctx.arc(q[0], q[1], rad, 0, TAU);
+        ctx.fillStyle = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")"; ctx.fill();
+        ctx.lineWidth = 1.2; ctx.strokeStyle = "#fff"; ctx.stroke();
+      }
     }
   }
   // route arcs: great circles, the near side only, dashed when estimated
