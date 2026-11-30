@@ -4250,6 +4250,60 @@ function renderGuideStay(iso, refocus) {
   }).catch(() => { if (!host.firstChild) none(); });
 }
 // ---- Where to stay: the globe (round 17) --------------------------------------
+// The country (the site green) and its stay spots (stay-coords.json: the
+// chips' places) on a still globe, in a fixed box under the heading
+// (styles.css .stayglobe), so drawing it moves nothing. The view centres on
+// the spots' minimax centre (the point whose farthest spot is nearest, not
+// the country's centroid: Chile's sits off the coast so Easter Island
+// shows) and zooms so the farthest spot is 0.35 of the box's short side out,
+// never closer than R 260 (world.geojson's 1024x512 mask, about 3 device px
+// a mask pixel at 2x: its coastlines still look clean) nor wider than the
+// whole Earth (0.43 of the short side). The globe is drawn once per country
+// and size into a kept base; the pins go over it: the other spots small and
+// white, the chosen one (the spot the buttons name) larger, ringed in green,
+// drawn last, so it is on top where pins meet (Singapore's four, 1.2 km
+// apart, are one spot at R 260). A chip tap or a month draws the block
+// again around the same box (stayGlobeKeep, stayGlobeMount: as the postcard
+// keeps its photo) and only the pins move. Before world.geojson is in: a
+// plain sea disc (data-drawn "disc"), the globe when it lands ("globe").
+// No drag (a phone's swipe stays the page's), no animation.
+const SG_R_MAX = 260;
+// iso: the country drawn; box: its .stayglobe (data-iso); keep: the box the
+// block was emptied around; spots, idx: the spots and the chosen one; view
+// (viewKey): the fitted view; base (baseKey): the globe without the pins;
+// ro: the box's ResizeObserver; pins: as last drawn (the checks read them).
+const _sg = { iso: null, box: null, keep: null, spots: [], idx: 0, view: null, viewKey: "", base: null, baseKey: "",
+              ro: null, pins: [] };
+// The view for spots ({ll: [lat, lon], n}) in a w x h box: {lon, lat, r, cx, cy, w, h}.
+// The centre starts at tgFit's (a 3-degree grid, latitude within 60) and is
+// then searched for: a step of 3 degrees to the eight neighbours, moving to
+// the one whose farthest spot is nearest, else half the step, to under 0.05.
+// Needs no world.geojson.
+function stayGlobeView(spots, w, h) {
+  const pts = spots.map((s) => [s.ll[1], s.ll[0]]), P = pts.map(tgVec);
+  const near = (lon, lat) => {           // the cosine of the angle to the farthest spot (larger: nearer)
+    const c = tgVec([lon, lat]);
+    let mn = 1;
+    for (const q of P) { const d = c[0] * q[0] + c[1] * q[1] + c[2] * q[2]; if (d < mn) mn = d; }
+    return mn;
+  };
+  const f = tgFit(pts);
+  let lon = f.lon, lat = f.lat, best = near(lon, lat);
+  for (let step = 3; step >= 0.05;) {
+    let bl = lon, bp = lat, bv = best;
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        if (!i && !j) continue;
+        const lo = tgWrap(lon + i * step), la = Math.max(-80, Math.min(80, lat + j * step)), v = near(lo, la);
+        if (v > bv) { bv = v; bl = lo; bp = la; }
+      }
+    }
+    if (bv > best) { lon = bl; lat = bp; best = bv; } else step /= 2;
+  }
+  const s = best <= 0 ? 1 : Math.sqrt(1 - best * best), m = Math.min(w, h);   // the farthest spot's distance on the disc
+  const r = Math.max(0.43 * m, Math.min(SG_R_MAX, 0.7 * m / 2 / Math.max(s, 1e-6)));
+  return { lon, lat, r, cx: w / 2, cy: h / 2, w, h };
+}
 // Whether the stays block draws its globe box (a fixed 240px on a phone, 300
 // from 561px: styles.css .stayglobe). Not where it replaces this country's
 // own block without one: the server's stand-in while a government's list was
@@ -4265,10 +4319,85 @@ function stayGlobeWanted(host, iso) {
   if (sz) return !!sz.querySelector(".stayglobe");
   return host.firstChild ? !!host.querySelector(".stayglobe") : host.dataset.sg !== "0";
 }
-// The drawn box, kept as renderGuideStay empties the block (filled in round 17's Task 3).
-function stayGlobeKeep(host) {}
-// The globe drawn into the block's box (filled in round 17's Task 3).
-function stayGlobeMount(host, iso, spots, idx) {}
+// The drawn box, kept as renderGuideStay empties the block around it (still
+// alive, detached): stayGlobeMount puts it back for the same country. An
+// empty block (drawn again before the files land) keeps the last one kept.
+function stayGlobeKeep(host) {
+  const b = host.querySelector(".stayglobe");
+  if (b && b.dataset.iso) _sg.keep = b;
+}
+// The block just drawn for iso: its box gets the globe. The kept box (its
+// canvas and pixels) goes back in for the same country; another country's
+// is a new box with a new canvas, observed for its size (the old one's
+// observer goes). Painted on the next frame, and again when world.geojson
+// lands, each only while this box is in the page and still this country's.
+function stayGlobeMount(host, iso, spots, idx) {
+  let box = host.querySelector(".stayglobe");
+  if (!box) return;
+  const k = _sg.keep;
+  if (k && k !== box && !k.isConnected && k.dataset.iso === iso && k.querySelector("canvas")) { box.replaceWith(k); box = k; }
+  if (box !== _sg.box) {
+    if (_sg.ro) { _sg.ro.disconnect(); _sg.ro = null; }
+    _sg.box = box;
+    if (!box.querySelector("canvas")) {
+      const cv = document.createElement("canvas");
+      cv.setAttribute("aria-hidden", "true");
+      box.appendChild(cv);
+    }
+    // A new width (a rotated phone, a resized window, the tab shown again
+    // after it was drawn hidden at 0): drawn again at it.
+    if (window.ResizeObserver) { _sg.ro = new ResizeObserver(() => { if (_sg.box === box) stayGlobePaint(); }); _sg.ro.observe(box); }
+  }
+  box.dataset.iso = iso;
+  _sg.iso = iso; _sg.spots = spots; _sg.idx = idx;
+  const live = () => _sg.box === box && box.isConnected && _sg.iso === iso;
+  requestAnimationFrame(() => { if (live()) stayGlobePaint(); });
+  if (!globeMask()) ensureWorld().then(() => { if (live()) stayGlobePaint(); }, () => {});
+}
+// One frame: the base (drawn again only for a new country, size, density or
+// world.geojson's arrival), then the pins. Nothing while the box has no
+// width (a hidden tab, a block none() hid): its observer draws it when it shows.
+function stayGlobePaint() {
+  const box = _sg.box, cv = box && box.isConnected && box.querySelector("canvas");
+  if (!cv) return;
+  const w = box.clientWidth, h = box.clientHeight;
+  if (!w || !h) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2), dw = Math.round(w * dpr), dh = Math.round(h * dpr);
+  if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; }
+  const vk = [_sg.iso, w, h, _sg.spots.map((s) => s.ll.join(",")).join(";")].join("|");
+  if (_sg.viewKey !== vk || !_sg.view) { _sg.view = stayGlobeView(_sg.spots, w, h); _sg.viewKey = vk; }
+  const view = _sg.view, mask = globeMask() ? 1 : 0;
+  const key = [_sg.iso, w, h, dpr, view.lon, view.lat, view.r, mask].join("|");
+  if (_sg.baseKey !== key || !_sg.base) {
+    const b = _sg.base || (_sg.base = document.createElement("canvas"));
+    b.width = dw; b.height = dh;
+    globeDraw(b, view, { highlight: new Set([_sg.iso]) });
+    _sg.baseKey = key;
+  }
+  const x = cv.getContext("2d");
+  if (!x) return;
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  x.clearRect(0, 0, dw, dh);
+  x.drawImage(_sg.base, 0, 0);
+  x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const TAU = Math.PI * 2, pins = [];
+  _sg.spots.forEach((s, i) => {
+    const q = globeProject(s.ll[1], s.ll[0], view);
+    if (q[2]) pins.push({ x: q[0], y: q[1], on: i === _sg.idx, n: s.n });
+  });
+  pins.sort((a, b) => a.on - b.on);      // the chosen one last: on top
+  for (const p of pins) {
+    x.beginPath(); x.arc(p.x, p.y, p.on ? 6 : 3.5, 0, TAU);
+    x.fillStyle = "#fff"; x.fill();
+    if (!p.on) { x.lineWidth = 1.5; x.strokeStyle = "rgba(6,26,52,.75)"; x.stroke(); continue; }
+    x.lineWidth = 2.5; x.strokeStyle = "rgb(10,125,40)"; x.stroke();
+    x.beginPath(); x.arc(p.x, p.y, 7.75, 0, TAU);
+    x.lineWidth = 1; x.strokeStyle = "rgba(6,26,52,.75)"; x.stroke();
+  }
+  _sg.pins = pins;
+  const was = mask ? "globe" : "disc";
+  if (box.dataset.drawn !== was) box.dataset.drawn = was;
+}
 
 // Passport used for visa info = the traveller's home ("From") country.
 function guidePassport() { return originIso(); }
