@@ -45,6 +45,12 @@
 //   share_image    Globe view: 📸 saves wandergrade-wander-list-story-globe.png, 4320x7680, globe pixels (sea, land,
 //                  Been, Want) in the band y 3320-5400 at each globe's centre, the flags band as full as Map view's;
 //                  Map view: wandergrade-wander-list-story.png as before, a Want-only place #fb923c.
+//  Accessibility (Task 10; Map by default):
+//   a11y           Tab reaches the switch once, on its checked button (roving tabindex), and leaves it with the
+//                  next Tab; arrows switch views and move focus, aria-checked following; the accessibility tree
+//                  has the radiogroup "View" with radios "Map" and "Globe", in Globe view the img named
+//                  wlgLabel(...) and no flat-map img; with focus on the switch an account-merge render keeps it
+//                  there (no scroll) and renames the globe; ⌂ and ⛶ keep their names; both buttons >= 24x24.
 //  The counts (Task 9):
 //   counts         a cold Globe load sends one POST /api/count "globe_open" (no credentials, no referrer, 204);
 //                  Map and back, a drag, ⛶ in and out: no second one; a globe story image sends "globe_image",
@@ -246,6 +252,95 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
     const own = fin.shifts.filter((x) => x.src.some((n) => /visitedMap|vmapwrap|vrow|visitedStats|tab-visited/.test(n)));
     ok(own.length === 0 && (refCls === null ? fin.cls === 0 : fin.cls <= refCls) && (refCls !== 0 || fin.cls === 0),
        `CLS ${fin.cls}, none from the map box (base with the same seed: ${refCls})`);
+  } else if (kase === 'a11y') {
+    await nav(url(), 2500);
+    ok(await ready(), 'the map and its switch are drawn');
+    await mapInView();
+    await send('Accessibility.enable');
+    const key = async (k, code, vk, mods = 0) => {
+      await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: k, code, windowsVirtualKeyCode: vk, modifiers: mods });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: vk, modifiers: mods });
+      await sleep(250);
+    };
+    const st = `(function(){ const a = document.activeElement, b = _wlg.btns, map = document.getElementById('visitedMap');
+      const tabbable = [...map.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')]
+        .filter((e) => e.tabIndex >= 0 && !e.disabled && e.getClientRects().length);
+      const rect = (e) => { const r = e.getBoundingClientRect(); return [+r.width.toFixed(1), +r.height.toFixed(1)]; };
+      const nm = (e) => e ? (e.getAttribute('aria-label') || e.getAttribute('title') || '') : null;
+      return { view: wlView(), focus: a === b.map ? 'map' : a === b.globe ? 'globe' : (a && a.closest && a.closest('#visitedMap') ? 'map-other' : (a ? a.tagName : null)),
+        checked: [b.map.getAttribute('aria-checked'), b.globe.getAttribute('aria-checked')], tabs: [b.map.tabIndex, b.globe.tabIndex],
+        inTab: tabbable.filter((e) => e === b.map || e === b.globe).map((e) => e.dataset.v), sizes: [rect(b.map), rect(b.globe)],
+        home: nm(map.querySelector('.mapzoom [data-z="reset"]')), full: nm(map.querySelector('.mapzoom [data-z="fs"]')),
+        label: _wlg.box ? _wlg.box.getAttribute('aria-label') : null, want: typeof wlgLabel === 'function' ? wlgLabel(visited.size, wishlist.size) : 'wlgLabel missing', y: Math.round(scrollY),
+        prev: (function(){ const i = tabbable.indexOf(b[wlView()]); return i > 0 ? i - 1 : -1; })() }; })()`;
+    // the accessibility tree: the switch, its radios, the images, and the buttons' names (ignored nodes left out)
+    const ax = async () => { const r = await send('Accessibility.getFullAXTree'); const nodes = (r.result && r.result.nodes) || [];
+      const live = nodes.filter((n) => !n.ignored), byId = new Map(nodes.map((n) => [n.nodeId, n]));
+      const role = (n) => n.role && n.role.value, name = (n) => (n.name && n.name.value) || '';
+      const prop = (n, k) => ((n.properties || []).find((p) => p.name === k) || { value: {} }).value.value;
+      const group = live.find((n) => role(n) === 'radiogroup' && name(n) === 'View');
+      const under = (n, acc = []) => { for (const c of n.childIds || []) { const x = byId.get(c); if (x) { if (!x.ignored) acc.push(x); under(x, acc); } } return acc; };
+      const radios = group ? under(group).filter((n) => role(n) === 'radio').map((n) => [name(n), String(prop(n, 'checked'))]) : null;
+      return { group: !!group, radios, imgs: live.filter((n) => role(n) === 'image' || role(n) === 'img').map(name),
+        buttons: live.filter((n) => role(n) === 'button').map(name) }; };
+    let a = await evaluate(st);
+    ok(a.view === 'map' && a.checked.join() === 'true,false' && a.tabs.join() === '0,-1' && a.inTab.join() === 'map',
+       `Map view: Map checked, the switch's one Tab stop is Map ${JSON.stringify({ checked: a.checked, tabs: a.tabs, inTab: a.inTab })}`);
+    ok(a.sizes.every(([w, h]) => w >= 24 && h >= 24), `both switch buttons at least 24x24 ${JSON.stringify(a.sizes)}`);
+    const t0 = await ax();
+    ok(t0.group && JSON.stringify(t0.radios) === JSON.stringify([['Map', 'true'], ['Globe', 'false']]) && t0.imgs.includes('Your travel map'),
+       `the tree: radiogroup "View" with radios ${JSON.stringify(t0.radios)}; the flat map's img ${JSON.stringify(t0.imgs)}`);
+    const names0 = [a.home, a.full];
+    ok(a.home && a.full && t0.buttons.includes(a.home) && t0.buttons.includes(a.full), `⌂ "${a.home}" and ⛶ "${a.full}" named in the tree`);
+    // Tab into the switch from the stop before it, through it in one Tab, and Shift+Tab back
+    await evaluate(`(function(){ const map = document.getElementById('visitedMap');
+      const t = [...map.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')].filter((e) => e.tabIndex >= 0 && !e.disabled && e.getClientRects().length);
+      const i = t.indexOf(_wlg.btns[wlView()]); (t[i - 1] || document.body).focus(); return i; })()`);
+    await key('Tab', 'Tab', 9);
+    const f1 = (await evaluate(st)).focus;
+    await key('Tab', 'Tab', 9);
+    const f2 = (await evaluate(st)).focus;
+    await key('Tab', 'Tab', 9, 8);
+    const f3 = (await evaluate(st)).focus;
+    ok(f1 === 'map' && f2 !== 'globe' && f2 !== 'map' && f3 === 'map', `Tab lands on Map, the next Tab leaves the switch (${f2}), Shift+Tab comes back (${f1}, ${f3})`);
+    // arrows: select and focus the other option
+    await key('ArrowRight', 'ArrowRight', 39);
+    a = await evaluate(st);
+    const right = [a.view, a.focus, a.checked.join(), a.tabs.join()];
+    await key('ArrowLeft', 'ArrowLeft', 37);
+    a = await evaluate(st);
+    const left = [a.view, a.focus, a.checked.join(), a.tabs.join()];
+    await key('ArrowDown', 'ArrowDown', 40);
+    await sleep(500);
+    a = await evaluate(st);
+    const down = [a.view, a.focus, a.checked.join(), a.tabs.join()];
+    ok(right.join('|') === 'globe|globe|false,true|-1,0' && left.join('|') === 'map|map|true,false|0,-1' && down.join('|') === 'globe|globe|false,true|-1,0',
+       `arrows switch and move focus: → ${right}, ← ${left}, ↓ ${down}`);
+    const t1 = await ax();
+    ok(JSON.stringify(t1.radios) === JSON.stringify([['Map', 'false'], ['Globe', 'true']]) && t1.imgs.includes(a.want) && a.label === a.want
+       && !t1.imgs.includes('Your travel map'),
+       `Globe view: radios ${JSON.stringify(t1.radios)}; the img "${a.label}" and no flat-map img ${JSON.stringify(t1.imgs)}`);
+    ok(a.home === names0[0] && a.full === names0[1] && t1.buttons.includes(a.home) && t1.buttons.includes(a.full),
+       `⌂ and ⛶ keep their names in Globe view ("${a.home}", "${a.full}")`);
+    // an account merge lands while the switch has focus: the map is redrawn, focus stays, the globe is renamed
+    const iso = await evaluate(`(function(){ return ['FI', 'EE', 'LT', 'LV', 'IE', 'EG', 'JO', 'OM'].find((i) => !visited.has(i) && !wishlist.has(i)); })()`);
+    const y0 = a.y;
+    await evaluate(`(async function(){ await acctMergeDown({ visited: [...ownVisited()], wishlist: [...loadWishlist(), ${JSON.stringify(iso)}] }); return 1; })()`);
+    await sleep(500);
+    const b = await evaluate(st);
+    ok(b.focus === 'globe' && b.label === b.want && b.label !== a.label && b.y === y0 && (await evaluate(`wishlist.has(${JSON.stringify(iso)})`)) === true,
+       `an account merge adding Want ${iso}: focus still on Globe (${b.focus}), no scroll (${y0} -> ${b.y}), renamed "${b.label}"`);
+    // the same on Map: a merge render keeps focus on the Map button. Another addition: signed out there's
+    // no sync base, so a merge only ever adds (a removal would render nothing and POST /api/auth/sync)
+    await key('ArrowLeft', 'ArrowLeft', 37);
+    const iso2 = await evaluate(`(function(){ return ['FI', 'EE', 'LT', 'LV', 'IE', 'EG', 'JO', 'OM'].find((i) => !visited.has(i) && !wishlist.has(i)); })()`);
+    const y1 = (await evaluate(st)).y;
+    await evaluate(`(async function(){ await acctMergeDown({ visited: [...ownVisited()], wishlist: [...loadWishlist(), ${JSON.stringify(iso2)}] }); return 1; })()`);
+    await sleep(400);
+    const c = await evaluate(st);
+    ok(c.view === 'map' && c.focus === 'map' && c.y === y1 && c.label === c.want && c.label !== b.label
+       && (await evaluate(`wishlist.has(${JSON.stringify(iso2)})`)) === true,
+       `Map view, a merge adding Want ${iso2}: focus still on Map (${c.focus}), no scroll (${y1} -> ${c.y}), the globe renamed "${c.label}"`);
   } else if (GLOBE.includes(kase)) {
     // ---- the globe (Task 7) ----
     // spin frames counted from the first script on (requestAnimationFrame(wlgSpin) calls)

@@ -32,6 +32,11 @@ Task 9, the counts: wlCount posts the event's name alone (no credentials,
 no referrer, never awaited, a failure swallowed); globe_open once per page
 view at the globe's first visible paint, globe_image after a globe story
 image's toBlob; the two pings are the only ones in app.js.
+Task 10, accessibility: wlgLabel names the globe box (role img) from
+visited.size / wishlist.size, set when the box is made, each time it's
+shown and on every renderVisited (wlgAttach); renderVisited notes the
+focused switch button before drawMap rewrites the map and wlgAttach gives
+it focus back (preventScroll); the fixed interim label is gone.
 """
 import json, os, re, subprocess, sys, tempfile
 
@@ -723,6 +728,23 @@ T("show_no_ping", () => { calls.length = 0; visited = new Set(["FR"]); wishlist 
   Object.assign(_wlg, { box: null, cv: null, startCtr: null, ctr: null, marks: null, marksSig: null, opened: false, base: null, baseKey: "" });
   const realPaint = wlgPaint; wlgPaint = () => { _wlg.baseKey = "x"; }; wlgShow(); wlgShow(); wlgPaint = realPaint;
   return [calls.length, _wlg.opened]; });
+// Task 10
+T("label", () => [wlgLabel(34, 3), wlgLabel(1, 0), wlgLabel(0, 0), wlgLabel(0, 2), wlgLabel(2, 1)]);
+T("label_show", () => { visited = new Set(["FR", "DE"]); wishlist = new Set(["PE"]); de.setAttribute("data-wlv", "globe");
+  Object.assign(_wlg, { box: null, cv: null, startCtr: null, ctr: null, marks: null, marksSig: null, base: null, baseKey: "" });
+  const realPaint = wlgPaint; wlgPaint = () => { _wlg.baseKey = "x"; }; wlgShow(); const a = _wlg.box.getAttribute("aria-label");
+  visited.add("JP"); wlgShow(); const b = _wlg.box.getAttribute("aria-label"); wlgPaint = realPaint; return [a, b]; });
+T("label_attach", () => { visited = new Set(["FR", "DE", "JP", "GB-ENG", "US"]); wishlist = new Set(["PE", "KE"]);
+  de.removeAttribute("data-wlv"); fresh(726, 480); const h = document.createElement("div"); wlgAttach(h);
+  const a = _wlg.box.getAttribute("aria-label"); visited.clear(); wishlist.clear(); wlgAttach(h); const b = _wlg.box.getAttribute("aria-label");
+  return [a, b]; });
+T("focus", () => { const h = document.createElement("div"), got = [];
+  _wlg.btns.map.focus = (o) => got.push(["map", !!(o && o.preventScroll)]); _wlg.btns.globe.focus = (o) => got.push(["globe", !!(o && o.preventScroll)]);
+  de.removeAttribute("data-wlv"); wlgAttach(h, _wlg.btns.globe); const a = got.splice(0);
+  wlgAttach(h, _wlg.btns.map); const b = got.splice(0); wlgAttach(h, null); const c = got.splice(0); wlgAttach(h); const d = got.splice(0);
+  return { a, b, c, d, last: h.children[h.children.length - 1] === _wlg.ui }; });
+T("focused_btn", () => { const out = []; for (const t of [_wlg.btns.map, _wlg.btns.globe, _wlg.ui, host, null, undefined]) { const b = wlgBtnOf(t);
+  out.push(b === _wlg.btns.map ? "map" : b === _wlg.btns.globe ? "globe" : b); } return out; });
 fetch = realFetch;
 print(JSON.stringify(R));
 """
@@ -748,6 +770,34 @@ results.append(ok(oo == {"hidden": 0, "first": ["globe_open"], "after": 1, "open
                   "again (moves, turns, a new size) %s" % oo))
 results.append(ok(G9("show_no_ping") == [0, False], "wlgShow alone never pings (a paint has to show it) %s" % G9("show_no_ping")))
 
+# --- Task 10: labels, keyboard, focus ------------------------------------------------------------------
+lb = G9("label")
+results.append(ok(lb == ["Your travel map on a globe: 34 countries been, 3 want to go",
+                         "Your travel map on a globe: 1 country been, 0 want to go",
+                         "Your travel map on a globe: nothing marked yet",
+                         "Your travel map on a globe: 0 countries been, 2 want to go",
+                         "Your travel map on a globe: 2 countries been, 1 want to go"],
+                  "wlgLabel: the globe's summary %s" % lb))
+results.append(ok(G9("label_show") == ["Your travel map on a globe: 2 countries been, 1 want to go",
+                                       "Your travel map on a globe: 3 countries been, 1 want to go"],
+                  "the globe box is named from the marks when made and each time it's shown %s" % G9("label_show")))
+results.append(ok(G9("label_attach") == ["Your travel map on a globe: 5 countries been, 2 want to go",
+                                         "Your travel map on a globe: nothing marked yet"],
+                  "every renderVisited (wlgAttach) renames it from visited.size / wishlist.size, in Map view too %s"
+                  % G9("label_attach")))
+fc = G9("focus")
+results.append(ok(fc == {"a": [["globe", True]], "b": [["map", True]], "c": [], "d": [], "last": True},
+                  "wlgAttach gives focus back to the switch button that had it before drawMap (without scrolling), "
+                  "and takes it nowhere otherwise %s" % fc))
+results.append(ok(G9("focused_btn") == ["map", "globe", None, None, None, None],
+                  "wlgBtnOf: the switch button an element is (or is in), else null %s" % G9("focused_btn")))
+rvs = rv.group(0) if rv else ""
+results.append(ok("const wlFocus = wlgBtnOf(document.activeElement);" in rvs
+                  and rvs.index("const wlFocus = wlgBtnOf(document.activeElement);") < rvs.index('drawMap("visitedMap"')
+                  and re.search(r'\}, "Your travel map"\);\s*wlgAttach\(\$\("visitedMap"\), wlFocus\);', rvs),
+                  "renderVisited notes the focused switch button before drawMap rewrites the map, and hands it to wlgAttach"))
+results.append(ok(APP.count('"Your travel map on a globe') == 1 and "Your travel map on a globe\")" not in APP,
+                  "the globe's name comes from wlgLabel alone (the interim fixed label is gone)"))
 
 passed = sum(1 for r_ in results if r_)
 print("\n%d/%d passed" % (passed, len(results)))

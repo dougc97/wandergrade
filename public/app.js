@@ -14178,7 +14178,6 @@ function wlgShow() {
     const box = document.createElement("div"), cv = document.createElement("canvas");
     box.className = "wlglobe";
     box.setAttribute("role", "img");
-    box.setAttribute("aria-label", "Your travel map on a globe");
     cv.setAttribute("aria-hidden", "true");
     box.appendChild(cv);
     _wlg.box = box; _wlg.cv = cv;
@@ -14194,6 +14193,7 @@ function wlgShow() {
     document.addEventListener("visibilitychange", wlgSpinGo);
   }
   if (_wlg.box.parentNode !== host) host.insertBefore(_wlg.box, host.firstChild);
+  wlgName();
   if (!_wlg.startCtr && worldGeo) {
     _wlg.startCtr = wlgCentre([...(visited || [])], travelOrigin());
     if (!_wlg.ctr) _wlg.ctr = { lon: _wlg.startCtr.lon, lat: _wlg.startCtr.lat };
@@ -14203,6 +14203,16 @@ function wlgShow() {
   _wlg.marks = m; _wlg.marksSig = sig;
   if (changed || !_wlg.baseKey) wlgPaint(!!_wlg.drag);
   wlgSpinGo();
+}
+// The globe's name for a screen reader (its box is role img): your marks in
+// words. The chips under the map stay the list itself.
+function wlgLabel(nBeen, nWant) {
+  const head = "Your travel map on a globe";
+  if (!nBeen && !nWant) return head + ": nothing marked yet";
+  return `${head}: ${nBeen} ${nBeen === 1 ? "country" : "countries"} been, ${nWant} want to go`;
+}
+function wlgName() {
+  if (_wlg.box) _wlg.box.setAttribute("aria-label", wlgLabel((visited || new Set()).size, (wishlist || new Set()).size));
 }
 // The idle spin may run: Globe view, on screen, the page shown, painted
 // once, no drag and no reduced motion, and never dragged yet.
@@ -14398,15 +14408,20 @@ function wlgRelease(e) {
   e.stopPropagation();
 }
 // After every drawMap: the globe's box (first, under the zoom buttons) and
-// the switch back inside the host, a drag in progress given its pointer back,
-// and the globe drawn when Globe is on (a saved Globe choice draws on
-// buildVisited's first render).
-function wlgAttach(host) {
+// the switch back inside the host, the box renamed from the marks, a drag in
+// progress given its pointer back, and the globe drawn when Globe is on (a
+// saved Globe choice draws on buildVisited's first render). focusBtn: the
+// switch button that had focus before drawMap rewrote the map (and took it
+// out of the page), given focus back, so a keyboard user isn't dropped to
+// <body> by a render they didn't start (an account merge, a map card's mark).
+function wlgAttach(host, focusBtn) {
   if (!host || !_wlg.ui) return;
   if (_wlg.box && _wlg.box.parentNode !== host) host.insertBefore(_wlg.box, host.firstChild);
   host.appendChild(_wlg.ui);
+  wlgName();
   if (_wlg.drag && _wlg.box) { try { _wlg.box.setPointerCapture(_wlg.drag.id); } catch (e) {} }
   if (wlView() === "globe") wlgShow();
+  if (focusBtn && document.activeElement !== focusBtn) { try { focusBtn.focus({ preventScroll: true }); } catch (e) {} }
 }
 
 function renderVisited() {
@@ -14423,6 +14438,9 @@ function renderVisited() {
     shareBtn.disabled = !canShare;
     shareBtn.title = canShare ? "" : "Mark at least one country first ✓";
   }
+  // drawMap rewrites the map, the switch with it: note which of its buttons
+  // has focus, for wlgAttach to give it back
+  const wlFocus = wlgBtnOf(document.activeElement);
   drawMap("visitedMap", (f) => {
     const iso = f.properties.iso, par = f.properties.sub;
     // England, Scotland or Wales paint the UK; so does the whole-UK mark
@@ -14436,7 +14454,7 @@ function renderVisited() {
     return { fill: "#e0e4e8",
       title: f.properties.name + " — click to mark " + (visitMode === "visited" ? "been" : "want to go") };
   }, "Your travel map");
-  wlgAttach($("visitedMap"));
+  wlgAttach($("visitedMap"), wlFocus);
   // an active continent filter (click a % chip) narrows the country chips too
   const inFilter = (iso) => !contFilter || continentOf(iso) === contFilter;
   // flag + name, like the bulk-add chips: this list is the one place each
