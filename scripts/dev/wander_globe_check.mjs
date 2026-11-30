@@ -39,6 +39,10 @@
 //   resize_mid_drag  a mouse drag held through 390 -> 768 -> 1280; a touch drag through 390x844 -> 844x390 ended by
 //                  touchCancel; ⛶ open/close mid spin: canvas round(box x dpr), the disc round, the drag ends clean.
 //   heavy_traveller  120 Been (20 tiny islands, England, Scotland), 4x CPU: p90 drag frame <= 33 ms.
+//  The share image (Task 8):
+//   share_image    Globe view: 📸 saves wandergrade-wander-list-story-globe.png, 4320x7680, globe pixels (sea, land,
+//                  Been, Want) in the band y 3320-5400 at each globe's centre, the flags band as full as Map view's;
+//                  Map view: wandergrade-wander-list-story.png as before, a Want-only place #fb923c.
 // Prints PASS/FAIL lines; the cdp.mjs errors list must be empty too.
 const LIST = ["AR","AT","BS","BO","BA","BR","CA","CL","CN","CO","CZ","DO","GB-ENG","FR","DE","GR","GT","HU","IS","IT",
   "JP","MX","MA","PE","PL","PT","PR","SK","ES","SE","CH","TH","US","VN"];
@@ -46,7 +50,8 @@ const WANT = ["NZ", "KE", "PE"];
 export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot }) => {
   const base = process.env.WG_BASE || 'http://127.0.0.1:8950', W = +(process.env.WG_W || 1280), phone = W <= 560;
   const kase = process.env.WG_CASE || 'switch', dark = process.env.WG_DARK === '1';
-  const GLOBE = ['draw', 'drag', 'touch_scroll', 'spin', 'home', 'fs', 'isolation', 'marks_change_elsewhere', 'resize_mid_drag', 'heavy_traveller'];
+  const GLOBE = ['draw', 'drag', 'touch_scroll', 'spin', 'home', 'fs', 'isolation', 'marks_change_elsewhere', 'resize_mid_drag', 'heavy_traveller',
+    'share_image'];
   const seedObj = process.env.WG_SEED ? JSON.parse(process.env.WG_SEED)
     : kase === 'draw' ? { fx_visited: ['FR', 'DE', 'JP'], fx_wishlist: ['PE'], wg_wlview: 'globe' }
     : Object.assign({ fx_visited: LIST, fx_wishlist: WANT }, GLOBE.includes(kase) ? { wg_wlview: 'globe' } : {});
@@ -596,6 +601,52 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       const p90 = dt.length ? dt[Math.min(dt.length - 1, Math.floor(dt.length * 0.9))] : null, med = dt.length ? dt[Math.floor(dt.length / 2)] : null;
       console.log('  heavy: ' + JSON.stringify({ n, frames: dt.length, med: med && +med.toFixed(1), p90: p90 && +p90.toFixed(1), box: g.box, scale: g.moveScale }));
       ok(n === 120 && dt.length >= 10 && p90 <= 33, `120 Been at 4x CPU: p90 drag frame ${p90 && p90.toFixed(1)} ms over ${dt.length} frames (<= 33)`);
+    } else if (kase === 'share_image') {
+      await load();
+      // the saved file, caught at the download link (no share sheet), and read back
+      const make = () => evaluate(`(async function(){ navigator.canShare = () => false; window.__dl = null;
+        HTMLAnchorElement.prototype.click = function () { if (this.download) window.__dl = { name: this.download, href: this.href }; };
+        await downloadVisitedImage('story'); return window.__dl && window.__dl.name; })()`);
+      // classes of pixels in [x0, x1) x [y0, y1) of the saved image: sea blue, land/Been green, Want orange, the dark card
+      const read = (boxes) => evaluate(`(async function(){ const b = await (await fetch(window.__dl.href)).blob(), bmp = await createImageBitmap(b);
+        const out = { w: bmp.width, h: bmp.height, boxes: [] };
+        for (const [x0, y0, x1, y1] of ${JSON.stringify(boxes)}) {
+          const c = document.createElement('canvas'); c.width = x1 - x0; c.height = y1 - y0; const g = c.getContext('2d');
+          g.drawImage(bmp, x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0);
+          const d = g.getImageData(0, 0, c.width, c.height).data, k = { blue: 0, green: 0, orange: 0, dark: 0, lit: 0, n: d.length / 4, mean: [0, 0, 0] };
+          for (let i = 0; i < d.length; i += 4) { const r = d[i], gg = d[i + 1], bb = d[i + 2];
+            k.mean[0] += r; k.mean[1] += gg; k.mean[2] += bb;
+            if (r + gg + bb < 60) k.dark++; else k.lit++;
+            if (bb > r + 30 && bb > gg) k.blue++; else if (gg > r + 30 && gg > bb) k.green++; else if (r > gg + 40 && r > bb + 60) k.orange++; }
+          k.mean = k.mean.map((v) => Math.round(v / k.n)); out.boxes.push(k); }
+        bmp.close(); return out; })()`);
+      const lay = await evaluate(`(function(){ let cs = wlgSplit(wlgSharePoints()); if (!cs.length) cs = [wlgCentre([], travelOrigin())]; return wlgShareLayout(cs); })()`);
+      const nameG = await make();
+      const flagsBox = [240, (1352 - 46) * 4, 4080, (1352 + 150) * 4];
+      const gBoxes = lay.map((g) => [Math.round((g.cx - 0.9 * g.R) * 4), 3320, Math.round((g.cx + 0.9 * g.R) * 4), 5400].map((v, i) => i % 2 ? v : Math.max(0, Math.min(4320, v))));
+      const G = await read(gBoxes.concat([flagsBox]));
+      console.log('  globe image: ' + JSON.stringify({ name: nameG, w: G.w, h: G.h, globes: lay.length, boxes: G.boxes.map((k) => [k.blue, k.green, k.orange, k.dark, k.lit]) }));
+      ok(nameG === 'wandergrade-wander-list-story-globe.png' && G.w === 4320 && G.h === 7680, `Globe view saves ${nameG}, ${G.w}x${G.h}`);
+      const gk = G.boxes.slice(0, lay.length);
+      ok(gk.every((k) => k.blue > k.n * 0.15 && k.green > k.n * 0.03) && gk.some((k) => k.orange > 50),
+         `${lay.length} globe(s) in the band y 3320-5400: sea, land and Been green, Want orange ${JSON.stringify(gk.map((k) => [k.blue, k.green, k.orange]))}`);
+      if (process.env.WG_SHOT === '1') {
+        const p = await evaluate(`(async function(){ const b = await (await fetch(window.__dl.href)).blob(); const r = new FileReader();
+          return await new Promise((res) => { r.onload = () => res(r.result.split(',')[1]); r.readAsDataURL(b); }); })()`);
+        const fs = await import('node:fs'); const path = await import('node:path'); const { fileURLToPath } = await import('node:url');
+        const out = path.dirname(fileURLToPath(import.meta.url)) + `/shots/wg-share-globe-${W}.png`; fs.writeFileSync(out, Buffer.from(p, 'base64')); console.log('  shot ' + out);
+      }
+      // Map view: the flat story as before
+      await evaluate(`(function(){ setWlView('map'); return 1; })()`);
+      await sleep(300);
+      const nameM = await make();
+      const ke = await evaluate(`(function(){ const c = countryCentroids().KE; return [Math.round((20 + (c[0] + 180) / 360 * 1040) * 4), Math.round((900 + (80 - c[1]) / 136 * 393) * 4)]; })()`);
+      const M = await read([flagsBox, [ke[0] - 2, ke[1] - 2, ke[0] + 3, ke[1] + 3]]);
+      const fG = G.boxes[G.boxes.length - 1], fM = M.boxes[0], kp = M.boxes[1].mean;
+      console.log('  map image: ' + JSON.stringify({ name: nameM, w: M.w, h: M.h, flags: [fG.lit, fM.lit], KE: kp }));
+      ok(nameM === 'wandergrade-wander-list-story.png' && M.w === 4320 && M.h === 7680, `Map view saves ${nameM} as before`);
+      ok(fM.lit > 2000 && Math.abs(fG.lit - fM.lit) <= fM.lit * 0.1, `the flags band as full in the globe image as in Map view's (${fG.lit} vs ${fM.lit} lit px)`);
+      ok(Math.abs(kp[0] - 251) <= 14 && Math.abs(kp[1] - 146) <= 14 && Math.abs(kp[2] - 60) <= 14, `Map view: Kenya (Want only) in #fb923c ${JSON.stringify(kp)}`);
     }
   } else {
     ok(false, 'unknown WG_CASE ' + kase);

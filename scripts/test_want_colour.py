@@ -10,7 +10,8 @@ almost the small globe's ocean, rgb(38,122,202). The values (Doug's approval,
   * light flat map #d9480f (app.js WISH_COLOR, the inline fill, and
     styles.css .map svg path.want); dark flat map #fb923c;
   * the globe, both themes: WISH_GLOBE_RGB [249, 115, 22] (#f97316);
-  * the flat share image (dark card) #fb923c;
+  * the flat share image (dark card) #fb923c; the globe story image's legend
+    the globe's own #f97316;
   * the ★ chips: light #9a3412 on #fdeadb, dark #fdba74 on #3b2210;
   * the visa chips (.visa.veasy) keep their blue.
 
@@ -183,8 +184,13 @@ results.append(ok(share_wants and all(SHARE_WANT in m for m in share_wants)
                   and len(share_rings) == 2 and set(share_rings) == {SHARE_WANT},
                   "the share image's countries, Antarctica medallion and Been+Want rings use the share want colour"))
 legend = re.findall(r'r="\d+" fill="(#[0-9a-f]{6})"/><text[^>]*>want to go<', JS)
-results.append(ok(len(legend) == 2 and set(legend) == {SHARE_WANT},
-                  "the share image's two want-to-go legend dots use it too %r" % legend))
+globe_hex = "#%02x%02x%02x" % tuple(WANT_G) if WANT_G else None
+flat_legend = [c for c in legend if c != globe_hex]
+results.append(ok(len(flat_legend) == 2 and set(flat_legend) == {SHARE_WANT},
+                  "the flat share image's two want-to-go legend dots use it too %r" % flat_legend))
+# the globe story image (Task 8) shows the globe's own colours, so its legend dot is the globe's want
+results.append(ok(legend.count(globe_hex) == 1 and len(legend) == 3,
+                  "the globe story image's want-to-go legend dot is the globe's %s %r" % (globe_hex, legend)))
 
 passed = sum(1 for r in results if r)
 print("\n%d/%d passed" % (passed, len(results)))

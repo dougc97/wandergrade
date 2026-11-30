@@ -15847,11 +15847,101 @@ function milestoneInfo(n) {
   return { earned, next };
 }
 
+// ---- the globe story image (round 20) ----------------------------------------
+// Globe view's 📸 Share image: the same vertical story, its stats and flags,
+// with globes where the flat map was: one when the marked places fit on one
+// side of the Earth, two side by side (west first) when they don't, so
+// nothing marked is hidden round the back of both. Each globe is globeDraw
+// with the marks' colours (wlgMarks), drawn at SHARE_GLOBE_SCALE device px per
+// story unit and copied onto the card after its SVG, before the flags.
+const SHARE_GLOBE_SCALE = 2;
+// The split's points: each Been and Want place's centroid, once (a home nation
+// as the UK); Antarctica and places with no centroid left out.
+function wlgSharePoints() {
+  const C = countryCentroids(), seen = new Set(), out = [];
+  for (const iso0 of [...(visited || []), ...(wishlist || [])]) {
+    const iso = GUIDE_PARENT[iso0] || iso0;
+    if (iso === "AQ" || iso === "-99" || seen.has(iso) || !C[iso]) continue;
+    seen.add(iso);
+    out.push([C[iso][0], C[iso][1]]);
+  }
+  return out;
+}
+// Points ([lon, lat]) -> the globes' centres {lon, lat}: none for none; one
+// when their longitudes span 150° or less and none is 80° or more from its
+// centre; else the two halves (a cut at each point's longitude, the rest of
+// the Earth the other half) whose worst point is nearest its nearer centre
+// (ties: the first), west first. A group's centre: the middle of the shortest
+// arc covering its longitudes, and the latitude on a 5° grid from -60 to 60
+// whose farthest point is nearest (ties: nearest the group's mean latitude).
+function wlgSplit(pts) {
+  if (!pts || !pts.length) return [];
+  const V = pts.map(tgVec), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const arc = (ix) => {                     // [middle, span] of the shortest arc covering ix's longitudes
+    const ls = ix.map((i) => pts[i][0]).sort((a, b) => a - b);
+    let gap = 360 - (ls[ls.length - 1] - ls[0]), start = ls[0];
+    for (let k = 1; k < ls.length; k++) if (ls[k] - ls[k - 1] > gap) { gap = ls[k] - ls[k - 1]; start = ls[k]; }
+    return [tgWrap(start + (360 - gap) / 2), 360 - gap];
+  };
+  const centre = (ix) => {                  // cos: the cosine of its farthest point's angle
+    const lon = arc(ix)[0], mlat = ix.reduce((t, i) => t + pts[i][1], 0) / ix.length;
+    let best = null;
+    for (let lat = -60; lat <= 60; lat += 5) {
+      const c = tgVec([lon, lat]);
+      let mn = 1;
+      for (const i of ix) { const d = dot(c, V[i]); if (d < mn) mn = d; }
+      if (!best || mn > best.cos + 1e-12 || (mn > best.cos - 1e-12 && Math.abs(lat - mlat) < Math.abs(best.lat - mlat)))
+        best = { lon, lat, cos: mn };
+    }
+    return best;
+  };
+  const all = pts.map((_, i) => i), one = centre(all);
+  if (arc(all)[1] <= 150 && one.cos > Math.cos(80 * G_RAD)) return [{ lon: one.lon, lat: one.lat }];
+  let best = null;
+  for (const L of new Set(pts.map((p) => p[0]))) {
+    const A = [], B = [];
+    for (const i of all) ((((pts[i][0] - L) % 360) + 360) % 360 < 180 ? A : B).push(i);
+    if (!A.length || !B.length) continue;
+    const a = centre(A), b = centre(B), va = tgVec([a.lon, a.lat]), vb = tgVec([b.lon, b.lat]);
+    let cost = 1;                           // the worst point's cosine to its nearer centre
+    for (const i of all) { const m = Math.max(dot(va, V[i]), dot(vb, V[i])); if (m < cost) cost = m; }
+    if (!best || cost > best.cost) best = { cost, a, b };
+  }
+  if (!best) return [{ lon: one.lon, lat: one.lat }];
+  return [best.a, best.b].map((c) => ({ lon: c.lon, lat: c.lat })).sort((p, q) => p.lon - q.lon);
+}
+// Where the globes go on the 1080x1920 story (its units): where the flat map
+// was, between the continent lines and the flags, each halo (1.2R) inside it.
+function wlgShareLayout(centres) {
+  if (centres.length >= 2)
+    return [{ cx: 305, cy: 1090, R: 195, lon: centres[0].lon, lat: centres[0].lat },
+            { cx: 775, cy: 1090, R: 195, lon: centres[1].lon, lat: centres[1].lat }];
+  const c = centres[0] || { lon: 0, lat: 20 };
+  return [{ cx: 540, cy: 1090, R: 215, lon: c.lon, lat: c.lat }];
+}
+// The globes onto the story's canvas (ctx in story units); with no place to
+// centre on, one globe facing the From country. Returns how many.
+function wlgShareGlobes(ctx) {
+  let cs = wlgSplit(wlgSharePoints());
+  if (!cs.length) cs = [wlgCentre([], travelOrigin())];
+  const colors = wlgMarks(), lay = wlgShareLayout(cs);
+  for (const g of lay) {
+    const s = 2.4 * g.R, oc = document.createElement("canvas");
+    oc.width = oc.height = Math.round(s * SHARE_GLOBE_SCALE);
+    globeDraw(oc, { lon: g.lon, lat: g.lat, r: g.R, cx: 1.2 * g.R, cy: 1.2 * g.R, w: s, h: s }, { colors });
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(oc, g.cx - 1.2 * g.R, g.cy - 1.2 * g.R, s, s);
+  }
+  return lay.length;
+}
+
 // orientation: "landscape" (1200x630, for X/LinkedIn/FB) or "story" (1080x1920,
 // for Instagram/TikTok Stories). Returns { svg, W, H, flag } — flags are drawn
-// on the canvas afterward (SVG can't render emoji).
-function buildVisitedShareSVG(orientation, withPins) {
-  const story = orientation === "story";
+// on the canvas afterward (SVG can't render emoji). globe (the story only):
+// no flat map, medallion or pins (downloadVisitedImage draws the globes in
+// that band), and the legend in the globe's colours.
+function buildVisitedShareSVG(orientation, withPins, globe) {
+  const story = orientation === "story", globeArt = story && !!globe;
   const W = story ? STORY_W : SHARE_W, H = story ? STORY_H : SHARE_H;
   const n = visited.size, m = wishlist.size;
   const pct = worldPct(visited);
@@ -15868,7 +15958,7 @@ function buildVisitedShareSVG(orientation, withPins) {
   // 2026-11-29) replaces the UK outline, and markedIn colours (England,
   // Scotland or Wales paint the UK)
   const hasSubs = worldGeo.features.some((x) => x.properties.sub);
-  for (const f of worldGeo.features) {
+  for (const f of globeArt ? [] : worldGeo.features) {
     const iso = f.properties.iso, par = f.properties.sub;
     if (!par && iso === "GB" && hasSubs) continue;
     // Antarctica projects BELOW the map crop, and unlike the live map there's
@@ -15889,7 +15979,7 @@ function buildVisitedShareSVG(orientation, withPins) {
   // Antarctica medallion — same polar-view inset as the live travel map,
   // bottom-left of the map band, colored by its mark.
   let medal = "";
-  const aqF = worldGeo.features.find((x) => x.properties.iso === "AQ");
+  const aqF = globeArt ? null : worldGeo.features.find((x) => x.properties.iso === "AQ");
   if (aqF) {
     const mcx = 64, mcy = mapH - 58, mR = 46;
     const aqBeen = visited.has("AQ"), aqWant = wishlist.has("AQ");
@@ -15914,7 +16004,7 @@ function buildVisitedShareSVG(orientation, withPins) {
   // scrapbook metaphor (pins sit at centroids, not cities), and they're what
   // makes micro places like Singapore visible on the card at all.
   let pins = "";
-  if (withPins) {
+  if (withPins && !globeArt) {
     const cen = countryCentroids();
     for (const iso of visited) {
       const c = cen[iso];
@@ -15968,10 +16058,14 @@ function buildVisitedShareSVG(orientation, withPins) {
       ${badge ? pill(cx, 610, badge, "middle") : ""}
       ${statLine ? `<text x="${cx}" y="${badge ? 700 : 660}" text-anchor="middle" font-family="${font}" font-size="36" fill="#9fb3cd">${esc(statLine)}</text>` : ""}
       ${contLines}
-      <g transform="translate(${(W - mapW) / 2},900)">${paths}${pins}${medal}</g>
+      ${globeArt ? "" : `<g transform="translate(${(W - mapW) / 2},900)">${paths}${pins}${medal}</g>`}
       ${listLine ? `<text x="${cx}" y="1580" text-anchor="middle" font-family="${font}" font-size="34" fill="#9fb3cd">✦ ${esc(listLine)}</text>` : ""}
-      <circle cx="${cx - 168}" cy="1660" r="9" fill="#34d27b"/><text x="${cx - 150}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">been</text>
-      <circle cx="${cx + 14}" cy="1660" r="9" fill="#fb923c"/><text x="${cx + 32}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">want to go</text>
+      ${globeArt
+    // the globe's own colours (G_HL, WISH_GLOBE_RGB), not the flat card's
+    ? `<circle cx="${cx - 168}" cy="1660" r="9" fill="#0a7d28"/><text x="${cx - 150}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">been</text>
+      <circle cx="${cx + 14}" cy="1660" r="9" fill="#f97316"/><text x="${cx + 32}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">want to go</text>`
+    : `<circle cx="${cx - 168}" cy="1660" r="9" fill="#34d27b"/><text x="${cx - 150}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">been</text>
+      <circle cx="${cx + 14}" cy="1660" r="9" fill="#fb923c"/><text x="${cx + 32}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">want to go</text>`}
       <text x="${cx}" y="1772" text-anchor="middle" font-family="${font}" font-size="32" fill="#8fa3bd">Make your own map →</text>
       <text x="${cx}" y="1822" text-anchor="middle" font-family="${font}" font-size="42" font-weight="800" fill="#7fd99a">${host}</text>`;
     // flags fill the band between the map (~1315) and the wishlist line (1580)
@@ -16347,7 +16441,9 @@ async function downloadVisitedImage(orientation) {
   try {
     await ensureWorld();
     loadVisited(); loadWishlist();
-    const { svg, W, H, flag } = buildVisitedShareSVG(orientation, SHARE_PINS);
+    // Globe view shares globes (the story only), named -globe
+    const globe = orientation === "story" && wlView() === "globe";
+    const { svg, W, H, flag } = buildVisitedShareSVG(orientation, SHARE_PINS, globe);
     const blobUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
     const img = new Image();
     await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = blobUrl; });
@@ -16357,6 +16453,7 @@ async function downloadVisitedImage(orientation) {
     ctx.scale(SHARE_SCALE, SHARE_SCALE);
     ctx.drawImage(img, 0, 0, W, H);
     URL.revokeObjectURL(blobUrl);
+    if (globe) wlgShareGlobes(ctx);
     // Flag emojis of EVERY country you've been to (canvas fillText renders
     // emoji where the SVG path can't), alphabetical. The size shrinks until
     // all of them fit the reserved band — no more "+62" truncation.
@@ -16378,7 +16475,8 @@ async function downloadVisitedImage(orientation) {
       });
     }
     const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
-    const name = orientation === "story" ? "wandergrade-wander-list-story.png" : "wandergrade-wander-list-map.png";
+    const name = globe ? "wandergrade-wander-list-story-globe.png"
+      : orientation === "story" ? "wandergrade-wander-list-story.png" : "wandergrade-wander-list-map.png";
     const file = new File([blob], name, { type: "image/png" });
     // Native share sheet on phones (posts straight to socials); download elsewhere.
     if (navigator.canShare && navigator.canShare({ files: [file] })) {

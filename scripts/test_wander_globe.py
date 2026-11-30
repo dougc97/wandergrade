@@ -557,6 +557,116 @@ results.append(ok(hm.get("fs") == [0, 100] and hm.get("home") == [1, True, 2] an
                   "⛶ and Map view untouched %s" % hm))
 results.append(ok(G7("stop_in_globe") == [1, 0], "wheel and gesture events stop at the map in Globe view only %s" % G7("stop_in_globe")))
 
+# --- Task 8: the share image with one or two globes ---------------------------------------
+dv = (re.search(r"^async function downloadVisitedImage\(.*?^\}", APP, re.M | re.S) or [""])[0]
+results.append(ok(re.search(r"const SHARE_GLOBE_SCALE = 2;", APP)
+                  and 'orientation === "story" && wlView() === "globe"' in dv
+                  and '"wandergrade-wander-list-story-globe.png"' in dv
+                  and '"wandergrade-wander-list-story.png"' in dv and '"wandergrade-wander-list-map.png"' in dv
+                  and "buildVisitedShareSVG(orientation, SHARE_PINS, globe)" in dv
+                  and re.search(r'imageSmoothingQuality = "high"', (re.search(r"^function wlgShareGlobes\(.*?^\}", APP, re.M | re.S) or [""])[0])
+                  and dv.index("drawImage(img") < dv.index("wlgShareGlobes(") < dv.index("fitFlagRows("),
+                  "downloadVisitedImage: Globe view's story gets the globes (after the SVG, before the flags) and a "
+                  "-globe file name; Map view's image and names as before"))
+
+DRIVER8 = r"""
+worldGeo = JSON.parse(read(WORLD_PATH));
+var R = {};
+function T(n, f) { try { R[n] = f(); } catch (e) { R[n] = { ERR: String(e) + " " + (e.stack || "").split("\n").slice(0, 3).join(" | ") }; } }
+const C = countryCentroids(), P = (isos) => isos.map((i) => C[i]);
+const far = (pts, cs) => Math.max(...pts.map((p) => Math.min(...cs.map((c) => Math.acos(Math.max(-1, Math.min(1, tgVec(p).reduce((s, v, k) => s + v * tgVec([c.lon, c.lat])[k], 0)))) / G_RAD))));
+T("split_empty", () => wlgSplit([]));
+T("split_europe", () => wlgSplit(P(["FR", "DE", "IT", "ES", "PT"])).length);
+T("split_one_centre", () => { const c = wlgSplit(P(["FR", "DE", "IT", "ES", "PT"]))[0]; return [c.lon, c.lat]; });
+T("split_three", () => { const pts = P(["US", "FR", "JP"]), cs = wlgSplit(pts); return [cs.length, far(pts, cs), cs[0].lon < cs[1].lon]; });
+T("split_ring", () => { const pts = [...Array(12)].map((_, k) => [-180 + 30 * k, 0]), cs = wlgSplit(pts); return [cs.length, far(pts, cs)]; });
+T("split_world", () => { const pts = P(["IS","NO","AR","ZA","AU","JP","US","BR","IN","EG","NZ","CA","MX","TH","KE","PE","RU","CL","MA","FJ"]), cs = wlgSplit(pts); return far(pts, cs); });
+T("split_fast", () => { const pts = P(Object.keys(C).filter((i) => i !== "AQ" && i !== "-99").slice(0, 200)), t = Date.now(), cs = wlgSplit(pts); return [Date.now() - t, far(pts, cs)]; });
+T("split_all", () => { const pts = P(Object.keys(C).filter((i) => i !== "AQ" && i !== "-99")), cs = wlgSplit(pts); return [pts.length, cs.length, far(pts, cs)]; });
+T("split_dateline", () => { const pts = P(["FJ", "NZ", "TO", "WS"]), cs = wlgSplit(pts); return [cs.length, far(pts, cs)]; });
+T("layout", () => [wlgShareLayout([{ lon: 0, lat: 0 }]), wlgShareLayout([{ lon: -90, lat: 10 }, { lon: 100, lat: 10 }])]);
+T("svg_globe", () => { visited = new Set(["FR", "AQ"]); wishlist = new Set(["PE"]); const s = buildVisitedShareSVG("story", true, true).svg;
+  return { paths: (s.match(/data-iso=/g) || []).length, medal: s.includes("aqmedal"), been: s.includes('fill="#0a7d28"'), want: s.includes('fill="#f97316"'),
+           anyPath: (s.match(/<path/g) || []).length, flatWant: s.includes('fill="#fb923c"'),
+           wander: s.includes("WANDER LIST"), cta: s.includes("Make your own map"), pins: s.includes("#ff4d57") }; });
+T("svg_flat", () => { visited = new Set(["FR", "AQ"]); wishlist = new Set(["PE"]); const s = buildVisitedShareSVG("story", true).svg, s2 = buildVisitedShareSVG("story", true, false).svg;
+  return { paths: (s.match(/<path/g) || []).length, legendWant: s.includes('fill="#fb923c"'), same: s === s2, globeDots: s.includes('fill="#f97316"') }; });
+T("svg_landscape", () => { const a = buildVisitedShareSVG("map", true).svg, b = buildVisitedShareSVG("map", true, true).svg; return a === b; });
+T("points", () => { visited = new Set(["FR", "GB-ENG", "AQ", "ZZ"]); wishlist = new Set(["GB", "PE", "FR"]); return wlgSharePoints().map((p) => p.join(",")); });
+T("globes", () => {
+  // what downloadVisitedImage draws: one offscreen canvas per globe, round(2.4R x 2) square, copied at 2.4R
+  visited = new Set(["US", "FR", "JP"]); wishlist = new Set(); const calls = [], made = [];
+  const mk0 = document.createElement; document.createElement = function (t) { const e = mk0.apply(this, arguments); if (t === "canvas") made.push(e); return e; };
+  const gd = globeDraw; globeDraw = (cv, view, opts) => calls.push({ w: cv.width, h: cv.height, view, colors: [...opts.colors.keys()].sort().join(",") });
+  const draws = []; const ctx = { set imageSmoothingQuality(v) { this.q = v; }, get imageSmoothingQuality() { return this.q; },
+    drawImage(c, x, y, w, h) { draws.push([made.indexOf(c), Math.round(x), Math.round(y), Math.round(w), Math.round(h), this.q]); } };
+  let n = 0; try { n = wlgShareGlobes(ctx); } finally { globeDraw = gd; document.createElement = mk0; }
+  return { n, calls: calls.map((c) => [c.w, c.h, c.view.r, c.view.cx, c.view.w, c.colors]), draws }; });
+print(JSON.stringify(R));
+"""
+r8 = jsc_run(HARNESS + "\n" + APP + "\n" + DRIVER8.replace("WORLD_PATH", json.dumps(P("public", "world.geojson"))), 180)
+try:
+    J8 = json.loads(r8.stdout.strip().splitlines()[-1])
+except Exception:
+    J8 = {}
+    print("jsc output (Task 8):", r8.stdout[-1500:], r8.stderr[-1500:])
+G8 = lambda k: J8.get(k) if J8.get(k) is not None else {}
+errs8 = {k: v["ERR"] for k, v in J8.items() if isinstance(v, dict) and "ERR" in v}
+results.append(ok(J8 and not errs8, "jsc ran every Task 8 case %s" % (errs8 or "")))
+results.append(ok(G8("split_empty") == [] and G8("split_europe") == 1, "wlgSplit: nothing -> no globe; five European countries -> one globe %s %s"
+                  % (G8("split_empty"), G8("split_europe"))))
+oc = G8("split_one_centre")
+results.append(ok(isinstance(oc, list) and -10 <= oc[0] <= 20 and oc[1] % 5 == 0 and 35 <= oc[1] <= 55,
+                  "its centre: the middle of their longitudes, a latitude on the 5° grid %s" % oc))
+s3 = G8("split_three")
+results.append(ok(isinstance(s3, list) and s3[0] == 2 and s3[1] < 80 and s3[2] is True,
+                  "US, France, Japan: two globes, west first, nothing more than 80° from a centre %s" % s3))
+sr = G8("split_ring")
+results.append(ok(isinstance(sr, list) and sr[0] == 2 and sr[1] < 90, "a ring round the equator: two globes, nothing hidden %s" % sr))
+sw = G8("split_world")
+results.append(ok(isinstance(sw, (int, float)) and sw < 85, "20 countries all round the world: none past 85° on both globes (%s)" % sw))
+sf = G8("split_fast")
+results.append(ok(isinstance(sf, list) and sf[0] < 50 and sf[1] < 85, "200 places split in under 50 ms, none hidden on both %s" % sf))
+sa = G8("split_all")
+results.append(ok(isinstance(sa, list) and sa[1] == 2 and sa[2] < 85, "every centroid: two globes, the farthest %.1f° from one (%s)" % (sa[2] if isinstance(sa, list) else -1, sa)))
+sd = G8("split_dateline")
+results.append(ok(isinstance(sd, list) and sd[0] == 1 and sd[1] < 40, "Pacific islands across the dateline: one globe %s" % sd))
+ly = G8("layout")
+one_ok = isinstance(ly, list) and len(ly) == 2 and len(ly[0]) == 1 and len(ly[1]) == 2
+if one_ok:
+    a1, (b1, b2) = ly[0][0], ly[1]
+    one_ok = ((a1["cx"], a1["cy"], a1["R"], a1["lon"], a1["lat"]) == (540, 1090, 215, 0, 0)
+              and (b1["cx"], b1["cy"], b1["R"], b1["lon"]) == (305, 1090, 195, -90)
+              and (b2["cx"], b2["cy"], b2["R"], b2["lon"]) == (775, 1090, 195, 100)
+              and all(830 <= g["cy"] - 1.2 * g["R"] and g["cy"] + 1.2 * g["R"] <= 1352 and 0 <= g["cx"] - 1.2 * g["R"]
+                      and g["cx"] + 1.2 * g["R"] <= 1080 for g in (a1, b1, b2))
+              and b1["cx"] + 1.2 * b1["R"] <= b2["cx"] - 1.2 * b2["R"])
+results.append(ok(one_ok, "wlgShareLayout: one globe 540/1090 R215, two at 305 and 775 R195; every halo inside y 830..1352, "
+                  "x 0..1080, the two apart %s" % ly))
+sg = G8("svg_globe")
+results.append(ok(sg.get("paths") == 0 and sg.get("medal") is False and sg.get("been") and sg.get("want")
+                  and sg.get("anyPath") == 0 and sg.get("flatWant") is False and sg.get("pins") is False
+                  and sg.get("wander") and sg.get("cta"),
+                  "the globe story's SVG: no flat country, medallion or pin; legend dots #0a7d28 / #f97316; the rest "
+                  "(title, stats, CTA) as the flat story %s" % sg))
+sfl = G8("svg_flat")
+results.append(ok(isinstance(sfl, dict) and sfl.get("paths", 0) > 150 and sfl.get("legendWant") and sfl.get("same") is True
+                  and sfl.get("globeDots") is False,
+                  "the flat story is as before through the two-argument call (and globe false) %s" % sfl))
+results.append(ok(G8("svg_landscape") is True, "the landscape card never takes the globes"))
+pt = G8("points")
+results.append(ok(isinstance(pt, list) and len(pt) == 3 and len(set(pt)) == 3,
+                  "the split's points: each Been and Want place's centroid once (England as the UK; Antarctica and "
+                  "places without a centroid left out) %s" % pt))
+gl = G8("globes")
+cal, drw = gl.get("calls") or [], gl.get("draws") or []
+want_cal = [[round(2.4 * 195 * 2), round(2.4 * 195 * 2), 195, 1.2 * 195, 2.4 * 195, "FR,JP,US"]] * 2
+results.append(ok(gl.get("n") == 2 and cal == want_cal
+                  and [d[1:] for d in drw] == [[305 - 234, 1090 - 234, 468, 468, "high"], [775 - 234, 1090 - 234, 468, 468, "high"]]
+                  and [d[0] for d in drw] == [0, 1],
+                  "wlgShareGlobes: each globe drawn at SHARE_GLOBE_SCALE into its own canvas round(2.4R x 2) square "
+                  "with the marks' colours, copied at 2.4R round its centre, smoothing high %s" % gl))
+
 passed = sum(1 for r_ in results if r_)
 print("\n%d/%d passed" % (passed, len(results)))
 sys.exit(0 if passed == len(results) else 1)
