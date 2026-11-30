@@ -1593,7 +1593,7 @@ a.visa:hover { filter: brightness(0.95); text-decoration: underline; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .herocredit { bottom: 10px; left: 12px; max-width: calc(100% - 100px); background: rgba(0,0,0,.45);
   padding: 1px 8px; border-radius: 999px; opacity: .85; }
-.herocredit:empty, .lbcredit:empty { display: none; }
+.herocount:empty, .herocredit:empty, .lbcredit:empty { display: none; }
 .herocredit a, .lbcredit a { color: inherit; text-decoration: none; }
 .herocredit a:hover, .lbcredit a:hover { text-decoration: underline; }
 .lbcredit { top: 22px; left: 18px; max-width: calc(100vw - 90px); font-size: 12px; opacity: .8; }
