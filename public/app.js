@@ -5170,12 +5170,35 @@ function heroStep(d) {
 // Slide i at the width the hero box needs: object-fit: cover fills its
 // width, or its height times the photo's shape where that is wider (a 3:2
 // photo in a 400x300 box is drawn 450px wide). A 358px phone box used to get
-// the API's 1920px thumb. first: the size the page has always asked first
-// (photoAt), which the first paint keeps.
-function heroSrc(i, first) {
-  const host = $("guideHero"), img = host && host.querySelector(".heroimg"), p = heroUrls[i];
+// the API's 1920px thumb. mode "first": the size the page has always asked
+// first (photoAt), which the first paint keeps; otherwise the carousel's
+// sharp size ("hero").
+function heroDrawW(p) {
+  const host = $("guideHero"), img = host && host.querySelector(".heroimg");
   const w = (host && host.clientWidth) || window.innerWidth;
-  return photoAt(p, Math.max(w, ((img && img.clientHeight) || 300) * (p.ar || 0)), first);
+  return Math.max(w, ((img && img.clientHeight) || 300) * (p.ar || 0));
+}
+function heroSrc(i, mode) {
+  const p = heroUrls[i];
+  return photoAt(p, heroDrawW(p), mode || "hero");
+}
+// The slide on show's sharper copy, after its first copy is in, it has been
+// on screen 800ms and the next slide is warmed (showHero): only where the
+// first copy is drawn past 1.15x (a Retina desktop's 1920px in 2316 device
+// px; not a 3x phone's 960 in 1080, 1.125x), never behind the open viewer
+// (closeLightbox asks again), never on a lean connection. A slide change
+// cancels it (heroCancel): clicking through used to pile up 3840px loads
+// ahead of the next slide.
+function heroSharpen() {
+  const host = $("guideHero"), img = host && host.querySelector(".heroimg"), p = heroUrls[heroIdx];
+  if (!img || !p || img._photo !== p || !img._ready || img._swap || dataLean()) return;
+  const lb = $("lightbox");
+  if (lb && !lb.hidden) return;
+  if (heroDrawW(p) * Math.min(window.devicePixelRatio || 1, 3) <= photoDetail(p, img.src) * 1.15) return;
+  img._swap = photoSwap(img, p, [heroSrc(heroIdx)], img.src, () => img._photo === p);
+}
+function heroCancel(img) {
+  if (img && img._swap) { img._swap.cancel(); img._swap = null; }
 }
 function showHero() {
   const host = $("guideHero");
@@ -5185,22 +5208,26 @@ function showHero() {
   // A redraw of the slide on show (its credit landing) reloads nothing.
   if (img._photo !== p) {
     img._photo = p;
-    // A size Wikimedia won't serve falls back to the API's own thumb, once.
-    img.onerror = () => { img.onerror = null; img.src = p.thumb; };
+    heroCancel(img);
+    img._ready = false;
+    // A size Wikimedia won't serve falls back to the API's own thumb, once
+    // (an unscaled original's held step: never a raw file past 960px).
+    img.onerror = () => { img.onerror = null; img.src = photoHeld(p); };
     // The first paint loads what it always has (1920px at most, the box's
-    // width at up to 2x); once that is in, a Retina screen's box gets the
-    // size it needs, up to the original's width (3840px for a 1158px box at
-    // 2x), swapped in when loaded. The frame is a fixed 300px (220px)
+    // width at up to 2x); a Retina screen's box then gets the size it needs,
+    // up to the original's width (3840px for a 1158px box at 2x), swapped in
+    // when loaded (heroSharpen). The frame is a fixed 300px (220px)
     // object-fit: cover box, so nothing moves.
-    img.onload = () => {
-      img.onload = null;
-      const i = heroUrls.indexOf(p);
-      if (i >= 0 && !saveData()) photoSwap(img, p, [heroSrc(i)], img.src, () => img._photo === p);
-    };
-    img.src = heroSrc(heroIdx, true);
+    let wait = 3;      // the first copy in, 800ms on screen, the next slide warmed
+    const go = () => { if (--wait === 0 && img._photo === p) { img._ready = true; heroSharpen(); } };
+    img.onload = () => { img.onload = null; go(); setTimeout(go, 800); };
+    img.src = heroSrc(heroIdx, "first");
     // The next slide only, the likeliest tap, at its first size: every one
     // used to load at once.
-    if (heroUrls.length > 1) { const im = new Image(); im.src = heroSrc((heroIdx + 1) % heroUrls.length, true); }
+    if (heroUrls.length > 1) {
+      const im = new Image(); im.onload = im.onerror = go;
+      im.src = heroSrc((heroIdx + 1) % heroUrls.length, "first");
+    } else go();
   }
   // Named for the place on this slide, as the activity photos are.
   img.alt = photoWhere(heroUrls[heroIdx], ccGuideIso) + " — open the photo viewer";
@@ -5260,6 +5287,10 @@ function syncLightboxCredit() {
 }
 function openLightbox() {
   if (!heroUrls.length) return;
+  // The carousel behind the viewer stops sharpening (its cover crop can need
+  // more than the viewer does); closeLightbox picks it up again.
+  const host = $("guideHero");
+  heroCancel(host && host.querySelector(".heroimg"));
   const lb = ensureLightbox();
   lb.hidden = false;
   document.body.style.overflow = "hidden";
@@ -5272,6 +5303,8 @@ function openLightbox() {
 let lbSingle = null;
 function openLightboxSingle(photo, have) {
   lbSingle = photo;
+  const host = $("guideHero");
+  heroCancel(host && host.querySelector(".heroimg"));     // as openLightbox: nothing loads behind the viewer
   const lb = ensureLightbox();
   lb.hidden = false;
   document.body.style.overflow = "hidden";
@@ -5280,12 +5313,15 @@ function openLightboxSingle(photo, have) {
   // The row's own small thumb at once (have: already loaded), then the
   // screen's size, up to the original's width; if that fails to load, the
   // API's own URL (its 1920px thumb, or a small original) rather than the
-  // thumb left on screen. A 5-10 MB original only ever by its link.
+  // thumb left on screen. A 5-10 MB original only ever by its link. lbFit
+  // sizes the box for the sharp copy, so the thumb fills it and nothing
+  // jumps when that lands.
   const small = have || wmThumbAt(photo.thumb, 330, photo.w);
   img.alt = photo.place ? photoWhere(photo, ccGuideIso) : "";
   lbFit(img, photo);
   img.src = small;
-  photoSwap(img, photo, [viewerSrc(photo), photo.thumb], small, () => !lb.hidden && lbSingle === photo);
+  if (lb._swap) lb._swap.cancel();
+  lb._swap = photoSwap(img, photo, [viewerSrc(photo), photoHeld(photo)], small, () => !lb.hidden && lbSingle === photo);
   lb.querySelector(".lbcount").textContent = "";
   lb.querySelectorAll(".lbnav").forEach((b) => { b.style.display = "none"; });
   lbTakeFocus(lb);
@@ -5303,6 +5339,8 @@ function closeLightbox() {
   if (lb && lb._inerted) { lb._inerted.forEach((el) => { el.inert = false; }); lb._inerted = null; }
   if (wasOpen && lbOpener && lbOpener.isConnected) lbOpener.focus();
   lbOpener = null;
+  if (lb && lb._swap) { lb._swap.cancel(); lb._swap = null; }
+  heroSharpen();
 }
 function syncLightbox() {
   const lb = $("lightbox");
@@ -5314,16 +5352,17 @@ function syncLightbox() {
   // API's own URL if that fails — the original went with it, and so did
   // preloading all six originals.
   const host = $("guideHero"), hero = host && host.querySelector(".heroimg");
-  const have = (hero && hero._photo === ph && hero.src) || heroSrc(idx, true);
+  const have = (hero && hero._photo === ph && hero.src) || heroSrc(idx, "first");
   img.alt = photoWhere(ph, ccGuideIso);
   lbFit(img, ph);
   img.src = have;
-  photoSwap(img, ph, [viewerSrc(ph), ph.thumb], have, () => !lb.hidden && !lbSingle && heroIdx === idx);
+  if (lb._swap) lb._swap.cancel();
+  lb._swap = photoSwap(img, ph, [viewerSrc(ph), photoHeld(ph)], have, () => !lb.hidden && !lbSingle && heroIdx === idx);
   // Its two neighbours, the photos one arrow away, at the carousel's first
   // size (what an arrow shows at once), not the viewer's: a 3840px pair for
   // every slide opened would be 4-6 MB nobody might look at.
   if (heroUrls.length > 1) for (const d of [1, -1]) {
-    const im = new Image(); im.src = heroSrc((idx + d + heroUrls.length) % heroUrls.length, true);
+    const im = new Image(); im.src = heroSrc((idx + d + heroUrls.length) % heroUrls.length, "first");
   }
   lb.querySelector(".lbcount").textContent = (idx + 1) + " / " + heroUrls.length;
   const multi = heroUrls.length > 1;
@@ -5371,34 +5410,53 @@ function wmThumbAt(url, w, origW, grow) {
 // The original file's width: ow (wikiIconic, commonsPhoto), or w for one the
 // API handed back unscaled; 0 when unknown.
 const photoOW = (p) => (p && (p.ow || p.w)) || 0;
+// The API's own URL, always served: its 1920px thumb, or for a file it handed
+// back unscaled, that file's widest step below its width down to 960 (what
+// the carousel's thumb was held at; a file of 960px or less as itself). The
+// carousel's first paint starts from it and every failed load falls back to
+// it, so a raw original past 960px (Madagascar's 1916px lemur is 6.8 MB) is
+// never loaded where a step serves.
+const photoHeld = (p) => (p.w ? wmThumbAt(p.thumb, [1280, 960].find((s) => s < p.w) || 0, p.w) : p.thumb);
+// A PNG or GIF: Wikimedia keeps its thumbs lossless, so a 3840px step is
+// 7-18 MB (Helsinki Cathedral's 11.8 MB; a 2480px canal scene's 18 MB, 1.9x
+// its own file). photoAt holds these at 1920 and never scales one up.
+const photoLossless = (p) => /\.(?:png|gif)$/i.test(String((p && (p.file || p.full || p.thumb)) || "").split("?")[0]);
+// The carousel's sharp copy stops at 1920 past this many pixels: a portrait
+// or square at 3840 is 15-30 MP (Elizabeth Tower 3840x6835, ~100 MB decoded)
+// for a 300px strip that crops away 85% of it. The viewer is not capped.
+const PHOTO_HERO_MP = 12e6;
 // A photo ({thumb, ow?, w?, ar?}) at the width a box draws it, cssW CSS
 // pixels: its device pixels (up to 3 per CSS pixel) up to the original's
 // width, rounded up to a thumbnail step. A step past the original carries
-// all of it (wmThumbAt grow). For a file under 3840px, 1920 rather than 3840
-// when 1920 is sharp for the box anyway (within 10% of its need) or holds all
-// but 5% of the file: 4x the bytes for next to nothing (a 2000px file stops
-// at 1920, a 2112px one in a 2316px box gets 3840). With no known original it never goes past the thumb the
-// API gave. The photo viewer, a Retina laptop's 1158px carousel (2316 device
-// px) and a 3x phone's (1080) all used to stop at 1920px and 2x, and a
-// 961-1920px original at 960 or 1280px.
-// first: the size the page has always asked first, for the carousel's first
-// paint and the slides it warms: the box at up to 2x, 1920px at most, an
-// unscaled original held at its widest step below, down to 960 (the
-// carousel's thumb was kept that way); a Retina box's sharper copy follows
-// (showHero), so the first paint loads no more than it did.
+// all of it (wmThumbAt grow). 1920 rather than 3840 when 1920 is sharp for
+// the box anyway (within 10% of its need, whatever the file's width: a
+// Canada panorama on a 3x phone needs 1966) or holds all but 5% of a smaller
+// file: 4x the bytes for next to nothing (a 2000px file stops at 1920, a
+// 2112px one in a 2316px box gets 3840). A PNG or GIF stops at 1920 and is
+// never scaled up (photoLossless). With no known original it never goes past
+// the thumb the API gave. The photo viewer, a Retina laptop's 1158px carousel
+// (2316 device px) and a 3x phone's (1080) all used to stop at 1920px and 2x,
+// and a 961-1920px original at 960 or 1280px.
+// mode "first": the size the page has always asked first, for the carousel's
+// first paint and the slides it warms: the box at up to 2x, 1920px at most,
+// an unscaled original held at its widest step below, down to 960
+// (photoHeld); a Retina box's sharper copy follows (heroSharpen), so the
+// first paint loads no more than it did. "hero": that sharper copy, held at
+// 1920 past PHOTO_HERO_MP.
 const PHOTO_STEPS = [500, 960, 1280, 1920, 3840];
-function photoAt(p, cssW, first) {
+function photoAt(p, cssW, mode) {
   const dpr = window.devicePixelRatio || 1, ow = photoOW(p);
-  if (first) {
-    const held = p.w ? wmThumbAt(p.thumb, [1280, 960].find((s) => s < p.w) || 0, p.w) : p.thumb;
+  if (mode === "first") {
     const need2 = (cssW || 0) * Math.min(dpr, 2);
-    return wmThumbAt(held, PHOTO_STEPS.find((s) => s >= need2 && s <= 1920) || 1920, p.w);
+    return wmThumbAt(photoHeld(p), PHOTO_STEPS.find((s) => s >= need2 && s <= 1920) || 1920, p.w);
   }
   const need = (cssW || 0) * Math.min(dpr, 3);
   if (!ow) return wmThumbAt(p.thumb, PHOTO_STEPS.find((s) => s >= need) || 1920, 0);
   const target = Math.min(need, ow);
   let step = PHOTO_STEPS.find((s) => s >= target) || 3840;
-  if (step === 3840 && ow < 3840 && (1920 * 1.1 >= need || 1920 * 1.05 >= target)) step = 1920;
+  if (step === 3840 && (1920 * 1.1 >= need || (ow < 3840 && 1920 * 1.05 >= target))) step = 1920;
+  if (step === 3840 && mode === "hero" && 3840 * 3840 / (p.ar || 1.5) > PHOTO_HERO_MP) step = 1920;
+  if (photoLossless(p)) return wmThumbAt(p.thumb, Math.min(step, 1920), ow);
   return wmThumbAt(p.thumb, step, ow, true);
 }
 // The viewer's size for a photo: .lbimg is contained in 94vw x 90vh.
@@ -5412,31 +5470,48 @@ function photoDetail(p, u) {
   const m = /\/(?:lossy-|lossless-)?(?:page\d+-)?(\d+)px-[^/?]*(?:\?.*)?$/.exec(u || ""), ow = photoOW(p);
   return m ? (ow ? Math.min(+m[1], ow) : +m[1]) : (ow || Infinity);
 }
-// img on screen (have) swaps to the first of urls that loads, while still()
-// holds; one that fails hands over to the next. A URL holding no more of the
-// photo than have isn't asked for, so a box already sharp loads nothing.
+// img on screen (have) swaps to urls[0] once it loads, while still() holds;
+// the rest are fallbacks, asked only if it fails. When urls[0] holds no more
+// of the photo than have, nothing at all is asked: a box already sharp loads
+// nothing, and a fallback (an unscaled original, say) is never the upgrade.
+// Returns a handle whose cancel() drops the load in flight (null if none).
 function photoSwap(img, p, urls, have, still) {
-  const base = photoDetail(p, have);
-  const todo = urls.filter((u, i) => u && u !== have && urls.indexOf(u) === i && photoDetail(p, u) > base);
+  const base = photoDetail(p, have), want = urls[0];
+  if (!want || want === have || photoDetail(p, want) <= base) return null;
+  const todo = [want].concat(urls.slice(1).filter((u, i, a) =>
+    u && u !== have && u !== want && a.indexOf(u) === i && photoDetail(p, u) > base));
+  const ctl = { im: null, cancel() {
+    const im = ctl.im; ctl.im = null;
+    if (im) { im.onload = im.onerror = null; im.src = ""; }
+  } };
   const next = (i) => {
-    if (i >= todo.length) return;
-    const im = new Image();
-    im.onload = () => { if (still()) img.src = todo[i]; };
+    if (i >= todo.length) { ctl.im = null; return; }
+    const im = ctl.im = new Image();
+    im.onload = () => { ctl.im = null; if (still()) img.src = todo[i]; };
     im.onerror = () => next(i + 1);
     im.src = todo[i];
   };
   next(0);
+  return ctl;
 }
-// The viewer never draws a photo wider than its original: a small file's
-// step past its width (wmThumbAt grow) shows at the file's own size, as the
-// file itself did.
+// The viewer's box, set before anything is drawn in it: the photo's shape,
+// contained in 94vw x 90vh and never wider than its original (a small file's
+// step past its width, wmThumbAt grow, shows at the file's own size). The
+// row's 330px thumb or the carousel's copy fills the box the sharp copy will,
+// so nothing jumps when that lands (it used to grow from 330x220, a layout
+// shift once it landed past the click's 500ms).
 function lbFit(img, p) {
-  const ow = photoOW(p);
+  const ow = photoOW(p), ar = p.ar || 0;
   img.style.maxWidth = ow ? "min(94vw, " + ow + "px)" : "";
+  img.style.width = ar ? "min(94vw, " + (90 * ar).toFixed(3) + "vh" + (ow ? ", " + ow + "px" : "") + ")" : "";
+  img.style.aspectRatio = ar ? String(ar) : "";
 }
-// The reader asked their browser to spend less data: no sharper copy after
-// the first.
-const saveData = () => !!(navigator.connection && navigator.connection.saveData);
+// The reader would rather spend less data: Save-Data on, or a connection the
+// browser rates below 4G. No sharper carousel copy after the first.
+const dataLean = () => {
+  const c = navigator.connection;
+  return !!(c && (c.saveData || (c.effectiveType && c.effectiveType !== "4g")));
+};
 // A things-to-do row's thumb: 330px covers its 84x58 slot (68x50 on a phone)
 // at 3x for most shapes; a panorama, which object-fit: cover draws wider than
 // the slot, gets 500 where it needs more than 330 device px.

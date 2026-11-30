@@ -37,7 +37,7 @@ export default async (t) => {
       await sleep(1000);
     }
     await sleep(1500);   // let any onerror fallback land
-    const w = (u) => +((u.match(/\/(\d+)px-/) || [])[1] || 0);
+    const w = (u) => +((u.match(/\/(?:lossy-|lossless-)?(?:page\d+-)?(\d+)px-/) || [])[1] || 0);   // a TIFF's lossy-page1-<w>px- too
     const offStep = [...urls.values()].filter((u) => /\/thumb\//.test(u) && w(u) && !STEPS.has(w(u)));
     const loaded = r ? r.imgs.filter((x) => x.w > 0).length : 0;
     console.log(`${slug}: slots ${r && r.slots} imgs ${r && r.imgs.length} loaded ${loaded} | wikimedia 4xx/failed ${bad.length} | off-step widths ${offStep.length}`);

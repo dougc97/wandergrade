@@ -326,7 +326,8 @@ results.append(ok(sorted(verdicts.get("skip") or []) == sorted(files) and not (s
                   "photo_verdicts.json mirrors the skip list and keeps nothing it rejects (%d keep)" % len(verdicts.get("keep") or [])))
 
 # --- the sizes the guide's photos are asked at (review #12) and their names (#39) ---
-size_parts = [js_block("function wmThumbAt("), js_line("const photoOW = "), js_line("const PHOTO_STEPS = "), js_block("function photoAt("),
+size_parts = [js_block("function wmThumbAt("), js_line("const photoOW = "), js_line("const photoHeld = "), js_line("const photoLossless = "),
+              js_line("const PHOTO_HERO_MP = "), js_line("const PHOTO_STEPS = "), js_block("function photoAt("),
               js_block("function viewerSrc("), js_block("function photoPlace("), js_block("function photoWhere(")]
 T = UP + "thumb/a/ab/Beach.jpg/1920px-Beach.jpg?utm_source=x"
 O = UP + "a/ab/Small.jpg"

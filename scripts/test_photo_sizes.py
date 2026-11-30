@@ -35,6 +35,23 @@ Retina laptop drew Luxor Temple (a 5650px original) from a 1920px file into
   * the things-to-do thumbs stay 330px, 500px for a panorama on a 3x
     screen; a TIFF's lossy-page1- thumbs resize like any other;
   * iconicPhotos keeps the API's URL (heroThumb is gone).
+
+Review fixes (2026-11-29, round 19 review):
+  * only the sharp URL is ever an upgrade: a fallback (an unscaled original)
+    is asked only when that load fails, so the viewer never pulls a raw
+    1916px original (Madagascar's lemur, 6.8 MB) where a step serves, and a
+    failed load falls back to the held step, never a raw file past 960px;
+  * a PNG or GIF stops at 1920 and is never scaled up (its thumbs are
+    lossless: Helsinki Cathedral's 3840 is 11.8 MB);
+  * the carousel's sharp copy waits for its first copy, 800ms on screen and
+    the next slide's warm load; a slide change cancels it; it never runs
+    behind the open viewer (closing it picks up); it runs only where the
+    first copy is drawn past 1.15x (not a 3x phone's 960 in 1080 device px),
+    never below 4G; a portrait or square stays 1920 past 12 MP;
+  * 1920 within 10% of the need stays 1920 whatever the file's width (a
+    Canada panorama on a 3x phone);
+  * the viewer's box is sized for the sharp copy before it is drawn (width
+    and aspect-ratio), so the 330px thumb never jumps to full size.
 """
 import json
 import os
@@ -77,17 +94,20 @@ DRIVER = OLD + r"""
 if (typeof TextEncoder === "undefined") this.TextEncoder = function () { this.encode = (s) => ({ length: unescape(encodeURIComponent(s)).length }); };
 // An <img> / new Image() that keeps every src it is given and answers load
 // or error (a URL in FAIL) when flush() runs, only if its src is still that.
-var Q = [], LOADS = [], FAIL = {};
+var Q = [], LOADS = [], FAIL = {}, HOLD = {}, TIMERS = [];
 function mkImg() {
   var el = __mkEl(), src = "";
   Object.defineProperty(el, "src", { get: function () { return src; }, set: function (v) {
     src = v; LOADS.push(v);
-    Q.push(function () { if (src !== v) return; if (FAIL[v]) { if (el.onerror) el.onerror(); } else if (el.onload) el.onload(); });
+    Q.push(function () { if (src !== v || HOLD[v]) return; if (FAIL[v]) { if (el.onerror) el.onerror(); } else if (el.onload) el.onload(); });
   } });
   return el;
 }
 Image = function () { return mkImg(); };
 function flush() { for (var i = 0; i < 40 && Q.length; i++) Q.splice(0).forEach(function (f) { f(); }); }
+function flush1() { Q.splice(0).forEach(function (f) { f(); }); }
+// Timers run on the next flush round; their delays are kept.
+setTimeout = function (f, ms) { TIMERS.push(ms); Q.push(f); return 0; };
 countryName = function () { return "Egypt"; };
 this.DOMParser = function () { this.parseFromString = (s) => ({ body: { textContent: String(s).replace(/<[^>]*>/g, "") } }); };
 loadPhotoCredits = function () { return Promise.resolve(); };
@@ -137,29 +157,41 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     luxor: px(photoAt(lux, 1158)), pin: px(photoAt(pin, 1158)),
     noOW: px(photoAt({ thumb: U + "thumb/a/ab/N.jpg/1920px-N.jpg", ar: 1.5 }, 1158)),
     viewer: px(viewerSrc(big("A.jpg", 5650))), viewerSmall: px(viewerSrc(small("S.jpg", 800, 800 / 530))),
+    fiHero: px(photoAt(big("Kirkko3.png", 3772), 1158, "hero")), fiViewer: px(viewerSrc(big("Kirkko3.png", 3772))),
+    nlViewer: px(viewerSrc(big("Canals.png", 2480))), arViewer: viewerSrc(small("Mendoza.png", 720, 720 / 405)),
+    gifViewer: viewerSrc(small("Rw.gif", 1500)),
+    tower: px(photoAt(big("Tower.jpg", 6000, 0.56), 1158, "hero")), fourThree: px(photoAt(big("Q.jpg", 5000, 4 / 3), 1158, "hero")),
+    towerViewer: px(viewerSrc(big("Tower.jpg", 6000, 0.56))),
+    canada: (scr(390, 844, 3), px(photoAt(big("Peyto.jpg", 11036, 2.98), 220 * 2.98, "hero"))),
   }));
 
   // --- every URL, over a grid ---------------------------------------------------------
   T("grid", () => {
-    const bad = [], firstDiff = [];
+    const bad = [], firstDiff = [], lossless = [], heroBig = [];
     let n = 0;
-    for (const ow of [362, 640, 800, 900, 960, 1000, 1100, 1280, 1500, 1890, 1920, 2000, 2833, 3000, 3840, 4000, 5650, 10104])
+    for (const ext of ["jpg", "png"]) for (const ow of [362, 640, 800, 900, 960, 1000, 1100, 1280, 1500, 1890, 1920, 2000, 2833, 3000, 3840, 4000, 5650, 10104])
       for (const ar of [0.66, 1, 1.5, 2.2, 4]) for (const dpr of [1, 1.5, 2, 3]) for (const cssW of [0, 84, 174, 360, 726, 1158, 1421, 1805]) {
         window.devicePixelRatio = dpr;
-        const p = ow > 1920 ? big("F.jpg", ow, ar) : small("F.jpg", ow, ar);
-        for (const u of [photoAt(p, cssW), photoAt(p, cssW, true), wmThumbAt(p.thumb, 330, p.w)]) {
+        const p = ow > 1920 ? big("F." + ext, ow, ar) : small("F." + ext, ow, ar);
+        for (const u of [photoAt(p, cssW), photoAt(p, cssW, "first"), photoAt(p, cssW, "hero"), wmThumbAt(p.thumb, 330, p.w)]) {
           n++;
           const w = px(u);
           if (w === "orig" ? ow > 1920 : !STEPS.has(w)) bad.push(ow + "/" + cssW + "@" + dpr + " " + u);
+          // a PNG: never 3840, never a step past its own width
+          if (ext === "png" && w !== "orig" && (w > 1920 || w > ow)) lossless.push(ow + "/" + cssW + "@" + dpr + " " + u);
         }
-        const nowF = photoAt(p, cssW, true), was = oldHero(p, cssW, dpr);
+        const h = px(photoAt(p, cssW, "hero"));
+        if (h === 3840 && 3840 * 3840 / ar > 12e6) heroBig.push(ow + "/" + ar + "/" + cssW + "@" + dpr);
+        const nowF = photoAt(p, cssW, "first"), was = oldHero(p, cssW, dpr);
         if (nowF !== was) firstDiff.push(ow + "/" + cssW + "@" + dpr + " " + px(nowF) + " was " + px(was));
       }
-    return { n, bad: bad.slice(0, 5), nbad: bad.length, firstDiff: firstDiff.slice(0, 5), nfirstDiff: firstDiff.length };
+    return { n, bad: bad.slice(0, 5), nbad: bad.length, firstDiff: firstDiff.slice(0, 5), nfirstDiff: firstDiff.length,
+             lossless: lossless.slice(0, 5), nlossless: lossless.length, heroBig: heroBig.slice(0, 5), nheroBig: heroBig.length };
   });
 
   // --- the carousel: first paint, then sharp ---------------------------------------------
   const heroHost = document.getElementById("guideHero");
+  document.getElementById("lightbox").hidden = true;      // the viewer is shut (a page has none until it opens)
   const heroImg = mkImg(); heroImg.clientHeight = 300;
   heroHost.querySelector = (q) => (q === ".heroimg" ? heroImg : null);
   scr(1512, 860, 2); heroHost.clientWidth = 1158;
@@ -188,6 +220,41 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     navigator.connection = undefined;
     return LOADS.map(px);
   });
+  T("lean", () => {            // a connection the browser rates below 4G: no sharper copy either
+    scr(1512, 860, 2); navigator.connection = { effectiveType: "3g" };
+    heroIdx = 0; heroImg._photo = null; LOADS.length = 0; showHero(); flush();
+    navigator.connection = undefined;
+    return LOADS.map(px);
+  });
+  T("phone3x", () => {         // a 3x phone's 360x220 box: 960 in 1080 device px (1.125x) stays
+    scr(390, 844, 3); heroHost.clientWidth = 360; heroImg.clientHeight = 220;
+    heroIdx = 0; heroImg._photo = null; LOADS.length = 0; showHero(); flush();
+    const r = LOADS.map(px);
+    heroHost.clientWidth = 1158; heroImg.clientHeight = 300;
+    return r;
+  });
+  T("heroWait", () => {        // the sharp copy waits for the first copy, 800ms and the next slide's warm load
+    scr(1512, 860, 2); heroIdx = 0; heroImg._photo = null; LOADS.length = 0; TIMERS.length = 0;
+    showHero();
+    flush1();                  // the first copy and the warm load land; the 800ms timer is set
+    const afterLoad = LOADS.slice(2).map(px);
+    flush1();                  // the timer: now the sharp copy is asked
+    const afterTimer = LOADS.slice(2).map(px), timers = TIMERS.slice();
+    flush();
+    heroIdx = 2; heroImg._photo = null; LOADS.length = 0;
+    const warm = heroSrc(0, "first");
+    HOLD[warm] = 1; showHero(); flush(); delete HOLD[warm];
+    return { timers, afterLoad, afterTimer, held: LOADS.map(px) };
+  });
+  T("heroCancel", () => {      // a slide change drops the sharp load in flight
+    scr(1512, 860, 2); heroIdx = 0; heroImg._photo = null; LOADS.length = 0;
+    showHero(); flush1(); flush1();
+    const sharp = LOADS[LOADS.length - 1];
+    heroStep(1);
+    const cancelled = LOADS.indexOf("") >= 0;
+    flush();
+    return { sharp: px(sharp), cancelled, once: LOADS.filter((u) => u === sharp).length, giza: heroImg.src.indexOf("Giza") >= 0 };
+  });
 
   // --- the viewer from the carousel ----------------------------------------------------
   const lb = document.getElementById("lightbox"), lbImg = mkImg(), parts = {};
@@ -201,11 +268,32 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     flush();
     return { have: px(have), asked: asked.map(px), shown: px(lbImg.src), maxW: lbImg.style.maxWidth };
   });
-  T("viewerFail", () => {      // Gate.jpg, a 1920px original: its 1920 step fails, the original shows
-    FAIL[viewerSrc(s3)] = 1; heroStep(-1); flush();
+  T("viewerFail", () => {      // Gate.jpg, a 1920px original: its 1920 step fails; the carousel's 1280 stays, never the raw file
+    LOADS.length = 0; FAIL[viewerSrc(s3)] = 1; heroStep(-1); flush();
     const shown = lbImg.src; delete FAIL[viewerSrc(s3)];
     closeLightbox();
-    return { shown: shown === s3.thumb, px: px(shown) };
+    return { px: px(shown), raw: LOADS.filter((u) => u === s3.thumb).length };
+  });
+  T("behindViewer", () => {    // the carousel doesn't sharpen behind the open viewer; closing it picks up
+    scr(1512, 860, 2); heroIdx = 0; heroImg._photo = null;
+    showHero(); openLightbox(); flush();
+    const whileOpen = px(heroImg.src), viewer = px(lbImg.src);
+    closeLightbox(); flush();
+    return { whileOpen, viewer, afterClose: px(heroImg.src) };
+  });
+  T("noRaw", () => {           // an unscaled 1916px portrait (Madagascar's 6.8 MB lemur): the viewer never asks the file
+    const lem = small("Lemur.jpg", 1916, 0.75), r = {};
+    heroUrls = [lem, s1]; heroIdx = 0; heroImg._photo = null;
+    scr(1920, 1000, 1); LOADS.length = 0; showHero(); flush(); openLightbox(); flush();
+    r.x1 = { raw: LOADS.filter((u) => u === lem.thumb).length, shown: px(lbImg.src) };
+    closeLightbox();
+    scr(1512, 860, 2); heroIdx = 1; heroImg._photo = null; showHero(); flush(); openLightbox(); flush();
+    LOADS.length = 0; heroStep(1); flush();
+    r.arrow = { raw: LOADS.filter((u) => u === lem.thumb).length, shown: px(lbImg.src) };
+    closeLightbox(); flush();
+    r.hero = px(heroImg.src);
+    heroUrls = [s1, s2, s3]; heroIdx = 0; heroImg._photo = null;
+    return r;
   });
 
   // --- the viewer from a things-to-do photo ----------------------------------------------
@@ -213,8 +301,8 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
   const act = big("Sphinx.jpg", 3872), hotel = small("LuxorHotels.jpg", 800, 800 / 530);
   T("single", () => {
     LOADS.length = 0; openLightboxSingle(act);
-    const start = lbImg.src; flush(); const end = lbImg.src; closeLightbox();
-    return { start: px(start), end: px(end), maxW: lbImg.style.maxWidth };
+    const start = lbImg.src, w = lbImg.style.width, ar = lbImg.style.aspectRatio; flush(); const end = lbImg.src; closeLightbox();
+    return { start: px(start), end: px(end), maxW: lbImg.style.maxWidth, w, ar };
   });
   T("singleFail", () => {
     FAIL[viewerSrc(act)] = 1; openLightboxSingle(act); flush();
@@ -296,12 +384,24 @@ results.append(ok(a.get("luxor") == 3840 and a.get("pin") == 3840 and a.get("noO
                   % [a.get("luxor"), a.get("pin"), a.get("noOW")]))
 results.append(ok(a.get("viewer") == 3840 and a.get("viewerSmall") == 960,
                   "the viewer at 1512x860@2: 3840 for a 5650px original, the 960 step for an 800px one (%s)" % [a.get("viewer"), a.get("viewerSmall")]))
+results.append(ok(a.get("fiHero") == 1920 and a.get("fiViewer") == 1920 and a.get("nlViewer") == 1920
+                  and a.get("arViewer") == U + "a/ab/Mendoza.png" and a.get("gifViewer") == U + "a/ab/Rw.gif",
+                  "a PNG or GIF stops at 1920 and is never scaled up: Helsinki Cathedral (3772px PNG) 1920 in the carousel and viewer, "
+                  "a 2480px PNG 1920 (not an 18 MB 3840), a 720px PNG and a 1500px GIF as themselves (%s)"
+                  % [a.get(x) for x in ("fiHero", "fiViewer", "nlViewer", "arViewer", "gifViewer")]))
+results.append(ok(a.get("tower") == 1920 and a.get("fourThree") == 3840 and a.get("towerViewer") == 960,
+                  "the carousel's sharp copy of a portrait stays 1920 (3840 would be 26 MP for a 300px strip), a 4:3 gets 3840; "
+                  "the viewer asks the portrait's own size (%s)" % [a.get("tower"), a.get("fourThree"), a.get("towerViewer")]))
+results.append(ok(a.get("canada") == 1920,
+                  "a 11036px panorama on a 3x phone (1966 device px): 1920, within 10%%, not a 3840 (%s)" % a.get("canada")))
 
 gr = g("grid")
-results.append(ok(gr.get("n", 0) > 5000 and gr.get("nbad") == 0,
-                  "%s URLs over 18 originals x 5 shapes x 4 screens x 8 boxes: every width is a thumbnail step, no original past 1920px (%s)"
+results.append(ok(gr.get("n", 0) > 20000 and gr.get("nbad") == 0,
+                  "%s URLs over JPEG and PNG x 18 originals x 5 shapes x 4 screens x 8 boxes: every width is a thumbnail step, no original past 1920px (%s)"
                   % (gr.get("n"), gr.get("bad"))))
 results.append(ok(gr.get("nfirstDiff") == 0, "the carousel's first request is the file the page asked for before, in every case (%s)" % gr.get("firstDiff")))
+results.append(ok(gr.get("nlossless") == 0, "a PNG is never asked past 1920px or past its own width, in any case (%s)" % gr.get("lossless")))
+results.append(ok(gr.get("nheroBig") == 0, "the carousel's sharp copy is never a 3840px step past 12 MP (a portrait or square) (%s)" % gr.get("heroBig")))
 
 h = g("hero")
 results.append(ok(h.get("first") == 1920 and h.get("firstWas") == 1920 and h.get("sharp") == 3840 and h.get("warmed") == [1920, 1920]
@@ -313,16 +413,36 @@ results.append(ok(hg.get("first") == 1280 and hg.get("firstWas") == 1280 and hg.
 results.append(ok(js.get("hero1x") == [1280, 1280],
                   "a 1x desktop asks the slide and the next once each (1280): nothing more (%s)" % js.get("hero1x")))
 results.append(ok(js.get("saveData") == [1920, 1280], "Save-Data on: no sharper copy is fetched (%s)" % js.get("saveData")))
+results.append(ok(js.get("lean") == [1920, 1920], "a connection rated below 4G: no sharper copy is fetched (%s)" % js.get("lean")))
+results.append(ok(js.get("phone3x") == [960, 1920],
+                  "a 3x phone's carousel keeps its 960 (1.125x of 1080 device px), the next slide warmed (a panorama, 1920): no second copy (%s)" % js.get("phone3x")))
+hw = g("heroWait")
+results.append(ok(hw.get("afterLoad") == [] and hw.get("afterTimer") == [3840] and 800 in (hw.get("timers") or [])
+                  and hw.get("held") == [1280, 1920],
+                  "the sharp copy is asked only once the first copy is in, 800ms later, and the next slide warmed (%s)" % hw))
+hc = g("heroCancel")
+results.append(ok(hc.get("sharp") == 3840 and hc.get("cancelled") is True and hc.get("once") == 1 and hc.get("giza") is True,
+                  "a slide change cancels the sharp load in flight; it never lands on the next slide (%s)" % hc))
 
 v = g("viewer")
 results.append(ok(v.get("have") == 3840 and v.get("shown") == 3840 and v.get("asked") == [3840, 1920, 1280] and v.get("maxW") == "min(94vw, 5650px)",
                   "the viewer from the carousel: the carousel's (sharp) copy, its neighbours warmed at the carousel's first sizes (1920, 1280), not 3840 (%s)" % v))
 vf = g("viewerFail")
-results.append(ok(vf.get("shown") is True, "a viewer load that fails (a 1920px original's 1920 step) falls back to the API's own URL, the original (%s)" % vf))
+results.append(ok(vf.get("px") == 1280 and vf.get("raw") == 0,
+                  "a viewer load that fails (a 1920px original's 1920 step) keeps the carousel's 1280; the raw file is never asked (%s)" % vf))
+bv = g("behindViewer")
+results.append(ok(bv.get("whileOpen") == 1920 and bv.get("viewer") == 3840 and bv.get("afterClose") == 3840,
+                  "the carousel doesn't sharpen behind the open viewer; closing the viewer picks it up (%s)" % bv))
+nr = g("noRaw")
+results.append(ok(nr.get("x1") == {"raw": 0, "shown": 1280} and nr.get("arrow") == {"raw": 0, "shown": 1280} and nr.get("hero") == 1920,
+                  "an unscaled 1916px portrait: the viewer at 1920@1 and by arrow at 1512@2 stays on the carousel's 1280 and never asks "
+                  "the 6.8 MB file; the carousel then sharpens to its 1920 step (%s)" % nr))
 
 s = g("single")
-results.append(ok(s.get("start") == 330 and s.get("end") == 3840 and s.get("maxW") == "min(94vw, 3872px)",
-                  "the viewer from a things-to-do photo: the 330 thumb, then 3840 for a 3872px original (%s)" % s))
+results.append(ok(s.get("start") == 330 and s.get("end") == 3840 and s.get("maxW") == "min(94vw, 3872px)"
+                  and s.get("w") == "min(94vw, 135.000vh, 3872px)" and s.get("ar") == "1.5",
+                  "the viewer from a things-to-do photo: the 330 thumb in the sharp copy's box (width, aspect-ratio: no jump), "
+                  "then 3840 for a 3872px original (%s)" % s))
 sf = g("singleFail")
 results.append(ok(sf.get("end") is True and sf.get("px") == 1920,
                   "if the sharp load fails it tries the API's 1920 thumb instead of staying on 330 (%s)" % sf))
