@@ -5357,27 +5357,36 @@ function closeLightbox() {
   if (lb && lb._swap) { lb._swap.cancel(); lb._swap = null; }
   heroSharpen();
 }
+// The viewer's quick copy of slide i, what an arrow shows at once: the
+// carousel's first size, or the viewer's own size where that is smaller. A
+// portrait's cover crop wants 1920px across where the viewer needs 960
+// (Cologne Cathedral: 1.9 MB against 0.5 MB): an arrow onto it used to wait
+// a second for the bigger file on a 10 Mbps link.
+function lbQuick(i) {
+  const p = heroUrls[i], a = heroSrc(i, "first"), b = viewerSrc(p);
+  return photoDetail(p, b) < photoDetail(p, a) ? b : a;
+}
 function syncLightbox() {
   const lb = $("lightbox");
   if (!lb || lb.hidden) return;
   const img = lb.querySelector(".lbimg");
   const idx = heroIdx, ph = heroUrls[idx];
-  // The carousel's copy first (loaded, or loading: its sharp one once
-  // swapped in), then the screen's size up to the original's width, the
-  // API's own URL if that fails — the original went with it, and so did
-  // preloading all six originals.
+  // The carousel's copy first if it is in (its sharp one once swapped in),
+  // else the copy an arrow warmed (lbQuick), then the screen's size up to
+  // the original's width, the API's own URL if that fails — the original
+  // went with it, and so did preloading all six originals.
   const host = $("guideHero"), hero = host && host.querySelector(".heroimg");
-  const have = (hero && hero._photo === ph && hero.src) || heroSrc(idx, "first");
+  const have = (hero && hero._photo === ph && hero.complete && hero.naturalWidth > 0 && hero.src) || lbQuick(idx);
   img.alt = photoWhere(ph, ccGuideIso);
   lbFit(img, ph);
   img.src = have;
   if (lb._swap) lb._swap.cancel();
   lb._swap = photoSwap(img, ph, [viewerSrc(ph), photoHeld(ph)], have, () => !lb.hidden && !lbSingle && heroIdx === idx);
-  // Its two neighbours, the photos one arrow away, at the carousel's first
-  // size (what an arrow shows at once), not the viewer's: a 3840px pair for
-  // every slide opened would be 4-6 MB nobody might look at.
+  // Its two neighbours, the photos one arrow away, at the copy an arrow shows
+  // at once (lbQuick), not the viewer's full size: a 3840px pair for every
+  // slide opened would be 4-6 MB nobody might look at.
   if (heroUrls.length > 1) for (const d of [1, -1]) {
-    const im = new Image(); im.src = heroSrc((idx + d + heroUrls.length) % heroUrls.length, "first");
+    const im = new Image(); im.src = lbQuick((idx + d + heroUrls.length) % heroUrls.length);
   }
   lb.querySelector(".lbcount").textContent = (idx + 1) + " / " + heroUrls.length;
   const multi = heroUrls.length > 1;

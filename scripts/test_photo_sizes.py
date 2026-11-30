@@ -96,11 +96,13 @@ if (typeof TextEncoder === "undefined") this.TextEncoder = function () { this.en
 // or error (a URL in FAIL) when flush() runs, only if its src is still that.
 var Q = [], LOADS = [], FAIL = {}, HOLD = {}, TIMERS = [];
 function mkImg() {
-  var el = __mkEl(), src = "";
+  var el = __mkEl(), src = "", loaded = false;
   Object.defineProperty(el, "src", { get: function () { return src; }, set: function (v) {
-    src = v; LOADS.push(v);
-    Q.push(function () { if (src !== v || HOLD[v]) return; if (FAIL[v]) { if (el.onerror) el.onerror(); } else if (el.onload) el.onload(); });
+    src = v; loaded = false; LOADS.push(v);
+    Q.push(function () { if (src !== v || HOLD[v]) return; if (FAIL[v]) { if (el.onerror) el.onerror(); } else { loaded = true; if (el.onload) el.onload(); } });
   } });
+  Object.defineProperty(el, "complete", { get: function () { return loaded; } });
+  Object.defineProperty(el, "naturalWidth", { get: function () { return loaded ? 1 : 0; } });
   return el;
 }
 Image = function () { return mkImg(); };
@@ -289,6 +291,18 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     closeLightbox(); flush();
     return { whileOpen, viewer, afterClose: px(heroImg.src) };
   });
+  T("viewerPortrait", () => {  // a portrait one arrow away: warmed and shown at the viewer's 960, not its 1920 cover crop
+    const keep = heroUrls, tower = big("Dom.jpg", 3062, 0.62);
+    scr(1280, 800, 2); heroUrls = [s1, tower, s3]; heroIdx = 0; heroImg._photo = null;
+    showHero(); flush(); LOADS.length = 0; openLightbox();
+    const warmed = LOADS.slice(-2).map(px);
+    flush(); LOADS.length = 0; heroStep(1);           // the carousel behind starts its 1920; the viewer doesn't wait for it
+    const shown = px(lbImg.src), carousel = px(heroImg.src);
+    flush(); const after = px(lbImg.src);
+    closeLightbox(); flush();
+    heroUrls = keep; heroIdx = 0; heroImg._photo = null; scr(1512, 860, 2);
+    return { warmed, shown, carousel, after };
+  });
   T("noRaw", () => {           // an unscaled 1916px portrait (Madagascar's 6.8 MB lemur): the viewer never asks the file
     const lem = small("Lemur.jpg", 1916, 0.75), r = {};
     heroUrls = [lem, s1]; heroIdx = 0; heroImg._photo = null;
@@ -424,6 +438,9 @@ results.append(ok(js.get("saveData") == [1920, 1280], "Save-Data on: no sharper 
 results.append(ok(js.get("lean") == [1920, 1920], "a connection rated below 4G: no sharper copy is fetched (%s)" % js.get("lean")))
 results.append(ok(js.get("phone3x") == [960, 1920],
                   "a 3x phone's carousel keeps its 960 (1.125x of 1080 device px), the next slide warmed (a panorama, 1920): no second copy (%s)" % js.get("phone3x")))
+vp = js.get("viewerPortrait") or {}
+results.append(ok(vp.get("warmed") == [960, 1280] and vp.get("shown") == 960 and vp.get("carousel") == 1920 and vp.get("after") == 960,
+                  "the viewer's neighbours: a portrait warmed at the viewer's 960 (not its 1920 cover crop), and an arrow onto it shows that 960 at once while the carousel behind loads its 1920 (%s)" % vp))
 results.append(ok(js.get("phonePano") == [1280, 960],
                   "a panorama on a 3x phone keeps its first 1280 (1584 device px, 1.24x), the next slide warmed at 960: no second copy (%s)" % js.get("phonePano")))
 hw = g("heroWait")
