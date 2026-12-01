@@ -429,7 +429,7 @@ results.append(ok(isinstance(ph, dict) and ph.get("alt") == "Fushimi Inari-taish
 results.append(ok(isinstance(ph, dict) and (ph.get("credit") or {}).get("href", "").endswith("File:Fushimi.jpg")
                   and "Wikimedia Commons" in (ph.get("credit") or {}).get("text", ""),
                   "credit links the file page before its author is known (%s)" % (ph or {}).get("credit")))
-results.append(ok(isinstance(po, dict) and "/thumb/a/ab/Small_falls.jpg/330px-Small_falls.jpg" in po.get("src", "")
+results.append(ok(isinstance(po, dict) and po.get("src", "").startswith("https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/Small_falls.jpg/330px-Small_falls.jpg")
                   and "/500px-Small_falls.jpg 2x" in po.get("srcset", ""),
                   "an unscaled original gets real thumbnails (%s | %s)" % ((po or {}).get("src"), (po or {}).get("srcset"))))
 bad = [w for w in widths(ph) + widths(po) if w not in STEPS]
@@ -443,13 +443,13 @@ TH = "https://thumb.wikimedia.org/wikipedia/commons/"
 UTM = "?utm_source=en.wikipedia.org&utm_campaign=api&utm_content="
 pn, pu = js.get("ph_new") or {}, js.get("ph_new_un") or {}
 GZ = TH + "thumb/9/96/Pyramids_of_the_Giza_Necropolis.jpg/%dpx-Pyramids_of_the_Giza_Necropolis.jpg" + UTM + "thumbnail"
-JB = "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9c/Sudan_Juba_bridge.jpg/%dpx-Sudan_Juba_bridge.jpg" + UTM + "thumbnail_unscaled"
+JB = TH + "thumb/9/9c/Sudan_Juba_bridge.jpg/%dpx-Sudan_Juba_bridge.jpg" + UTM + "thumbnail_unscaled"
 results.append(ok(pn.get("src") == GZ % 330 and pn.get("srcset") == GZ % 330 + " 1x, " + GZ % 500 + " 2x",
                   "Wikimedia's new form (a thumb on thumb.wikimedia.org with a utm_* tail): 330 and 500 on the same host, "
                   "the tail kept byte for byte (%s | %s)" % (pn.get("src"), pn.get("srcset"))))
 results.append(ok(pu.get("src") == JB % 330 and pu.get("srcset") == JB % 330 + " 1x, " + JB % 500 + " 2x",
-                  "the new form's unscaled original (upload.wikimedia.org, thumbnail_unscaled): real 330 and 500 thumbnails, "
-                  "the tail kept (%s | %s)" % (pu.get("src"), pu.get("srcset"))))
+                  "the new form's unscaled original (upload.wikimedia.org, thumbnail_unscaled): real 330 and 500 thumbnails "
+                  "on thumb.wikimedia.org, the tail kept (%s | %s)" % (pu.get("src"), pu.get("srcset"))))
 pmn = re.search(r'<div class="pcphoto[^"]*">(.*?)</div>', S("ph_new_html"), re.S)
 results.append(ok(pmn and html.unescape(pmn.group(1)).count(GZ % 330) == 2 and (GZ % 500 + " 2x") in html.unescape(pmn.group(1)),
                   "the new form's photo drops into the markup, its tail escaped and read back whole"))

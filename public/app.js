@@ -5123,7 +5123,7 @@ async function wikiIconic(subject, minW, minH) {
     const page = j.query && j.query.pages && Object.values(j.query.pages)[0];
     const t = page && page.thumbnail;
     const thumb = t && t.source;
-    if (!thumb || PHOTO_BAD.test(thumb)) return null;
+    if (!thumb || PHOTO_BAD.test(photoPath(thumb))) return null;
     // A lead image Wikipedia's editors chose can be a soft phone snapshot or a
     // hazy aerial (Sri Lanka's Galle Fort and Adam's Peak were). The October
     // 2026 sweep looked at every gallery photo and listed the rejects by file
@@ -5136,7 +5136,7 @@ async function wikiIconic(subject, minW, minH) {
     if ((t.width || 0) < minW && (t.height || 0) < minH) return null;
     const orig = page.original && page.original.source;
     // file = the File: page name, for the author/licence credit.
-    const p = { thumb, full: (orig && !PHOTO_BAD.test(orig)) ? orig : thumb, file: page.pageimage || "" };
+    const p = { thumb, full: (orig && !PHOTO_BAD.test(photoPath(orig))) ? orig : thumb, file: page.pageimage || "" };
     // Its shape, so a box can ask for the width it really fills (photoAt).
     if (t.width > 0 && t.height > 0) p.ar = t.width / t.height;
     // A file no wider than the 1600px asked comes back as itself, no /NNNpx-
@@ -5190,7 +5190,7 @@ async function commonsPhoto(name, minW, minH) {
     // The credit came with the photo: loadPhotoCredits finds it known and
     // asks nothing more.
     _photoCredit[file] = credit;
-    const p = { thumb, full: (ii.url && !PHOTO_BAD.test(ii.url)) ? ii.url : thumb, file };
+    const p = { thumb, full: (ii.url && !PHOTO_BAD.test(photoPath(ii.url))) ? ii.url : thumb, file };
     if (ii.width > 0 && ii.height > 0) p.ar = ii.width / ii.height;
     if (!/\/thumb\//.test(thumb)) p.w = ii.width || 0;   // unscaled: as wikiIconic's
     if (ii.width > 0) p.ow = ii.width;                    // the original's width, as wikiIconic's
@@ -5883,14 +5883,21 @@ const fileKey = (u) => {
 // original a step at or above its own width — Wikimedia serves a step past a
 // file's width scaled up (a 2000px file at 3840px, an 800px one at 960px:
 // 200s, 2026-11-29), all of the file's detail at a bounded JPEG size. A
-// TIFF's thumbs are named lossy-page1-<w>px-…: the prefix stays.
+// TIFF's thumbs are named lossy-page1-<w>px-…: the prefix stays. A thumb
+// keeps its host and its utm_* tail; an original's /thumb/ form goes on
+// thumb.wikimedia.org, where MediaWiki has served every thumb since
+// September 2026 (T427465), tail kept: upload.wikimedia.org's thumbs lost
+// their rate-limit exception on 2026-11-23 ("nearly all hotlinks") and come
+// from a colder cache there (the same 960px Juba bridge: a miss on upload,
+// a hit on thumb, the same bytes). An original itself stays on upload (the
+// thumb host answers one with a 301 to Commons' front page).
 function wmThumbAt(url, w, origW, grow) {
   const t = /^(.*\/thumb\/.+\/(?:lossy-|lossless-)?(?:page\d+-)?)(\d+)(px-[^/?]+(?:\?.*)?)$/.exec(url || "");
   if (t) return (grow ? w > 0 && w !== +t[2] : w < +t[2]) ? t[1] + w + t[3] : url;
-  const o = /^(https:\/\/(?:upload|thumb)\.wikimedia\.org\/wikipedia\/[^/]+\/)([0-9a-f]\/[0-9a-f]{2}\/)([^/?]+\.(?:jpe?g|png|gif|webp))(\?.*)?$/i.exec(url || "");
+  const o = /^https:\/\/(?:upload|thumb)\.wikimedia\.org(\/wikipedia\/[^/]+\/)([0-9a-f]\/[0-9a-f]{2}\/)([^/?]+\.(?:jpe?g|png|gif|webp))(\?.*)?$/i.exec(url || "");
   if (!o || !(w > 0 && (grow ? origW > 0 : origW > w))) return url;
   try { if (new TextEncoder().encode(decodeURIComponent(o[3])).length > 160) return url; } catch (e) { return url; }
-  return o[1] + "thumb/" + o[2] + o[3] + "/" + w + "px-" + o[3] + (o[4] || "");
+  return "https://thumb.wikimedia.org" + o[1] + "thumb/" + o[2] + o[3] + "/" + w + "px-" + o[3] + (o[4] || "");
 }
 // The original file's width: ow (wikiIconic, commonsPhoto), or w for one the
 // API handed back unscaled; 0 when unknown.
@@ -6033,6 +6040,10 @@ function actThumbSrc(p) {
   return wmThumbAt(p.thumb, need > 330 ? 500 : 330, p.w);
 }
 // Reject non-scenic files (flags, coats of arms, maps, diagrams) by filename.
+// Tested on the URL without its query (photoPath): the APIs tag every image
+// URL utm_source=<the wiki asked>&utm_campaign=…&utm_content=…, and a tail
+// naming www.wikidata.org or a new campaign would match it.
+const photoPath = (u) => String(u || "").split("?")[0];
 const PHOTO_BAD = /map|flag|locator|coat|orthographic|projection|seal|logo|icon|diagram|\.svg|location|adm[_ ]|administrative|emblem|wikidata|collage|montage/i;
 // The licences a pinned Commons file (commonsPhoto) may carry: CC BY and
 // CC BY-SA in any version or port, which the credit line's author + licence +

@@ -243,7 +243,7 @@ LICENCES = {"CC BY-SA 4.0": True, "cc-by-sa-4.0": True, "CC BY 2.0": True, "cc-b
             "CC BY-NC-SA 4.0": False, "GFDL": False, "GFDL 1.2": False, "FAL": False, "Attribution": False,
             "": False, "CC BY-SA 4.0 or GFDL": False, "Copyrighted free use": False}
 parts = [js_line("const esc = ") + "\n" + js_line('  (c) => ({ "&": "&amp;"'),
-         js_line("const PHOTO_BAD = "), js_line("const PHOTO_LICENCE_OK = "), js_line("let _photoSkip = "),
+         js_line("const photoPath = "), js_line("const PHOTO_BAD = "), js_line("const PHOTO_LICENCE_OK = "), js_line("let _photoSkip = "),
          js_block("function photoSkip("), js_block("function photoSubjects("), js_block("async function wikiIconic("),
          js_line("const _licenceRefused = "), js_block("async function commonsPhoto("), js_line("const _photoCredit = "),
          js_block("function _plainText("), js_line("const _photoCreditP = "), js_block("function loadPhotoCredits("),
@@ -361,7 +361,7 @@ px = lambda u: (re.search(r"/(\d+)px-", u or "") or [None, "orig"])[1]
 # scripts/test_photo_sizes.py holds the rest (3840, the first paint, the viewer).
 results.append(ok(px(s3.get("phone")) == "1280" and px(s3.get("desk")) == "1920" and px(s3.get("big")) == "1920"
                   and px(s3.get("none")) == "500" and px(s1.get("phone")) == "500" and px(s1.get("desk")) == "1280"
-                  and s1.get("orig") == UP + "thumb/a/ab/Small.jpg/1280px-Small.jpg" and px(s1.get("origSmall")) == "500"
+                  and s1.get("orig") == TH + "thumb/a/ab/Small.jpg/1280px-Small.jpg" and px(s1.get("origSmall")) == "500"
                   and px(s3.get("viewer")) == "1280",
                   "a photo is asked at its box's width x up to 3 device pixels, rounded up to a step (a 360px 3x phone hero: "
                   "1280, not the 1920 thumb; with no known original never past the API's thumb; an 1100px original at 1x: "
