@@ -14088,12 +14088,12 @@ function viatorURL(q) {
 // GetYourGuide affiliate (tours & activities), beside Viator under each
 // guide's "Top things to do" (Doug, 2026-12-01): Doug's direct partner
 // account (8% commission, 31-day cookie). The country's own GetYourGuide
-// page with the parameters GetYourGuide's partner help centre documents
-// ("Deep links 101": ?partner_id=; its link builder adds
-// utm_medium=online_publisher, placement= and the optional cmp=): placement
-// says where on the page the link sits (the things to do lead the guide,
-// under the photos), cmp names the guide ("guide-jp", "guide-gb-eng") so
-// GetYourGuide's Campaigns report splits clicks and bookings per guide.
+// page in exactly the form Doug's Partner Portal link builder writes for
+// this account (2026-12-01, given /japan-l169034/ and the campaign
+// guide-jp: ?partner_id=DXJ07XU&utm_medium=online_publisher&cmp=guide-jp,
+// in that order, nothing else): cmp names the guide ("guide-jp",
+// "guide-gb-eng") so GetYourGuide's Campaigns report splits clicks and
+// bookings per guide.
 // Never its search (/s/?q=): GetYourGuide's edge cache answers that with one
 // stored page whatever the q (2026-12-01: "Explore Sydney" for Japan, Côte
 // d'Ivoire and Bosnia and Herzegovina alike). Only renderActivity calls it:
@@ -14157,7 +14157,7 @@ const GYG_LOC = (() => {
 function gygURL(iso) {
   const page = GYG_LOC[iso];
   return page ? "https://www.getyourguide.com/" + page + "/?partner_id=" + GYG_PID +
-    "&utm_medium=online_publisher&placement=content-top&cmp=guide-" + String(iso).toLowerCase() : null;
+    "&utm_medium=online_publisher&cmp=guide-" + String(iso).toLowerCase() : null;
 }
 
 // ---- Canada's words beside a place inside one of its avoid-all zones -----------

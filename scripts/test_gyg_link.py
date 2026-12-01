@@ -15,12 +15,17 @@ visitor in the owner's stats).
     for the country); nothing else, and nothing guessed for a guide whose
     country isn't in it (on a mismatch the test prints the list to paste);
     fxtracker/guide_sizers.GYG_ANY is exactly GYG_LOC's countries;
-  * gygURL(iso) (run under jsc) returns that page with the link builder's
-    parameters, in its order ("Deep links 101": ?partner_id=; the
-    builder's output: &utm_medium=online_publisher&placement=…&cmp=…, cmp
-    being the campaign that GetYourGuide's Campaigns report splits by):
-      https://www.getyourguide.com/<page>/?partner_id=DXJ07XU&utm_medium=online_publisher&placement=content-top&cmp=guide-<iso, lower case>
-    Japan, Côte d'Ivoire, England and Türkiye typed out; never the search
+  * gygURL(iso) (run under jsc) returns that page in exactly the form
+    Doug's own Partner Portal link builder writes for this account
+    (2026-12-01, given /japan-l169034/ and the campaign guide-jp:
+    ?partner_id=DXJ07XU&utm_medium=online_publisher&cmp=guide-jp, in that
+    order, no placement parameter; cmp is the campaign GetYourGuide's
+    Campaigns report splits by):
+      https://www.getyourguide.com/<page>/?partner_id=DXJ07XU&utm_medium=online_publisher&cmp=guide-<iso, lower case>
+    Japan byte for byte as the builder wrote it, Côte d'Ivoire, England
+    and Türkiye typed out; no "placement" in gygURL, app.js or app.min.js;
+    every GetYourGuide href over all guides (gygURL's and the drawn
+    buttons') matches HREF_RE below; never the search
     (/s/?q=, which GetYourGuide's edge cache answers with one stored page
     whatever the q), plain ASCII with nothing to escape in an href; null
     for a guide with no page;
@@ -112,7 +117,12 @@ def js_block(name):
     return m.group(0) if m else ""
 
 
-QS = "partner_id=%s&utm_medium=online_publisher&placement=content-top&cmp=guide-" % PID
+QS = "partner_id=%s&utm_medium=online_publisher&cmp=guide-" % PID
+# Every GetYourGuide href, over all guides: Doug's link-builder form exactly.
+HREF_RE = re.compile(r"^https://www\.getyourguide\.com/[a-z0-9-]+-l\d+/\?partner_id=DXJ07XU&utm_medium=online_publisher&cmp=guide-[a-z-]+$")
+# What Doug's Partner Portal link builder wrote, 2026-12-01, for
+# https://www.getyourguide.com/japan-l169034/ and the campaign guide-jp.
+BUILDER_JP = "https://www.getyourguide.com/japan-l169034/?partner_id=DXJ07XU&utm_medium=online_publisher&cmp=guide-jp"
 
 
 def want(iso):
@@ -165,11 +175,13 @@ urls = got if isinstance(got, list) else []
 err = "" if urls else " " + str(got.get("error"))
 by = dict(zip(GUIDES, urls))
 TYPED = {
-    "JP": "https://www.getyourguide.com/japan-l169034/?partner_id=DXJ07XU&utm_medium=online_publisher&placement=content-top&cmp=guide-jp",
-    "CI": "https://www.getyourguide.com/cote-d-ivoire-l169087/?partner_id=DXJ07XU&utm_medium=online_publisher&placement=content-top&cmp=guide-ci",
-    "GB-ENG": "https://www.getyourguide.com/england-l159651/?partner_id=DXJ07XU&utm_medium=online_publisher&placement=content-top&cmp=guide-gb-eng",
-    "TR": "https://www.getyourguide.com/turkiye-l169039/?partner_id=DXJ07XU&utm_medium=online_publisher&placement=content-top&cmp=guide-tr",
+    "JP": BUILDER_JP,
+    "CI": "https://www.getyourguide.com/cote-d-ivoire-l169087/?partner_id=DXJ07XU&utm_medium=online_publisher&cmp=guide-ci",
+    "GB-ENG": "https://www.getyourguide.com/england-l159651/?partner_id=DXJ07XU&utm_medium=online_publisher&cmp=guide-gb-eng",
+    "TR": "https://www.getyourguide.com/turkiye-l169039/?partner_id=DXJ07XU&utm_medium=online_publisher&cmp=guide-tr",
 }
+results.append(ok(by.get("JP") == BUILDER_JP and by.get("JP", "").encode() == BUILDER_JP.encode(),
+                  "Japan's link is byte for byte what Doug's link builder wrote: %s (got %s)" % (BUILDER_JP, by.get("JP"))))
 results.append(ok(len(urls) == len(GUIDES) and all(by.get(i) == u for i, u in TYPED.items())
                   and by.get("BD") is None and by.get("CU") is None,
                   "Japan, Côte d'Ivoire, England and Türkiye exactly; none for Bangladesh or Cuba (%s%s)"
@@ -184,16 +196,20 @@ for iso, u in zip(GUIDES, urls):
     q = parse_qsl(s_.query, keep_blank_values=True)
     if (u != want(iso) or s_.scheme != "https" or s_.netloc != "www.getyourguide.com" or s_.path != "/%s/" % LOC.get(iso)
             or "/s/" in u or "q=" in u
-            or [k for k, _ in q] != ["partner_id", "utm_medium", "placement", "cmp"]
-            or dict(q) != {"partner_id": PID, "utm_medium": "online_publisher", "placement": "content-top",
-                           "cmp": "guide-" + iso.lower()}
+            or [k for k, _ in q] != ["partner_id", "utm_medium", "cmp"]
+            or dict(q) != {"partner_id": PID, "utm_medium": "online_publisher", "cmp": "guide-" + iso.lower()}
+            or not HREF_RE.match(u) or "placement" in u
             or not u.isascii() or html.unescape(u) != u or re.search(r"[\"'<>\s%]", u)
             or not re.fullmatch(r"guide-[a-z]{2}(-[a-z]{3})?", dict(q)["cmp"])):
         bad.append((iso, u))
 results.append(ok(len(urls) == len(GUIDES) and not bad and sum(u is not None for u in urls) == len(LOC),
-                  "every guide with a page: that page, partner_id %s, utm_medium online_publisher, placement "
-                  "content-top, cmp guide-<iso>, never the search, plain ASCII with nothing to escape in an href; "
-                  "null for the rest (%d links; %s)" % (PID, sum(u is not None for u in urls), bad[:3])))
+                  "every guide with a page: that page, then partner_id %s, utm_medium online_publisher, cmp "
+                  "guide-<iso>, in that order and nothing else (no placement), matching HREF_RE, never the search, "
+                  "plain ASCII with nothing to escape in an href; null for the rest (%d links; %s)"
+                  % (PID, sum(u is not None for u in urls), bad[:3])))
+MIN = open(P("public", "app.min.js"), encoding="utf-8").read()
+results.append(ok(re.search(r"\bplacement\b", js_fn("gygURL") + APP + MIN) is None,
+                  "no \"placement\" anywhere in gygURL, app.js or app.min.js (the builder writes none for this account)"))
 
 # --- renderActivity under jsc -----------------------------------------------------------
 DRIVER = r"""
@@ -270,6 +286,11 @@ results.append(ok(len(js["drawn"]) == len(GUIDES) and not bad,
                   "noopener, titles, names with the country, the site and \"(new tab)\"), then the plural affiliate "
                   "note; Viator's alone and the singular note where GetYourGuide has no page (%d guides) (%s)"
                   % (len(GUIDES) - len(LOC), bad[:1])))
+drawn_gyg = [html.unescape(x.get("href", "")) for iso in GUIDES for x in links(tours(js["drawn"].get(iso, "")))
+             if "getyourguide" in x.get("href", "").lower()]
+results.append(ok(len(drawn_gyg) == len(LOC) > 0 and all(HREF_RE.match(h) and "placement" not in h for h in drawn_gyg),
+                  "every drawn GetYourGuide button's href, over all guides, matches the link builder's form "
+                  "(%d hrefs; off: %s)" % (len(drawn_gyg), [h for h in drawn_gyg if not HREF_RE.match(h)][:3])))
 jp = tours(js["drawn"].get("JP", ""))
 results.append(ok(jp and re.search(r"<img|<svg|<picture|logo|\$|€|£|\bfrom\b|\d", re.sub(r'(href|title|aria-label)="[^"]*"', "", jp), re.I) is None
                   and "partner" not in heard(jp).lower() and "affiliate" in heard(jp).lower(),
