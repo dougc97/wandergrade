@@ -34,7 +34,10 @@ What it holds the code to:
     words' width + a 4px pad per From country and fact set, taken again
     only inside the reader's own input, never for the From the page seeds
     from /api/geo; owed while off screen, taken when the reader shows the
-    card), narrower as a 72px
+    card; where the one line wraps, laid out in the room it had before and
+    kept as wide as its widest line there, taken again on a resize; all the
+    room on a machine-translated page, re-pinned when translation turns on
+    or off), narrower as a 72px
     badge over the photo's bottom-left corner (beside the words 601-959px,
     the flag then centred right of it; the strip on top at 600px and
     below), under the credit ⓘ, taking no taps; pcRender draws it, still,
@@ -133,16 +136,29 @@ T("s_settled", () => postcardFacts("JP", { rowHasMonth: false, mapFact: null, se
 climate = keepC;
 // pcPin (round 24): the words' width a row postcard keeps from 960px, decided on stubs (jsc has no
 // layout): the body's width is base (+ extra with "✓ On your trip" on its button) while measured
-// (flex: none), 9999 otherwise; time is ours (performance.now), input is pcInputStamp.
+// (flex: none), else --pcw, no wider than room (the room left beside the photo and the globe; '100%' is
+// all of it); the facts and buttons rows end at factsEnd / btnEnd (+ extra with "✓ On your trip"), the
+// one line's widest line, as it wraps in the room, at lineEnd (pcRowEnd / pcLineEnd stubbed); time is
+// ours (performance.now), input is pcInputStamp.
 T("pin", () => {
-  const keepMQ = PC_BADGE_MQ.matches, keepNow = performance.now, keepA = activities;
+  const keepMQ = PC_BADGE_MQ.matches, keepNow = performance.now, keepA = activities, keepRow = pcRowEnd, keepLine = pcLineEnd;
+  const html = document.documentElement, keepLang = html.lang;
   PC_BADGE_MQ.matches = true;
   let now = 5000; performance.now = () => now;
+  pcRowEnd = (row) => (row ? row.end() : 0);
+  pcLineEnd = (b) => b.lineEnd;
   const mk = (m, base, extra, label) => {
     const at = {}, st = {}, trip = { textContent: label || "🧳 Add to trip" };
-    const b = { style: { flex: "" }, pend: null, base,
-      querySelector: (s) => (s === ".pctrip" ? trip : s.indexOf(".pcpend") === 0 ? b.pend : null),
-      getBoundingClientRect: () => ({ width: b.hid ? 0 : b.style.flex === "none" ? b.base + (trip.textContent.indexOf("✓") === 0 ? extra : 0) : 9999 }) };
+    const on = () => (trip.textContent.indexOf("✓") === 0 ? extra : 0);
+    const b = { style: { flex: "" }, pend: null, base, room: 9999, factsEnd: 0, btnEnd: 0, lineEnd: 0,
+      querySelector: (s) => (s === ".pctrip" ? trip : s.indexOf(".pcpend") === 0 ? b.pend : s === ".pcfacts" ? facts : s === ".pcbtns" ? btns : null),
+      getBoundingClientRect: () => {
+        if (b.hid) return { left: 0, width: 0 };
+        if (b.style.flex === "none") return { left: 0, width: b.base + on() };
+        const v = st["--pcw"] || "100%";
+        return { left: 0, width: Math.min(b.room, /px$/.test(v) ? parseFloat(v) : b.room) };
+      } };
+    const facts = { end: () => b.factsEnd }, btns = { end: () => (b.btnEnd ? b.btnEnd + on() : 0) };
     const tr = { dataset: { m: m ? "3" : "" }, querySelectorAll: () => [] };
     const el = { isConnected: true, previousElementSibling: tr, getAttribute: (k) => (k in at ? at[k] : null), setAttribute: (k, v) => { at[k] = String(v); },
       removeAttribute: (k) => { delete at[k]; }, style: { setProperty: (k, v) => { st[k] = v; } }, querySelector: (s) => (s === ".pcbody" ? b : null) };
@@ -151,8 +167,8 @@ T("pin", () => {
   };
   const r = {};
   setOrigin("US");
-  // The open: the reader's click (stamped), then the first width, always taken; the trip button's
-  // other label measured too and put back; the body's flex put back.
+  // The open: the reader's click (stamped), then the first width, always taken; the trip button's other label measured too and
+  // put back; the body's flex put back.
   let c = mk(false, 400.2, 3);
   pcInputStamp({ isTrusted: true }); now += 1;
   pcPin(c.el);
@@ -174,6 +190,8 @@ T("pin", () => {
   setOrigin("GB"); now += 3000; pcPin(c.el); r.geo = c.snap();
   // ... a screen that crosses 960px (force): taken again.
   setOrigin("US"); now += 3000; c.b.base = 200; pcPin(c.el, true); r.force = c.snap();
+  // ... forced with the same key (the reader's window changing size, or turning translation on or off): taken again too.
+  c.b.base = 250; now += 3000; pcPin(c.el, true); r.forceSame = c.snap();
   // Opened on "✓ On your trip": "🧳 Add to trip" measured too (the wider of the two kept), label put back.
   c = mk(true, 250, 5, "✓ On your trip"); now += 1000; pcPin(c.el); r.ontrip = c.snap().concat([c.trip.textContent]);
   // Opened before the app's data, or with a fact other than the visa one waiting: all the room.
@@ -196,13 +214,61 @@ T("pin", () => {
   pcInputStamp({ isTrusted: true }); now += 5; pcPin(c.el); r.hidBack = c.snap().concat([!!c.el._pcOwed]);
   // The From the page seeds itself (seedGeoDefaults, after clearing the stamp): the open card's key moves on to it
   // at once, its width stays, so a redraw still to come takes it for no change, a tap 100 ms before included.
-  pcInputStamp({ isTrusted: true }); now += 100; setOrigin("GB"); pcFromSeeded(); r.seeded = c.snap();
+  pcInputStamp({ isTrusted: true }); now += 100; setOrigin("GB"); pcFromSeeded(); r.seeded = c.snap().concat([!!c.el._pcOwed]);
   c.b.base = 500; now += 50; pcPin(c.el); r.seededRedraw = c.snap();
   c.tr.dataset.m = "3"; pcFromSeeded(); r.seededKeepsSet = c.snap();
+  // ... seeded while the card is off screen (the reader on another tab): owed, so their tab click back takes it.
+  c = mk(false, 400, 3); _pcOpen = { el: c.el }; setOrigin("US"); now += 1000; pcPin(c.el);
+  c.b.hid = true; now += 1000; setOrigin("DE"); pcFromSeeded(); r.seededHidden = c.snap().concat([!!c.el._pcOwed]);
+  c.b.hid = false; c.b.base = 440; now += 2000; pcInputStamp({ isTrusted: true }); now += 5; pcPinOwed(); r.seededShown = c.snap().concat([!!c.el._pcOwed]);
+  // ... and a redraw with no input while it is off screen (a late load moving the key on): owed too.
+  c.b.hid = true; now += 1000; setOrigin("GB"); pcPin(c.el); r.lateHidden = c.snap().concat([!!c.el._pcOwed]);
+  c.b.hid = false; c.b.base = 460; pcPinOwed(); r.lateShown = c.snap().concat([!!c.el._pcOwed]);
+  setOrigin("US");
+  // Too little room (the one line wraps): laid out first in the room it had before round 24 (--pcw over it: the body
+  // shrinks to it), then pinned to the widest line as wrapped there, + PAD (the facts or buttons row, if wider) ...
+  c = mk(false, 400.2, 3); _pcOpen = { el: c.el }; c.b.room = 380; c.b.lineEnd = 351.3; c.b.factsEnd = 300; c.b.btnEnd = 230;
+  now += 1000; pcPin(c.el); r.wrap = c.snap();
+  c = mk(false, 400.2, 3); c.b.room = 380; c.b.lineEnd = 280.5; c.b.factsEnd = 330.2; c.b.btnEnd = 230;
+  now += 1000; pcPin(c.el); r.wrapFacts = c.snap();
+  c = mk(false, 400.2, 3); c.b.room = 380; c.b.lineEnd = 280.5; c.b.factsEnd = 300; c.b.btnEnd = 330.4;
+  now += 1000; pcPin(c.el); r.wrapBtns = c.snap();
+  // ... the trip button's other label counted in its row's end too ("✓ On your trip", +3) ...
+  c = mk(false, 400.2, 3); c.b.room = 380; c.b.lineEnd = 280.5; c.b.factsEnd = 300; c.b.btnEnd = 329.5;
+  now += 1000; pcPin(c.el); r.wrapTrip = c.snap();
+  // ... the facts cut short there (their row as wide as the room or wider): nothing narrower, all the room as before ...
+  c = mk(false, 400.2, 3); c.b.room = 380; c.b.lineEnd = 351.3; c.b.factsEnd = 390;
+  now += 1000; pcPin(c.el); r.wrapCut = c.snap();
+  // ... the widest line within PAD of the room: kept at the room (no narrower than it).
+  c = mk(false, 400.2, 3); c.b.room = 380; c.b.lineEnd = 376.5;
+  now += 1000; pcPin(c.el); r.wrapNear = c.snap();
+  // The reader's window wider (resize: forced): the words fit, their whole width again; narrower: wrapped there again.
+  c = mk(false, 400.2, 3); _pcOpen = { el: c.el }; c.b.room = 380; c.b.lineEnd = 351.3; now += 1000; pcPin(c.el);
+  c.b.room = 9999; now += 1000; window.innerWidth = 1400; pcResized(); r.resizeWide = c.snap();
+  c.b.room = 360; c.b.lineEnd = 330.1; now += 1000; window.innerWidth = 1000; pcResized(); r.resizeNarrow = c.snap();
+  c.b.room = 9999; now += 1000; pcResized(); r.resizeHeight = c.snap();
+  // Machine translation (html.translated-ltr / -rtl, or a lang that isn't English): all the room, its words not the ones
+  // measured. Turned on with a card open: taken again (the reader's own act); its lang changing too: nothing more; off: the
+  // words' width again.
+  c = mk(false, 400.2, 3); _pcOpen = { el: c.el }; now += 1000; pcPin(c.el); r.xlBefore = c.snap();
+  html.classList.add("translated-ltr"); pcXlateCheck(); r.xlOn = c.snap();
+  c.b.base = 500; html.lang = "de"; pcXlateCheck(); r.xlLang = c.snap();
+  html.classList.remove("translated-ltr"); pcXlateCheck(); r.xlLangOnly = c.snap();
+  html.lang = "en-GB"; pcXlateCheck(); r.xlOff = c.snap();
+  html.classList.add("translated-rtl"); pcXlateCheck(); r.xlRtl = c.snap();
+  html.classList.remove("translated-rtl"); pcXlateCheck(); r.xlRtlOff = c.snap();
+  // ... a card opened on a page already translated: all the room from the first paint; a window resize keeps it.
+  html.lang = "fr"; pcXlateCheck(); c = mk(false, 400.2, 3); _pcOpen = { el: c.el }; now += 1000; pcPin(c.el); r.xlOpen = c.snap();
+  c.b.room = 380; window.innerWidth = 1010; pcResized(); r.xlResize = c.snap();
+  c.b.room = 9999; html.lang = "en"; pcXlateCheck(); r.xlOpenOff = c.snap();
+  // ... no card open: nothing to do.
+  _pcOpen = null; html.classList.add("translated-ltr"); pcXlateCheck(); html.classList.remove("translated-ltr"); pcXlateCheck(); window.innerWidth = 1280; pcResized();
+  r.xlNoCard = [pcTranslated(), _pcXl];
+  html.lang = keepLang;
   _pcOpen = null; pcFromSeeded(); pcPinOwed(); _pcOpen = keepOpen; setOrigin("US");
   // Below 960px: nothing.
   PC_BADGE_MQ.matches = false; c = mk(false, 400, 3); pcPin(c.el); r.narrow = c.snap();
-  PC_BADGE_MQ.matches = keepMQ; performance.now = keepNow; setOrigin("US");
+  PC_BADGE_MQ.matches = keepMQ; performance.now = keepNow; pcRowEnd = keepRow; pcLineEnd = keepLine; setOrigin("US");
   return r;
 });
 // The photo loader, on a stubbed iconicPhotos (the guide hero's lookup).
@@ -455,14 +521,23 @@ pad = re.search(r"\nconst PC_PIN_PAD = (\d+);", APP)
 results.append(ok(cgap == 14 and pad and int(pad.group(1)) == 4 and not any(k.startswith("margin") for k in wide),
                   "  ... and the globe a short gap after them: the card's %spx gap + PC_PIN_PAD %s inside the kept width = %spx "
                   "of box, ~28px seen; no margin on the globe (%s)" % (cgap, pad and pad.group(1), (cgap or 0) + int(pad.group(1) if pad else 0), wide)))
-# The visa fact a non-US reader's late table fills in ("🛂 …" → "🛂 Visa req'd": up to 54px wider at 13.5px,
-# 4em, measured over every country for five readers) must not widen the words after the card opened: the
-# waiting ⓘ holds that room after it.
+# The visa fact a non-US reader's late table fills in ("🛂 …" → its VISA_META label) must not widen the words after
+# the card opened: the waiting ⓘ holds that room after it. The widest label is "Restricted" (IL→MY, TW→GE, PH→KW):
+# 57.4px more than "…" at 13.5px in Plus Jakarta Sans (53.3 in system-ui, the font a cold first visit keeps), then
+# "Visa req'd" 53.7, against 4.5em = 60.75px (postcard_check visalab measures every label against the computed
+# margin, 2026-12-01).
 pww = rule(".postcard:not(.pcmap) .pcfacts .pcinfo.pcwait", media(BESIDE_Q))
 mr = re.fullmatch(r"(\d+(?:\.\d+)?)em", pww.get("margin-right", ""))
-results.append(ok(mr and 4 <= float(mr.group(1)) <= 5.5 and set(pww) == {"margin-right"},
-                  "from 960px a waiting ⓘ holds room for the widest visa label after it (margin-right %s, 4-5.5em) (%s)"
-                  % (pww.get("margin-right"), pww)))
+results.append(ok(mr and 4.25 <= float(mr.group(1)) <= 5.5 and set(pww) == {"margin-right"},
+                  "from 960px a waiting ⓘ holds room for the widest visa label after it (margin-right %s, 4.25-5.5em: "
+                  "\"Restricted\" needs ~4.25em) (%s)" % (pww.get("margin-right"), pww)))
+# ... held here by the labels themselves: a new or longer label (say "Visa on arrival") needs visalab run again.
+vm = APP[APP.find("\nconst VISA_META = {"):APP.find("\n};", APP.find("\nconst VISA_META = {"))]
+vlabels = re.findall(r'label: "([^"]+)"', vm)
+results.append(ok(sorted(vlabels) == sorted(["Visa-free", "eTA", "On arrival", "eVisa", "Visa req'd", "Restricted", "Check"])
+                  and max(map(len, vlabels)) <= 10,
+                  "  ... the visa labels are the 7 measured against the reserve (the longest %d characters: %s)"
+                  % (max(map(len, vlabels)) if vlabels else 0, vlabels)))
 mq = re.search(r'PC_BADGE_MQ = window\.matchMedia \? window\.matchMedia\("([^"]+)"\)', APP)
 pxs = re.search(r"pcBadgePx = \(\) => \(PC_BADGE_MQ && PC_BADGE_MQ\.matches \? (\d+) : (\d+)\)", APP)
 results.append(ok(mq and mq.group(1) == BESIDE_Q and pxs and int(pxs.group(1)) == px(wide.get("width")) and pxs.group(2) == "72",
@@ -504,8 +579,8 @@ results.append(ok(pp and "pcPin(el" in pr and pr.find("td.innerHTML = postcardHT
 # trusted, stamped in the capture phase) that came after the width was taken, within 400 ms: a late
 # /api/geo answer (seedGeoDefaults dispatches the change itself) or data landing never moves the globe.
 results.append(ok(pp and "PC_BADGE_MQ.matches" in pp and 'guidePassport() + "|" + (pcRowHasMonth(tr) ? "d" : "m")' in pp
-                  and 'el.setAttribute("data-pcw-for", key)' in pp and "if (was === key && !(el._pcOwed && (force || input))) return;" in pp
-                  and pp.count('setProperty("--pcw"') == 2 and 'style.flex = "none"' in pp and "Math.ceil(" in pp
+                  and 'el.setAttribute("data-pcw-for", key)' in pp and "if (was === key && !force && !(el._pcOwed && input)) return;" in pp
+                  and pp.count('setProperty("--pcw"') == 3 and 'style.flex = "none"' in pp and "Math.ceil(" in pp
                   and "w + PC_PIN_PAD" in pp,
                   "  ... from 960px only, per From country and fact set (data-pcw-for = home|d or home|m), the width they need "
                   "rounded up, + PC_PIN_PAD (%s)" % re.sub(r"\s+", " ", pp)[:200]))
@@ -515,7 +590,7 @@ results.append(ok(stamp and set(json.loads("[" + stamp.group(1) + "]")) == {"poi
                   and re.search(r"function pcInputStamp\(e\) \{ if \(e\.isTrusted\) _pcInputAt = performance\.now\(\); \}", APP)
                   and re.search(r"\nconst PC_INPUT_MS = 400;", APP)
                   and "input = _pcInputAt > el._pcAt && now - _pcInputAt <= PC_INPUT_MS;" in pp
-                  and "if (was !== null && !force && !input) return;" in pp,
+                  and "if (was !== null && !force && !input) { if (!b.getBoundingClientRect().width) el._pcOwed = true; return; }" in pp,
                   "  ... taken again only inside the reader's own input after it (trusted pointerdown/keydown/click/change, "
                   "capture phase, or Back/Forward; 400 ms) (%s)" % (stamp and stamp.group(0))))
 # Review pass 2: the From the page seeds itself (seedGeoDefaults: a first visit's late /api/geo answer) is never the
@@ -537,10 +612,46 @@ at = APP[APP.find("\nasync function activateTab("):APP.find("\nasync function ac
 results.append(ok('removeAttribute("data-pcw-for")' not in APP and "el._pcOwed = true;" in pp
                   and 'if (name === "value" && loaded.value) { renderValue(); pcPinOwed(); }' in at
                   and '\nif ($("gemsBox")) new MutationObserver(() => { if ($("gemsBox").open) pcPinOwed(); }).observe($("gemsBox"), { attributes: true, attributeFilter: ["open"] });' in APP
-                  and "pcPin(_pcOpen.el, true)" in body("pcPinOwed") and "_pcOwed" in body("pcPinOwed"),
-                  "  ... off screen the width is owed, never dropped, and taken when the reader shows the card (tab click, unfold)"))
-results.append(ok(pp and re.search(r'!activities \|\| b\.querySelector\(\'\.pcpend:not\(\[data-k="visa"\]\)\'\)\) \{ el\.style\.setProperty\("--pcw", "100%"\)', pp),
-                  "  ... all the room when opened before the app's data (no one line yet, a fact other than the visa one waiting)"))
+                  and "pcPin(_pcOpen.el, true)" in body("pcPinOwed") and "_pcOwed" in body("pcPinOwed")
+                  and "if (key !== was && b && !b.getBoundingClientRect().width) el._pcOwed = true;" in body("pcFromSeeded"),
+                  "  ... off screen the width is owed, never dropped (a redraw with no input, the seeded From included), and taken "
+                  "when the reader shows the card (tab click, unfold)"))
+results.append(ok(pp and re.search(r'pcTranslated\(\) \|\| !activities \|\| b\.querySelector\(\'\.pcpend:not\(\[data-k="visa"\]\)\'\)\) \{ el\.style\.setProperty\("--pcw", "100%"\)', pp),
+                  "  ... all the room on a machine-translated page and when opened before the app's data (no one line yet, a fact "
+                  "other than the visa one waiting)"))
+# Orchestrator's decision A (2026-12-01): a machine-translated page (Chrome's translate marks <html> translated-ltr or
+# translated-rtl and sets its lang; others set the lang) gets the layout before round 24: its words are not the ones
+# measured and arrive after the card paints, so a kept English width cut its facts and wrapped its one line. Watched
+# on <html> (class, lang): translation turned on or off with a card open takes it again (to all the room, or back to the
+# words' width), the reader's own act; nothing for a change that leaves it as it was.
+pt = body("pcTranslated")
+xc = body("pcXlateCheck")
+results.append(ok(pt and 'classList.contains("translated-ltr")' in pt and 'classList.contains("translated-rtl")' in pt
+                  and '!/^en\\b/i.test(h.lang || "en")' in pt and "document.documentElement" in pt
+                  and "\nlet _pcXl = pcTranslated();" in APP
+                  and '\nnew MutationObserver(pcXlateCheck).observe(document.documentElement, { attributes: true, attributeFilter: ["class", "lang"] });' in APP
+                  and "if (x === _pcXl) return;" in xc and "_pcXl = x;" in xc and "pcPin(_pcOpen.el, true)" in xc,
+                  "  ... a machine-translated page (translated-ltr/-rtl, a lang not English): all the room, re-pinned when "
+                  "translation turns on or off with a card open (%s)" % re.sub(r"\s+", " ", pt)[:160]))
+# Orchestrator's decision B: where the one line wraps it is laid out first in the room it had before round 24 (--pcw
+# = the width it needs + PAD, more than there is: the body shrinks to exactly that room, so the same line breaks, cuts
+# and button rows), then pinned to its widest line as wrapped there (Range client rects over .pcline), the facts and
+# buttons rows (where their last item ends, a waiting ⓘ's room and the wider trip label included) if wider, + PAD,
+# when that is narrower than the room; so the globe sits right after the words there too. That width depends on the
+# room, so the reader's window changing size takes it again (resize, forced, before the frame paints).
+le, re_ = body("pcLineEnd"), body("pcRowEnd")
+results.append(ok("const r = b.getBoundingClientRect();" in pp and "if (r.width < w + PC_PIN_PAD - 0.5) {" in pp
+                  and "Math.ceil(Math.max(rows, pcLineEnd(b) - r.left)) + PC_PIN_PAD" in pp and "if (pin < r.width)" in pp
+                  and 'pcRowEnd(b.querySelector(".pcfacts"))' in pp and 'pcRowEnd(b.querySelector(".pcbtns"))' in pp
+                  and "const take = () => {" in pp and pp.find("const take = () => {") < pp.find('b.style.flex = "none";') < pp.find("take();") < pp.find('b.style.flex = "";')
+                  and "document.createRange()" in le and "selectNodeContents(l)" in le and "getClientRects()" in le and '".pcline"' in le
+                  and "marginRight" in re_ and ".children" in re_,
+                  "  ... too little room: laid out in the room it had before, then pinned to its widest line as wrapped there + PAD"))
+rz = body("pcResized")
+results.append(ok("if (window.innerWidth === _pcVW) return;" in rz and "_pcVW = window.innerWidth;" in rz
+                  and "if (_pcOpen && _pcOpen.el.isConnected) pcPin(_pcOpen.el, true);" in rz and "\nlet _pcVW = window.innerWidth;" in APP
+                  and '\nwindow.addEventListener("resize", pcResized);' in APP,
+                  "  ... and taken again when the reader's window changes width (resize: pcResized, forced; its height alone: nothing)"))
 results.append(ok(re.search(r'\nconst PC_TRIP_LABELS = \["🧳 Add to trip", "✓ On your trip"\];', APP)
                   and "o.inTrip ? PC_TRIP_LABELS[1] : PC_TRIP_LABELS[0]" in body("postcardHTML") and "PC_TRIP_LABELS[" in pp,
                   "  ... the trip button's labels in one place (PC_TRIP_LABELS), both measured by pcPin"))
@@ -576,9 +687,30 @@ want_pin = {
     "hidPick": ["DE|m", "407px", True],               # hidden at the reader's From pick: its width stays, owed
     "hidLate": ["DE|m", "407px", True],               # a redraw with no input: kept, still owed
     "hidBack": ["DE|m", "457px", False],              # their tab click back: taken (453 + 4)
-    "seeded": ["GB|m", "457px"],                      # the seeded From: the key moves on, the width stays
+    "seeded": ["GB|m", "457px", False],               # the seeded From: the key moves on, the width stays (on screen: not owed)
     "seededRedraw": ["GB|m", "457px"],                # ... a redraw 150 ms after a tap: nothing taken
     "seededKeepsSet": ["GB|m", "457px"],              # ... pcFromSeeded keeps the fact set the width was kept for
+    "forceSame": ["US|d", "257px"],                   # forced, the same key (a resize, translation on/off): taken again (253 + 4)
+    "seededHidden": ["DE|m", "407px", True],          # seeded while off screen: the width stays, owed
+    "seededShown": ["DE|m", "447px", False],          # ... the reader's tab click back: taken (443 + 4)
+    "lateHidden": ["GB|m", "447px", True],            # a redraw with no input while off screen (the key moves on): owed
+    "lateShown": ["GB|m", "467px", False],            # ... shown: taken (463 + 4)
+    # Too little room (decision B, 2026-12-01): laid out in the room it had before (408px > 380: shrunk to it), then the widest
+    # line as wrapped there + PAD; the facts or buttons row if wider (the buttons with "✓ On your trip", +3).
+    "wrap": ["US|m", "356px"],                        # the one line's widest line 351.3 → 352 + 4
+    "wrapFacts": ["US|m", "335px"],                   # the facts row 330.2 → 331 + 4
+    "wrapBtns": ["US|m", "338px"],                    # the buttons row 330.4 + 3 → 334 + 4
+    "wrapTrip": ["US|m", "337px"],                    # 329.5 + 3 → 333 + 4 (not 334: the other label counted)
+    "wrapCut": ["US|m", "408px"],                     # the facts row wider than the room (cut short): all the room, as before
+    "wrapNear": ["US|m", "408px"],                    # the widest line within PAD of the room: all the room
+    "resizeWide": ["US|m", "408px"],                  # the reader's wider window: the words fit, their whole width
+    "resizeNarrow": ["US|m", "335px"],                # ... narrower: wrapped there, 330.1 → 331 + 4
+    "resizeHeight": ["US|m", "335px"],                # ... its height alone (the same width): nothing taken
+    # Machine translation (decision A): all the room ("100%", the layout before round 24), taken again when turned on or off.
+    "xlBefore": ["US|m", "408px"], "xlOn": ["US|m", "100%"], "xlLang": ["US|m", "100%"], "xlLangOnly": ["US|m", "100%"],
+    "xlOff": ["US|m", "507px"], "xlRtl": ["US|m", "100%"], "xlRtlOff": ["US|m", "507px"],
+    "xlOpen": ["US|m", "100%"], "xlResize": ["US|m", "100%"], "xlOpenOff": ["US|m", "408px"],
+    "xlNoCard": [False, False],
     "narrow": [None, None]}
 bad_pin = {k: [pin.get(k), v] for k, v in want_pin.items() if pin.get(k) != v}
 results.append(ok(pin and not bad_pin, "pcPin's decisions on stubs: open, fact-set change with/without input, stale and script events, "

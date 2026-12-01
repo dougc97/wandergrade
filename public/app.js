@@ -12134,12 +12134,20 @@ function pcRender(el, focusKey) {
 // narrower screen shrinks them, a wider one gives it back; rounded up, so
 // the one line never wraps for a fraction of a pixel; plus PC_PIN_PAD, the
 // rest of the gap (the card's 14px gap is the other part), inside the width
-// rather than a margin on the globe, so where the words don't fit they get
-// exactly the room they always had. PAD 4, set by what the eye sees: the
+// rather than a margin on the globe. PAD 4, set by what the eye sees: the
 // drawn sphere's edge sits ~9-10px inside the 104px canvas (its glow from
 // ~6px in dark mode), so the gap from the end of the words' ink to the
 // sphere is ~28-30px, ~25-27px to the glow (by pixels:
 // scripts/dev/postcard_check.mjs, gap).
+// Too little room for that (the one line wraps): the words are laid out
+// first in exactly the room they had before round 24 (--pcw more than there
+// is: the body shrinks to it), so every line break, cut and button row is
+// where it always was; then they are kept only as wide as their widest line
+// as wrapped there (pcLineEnd), or their facts or buttons row if wider
+// (pcRowEnd), + PAD, so the globe sits right after the words there too (a
+// line that fit stays within that width, a word that didn't still doesn't:
+// the same breaks). That width depends on the room, so the reader's window
+// changing size takes it again (pcResized).
 // Kept per From country and fact set (📅 months on a plain row, 🧳 days on
 // one that names a month: data-pcw-for "US|m"), and taken again for a new
 // one only inside the reader's own input that came after the width was
@@ -12154,13 +12162,17 @@ function pcRender(el, focusKey) {
 // to come (the app's rows replacing served ones, its fares) takes it for
 // their change. Opened before the app's data (a served row: the one line
 // still empty, a fact other than the visa one waiting), it keeps all the
-// room instead, as before. Off screen (a hidden tab; a folded Hidden gems
-// where the browser lays nothing out inside it) there is nothing to
-// measure: the width is owed, the key moves on, and it is taken when the
-// reader shows the card, before it paints (pcPinOwed: their tab click,
-// their unfold). Below 960px (the globe a badge on the photo) the words
-// take all the room anyway, so nothing is taken; a screen that crosses
-// 960px with a card open takes it then (force: the listener under pcBadge).
+// room instead, as before; so does a machine-translated page (pcTranslated:
+// the words there are not the ones measured, and arrive after the card
+// paints), re-pinned when the reader turns translation on or off
+// (pcXlateCheck). Off screen (a hidden tab; a folded Hidden gems where the
+// browser lays nothing out inside it) there is nothing to measure: the
+// width is owed, the key moves on, and it is taken when the reader shows
+// the card, before it paints (pcPinOwed: their tab click, their unfold).
+// Below 960px (the globe a badge on the photo) the words take all the room
+// anyway, so nothing is taken; a screen that crosses 960px with a card open
+// takes it then. force (the reader's window, translation, an owed width):
+// taken again whatever it was kept for.
 let _pcInputAt = -1e9;
 const PC_INPUT_MS = 400;
 const PC_PIN_PAD = 4;
@@ -12171,36 +12183,92 @@ const PC_PIN_PAD = 4;
 function pcInputStamp(e) { if (e.isTrusted) _pcInputAt = performance.now(); }
 for (const t of ["pointerdown", "keydown", "click", "change"]) document.addEventListener(t, pcInputStamp, true);
 window.addEventListener("popstate", pcInputStamp, true);
+// A machine-translated page: Chrome's own translate marks <html> with class
+// translated-ltr (or -rtl) and sets its lang; other browsers' set the lang.
+function pcTranslated() {
+  const h = document.documentElement;
+  return h.classList.contains("translated-ltr") || h.classList.contains("translated-rtl") || !/^en\b/i.test(h.lang || "en");
+}
+// Where a row of the words that never wraps (the facts, the buttons) ends:
+// its last item's edge, the margin after it included (a waiting ⓘ's room
+// for the visa label).
+function pcRowEnd(row) {
+  let e = 0;
+  if (row) for (const c of row.children) e = Math.max(e, c.getBoundingClientRect().right + (parseFloat(getComputedStyle(c).marginRight) || 0));
+  return e;
+}
+// Where the one line's widest line ends as it is laid out now: its text's
+// boxes, line by line.
+function pcLineEnd(b) {
+  const l = b.querySelector(".pcline"), rg = document.createRange();
+  if (!l) return 0;
+  rg.selectNodeContents(l);
+  let e = 0;
+  for (const q of rg.getClientRects()) e = Math.max(e, q.right);
+  return e;
+}
 function pcPin(el, force) {
   if (!PC_BADGE_MQ || !PC_BADGE_MQ.matches) return;
   const tr = el.previousElementSibling, b = el.querySelector(".pcbody");
   if (!tr || !b) return;
   const key = guidePassport() + "|" + (pcRowHasMonth(tr) ? "d" : "m"), was = el.getAttribute("data-pcw-for");
   const now = performance.now(), input = _pcInputAt > el._pcAt && now - _pcInputAt <= PC_INPUT_MS;
-  if (was === key && !(el._pcOwed && (force || input))) return;
+  if (was === key && !force && !(el._pcOwed && input)) return;
   el.setAttribute("data-pcw-for", key);
-  if (was !== null && !force && !input) return;
+  if (was !== null && !force && !input) { if (!b.getBoundingClientRect().width) el._pcOwed = true; return; }
   el._pcAt = now;
   el._pcOwed = false;
-  if (!activities || b.querySelector('.pcpend:not([data-k="visa"])')) { el.style.setProperty("--pcw", "100%"); return; }
+  if (pcTranslated() || !activities || b.querySelector('.pcpend:not([data-k="visa"])')) { el.style.setProperty("--pcw", "100%"); return; }
   const t = b.querySelector(".pctrip"), lbl = t && t.textContent;
+  let w = 0, rows = 0;
+  const take = () => { const r = b.getBoundingClientRect(); w = Math.max(w, r.width); rows = Math.max(rows, pcRowEnd(b.querySelector(".pcfacts")) - r.left, pcRowEnd(b.querySelector(".pcbtns")) - r.left); };
   b.style.flex = "none";
-  let w = b.getBoundingClientRect().width;
-  if (t) { t.textContent = PC_TRIP_LABELS[lbl === PC_TRIP_LABELS[0] ? 1 : 0]; w = Math.max(w, b.getBoundingClientRect().width); t.textContent = lbl; }
+  take();
+  if (t) { t.textContent = PC_TRIP_LABELS[lbl === PC_TRIP_LABELS[0] ? 1 : 0]; take(); t.textContent = lbl; }
   b.style.flex = "";
   w = Math.ceil(w);
-  if (w) el.style.setProperty("--pcw", (w + PC_PIN_PAD) + "px");
-  else el._pcOwed = true;   // not on screen: the width it has stays until the reader shows it (pcPinOwed)
+  if (!w) { el._pcOwed = true; return; }   // not on screen: the width it has stays until the reader shows it (pcPinOwed)
+  el.style.setProperty("--pcw", (w + PC_PIN_PAD) + "px");
+  const r = b.getBoundingClientRect();
+  if (r.width < w + PC_PIN_PAD - 0.5) {     // too little room: laid out in the room it had before, wrapped there
+    const pin = Math.ceil(Math.max(rows, pcLineEnd(b) - r.left)) + PC_PIN_PAD;
+    if (pin < r.width) el.style.setProperty("--pcw", pin + "px");
+  }
 }
 // The reader shows a card measured off screen (activateTab, the Hidden gems
 // fold opening): its width taken now, before it paints.
 function pcPinOwed() { if (_pcOpen && _pcOpen.el.isConnected && _pcOpen.el._pcOwed) pcPin(_pcOpen.el, true); }
 // The From country the page set, not the reader (seedGeoDefaults): the open
-// card's key moves on to it now and its width stays.
+// card's key moves on to it now and its width stays (owed if it is off
+// screen, so the reader's tab click back takes it).
 function pcFromSeeded() {
   const el = _pcOpen && _pcOpen.el, was = el && el.getAttribute("data-pcw-for");
-  if (was) el.setAttribute("data-pcw-for", guidePassport() + was.slice(was.indexOf("|")));
+  if (!was) return;
+  const key = guidePassport() + was.slice(was.indexOf("|")), b = el.querySelector(".pcbody");
+  el.setAttribute("data-pcw-for", key);
+  if (key !== was && b && !b.getBoundingClientRect().width) el._pcOwed = true;
 }
+// The reader's window changing width (or zoom) with a card open: taken again
+// in the resize steps, before the frame paints, for the room there is now.
+// Its height alone (a tablet's toolbar) changes nothing the words depend on.
+let _pcVW = window.innerWidth;
+function pcResized() {
+  if (window.innerWidth === _pcVW) return;
+  _pcVW = window.innerWidth;
+  if (_pcOpen && _pcOpen.el.isConnected) pcPin(_pcOpen.el, true);
+}
+window.addEventListener("resize", pcResized);
+// The reader turning machine translation on or off with a card open: taken
+// again (all the room, or back to the words' width). Nothing for a change on
+// <html> that leaves it as it was.
+let _pcXl = pcTranslated();
+function pcXlateCheck() {
+  const x = pcTranslated();
+  if (x === _pcXl) return;
+  _pcXl = x;
+  if (_pcOpen && _pcOpen.el.isConnected) pcPin(_pcOpen.el, true);
+}
+new MutationObserver(pcXlateCheck).observe(document.documentElement, { attributes: true, attributeFilter: ["class", "lang"] });
 // The postcard's globe badge: the whole Earth centred on the country, the
 // country in the site green (a ring round a tiny one). Still: drawn once per
 // country, screen density and size (globeBadge's cache), then copied in, so

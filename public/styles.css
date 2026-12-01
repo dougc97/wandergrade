@@ -312,10 +312,10 @@ select { padding: 7px 10px; border: 1px solid var(--border-input); border-radius
    moves when it draws; it takes no taps. From 960px it sits right after the
    words, ~28px on as the eye sees it (the card's 14px gap + the 4px pad
    app.js pcPin adds to the words' width + the ~9-10px the sphere's edge sits
-   inside its canvas; no margin, so where the words don't fit they keep all
-   their old room), so photo, words and globe read as one group and the spare
-   room goes to the right, by the ✕ (the words' width: the second 960px
-   block below); vertically centred,
+   inside its canvas; no margin, so where the words don't fit they wrap
+   exactly where they always did), so photo, words and globe read as one
+   group and the spare room goes to the right, by the ✕ (the words' width:
+   the second 960px block below); vertically centred,
    104px: inside the 112px photo's height, so the card is no taller
    for it. Narrower, the words need that room (beside them it made cards
    taller below 860px and cut a "…" into longer facts lines below 960px), so
@@ -368,13 +368,16 @@ select { padding: 7px 10px; border: 1px solid var(--border-input); border-radius
    kept while it stays open: nothing that lands later (a non-US reader's
    visa table, a fact the loads leave out, the trip button's other label, a
    late home-country guess) slides the globe sideways; only the reader's
-   own month or From pick takes it again. Too little room and they shrink
-   to exactly the room they had before, the facts cut short ("…") as
-   before. While the visa fact waits ("🛂 …"), its hidden ⓘ holds
-   room after it for the widest label ("Visa req'd", 54px more than "…" at
-   13.5px, held as 4.5em, ~61px, for slack), so the width taken has room for
-   whichever comes. Map cards (no globe) and narrower screens keep all the
-   room (.pcbody's flex: 1). */
+   own month or From pick, window size or translation takes it again. Too
+   little room and they are laid out in exactly the room they had before
+   (the same line breaks, the facts cut short ("…") as before), then kept
+   only as wide as their widest line there. A machine-translated page keeps
+   all the room (--pcw 100%). While the visa fact waits ("🛂 …"), its
+   hidden ⓘ holds room after it for the widest label ("Restricted", ~57px
+   more than "…" at 13.5px in Plus Jakarta Sans, ~53px in system-ui; held
+   as 4.5em, ~61px), so the width taken has room for whichever comes. Map
+   cards (no globe) and narrower screens keep all the room (.pcbody's
+   flex: 1). */
 @media (min-width: 960px) {
   .postcard:not(.pcmap) .pcbody { flex: 0 1 var(--pcw, auto); }
   .postcard:not(.pcmap) .pcfacts .pcinfo.pcwait { margin-right: 4.5em; }
