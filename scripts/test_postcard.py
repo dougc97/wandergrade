@@ -32,7 +32,9 @@ What it holds the code to:
     before the ✕), none on a map card; styles.css shows it from 960px as a
     fixed 96-112px box right after the words (round 24: pcPin keeps the
     words' width + a 4px pad per From country and fact set, taken again
-    only inside the reader's own input), narrower as a 72px
+    only inside the reader's own input, never for the From the page seeds
+    from /api/geo; owed while off screen, taken when the reader shows the
+    card), narrower as a 72px
     badge over the photo's bottom-left corner (beside the words 601-959px,
     the flag then centred right of it; the strip on top at 600px and
     below), under the credit ⓘ, taking no taps; pcRender draws it, still,
@@ -140,9 +142,9 @@ T("pin", () => {
     const at = {}, st = {}, trip = { textContent: label || "🧳 Add to trip" };
     const b = { style: { flex: "" }, pend: null, base,
       querySelector: (s) => (s === ".pctrip" ? trip : s.indexOf(".pcpend") === 0 ? b.pend : null),
-      getBoundingClientRect: () => ({ width: b.style.flex === "none" ? b.base + (trip.textContent.indexOf("✓") === 0 ? extra : 0) : 9999 }) };
+      getBoundingClientRect: () => ({ width: b.hid ? 0 : b.style.flex === "none" ? b.base + (trip.textContent.indexOf("✓") === 0 ? extra : 0) : 9999 }) };
     const tr = { dataset: { m: m ? "3" : "" }, querySelectorAll: () => [] };
-    const el = { previousElementSibling: tr, getAttribute: (k) => (k in at ? at[k] : null), setAttribute: (k, v) => { at[k] = String(v); },
+    const el = { isConnected: true, previousElementSibling: tr, getAttribute: (k) => (k in at ? at[k] : null), setAttribute: (k, v) => { at[k] = String(v); },
       removeAttribute: (k) => { delete at[k]; }, style: { setProperty: (k, v) => { st[k] = v; } }, querySelector: (s) => (s === ".pcbody" ? b : null) };
     const snap = () => [at["data-pcw-for"] === undefined ? null : at["data-pcw-for"], st["--pcw"] || null];
     return { el, b, tr, trip, snap };
@@ -178,8 +180,26 @@ T("pin", () => {
   c = mk(false, 400, 3); c.b.pend = {}; now += 1000; pcPin(c.el); r.pend = c.snap();
   c.b.pend = null; now += 100; pcPin(c.el); r.pendKept = c.snap();
   activities = null; c = mk(false, 400, 3); now += 1000; pcPin(c.el); r.noacts = c.snap(); activities = keepA;
-  // Not on screen (0 wide): nothing kept, so it is taken when drawn again.
-  c = mk(false, 0, 0); now += 1000; pcPin(c.el); r.hidden = c.snap();
+  // Not on screen (0 wide, display: none): the key moves on, nothing measured, the width owed ...
+  const keepOpen = _pcOpen;
+  c = mk(false, 0, 0); now += 1000; pcPin(c.el); r.hidden = c.snap().concat([!!c.el._pcOwed]);
+  // ... a redraw with no input since (a late load): still owed, nothing taken ...
+  c.b.base = 300; now += 1000; pcPin(c.el); r.owedKept = c.snap().concat([!!c.el._pcOwed]);
+  // ... the reader shows it (pcPinOwed, forced: their tab click, their unfold): taken, once.
+  _pcOpen = { el: c.el }; pcPinOwed(); r.owedShown = c.snap().concat([!!c.el._pcOwed]);
+  c.b.base = 100; now += 10; pcPinOwed(); r.owedOnce = c.snap();
+  // A card with its width, hidden when the reader picks another From on another tab (inside their input, 0 wide):
+  // its width stays, owed; a redraw with no input (a late load): kept; their tab click back (input): taken.
+  c = mk(false, 400, 3); _pcOpen = { el: c.el }; now += 1000; pcPin(c.el);
+  c.b.hid = true; setOrigin("DE"); now += 1000; pcInputStamp({ isTrusted: true }); now += 5; pcPin(c.el); r.hidPick = c.snap().concat([!!c.el._pcOwed]);
+  c.b.hid = false; c.b.base = 450; now += 3000; pcPin(c.el); r.hidLate = c.snap().concat([!!c.el._pcOwed]);
+  pcInputStamp({ isTrusted: true }); now += 5; pcPin(c.el); r.hidBack = c.snap().concat([!!c.el._pcOwed]);
+  // The From the page seeds itself (seedGeoDefaults, after clearing the stamp): the open card's key moves on to it
+  // at once, its width stays, so a redraw still to come takes it for no change, a tap 100 ms before included.
+  pcInputStamp({ isTrusted: true }); now += 100; setOrigin("GB"); pcFromSeeded(); r.seeded = c.snap();
+  c.b.base = 500; now += 50; pcPin(c.el); r.seededRedraw = c.snap();
+  c.tr.dataset.m = "3"; pcFromSeeded(); r.seededKeepsSet = c.snap();
+  _pcOpen = null; pcFromSeeded(); pcPinOwed(); _pcOpen = keepOpen; setOrigin("US");
   // Below 960px: nothing.
   PC_BADGE_MQ.matches = false; c = mk(false, 400, 3); pcPin(c.el); r.narrow = c.snap();
   PC_BADGE_MQ.matches = keepMQ; performance.now = keepNow; setOrigin("US");
@@ -484,18 +504,41 @@ results.append(ok(pp and "pcPin(el" in pr and pr.find("td.innerHTML = postcardHT
 # trusted, stamped in the capture phase) that came after the width was taken, within 400 ms: a late
 # /api/geo answer (seedGeoDefaults dispatches the change itself) or data landing never moves the globe.
 results.append(ok(pp and "PC_BADGE_MQ.matches" in pp and 'guidePassport() + "|" + (pcRowHasMonth(tr) ? "d" : "m")' in pp
-                  and 'el.setAttribute("data-pcw-for", key)' in pp and "if (was === key) return;" in pp
+                  and 'el.setAttribute("data-pcw-for", key)' in pp and "if (was === key && !(el._pcOwed && (force || input))) return;" in pp
                   and pp.count('setProperty("--pcw"') == 2 and 'style.flex = "none"' in pp and "Math.ceil(" in pp
                   and "w + PC_PIN_PAD" in pp,
                   "  ... from 960px only, per From country and fact set (data-pcw-for = home|d or home|m), the width they need "
                   "rounded up, + PC_PIN_PAD (%s)" % re.sub(r"\s+", " ", pp)[:200]))
 stamp = re.search(r'for \(const t of \[((?:"[a-z]+"(?:, )?)+)\]\) document\.addEventListener\(t, pcInputStamp, true\);', APP)
 results.append(ok(stamp and set(json.loads("[" + stamp.group(1) + "]")) == {"pointerdown", "keydown", "click", "change"}
+                  and '\nwindow.addEventListener("popstate", pcInputStamp, true);' in APP
                   and re.search(r"function pcInputStamp\(e\) \{ if \(e\.isTrusted\) _pcInputAt = performance\.now\(\); \}", APP)
                   and re.search(r"\nconst PC_INPUT_MS = 400;", APP)
-                  and re.search(r"was !== null && !force && !\(_pcInputAt > el\._pcAt && now - _pcInputAt <= PC_INPUT_MS\)\) return;", pp),
+                  and "input = _pcInputAt > el._pcAt && now - _pcInputAt <= PC_INPUT_MS;" in pp
+                  and "if (was !== null && !force && !input) return;" in pp,
                   "  ... taken again only inside the reader's own input after it (trusted pointerdown/keydown/click/change, "
-                  "capture phase, 400 ms) (%s)" % (stamp and stamp.group(0))))
+                  "capture phase, or Back/Forward; 400 ms) (%s)" % (stamp and stamp.group(0))))
+# Review pass 2: the From the page seeds itself (seedGeoDefaults: a first visit's late /api/geo answer) is never the
+# reader's input, though they tapped 250 ms before: the stamp is cleared before both of its paths (the change it
+# dispatches on #valueOrigin, its direct setTravelOrigin) and the open card's key moved on after them (pcFromSeeded), so
+# neither the redraw inside the seed nor one still to come (the app's rows replacing served ones) takes a new width.
+sg = APP[APP.find("(async function seedGeoDefaults() {"):APP.find("(function armSubscribeAutoPrompt() {")]
+i_reset, i_disp, i_set, i_seed = (sg.find("_pcInputAt = -1e9;"), sg.find('vo.dispatchEvent(new Event("change"));'),
+                                  sg.find("setTravelOrigin(iso);"), sg.find("pcFromSeeded();"))
+results.append(ok(sg and 0 <= i_reset < i_disp < i_seed and i_reset < i_set < i_seed and sg.count("_pcInputAt") == 1
+                  and sg.count("pcFromSeeded();") == 1 and sg.count("setTravelOrigin(") == 1 and sg.count("dispatchEvent(") == 1,
+                  "  ... the seeded From (late /api/geo) clears the input stamp before both seed paths and moves the open card's "
+                  "key on after them (%s %s %s %s)" % (i_reset, i_disp, i_set, i_seed)))
+# ... and off screen (a hidden tab; a folded Hidden gems where the browser lays nothing out inside it) the width is
+# owed, never dropped: taken when the reader shows the card, before it paints (pcPinOwed, forced): their tab click
+# (activateTab draws Top Picks again, then pcPinOwed) or their unfold (the open attribute's mutation, in their click:
+# the toggle event comes a frame late, so the stale width painted once; postcard_check owed, PC_MODE=gem).
+at = APP[APP.find("\nasync function activateTab("):APP.find("\nasync function activateTab(") + 4000]
+results.append(ok('removeAttribute("data-pcw-for")' not in APP and "el._pcOwed = true;" in pp
+                  and 'if (name === "value" && loaded.value) { renderValue(); pcPinOwed(); }' in at
+                  and '\nif ($("gemsBox")) new MutationObserver(() => { if ($("gemsBox").open) pcPinOwed(); }).observe($("gemsBox"), { attributes: true, attributeFilter: ["open"] });' in APP
+                  and "pcPin(_pcOpen.el, true)" in body("pcPinOwed") and "_pcOwed" in body("pcPinOwed"),
+                  "  ... off screen the width is owed, never dropped, and taken when the reader shows the card (tab click, unfold)"))
 results.append(ok(pp and re.search(r'!activities \|\| b\.querySelector\(\'\.pcpend:not\(\[data-k="visa"\]\)\'\)\) \{ el\.style\.setProperty\("--pcw", "100%"\)', pp),
                   "  ... all the room when opened before the app's data (no one line yet, a fact other than the visa one waiting)"))
 results.append(ok(re.search(r'\nconst PC_TRIP_LABELS = \["🧳 Add to trip", "✓ On your trip"\];', APP)
@@ -526,7 +569,17 @@ want_pin = {
     "force": ["US|d", "207px"],                          # a screen crossing 960px: taken again
     "ontrip": ["US|d", "259px", "✓ On your trip"],       # opened on the trip: the wider label (255) + 4, label put back
     "pend": ["US|m", "100%"], "pendKept": ["US|m", "100%"], "noacts": ["US|m", "100%"],
-    "hidden": [None, None], "narrow": [None, None]}
+    "hidden": ["US|m", None, True],                   # off screen: the key moves on, the width owed
+    "owedKept": ["US|m", None, True],                 # a redraw with no input: still owed
+    "owedShown": ["US|m", "304px", False],            # the reader shows it (pcPinOwed): taken (300 + 4)
+    "owedOnce": ["US|m", "304px"],                    # ... once: pcPinOwed with nothing owed takes nothing
+    "hidPick": ["DE|m", "407px", True],               # hidden at the reader's From pick: its width stays, owed
+    "hidLate": ["DE|m", "407px", True],               # a redraw with no input: kept, still owed
+    "hidBack": ["DE|m", "457px", False],              # their tab click back: taken (453 + 4)
+    "seeded": ["GB|m", "457px"],                      # the seeded From: the key moves on, the width stays
+    "seededRedraw": ["GB|m", "457px"],                # ... a redraw 150 ms after a tap: nothing taken
+    "seededKeepsSet": ["GB|m", "457px"],              # ... pcFromSeeded keeps the fact set the width was kept for
+    "narrow": [None, None]}
 bad_pin = {k: [pin.get(k), v] for k, v in want_pin.items() if pin.get(k) != v}
 results.append(ok(pin and not bad_pin, "pcPin's decisions on stubs: open, fact-set change with/without input, stale and script events, "
                   "From pick, late geo, 960px crossing, trip labels, waiting data, hidden, narrow (%s)"

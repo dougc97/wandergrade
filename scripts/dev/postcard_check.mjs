@@ -3,7 +3,7 @@
 // Env:
 //   PC_BASE   the local server (never production)
 //   PC_CASE   rows | keys | gems | served | filters | ratesdown | ratesslow | advdown | visa | photo | maps | maps2 | layout
-//             | cut | shots | net | cls | globe | still | gap | monthsw | lategeo | trip | tripw | band | frompick
+//             | cut | shots | net | cls | globe | still | gap | monthsw | lategeo | trip | tripw | band | frompick | owed
 //             (PC_DROP=1 with visa: the late table has no entry for the country;
 //             PC_BASELINE=1 with globe: a base tree without the badge, only the open's layout shift)
 //   PC_DPR    the screen's density (default 1; a phone 2)
@@ -15,6 +15,13 @@
 //   PC_ROW    lategeo: the row to open by place (default 0; with PC_SERVED, among the served rows)
 //   PC_GEO, PC_GEO_MS  /api/geo answers {country: PC_GEO} PC_GEO_MS after the page was asked for (default: {} at
 //             once); lategeo: a first visit from abroad, the card opened before the answer (PC_SERVED=1: a served row)
+//   PC_GEO_MANUAL  1: /api/geo is held until the case lets it answer (lategeo with PC_TAPGAP)
+//   PC_TAPGAP lategeo: the reader taps (PC_TAP=card: the card's one line; key: a lone Shift) this many ms before the
+//             held answer that changes something: /api/geo's, or with PC_SERVED + PC_ACT_MANUAL=1 (/activities.json
+//             held too) the app's data replacing the served rows after /api/geo has answered
+//   PC_MODE   owed: tab (another From, PC_TO, picked on the Flights tab, back by the tab: PC_BACK=1 by Back, script:
+//             by the app with no input) | gem (a folded Hidden gems where the browser lays nothing out inside it; the
+//             month switched, or with PC_TO the From)
 //   PC_START  monthsw: any (default: open on "Any time", pick a month, then back) | month (the other way)
 //   PC_WIDTHS band: the viewport widths, comma-separated (default 960 to 1100 by 10)
 //   PC_WARM   1: a warm visit (the page loaded once first and its first four rows' postcards opened, so its
@@ -48,6 +55,10 @@ const ok = (c, m) => { results.push(!!c); console.log((c ? '  PASS  ' : '  FAIL 
 const PAD = 4, CARD_GAP = 14, BOX = PAD + CARD_GAP;
 const GEO = process.env.PC_GEO || '', GEO_MS = +process.env.PC_GEO_MS || 0;
 let navT = Date.now();
+// Answers held until the case lets them go (PC_GEO_MANUAL, PC_ACT_MANUAL): name -> [resolve].
+const HELD = {};
+const hold = (name) => new Promise((r) => { (HELD[name] = HELD[name] || []).push(r); });
+const letGo = (name) => { const n = (HELD[name] || []).length; for (const r of HELD[name] || []) r(); HELD[name] = []; return n; };
 
 function parityAnswer(u) {
   if (!PAR) return null;
@@ -71,6 +82,7 @@ async function intercept({ send, on, sleep }, opt = {}) {
     const id = d.params.requestId, u = new URL(d.params.request.url);
     const slow = (opt.slow || []).find((s) => s.re.test(u.href));
     if (slow) { st.slowed.push(u.pathname); await sleep(slow.ms); }
+    if (process.env.PC_ACT_MANUAL && u.hostname === '127.0.0.1' && u.pathname === '/activities.json') await hold('act');
     if (/(^|\.)wandergrade\.com$|onrender\.com$|cloudflareinsights|prf\.hn$|hostelworld|stay22|booking\.com|travelpayouts|aviasales/.test(u.hostname)) {
       st.refused.push(u.href); return send('Fetch.failRequest', { requestId: id, errorReason: 'BlockedByClient' });
     }
@@ -81,7 +93,8 @@ async function intercept({ send, on, sleep }, opt = {}) {
     if (u.pathname.startsWith('/api/advisories') && opt.adv === 'net') return send('Fetch.failRequest', { requestId: id, errorReason: 'Failed' });
     if (u.pathname === '/api/geo') {
       if (!GEO) return json(id, '{}');
-      await sleep(Math.max(0, GEO_MS - (Date.now() - navT)));
+      if (process.env.PC_GEO_MANUAL) await hold('geo');
+      else await sleep(Math.max(0, GEO_MS - (Date.now() - navT)));
       return json(id, JSON.stringify({ country: GEO }));
     }
     if (u.pathname.startsWith('/api/') && !u.pathname.startsWith('/api/advisories')) {
@@ -185,7 +198,7 @@ export default async (ctx) => {
     return { iso: t.getAttribute('data-pc-iso'), gx: r1(g.left - k.left), body: r1(br.width), need: r1(need), gap: r1(g.left - br.left - need),
       spare: r1(k.right - parseFloat(cs.paddingRight) - parseFloat(cs.borderRightWidth) - g.right), cut: fl.scrollWidth > fl.clientWidth + 1,
       facts: fl.textContent, kind: last ? last.getAttribute('data-k') : null, pend: c.querySelectorAll('.pcpend').length,
-      pcw: t.style.getPropertyValue('--pcw'), key: t.getAttribute('data-pcw-for'), h: r1(k.height), home: guidePassport() }; })()`;
+      pcw: t.style.getPropertyValue('--pcw'), key: t.getAttribute('data-pcw-for'), owed: !!t._pcOwed, h: r1(k.height), home: guidePassport() }; })()`;
   // The globe's place every frame (card-relative; 'none' with no card), and the reader's inputs (pointerdown, keydown,
   // click: capture phase), from watchOn to watchOff.
   const watchOn = () => evaluate(`(() => { window.__w = []; window.__wOn = true; window.__in = []; let last = '';
@@ -327,17 +340,55 @@ export default async (ctx) => {
     const t0 = await evaluate('Math.round(performance.now() * 10) / 10');
     await click(`#topCards tr[data-iso="${iso}"] td.rank`);
     const s1 = await evaluate(pcNow);
-    const geoAt = GEO ? await waitFor(`guidePassport() === '${GEO}' ? Math.round(performance.now()) : null`, GEO_MS + 25000) : null;
+    // Review pass 2: an unrelated tap (or keypress) PC_TAPGAP ms before the held answer that changes something. Without
+    // the seeded From's own rule it fell inside pcPin's 400 ms input window and the globe moved, though the reader
+    // changed nothing (the reviewer's rvgeorace: EG 642 → 669 at 1280).
+    const TAPGAP = process.env.PC_TAPGAP ? +process.env.PC_TAPGAP : null, ACT = !!process.env.PC_ACT_MANUAL;
+    const tap = async () => {
+      tTap0 = await evaluate('Math.round(performance.now() * 10) / 10');
+      if ((process.env.PC_TAP || 'card') === 'key') {
+        await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16 });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16 });
+      } else {
+        const pt = await evaluate(`(() => { const r = document.querySelector('tr.pcrow .pcline').getBoundingClientRect(); return { x: Math.round(r.left + Math.min(r.width / 2, 120)), y: Math.round(r.top + r.height / 2) }; })()`);
+        for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'])
+          await send('Input.dispatchMouseEvent', { type, x: pt.x, y: pt.y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1 });
+      }
+      return evaluate('Math.round(performance.now() * 10) / 10');
+    };
+    let tTap0 = null, tTap = null, tGo = null, geoAt = null;
+    const waitGeo = () => waitFor(`guidePassport() === '${GEO}' ? Math.round(performance.now()) : null`, GEO_MS + 25000);
+    if (TAPGAP !== null && GEO && process.env.PC_GEO_MANUAL) {
+      await sleep(1200);
+      if (ACT) {   // the seed lands first (no rows redrawn yet); when the app's rows replace the served ones, noted
+        letGo('geo'); geoAt = await waitGeo(); await sleep(300);
+        await evaluate(`(() => { const h = document.getElementById('topCards'); window.__ssrGone = null;
+          new MutationObserver(() => { if (!h.hasAttribute('data-ssr') && !window.__ssrGone) window.__ssrGone = Math.round(performance.now() * 10) / 10; }).observe(h, { attributes: true }); return 1; })()`);
+      }
+      tTap = await tap();
+      await sleep(TAPGAP);
+      tGo = await evaluate('Math.round(performance.now() * 10) / 10');
+      if (ACT) { letGo('act'); await waitFor(ready, 20000); } else { letGo('geo'); geoAt = await waitGeo(); }
+    } else geoAt = GEO ? await waitGeo() : null;
+    if (ACT) letGo('act');
     await sleep(HOLD);
     const w = await watchOff();
     const s2 = await evaluate(pcNow);
     const sh = await evaluate(`window.__shifts.filter((x) => x.t > ${t0} + 500)`);
-    const lastIn = Math.max(t0, ...w.inputs.filter((t) => t >= t0));
-    console.log('GEO ' + JSON.stringify({ tag, iso, ssr, home0, geoAt: geoAt - t0, s1, s2, frames: pcFrames(w, t0), inputs: pcInputs(w, t0) }));
+    // The tap is no change of the reader's: the stretch after it counts like the rest.
+    const lastIn = Math.max(t0, ...w.inputs.filter((t) => t >= t0 && (tTap0 === null || t < tTap0)));
+    const ssrGone = ACT ? await evaluate('window.__ssrGone') : null;
+    console.log('GEO ' + JSON.stringify({ tag, iso, ssr, home0, geoAt: geoAt - t0, tap: tTap && tTap - t0, released: tGo && tGo - t0, rowsReplaced: ssrGone && ssrGone - t0, s1, s2, frames: pcFrames(w, t0), inputs: pcInputs(w, t0) }));
     if (GEO) ok(home0 === 'US' && typeof geoAt === 'number' && geoAt > lastIn, `${tag}: the From country came from /api/geo ${Math.round(geoAt - lastIn)}ms after the open's last input (${home0} → ${GEO}; ${ssr ? 'a served row' : 'a drawn row'} opened)`);
     else ok(true, `${tag}: no /api/geo answer; ${ssr ? 'a served row' : 'a drawn row'} opened, watched ${HOLD}ms`);
+    // Inside pcPin's 400 ms input window (PC_TAPGAP under 400), or outside it (a control: nothing recent to count).
+    const inWin = TAPGAP !== null && TAPGAP < 400;
+    if (tTap !== null) ok(tGo - tTap >= TAPGAP && (inWin ? tGo - tTap < 400 : true) && (ACT ? ssrGone > tTap && (inWin ? ssrGone - tTap < 400 : true) : geoAt > tTap),
+      `${tag}: a ${process.env.PC_TAP || 'card'} tap ${Math.round(tGo - tTap)}ms before ${ACT ? "the app's data was let go, its rows replacing the served ones " + Math.round(ssrGone - tTap) + 'ms after the tap (/api/geo answered before it)' : '/api/geo answered'}${inWin ? '' : ' (outside the 400 ms window: a control)'}`);
     ok(s1 && s2 && s2.iso === s1.iso, `${tag}: the card still open on ${s1 && s1.iso} after the From change (${s2 && s2.iso})`);
-    const after = [...new Set(w.frames.filter((f) => f[0] > lastIn).map((f) => f[1]))];
+    // The place shown when the open's last input came (the watch notes changes only) and every one after it.
+    const base = w.frames.filter((f) => f[0] <= lastIn).pop();
+    const after = [...new Set([...(base ? [base] : []), ...w.frames.filter((f) => f[0] > lastIn)].map((f) => f[1]).filter((p) => p !== 'none'))];
     ok(after.length === 1, `${tag}: ${iso}: the globe never moved after the card painted (${pcFrames(w, t0)})`);
     // Shifts from the card itself (a source inside tr.pcrow): none. The table's own redraw for the new From (its rows'
     // words, "than Germany") can register a ~0 shift of its own (origin/main too): listed, not the card's.
@@ -1030,6 +1081,78 @@ export default async (ctx) => {
       ok(!sh.length, `${tag}: ${iso}: no layout shift without input (${JSON.stringify(sh).slice(0, 300)})`);
       await evaluate(`(() => { closePostcard(false); return 1; })()`); await sleep(200);
     }
+    return finish();
+  }
+
+  if (CASE === 'owed') {
+    // Review pass 2: a card measured while off screen (0 wide) keeps the width it has and owes the new one, taken when
+    // the reader shows it, before it paints (pcPinOwed). PC_MODE=tab: a card open on Top Picks; another From picked on
+    // the Flights tab (Top Picks hidden); back by the tab (PC_BACK=1: by Back; PC_BACK=script: activateTab with no
+    // input at all); then that From's late loads. PC_MODE=gem: a Hidden gems card, the fold closed with nothing laid
+    // out inside it (as browsers other than Chrome do: styles injected here), a month picked, the fold opened again,
+    // watched, then 🧳 Add to trip. Every frame: one place for the globe from the first frame it shows on, through
+    // late loads; the facts whole.
+    const MODE = process.env.PC_MODE || 'tab', HOLD = +process.env.PC_HOLD || 5000;
+    const shown = (w, t) => [...new Set(w.frames.filter((f) => f[0] > t && !/,0$/.test(f[1]) && f[1] !== 'none').map((f) => f[1]))];
+    const pickCombo = async (box, text, val) => {
+      await click(`span.combo:has(> #${box}) input.combo-input`); await sleep(300);
+      if (text) { await send('Input.insertText', { text }); await sleep(400); }
+      await click(`span.combo:has(> #${box}) li.combo-opt[data-val="${val}"]`); await sleep(600);
+    };
+    let iso, s0, mid, tShow, s1, s2, s3 = null;
+    await watchOn();
+    const t0 = await evaluate('Math.round(performance.now() * 10) / 10');
+    if (MODE === 'gem') {
+      await evaluate(`(() => { const st = document.createElement('style'); st.textContent = '#gemsBox:not([open]) #gemRows { display: none !important; }'; document.head.appendChild(st);
+        document.getElementById('gemsBox').scrollIntoView({ block: 'start', behavior: 'instant' }); return 1; })()`);
+      await click('#gemsBox > summary'); await sleep(900);
+      const gl = await rows('#gemRows');
+      if (!ok(gl.length > 0, `${tag}: gems listed (${gl.join(',')})`)) { await watchOff(); return finish(); }
+      iso = (process.env.PC_ISOS || gl[0]).split(',')[0];
+      const gm = await evaluate(`(document.querySelector('#gemRows tr[data-iso="${iso}"]') || {}).dataset.m || ''`);
+      await click(`#gemRows tr[data-iso="${iso}"] td.rank`); await sleep(1500);
+      s0 = await evaluate(pcNow);
+      await click('#gemsBox > summary'); await sleep(600);          // folded: the card open, 0 wide
+      // Any time <-> a month (the fact set changes), or with PC_TO another From (a row whose 🗓️ tag names a month
+      // keeps its fact set either way).
+      const m0 = await evaluate(`document.getElementById('valueMonth').value`), TO = process.env.PC_TO || '';
+      const to = TO || (m0 === '0' ? (gm || '1') : '0');
+      if (TO) await pickCombo('valueOrigin', { DE: 'Germ', GB: 'United K', IN: 'Indi', US: 'United S' }[TO] || TO, TO);
+      else await pickCombo('valueMonth', '', to);
+      mid = await evaluate(`(() => { const t = document.querySelector('tr.pcrow'); return t ? { iso: t.getAttribute('data-pc-iso'), w: t.getBoundingClientRect().width, key: t.getAttribute('data-pcw-for'), pcw: t.style.getPropertyValue('--pcw'), owed: !!t._pcOwed, month: document.getElementById('valueMonth').value } : null; })()`);
+      if (!ok(mid && mid.iso === iso && mid.w === 0 && mid.owed && mid.key !== s0.key, `${tag}: ${iso}'s card folded away (0 wide), ${TO ? 'From → ' + TO : 'month ' + m0 + ' → ' + to}: the key moved on, the width owed (${JSON.stringify(mid)}; was ${s0 && s0.key} ${s0 && s0.pcw})`)) { await watchOff(); return finish(); }
+      await evaluate(`(() => { document.getElementById('gemsBox').scrollIntoView({ block: 'start', behavior: 'instant' }); return 1; })()`); await sleep(200);
+      tShow = await evaluate('Math.round(performance.now() * 10) / 10');
+      await click('#gemsBox > summary');                             // the reader's unfold
+    } else {
+      iso = (process.env.PC_ISOS || list[0]).split(',')[0];
+      const TO = process.env.PC_TO || 'DE';
+      await click(`#topCards tr[data-iso="${iso}"] td.rank`); await sleep(1500);
+      s0 = await evaluate(pcNow);
+      await click('#tabs button[data-tab="data"]'); await sleep(1500);
+      await evaluate(`(async () => { await setDataMode('flights'); return 1; })()`); await sleep(2500);
+      await pickCombo('flightOrigin', { DE: 'Germ', GB: 'United K', IN: 'Indi' }[TO] || TO, TO);
+      mid = await evaluate(`(() => { const t = document.querySelector('tr.pcrow'); return t ? { iso: t.getAttribute('data-pc-iso'), home: guidePassport(), w: t.getBoundingClientRect().width, key: t.getAttribute('data-pcw-for'), pcw: t.style.getPropertyValue('--pcw'), owed: !!t._pcOwed } : null; })()`);
+      if (!ok(mid && mid.iso === iso && mid.home === TO && mid.w === 0 && mid.owed && mid.pcw === s0.pcw, `${tag}: ${iso}'s card hidden with its tab, From ${TO} picked on Flights: the width it had kept, the new one owed (${JSON.stringify(mid)})`)) { await watchOff(); return finish(); }
+      tShow = await evaluate('Math.round(performance.now() * 10) / 10');
+      const BACK = process.env.PC_BACK || '';
+      if (BACK === 'script') await evaluate(`(async () => { activateTab('value', true); return 1; })()`);
+      else if (BACK) await evaluate(`(() => { history.back(); return 1; })()`);
+      else await click('#tabs button[data-tab="value"]');
+    }
+    await sleep(700);
+    s1 = await evaluate(pcNow);
+    await sleep(HOLD);
+    s2 = await evaluate(pcNow);
+    const tTrip = await evaluate('Math.round(performance.now() * 10) / 10');
+    if (MODE === 'gem') { await click('tr.pcrow .pctrip'); await sleep(800); s3 = await evaluate(pcNow); }
+    const w = await watchOff();
+    console.log('OWED ' + JSON.stringify({ tag, mode: MODE, back: process.env.PC_BACK || '', iso, s0, mid, s1, s2, s3, frames: pcFrames(w, tShow), inputs: pcInputs(w, t0) }));
+    const vis = shown(w, tShow);
+    ok(vis.length === 1, `${tag}: ${iso}: shown again, the globe in one place from its first frame on (${vis.join(' | ')}; ${pcFrames(w, tShow).slice(0, 400)})`);
+    ok(s1 && s2 && !s1.owed && s1.key === mid.key && s2.gx === s1.gx && !s1.cut && !s2.cut, `${tag}: ${iso}: measured for ${s1 && s1.key} when shown (${mid.pcw} → ${s1 && s1.pcw}), facts whole, still after ${HOLD}ms (${s1 && s1.gx} → ${s2 && s2.gx}) "${s2 && s2.facts}"`);
+    if (s3) ok(s3.gx === s2.gx && s3.pcw === s2.pcw, `${tag}: ${iso}: 🧳 Add to trip didn't move it (${s2.gx} → ${s3.gx}, ${s2.pcw} → ${s3.pcw})`);
+    if (s3) await click('tr.pcrow .pctrip');
     return finish();
   }
 

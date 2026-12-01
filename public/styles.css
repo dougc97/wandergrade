@@ -372,8 +372,9 @@ select { padding: 7px 10px; border: 1px solid var(--border-input); border-radius
    to exactly the room they had before, the facts cut short ("…") as
    before. While the visa fact waits ("🛂 …"), its hidden ⓘ holds
    room after it for the widest label ("Visa req'd", 54px more than "…" at
-   13.5px: 4em), so the width taken has room for whichever comes. Map cards (no
-   globe) and narrower screens keep all the room (.pcbody's flex: 1). */
+   13.5px, held as 4.5em, ~61px, for slack), so the width taken has room for
+   whichever comes. Map cards (no globe) and narrower screens keep all the
+   room (.pcbody's flex: 1). */
 @media (min-width: 960px) {
   .postcard:not(.pcmap) .pcbody { flex: 0 1 var(--pcw, auto); }
   .postcard:not(.pcmap) .pcfacts .pcinfo.pcwait { margin-right: 4.5em; }

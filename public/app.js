@@ -11828,6 +11828,10 @@ function fillSeenRowFares() {
     if (_rowFareMonth[id] != null) fillRowFareStrips("#" + id, _rowFareMonth[id]);
 }
 if ($("gemsBox")) $("gemsBox").addEventListener("toggle", () => { if ($("gemsBox").open) fillSeenRowFares(); });
+// Unfolded: an open Hidden gems postcard measured while folded takes its
+// width (pcPinOwed) before the fold paints: the open attribute's own
+// mutation, in the reader's click; the toggle event comes a frame late.
+if ($("gemsBox")) new MutationObserver(() => { if ($("gemsBox").open) pcPinOwed(); }).observe($("gemsBox"), { attributes: true, attributeFilter: ["open"] });
 if (window.matchMedia) {
   const _rowFareMq = matchMedia("(max-width: 640px)");
   const onMq = () => { if (!_rowFareMq.matches) fillSeenRowFares(); };
@@ -12141,33 +12145,43 @@ function pcRender(el, focusKey) {
 // one only inside the reader's own input that came after the width was
 // taken (their month or From pick: renderValue redraws the card within the
 // pick, so the globe moves in the same frame, CLS-exempt). With no such
-// input (the late /api/geo answer, whose seedGeoDefaults dispatches the
-// change itself; a redraw as data lands) the key moves on and the width
-// stays, all the room included: the facts may be cut short ("…") until the
-// next open, but the globe never moves on its own. Opened before the app's
-// data (a served row: the one line still empty, a fact other than the visa
-// one waiting), it keeps all the room instead, as before. Below 960px (the
-// globe a badge on the photo) the words take all the room anyway, so
-// nothing is taken; a screen that crosses 960px with a card open takes it
-// then (force: the listener under pcBadge).
+// input (a redraw as data lands) the key moves on and the width stays, all
+// the room included: the facts may be cut short ("…") until the next open,
+// but the globe never moves on its own. The From the page seeds itself
+// (seedGeoDefaults, a first visit's late /api/geo answer) is never the
+// reader's input, however recently they tapped: it clears the stamp and
+// moves the open card's key on at once (pcFromSeeded), so no redraw still
+// to come (the app's rows replacing served ones, its fares) takes it for
+// their change. Opened before the app's data (a served row: the one line
+// still empty, a fact other than the visa one waiting), it keeps all the
+// room instead, as before. Off screen (a hidden tab; a folded Hidden gems
+// where the browser lays nothing out inside it) there is nothing to
+// measure: the width is owed, the key moves on, and it is taken when the
+// reader shows the card, before it paints (pcPinOwed: their tab click,
+// their unfold). Below 960px (the globe a badge on the photo) the words
+// take all the room anyway, so nothing is taken; a screen that crosses
+// 960px with a card open takes it then (force: the listener under pcBadge).
 let _pcInputAt = -1e9;
 const PC_INPUT_MS = 400;
 const PC_PIN_PAD = 4;
 // The reader's own input: when they last pressed, tapped, typed or picked
-// (the capture phase, so it is stamped before the control acts on it). A
-// script's own click or change is not trusted and stamps nothing.
+// (the capture phase, so it is stamped before the control acts on it), or
+// went Back or Forward. A script's own click or change is not trusted and
+// stamps nothing.
 function pcInputStamp(e) { if (e.isTrusted) _pcInputAt = performance.now(); }
 for (const t of ["pointerdown", "keydown", "click", "change"]) document.addEventListener(t, pcInputStamp, true);
+window.addEventListener("popstate", pcInputStamp, true);
 function pcPin(el, force) {
   if (!PC_BADGE_MQ || !PC_BADGE_MQ.matches) return;
   const tr = el.previousElementSibling, b = el.querySelector(".pcbody");
   if (!tr || !b) return;
   const key = guidePassport() + "|" + (pcRowHasMonth(tr) ? "d" : "m"), was = el.getAttribute("data-pcw-for");
-  if (was === key) return;
+  const now = performance.now(), input = _pcInputAt > el._pcAt && now - _pcInputAt <= PC_INPUT_MS;
+  if (was === key && !(el._pcOwed && (force || input))) return;
   el.setAttribute("data-pcw-for", key);
-  const now = performance.now();
-  if (was !== null && !force && !(_pcInputAt > el._pcAt && now - _pcInputAt <= PC_INPUT_MS)) return;
+  if (was !== null && !force && !input) return;
   el._pcAt = now;
+  el._pcOwed = false;
   if (!activities || b.querySelector('.pcpend:not([data-k="visa"])')) { el.style.setProperty("--pcw", "100%"); return; }
   const t = b.querySelector(".pctrip"), lbl = t && t.textContent;
   b.style.flex = "none";
@@ -12176,7 +12190,16 @@ function pcPin(el, force) {
   b.style.flex = "";
   w = Math.ceil(w);
   if (w) el.style.setProperty("--pcw", (w + PC_PIN_PAD) + "px");
-  else el.removeAttribute("data-pcw-for");   // not on screen (a hidden tab): taken when it is drawn again
+  else el._pcOwed = true;   // not on screen: the width it has stays until the reader shows it (pcPinOwed)
+}
+// The reader shows a card measured off screen (activateTab, the Hidden gems
+// fold opening): its width taken now, before it paints.
+function pcPinOwed() { if (_pcOpen && _pcOpen.el.isConnected && _pcOpen.el._pcOwed) pcPin(_pcOpen.el, true); }
+// The From country the page set, not the reader (seedGeoDefaults): the open
+// card's key moves on to it now and its width stays.
+function pcFromSeeded() {
+  const el = _pcOpen && _pcOpen.el, was = el && el.getAttribute("data-pcw-for");
+  if (was) el.setAttribute("data-pcw-for", guidePassport() + was.slice(was.indexOf("|")));
 }
 // The postcard's globe badge: the whole Earth centred on the country, the
 // country in the site green (a ring round a tiny one). Still: drawn once per
@@ -15603,8 +15626,9 @@ async function activateTab(name, push) {
   // being left, so Back skipped it (or opened a guide nobody chose).
   if (push) syncURL(true);
 
-  // Refresh visited marks when returning to the recommendation tab.
-  if (name === "value" && loaded.value) renderValue();
+  // Refresh visited marks when returning to the recommendation tab; an open
+  // postcard measured while the tab was hidden takes its width (pcPinOwed).
+  if (name === "value" && loaded.value) { renderValue(); pcPinOwed(); }
 
   try {
     if (name === "value" && !loaded.value) {
@@ -16150,6 +16174,10 @@ if ($("subscribeBtn")) $("subscribeBtn").addEventListener("click", () => openSub
     // setTravelOrigin, so calling it directly AND dispatching change ran the
     // whole fares/advisories/render pipeline twice on every seeded first
     // visit. Dispatch when the select is ready; call directly only when not.
+    // The seed is the page's guess, never the reader's input, however
+    // recently they tapped: an open postcard keeps its width (pcPin), now
+    // and through the redraws still to come (pcFromSeeded).
+    _pcInputAt = -1e9;
     const vo = $("valueOrigin");
     if (vo && [...vo.options].some((o) => o.value === iso)) {
       vo.value = iso;
@@ -16157,6 +16185,7 @@ if ($("subscribeBtn")) $("subscribeBtn").addEventListener("click", () => openSub
     } else {
       setTravelOrigin(iso);
     }
+    pcFromSeeded();
     if (!homeManual && CUR_BY_ISO[iso]) setHomeCur(CUR_BY_ISO[iso], false);
   } catch (e) { /* geo is a nicety; silence is the right failure mode */ }
 })();
