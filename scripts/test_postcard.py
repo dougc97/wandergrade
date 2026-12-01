@@ -131,13 +131,20 @@ climate = keepC;
 // wmThumbAt measures a file name's bytes with TextEncoder, which browsers
 // have and jsc doesn't.
 if (typeof TextEncoder === "undefined") this.TextEncoder = function () { this.encode = (s) => ({ length: unescape(encodeURIComponent(s)).length }); };
-const W = "https://upload.wikimedia.org/wikipedia/commons/";
+const W = "https://upload.wikimedia.org/wikipedia/commons/", TH = "https://thumb.wikimedia.org/wikipedia/commons/";
+const UTM = "?utm_source=en.wikipedia.org&utm_campaign=api&utm_content=";
 let calls = 0, mode = "ok";
 iconicPhotos = async (iso) => {
   calls++;
   if (mode === "throw") throw new Error("api down");
   if (mode === "empty") return [];
   if (iso === "IS") return [{ thumb: W + "a/ab/Small_falls.jpg", full: W + "a/ab/Small_falls.jpg", w: 900, file: "Small_falls.jpg", place: "Gullfoss" }];
+  // Wikimedia's new URL form (the live answers of 2026-11-30, scripts/fixtures/wikimedia_api_2026-11-30): a
+  // thumb on thumb.wikimedia.org, an original back unscaled on upload.wikimedia.org, utm_* tails on both.
+  if (iso === "EG") return [{ thumb: TH + "thumb/9/96/Pyramids_of_the_Giza_Necropolis.jpg/1920px-Pyramids_of_the_Giza_Necropolis.jpg" + UTM + "thumbnail",
+    full: W + "9/96/Pyramids_of_the_Giza_Necropolis.jpg" + UTM + "original", file: "Pyramids_of_the_Giza_Necropolis.jpg", ow: 10104, ar: 1600 / 667, place: "Giza pyramid complex" }];
+  if (iso === "SS") return [{ thumb: W + "9/9c/Sudan_Juba_bridge.jpg" + UTM + "thumbnail_unscaled", full: W + "9/9c/Sudan_Juba_bridge.jpg" + UTM + "original",
+    file: "Sudan_Juba_bridge.jpg", w: 1024, ow: 1024, ar: 1024 / 768, place: "Juba Nile Bridge" }];
   return [{ thumb: W + "thumb/1/12/Fushimi.jpg/1600px-Fushimi.jpg", full: W + "1/12/Fushimi.jpg", file: "Fushimi.jpg", place: "Fushimi Inari-taisha", ar: 1.5 },
           { thumb: W + "thumb/3/34/Second.jpg/1600px-Second.jpg", full: W + "3/34/Second.jpg", file: "Second.jpg", place: "Kyoto" }];
 };
@@ -152,6 +159,9 @@ iconicPhotos = async (iso) => {
   out.ph_now = postcardPhotoNow("JP") === out.ph;
   out.ph_orig = await postcardPhoto("IS");
   out.ph_html = postcardHTML("JP", { rowHasMonth: false, mapFact: null, photo: out.ph, inTrip: false, secondary: false });
+  out.ph_new = await postcardPhoto("EG");
+  out.ph_new_un = await postcardPhoto("SS");
+  out.ph_new_html = postcardHTML("EG", { rowHasMonth: false, mapFact: null, photo: out.ph_new, inTrip: false, secondary: false });
   mode = "throw"; calls = 0;
   out.ph_throw = await postcardPhoto("TH");
   out.ph_throw_retry = (await postcardPhoto("TH"), calls);
@@ -429,6 +439,22 @@ results.append(ok(js.get("ph_same") is True and js.get("ph_calls1") == 1 and js.
 results.append(ok(js.get("ph_now") is True, "postcardPhotoNow hands back the landed photo at once (no flicker on a redraw)"))
 pm = re.search(r'<div class="pcphoto[^"]*">(.*?)</div>', S("ph_html"), re.S)
 results.append(ok(pm and "330px-Fushimi.jpg" in pm.group(1) and "500px-Fushimi.jpg 2x" in pm.group(1), "the loader's photo drops into the markup"))
+TH = "https://thumb.wikimedia.org/wikipedia/commons/"
+UTM = "?utm_source=en.wikipedia.org&utm_campaign=api&utm_content="
+pn, pu = js.get("ph_new") or {}, js.get("ph_new_un") or {}
+GZ = TH + "thumb/9/96/Pyramids_of_the_Giza_Necropolis.jpg/%dpx-Pyramids_of_the_Giza_Necropolis.jpg" + UTM + "thumbnail"
+JB = "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9c/Sudan_Juba_bridge.jpg/%dpx-Sudan_Juba_bridge.jpg" + UTM + "thumbnail_unscaled"
+results.append(ok(pn.get("src") == GZ % 330 and pn.get("srcset") == GZ % 330 + " 1x, " + GZ % 500 + " 2x",
+                  "Wikimedia's new form (a thumb on thumb.wikimedia.org with a utm_* tail): 330 and 500 on the same host, "
+                  "the tail kept byte for byte (%s | %s)" % (pn.get("src"), pn.get("srcset"))))
+results.append(ok(pu.get("src") == JB % 330 and pu.get("srcset") == JB % 330 + " 1x, " + JB % 500 + " 2x",
+                  "the new form's unscaled original (upload.wikimedia.org, thumbnail_unscaled): real 330 and 500 thumbnails, "
+                  "the tail kept (%s | %s)" % (pu.get("src"), pu.get("srcset"))))
+pmn = re.search(r'<div class="pcphoto[^"]*">(.*?)</div>', S("ph_new_html"), re.S)
+results.append(ok(pmn and html.unescape(pmn.group(1)).count(GZ % 330) == 2 and (GZ % 500 + " 2x") in html.unescape(pmn.group(1)),
+                  "the new form's photo drops into the markup, its tail escaped and read back whole"))
+bad = [w for w in widths(pn) + widths(pu) if w not in STEPS]
+results.append(ok(widths(pn) and widths(pu) and not bad, "the new form: only Wikimedia's thumbnail steps (%s)" % (widths(pn) + widths(pu))))
 results.append(ok(js.get("ph_throw") is None and "ph_throw" in js, "a lookup that throws resolves null"))
 results.append(ok(js.get("ph_throw_retry") == 2, "and is asked again on the next open (calls %s)" % js.get("ph_throw_retry")))
 results.append(ok(js.get("ph_empty") is None and "ph_empty" in js, "no photo found: null (the flag shows)"))

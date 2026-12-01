@@ -152,6 +152,7 @@ results.append(ok(app.count('val("LicenseShortName")') == 1 and "_creditFrom(ii)
 
 # --- app.js on a fixture, under jsc ---------------------------------------------------
 UP = "https://upload.wikimedia.org/wikipedia/commons/"
+TH = "https://thumb.wikimedia.org/wikipedia/commons/"
 
 
 USER_ARTIST = ('<p>photo <a href="https://commons.wikimedia.org/wiki/User:Aboubacarkhoraa" class="extiw" '
@@ -160,14 +161,16 @@ USER_ARTIST = ('<p>photo <a href="https://commons.wikimedia.org/wiki/User:Abouba
                'title="c:User:GrandEscogriffe">c:User:GrandEscogriffe</a>\n</p>')
 
 
-def ii(title, w, h, lic, code, artist='<a href="//commons.wikimedia.org/wiki/User:Jane">Jane <b>Doe</b></a>'):
+def ii(title, w, h, lic, code, artist='<a href="//commons.wikimedia.org/wiki/User:Jane">Jane <b>Doe</b></a>', thumbs=TH):
     """What Commons answers today: thumbwidth/height are the size ASKED for
     (1600, even past a smaller original, which then comes back unscaled), the
-    thumb itself is the next fixed step (1920px), utm_* tags on both URLs."""
+    thumb itself is the next fixed step (1920px) on thumb.wikimedia.org (since
+    September 2026; thumbs=UP: on upload.wikimedia.org, as it answered from May),
+    the original on upload.wikimedia.org, utm_* tags on both URLs."""
     n = title[5:].replace(" ", "_")
     utm = "?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content="
     return {"title": title, "imageinfo": [{
-        "thumburl": (UP + "thumb/a/ab/%s/1920px-%s" % (n, n) + utm + "thumbnail") if w > 1600
+        "thumburl": (thumbs + "thumb/a/ab/%s/1920px-%s" % (n, n) + utm + "thumbnail") if w > 1600
         else UP + "a/ab/" + n + utm + "thumbnail_unscaled",
         "thumbwidth": 1600, "thumbheight": round(h * 1600 / w), "url": UP + "a/ab/" + n + utm + "original",
         "width": w, "height": h,
@@ -181,7 +184,8 @@ FIX = {t.lower(): v for t, v in {
     "File:Gfdl only.jpg": ii("File:Gfdl only.jpg", 3000, 2000, "GFDL 1.2", "gfdl"),
     "File:Skipped beach.jpg": ii("File:Skipped beach.jpg", 3000, 2000, "CC BY-SA 4.0", "cc-by-sa-4.0"),
     "File:Small beach.jpg": ii("File:Small beach.jpg", 640, 427, "CC BY-SA 3.0", "cc-by-sa-3.0"),
-    "File:Old Freetown.jpg": ii("File:Old Freetown.jpg", 1827, 1095, "Public domain", "pd"),
+    # the thumb on upload.wikimedia.org, as Commons answered from May to September 2026
+    "File:Old Freetown.jpg": ii("File:Old Freetown.jpg", 1827, 1095, "Public domain", "pd", thumbs=UP),
     # Guinea's Grand Mosque credits its uploaders by interwiki user link.
     "File:Grand mosque.jpg": ii("File:Grand mosque.jpg", 1358, 1024, "CC-BY-SA-4.0", "cc-by-sa-4.0", USER_ARTIST),
 }.items()}
@@ -262,7 +266,7 @@ results.append(ok((o.get("title") or {}).get("file") == "Bintumani_lead.jpg" and
 UTM = "?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content="
 # ar: the file's shape (4000x2248), so a box asks for the width it fills (photoAt);
 # ow: the original's width, up to which it asks (scripts/test_photo_sizes.py).
-want = {"thumb": UP + "thumb/a/ab/Beach_in_Freetown.jpg/1920px-Beach_in_Freetown.jpg" + UTM + "thumbnail",
+want = {"thumb": TH + "thumb/a/ab/Beach_in_Freetown.jpg/1920px-Beach_in_Freetown.jpg" + UTM + "thumbnail",
         "full": UP + "a/ab/Beach_in_Freetown.jpg" + UTM + "original", "file": "Beach_in_Freetown.jpg",
         "ar": 4000 / 2248, "ow": 4000}
 results.append(ok(o.get("ok") == want, "a file entry gives {thumb, full original, file canonical, ar its shape, ow its width} (%s)"
@@ -283,8 +287,9 @@ results.append(ok("skipped" in o and o["skipped"] is None, "the skip list applie
 results.append(ok("small" in o and o["small"] is None and (o.get("smallThumb") or {}).get("file") == "Small_beach.jpg",
                   "the size gate reads the real thumb (a 640px original asked at 1600 fails the hero's 800, passes 600x400)"))
 results.append(ok("bad" in o and o["bad"] is None and o.get("badCalls") == 0, "PHOTO_BAD drops a pinned name before any request"))
-results.append(ok("missing" in o and o["missing"] is None and (o.get("pd") or {}).get("file") == "Old_Freetown.jpg",
-                  "a missing file is null; a public-domain file shows"))
+results.append(ok("missing" in o and o["missing"] is None and (o.get("pd") or {}).get("file") == "Old_Freetown.jpg"
+                  and (o.get("pd") or {}).get("thumb", "").startswith(UP + "thumb/"),
+                  "a missing file is null; a public-domain file shows (its thumb on upload.wikimedia.org, the form before September)"))
 uc = o.get("userCredit", "")
 results.append(ok(">photo Aboubacarkhoraa, correction de perspective GrandEsco…</a>" in uc and "User:" not in uc
                   and gallery_entry._plain(USER_ARTIST) == "photo Aboubacarkhoraa, correction de perspective GrandEscogriffe",

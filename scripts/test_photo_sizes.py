@@ -100,6 +100,26 @@ Fixer, round 19 (2026-11-30):
   * the carousel's alt, counter and credit, and the viewer's, move with the
     photo: only once the slide's copy is drawn (in at once from cache, or
     loaded and decoded, or failed for good), never over the slide before.
+
+Wikimedia's new URL form (round 21, 2026-12-01): since September 2026 the
+APIs hand every thumb back on thumb.wikimedia.org, originals on
+upload.wikimedia.org, each with a utm_* tail (pithumbsize=1600 answers a
+1920px step; an original no wider than that comes back unscaled, tagged
+thumbnail_unscaled). The cases above use the old form (upload host, no
+query) and stay; the live answers of 2026-11-30 (pageimages: a scaled JPEG,
+a portrait, a 1024px and an 1800px original back unscaled, a PNG, a TIFF;
+Commons imageinfo: a pinned JPEG, the PNG, the TIFF, the 1024px file; the
+credits batch), in scripts/fixtures/wikimedia_api_2026-11-30, run through
+wikiIconic, commonsPhoto, the credits, iconicPhotos' dedupe and every URL
+builder, in that form and rewritten to the old one:
+  * the same photo either way (w, ow, ar, file, fileKey), the same step and
+    file path for every URL, the utm tail kept byte for byte and the host
+    it came on, PHOTO_BAD false, no original asked on thumb.wikimedia.org
+    (a 301 to Commons' front page), only thumbnail steps, and the first
+    paint still the frozen one;
+  * Commons' thumbwidth of 1600 for a 1024px file is capped by the file
+    (accepted, w 1024); the credits read alike; a page's lead image and the
+    same file pinned from Commons stay one photo.
 """
 import json
 import os
@@ -641,6 +661,87 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     scr(1512, 860, 2); const desk = photoAt(t, 1158);
     return { phone, desk };
   });
+  // --- Wikimedia's new URL form: the live answers of 2026-11-30, and the same answers in the old form ------
+  // LIVE (scripts/fixtures/wikimedia_api_2026-11-30): each body as the API answered it, thumbs on
+  // thumb.wikimedia.org (1920px for the 1600 asked), originals on upload.wikimedia.org, utm_* tails on
+  // both; an original no wider than 1920 back unscaled (thumbnail_unscaled). oldForm: the form every case
+  // above uses (upload.wikimedia.org, no query), as scripts/dev/wikicache.mjs serves it with WC_FORM=old.
+  const oldForm = (s) => s.replace(/\?utm_[A-Za-z0-9_=&.%-]*/g, "").split("https://thumb.wikimedia.org/").join("https://upload.wikimedia.org/");
+  const LIVE = LIVE_JSON, FORM = { new: {}, old: {} }, CRED = {};
+  try {
+    for (const form of ["new", "old"]) {
+      for (const k in LIVE) ANSWERS[LIVE[k].ask] = JSON.parse(form === "new" ? LIVE[k].body : oldForm(LIVE[k].body));
+      for (const k in LIVE) if (LIVE[k].subject) FORM[form][k] = await wikiIconic(LIVE[k].subject);
+      // the credits batch (one imageinfo call for the files on show) and the Commons dedupe (fileKey)
+      for (const f in _photoCredit) delete _photoCredit[f];
+      await _fetchPhotoCredits(["Pyramids_of_the_Giza_Necropolis.jpg", "Sudan_Juba_bridge.jpg"]);
+      CRED[form] = { giza: _photoCredit["Pyramids_of_the_Giza_Necropolis.jpg"], juba: _photoCredit["Sudan_Juba_bridge.jpg"],
+                     html: photoCreditHTML(FORM[form].giza || {}) };
+      photoSubjects = () => ["Helsinki Cathedral", { file: "Kirkko3.png", label: "Cathedral" }, "Juba Bridge", { file: "Sudan_Juba_bridge.jpg", label: "Bridge" }];
+      delete _heroCache.FI;
+      CRED[form].iconic = (await iconicPhotos("FI")).map((p) => fileKey(p.full));
+    }
+  } catch (e) { out.forms = { error: String(e && e.stack || e) }; }
+  T("forms", () => {
+    if (out.forms) return out.forms;
+    const q = (u) => (String(u).split("?")[1] || ""), host = (u) => (/^https:\/\/([^/]+)/.exec(u) || [])[1];
+    const path = (u) => String(u).split("?")[0].replace(/^https:\/\/[^/]+\//, "");
+    const battery = (p) => {
+      const u = {};
+      for (const [w, h, d] of [[390, 844, 3], [844, 390, 3], [412, 915, 3.5], [768, 1024, 2], [1280, 800, 2], [1512, 860, 2], [1920, 1000, 1]]) {
+        scr(w, h, d);
+        for (const c of [84, 174, 360, 726, 802, 1158, 1805]) {
+          u["at " + c + "@" + d] = photoAt(p, c); u["first " + c + "@" + d] = photoAt(p, c, "first");
+          u["hero " + c + "@" + d] = photoAt(p, c, "hero"); u["heroWide " + c + "@" + d] = photoAt(p, c, "hero", 802);
+          u["was " + c + "@" + d] = oldHero(p, c, d);
+        }
+        u["viewer " + w + "x" + h + "@" + d] = viewerSrc(p); u["act " + w + "@" + d] = actThumbSrc(p);
+      }
+      u.held = photoHeld(p); u.pc330 = wmThumbAt(p.thumb, 330, p.w); u.pc500 = wmThumbAt(p.thumb, 500, p.w); u.thumb = p.thumb; u.full = p.full;
+      return u;
+    };
+    const r = { n: 0, fields: [], step: [], rest: [], query: [], oldQuery: [], hostKept: [], bad: [], thumbOrig: [], offStep: [], frozen: [], missing: [] };
+    for (const k in LIVE) {
+      if (!LIVE[k].subject) continue;
+      const a = FORM.new[k], b = FORM.old[k];
+      if (!a || !b) { r.missing.push(k); continue; }
+      for (const f of ["w", "ow", "ar", "file"]) if (a[f] !== b[f]) r.fields.push(k + " " + f + " " + a[f] + " vs " + b[f]);
+      if (fileKey(a.full) !== fileKey(b.full) || fileKey(a.thumb) !== fileKey(b.thumb) || fileKey(a.full) !== fileKey(a.thumb)) r.fields.push(k + " fileKey");
+      const A = battery(a), B = battery(b);
+      for (const x in A) {
+        r.n++;
+        const nu = A[x], ou = B[x], src = x === "full" ? a.full : a.thumb;
+        if (px(nu) !== px(ou)) r.step.push(k + " " + x + " " + px(nu) + " vs " + px(ou));
+        if (path(nu) !== path(ou)) r.rest.push(k + " " + x + " " + nu + " vs " + ou);
+        if (q(nu) !== q(src) || !/^utm_source=[a-z.]+&utm_campaign=[a-z]+&utm_content=[a-z_]+$/.test(q(nu))) r.query.push(k + " " + x + " " + nu);
+        if (ou.indexOf("?") >= 0 || host(ou) !== "upload.wikimedia.org") r.oldQuery.push(k + " " + x + " " + ou);
+        if (x !== "was" && !/^was /.test(x) && host(nu) !== host(src)) r.hostKept.push(k + " " + x + " " + nu);
+        for (const v of [nu, ou]) {
+          if (PHOTO_BAD.test(v)) r.bad.push(k + " " + x + " " + v);
+          if (/^https:\/\/thumb\.wikimedia\.org\//.test(v) && v.indexOf("/thumb/") < 0) r.thumbOrig.push(k + " " + x + " " + v);
+          const w = px(v);
+          if (w === "orig" ? photoOW(a) > 1920 && x !== "full" : !STEPS.has(w)) r.offStep.push(k + " " + x + " " + v);
+        }
+        // (a TIFF's first size moved on purpose in round 19: its lossy-page1- thumbs resize now, oldWm left them at 1920)
+        const m = !/lossy-page/.test(a.thumb) && /^first (\d+)@([\d.]+)$/.exec(x);
+        if (m && (nu !== A["was " + m[1] + "@" + m[2]] || ou !== B["was " + m[1] + "@" + m[2]])) r.frozen.push(k + " " + x + " " + px(nu) + " was " + px(A["was " + m[1] + "@" + m[2]]));
+      }
+    }
+    for (const x in r) if (Array.isArray(r[x])) r[x] = r[x].slice(0, 4).concat(r[x].length > 4 ? ["+" + (r[x].length - 4)] : []);
+    const g = FORM.new;
+    scr(1512, 860, 2); const gizaHero = photoAt(g.giza, 1158, "hero"), juHeld = photoHeld(g.juba), viHeld = photoHeld(g.vilnius);
+    const fiHero = photoAt(g.helsinki, 1158, "hero"), kubuHero = photoAt(g.kubu, 1158, "hero");
+    scr(390, 844, 3); const tiffAt = photoAt(g.tiff, 360), cJubaAt = photoAt(g.cjuba, 360, "hero");
+    scr(1512, 860, 2);
+    r.kept = {};
+    for (const k in g) r.kept[k] = [g[k].w || 0, g[k].ow || 0, Math.round((g[k].ar || 0) * 1000) / 1000, g[k].file, host(g[k].thumb), host(g[k].full)];
+    r.picks = { gizaHero, juHeld, viHeld, fiHero, kubuHero, tiffAt, cJubaAt };
+    r.cred = { same: JSON.stringify(CRED.new) === JSON.stringify(CRED.old), giza: CRED.new.giza, html: CRED.new.html, iconic: CRED.new.iconic, iconicOld: CRED.old.iconic };
+    return r;
+  });
+  for (const k in LIVE) delete ANSWERS[LIVE[k].ask];
+  scr(1512, 860, 2);
+
   photoSubjects = () => ["Luxor Temple", "Gouina Falls"];
   delete _heroCache.EG;
   const list = await iconicPhotos("EG");
@@ -649,10 +750,31 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
 })().catch((e) => print(JSON.stringify({ error: String(e && e.stack || e) })));
 """
 
+# Live API answers of 2026-11-30 (Wikimedia's new URL form), as the page asks them: each fixture's title as
+# asked (the fetch stub answers by titles=) and the subject wikiIconic is handed (a page title, or a pinned
+# Commons file); the credits batch is asked by _fetchPhotoCredits itself.
+LIVE_DIR = os.path.join(ROOT, "scripts", "fixtures", "wikimedia_api_2026-11-30")
+LIVE_ASKS = {
+    "giza": ("pageimages_giza", "Giza pyramid complex", "Giza pyramid complex"),
+    "tower": ("pageimages_elizabeth_tower_portrait", "Elizabeth Tower", "Elizabeth Tower"),
+    "juba": ("pageimages_juba_bridge_small", "Juba Bridge", "Juba Bridge"),
+    "helsinki": ("pageimages_helsinki_cathedral_png", "Helsinki Cathedral", "Helsinki Cathedral"),
+    "vilnius": ("pageimages_vilnius_1800", "Vilnius", "Vilnius"),
+    "tiff": ("pageimages_beit_al_quran_tiff", "Beit Al Quran", "Beit Al Quran"),
+    "kubu": ("commons_pinned_jpeg_kubu", "File:Baobabs on Kubu island, Botswana.jpg", {"file": "Baobabs on Kubu island, Botswana.jpg", "label": "Kubu"}),
+    "ckirkko": ("commons_png_kirkko3", "File:Kirkko3.png", {"file": "Kirkko3.png", "label": "Cathedral"}),
+    "ctiff": ("commons_tiff_beit_al_quran", "File:Beit_Al_Quran_001.tiff", {"file": "Beit_Al_Quran_001.tiff", "label": "Beit"}),
+    "cjuba": ("commons_small_jpeg_juba", "File:Sudan_Juba_bridge.jpg", {"file": "Sudan_Juba_bridge.jpg", "label": "Bridge"}),
+    "credits": ("credits_batch_en", "File:Pyramids of the Giza Necropolis.jpg|File:Sudan Juba bridge.jpg", None),
+}
+LIVE = {k: {"ask": ask, "subject": subj, "body": open(os.path.join(LIVE_DIR, f + ".json"), encoding="utf-8").read().strip()}
+        for k, (f, ask, subj) in LIVE_ASKS.items()}
+
 with tempfile.TemporaryDirectory() as d:
     sp = os.path.join(d, "run.js")
     open(sp, "w", encoding="utf-8").write(HARNESS + "\n" + APP + "\n"
-                                          + DRIVER.replace("STEPS.has", "new Set(%s).has" % json.dumps(sorted(STEPS))))
+                                          + DRIVER.replace("STEPS.has", "new Set(%s).has" % json.dumps(sorted(STEPS)))
+                                          .replace("LIVE_JSON", json.dumps(LIVE)))
     r = subprocess.run([JSC, sp], capture_output=True, text=True, timeout=120)
 try:
     js = json.loads(r.stdout.strip().splitlines()[-1])
@@ -898,5 +1020,58 @@ results.append(ok(tf.get("phone") == U + "thumb/a/ab/Beit.tif/lossy-page1-1280px
 results.append(ok(js.get("iconic") == [U + "thumb/a/ab/Luxor_Temple.jpg/1920px-Luxor_Temple.jpg", U + "a/ab/Gouina.jpg"]
                   and "heroThumb" not in APP,
                   "iconicPhotos keeps the API's URLs; heroThumb is gone (%s)" % js.get("iconic")))
+# --- Wikimedia's new URL form (the live answers of 2026-11-30) and the old form -------------------------------
+fm = g("forms")
+TH, UPL = "https://thumb.wikimedia.org/wikipedia/commons/", "https://upload.wikimedia.org/wikipedia/commons/"
+UTM_API, UTM_II = "?utm_source=en.wikipedia.org&utm_campaign=api&utm_content=", "?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content="
+results.append(ok(fm.get("missing") == [] and fm.get("fields") == [] and fm.get("n", 0) > 1500,
+                  "the 10 live answers (pageimages and Commons imageinfo: a scaled JPEG, a portrait, a 1024px and an 1800px "
+                  "original back unscaled, a PNG, a TIFF) give the same photo in the new form and the old: w, ow, ar, file and "
+                  "fileKey alike; %s URLs compared (%s)" % (fm.get("n"), {x: fm.get(x) for x in ("missing", "fields")})))
+results.append(ok(fm.get("step") == [] and fm.get("rest") == [],
+                  "every URL the site builds from them (photoAt in every mode, the first paint, the sharp copy held "
+                  "sideways, the viewer, photoHeld, the things-to-do and postcard thumbs, at 1x to 3.5x) asks the same "
+                  "step and the same file path in both forms (%s)" % {x: fm.get(x) for x in ("step", "rest")}))
+results.append(ok(fm.get("query") == [] and fm.get("oldQuery") == [] and fm.get("hostKept") == [],
+                  "the new form's utm_* tail is kept byte for byte on every URL built from it, and its host (a thumb "
+                  "on thumb.wikimedia.org, an unscaled original's steps where it came from); the old form's URLs carry "
+                  "no query (%s)" % {x: fm.get(x) for x in ("query", "oldQuery", "hostKept")}))
+results.append(ok(fm.get("bad") == [] and fm.get("thumbOrig") == [] and fm.get("offStep") == [],
+                  "PHOTO_BAD passes every one of them, none is an original on thumb.wikimedia.org (a 301 to Commons' "
+                  "front page), every width is a thumbnail step (%s)" % {x: fm.get(x) for x in ("bad", "thumbOrig", "offStep")}))
+results.append(ok(fm.get("frozen") == [],
+                  "the carousel's first request from a new-form answer is still the frozen one, in every case but a TIFF's (%s)" % fm.get("frozen")))
+kp = fm.get("kept") or {}
+results.append(ok(kp.get("giza") == [0, 10104, 2.399, "Pyramids_of_the_Giza_Necropolis.jpg", "thumb.wikimedia.org", "upload.wikimedia.org"]
+                  and kp.get("tower") == [0, 4347, 0.563, "Elizabeth_Tower_and_the_north_front_of_the_Palace_of_Westminster,_London.jpg",
+                                          "thumb.wikimedia.org", "upload.wikimedia.org"]
+                  and kp.get("juba") == [1024, 1024, 1.333, "Sudan_Juba_bridge.jpg", "upload.wikimedia.org", "upload.wikimedia.org"]
+                  and kp.get("vilnius") == [1800, 1800, 1.5, "Vilnius_old_town_by_Augustas_Didzgalvis.jpg", "upload.wikimedia.org", "upload.wikimedia.org"]
+                  and kp.get("tiff") == [0, 2833, 1.475, "Beit_Al_Quran_001.tiff", "thumb.wikimedia.org", "upload.wikimedia.org"]
+                  and kp.get("kubu") == [0, 2399, 1.505, "Baobabs_on_Kubu_island,_Botswana.jpg", "thumb.wikimedia.org", "upload.wikimedia.org"]
+                  and kp.get("ctiff") == [0, 2833, 1.474, "Beit_Al_Quran_001.tiff", "thumb.wikimedia.org", "upload.wikimedia.org"]
+                  and kp.get("cjuba") == [1024, 1024, 1.333, "Sudan_Juba_bridge.jpg", "upload.wikimedia.org", "upload.wikimedia.org"],
+                  "wikiIconic and commonsPhoto read the new form: the 1920px thumb asked as 1600 is scaled (no w), a 1024px or "
+                  "1800px original back unscaled keeps its width as w, Commons' thumbwidth of 1600 for a 1024px file is capped "
+                  "by the original (accepted, w 1024), the TIFF's file name is the File: page's (%s)" % kp))
+pk = fm.get("picks") or {}
+results.append(ok(pk.get("gizaHero") == TH + "thumb/9/96/Pyramids_of_the_Giza_Necropolis.jpg/3840px-Pyramids_of_the_Giza_Necropolis.jpg" + UTM_API + "thumbnail"
+                  and pk.get("juHeld") == UPL + "thumb/9/9c/Sudan_Juba_bridge.jpg/960px-Sudan_Juba_bridge.jpg" + UTM_API + "thumbnail_unscaled"
+                  and pk.get("viHeld") == UPL + "thumb/2/2a/Vilnius_old_town_by_Augustas_Didzgalvis.jpg/1280px-Vilnius_old_town_by_Augustas_Didzgalvis.jpg" + UTM_API + "thumbnail_unscaled"
+                  and pk.get("fiHero") == TH + "thumb/7/7d/Kirkko3.png/1920px-Kirkko3.png" + UTM_API + "thumbnail"
+                  and pk.get("kubuHero") == TH + "thumb/d/dd/Baobabs_on_Kubu_island%2C_Botswana.jpg/3840px-Baobabs_on_Kubu_island%2C_Botswana.jpg" + UTM_II + "thumbnail"
+                  and pk.get("tiffAt") == TH + "thumb/a/aa/Beit_Al_Quran_001.tiff/lossy-page1-1280px-Beit_Al_Quran_001.tiff.jpg" + UTM_API + "thumbnail"
+                  and pk.get("cJubaAt") == UPL + "thumb/9/9c/Sudan_Juba_bridge.jpg/1280px-Sudan_Juba_bridge.jpg" + UTM_II + "thumbnail_unscaled",
+                  "new-form picks: Giza's sharp 3840 at 1512@2 on thumb.wikimedia.org with its tail; Juba's (1024px) held 960 and "
+                  "Vilnius's (1800px) 1280, /thumb/ steps of the unscaled originals; Helsinki Cathedral's PNG 1920; a pinned Commons "
+                  "JPEG's 3840; the TIFF's lossy-page1-1280 on a 3x phone; Commons' unscaled Juba at its 1280 step (%s)" % pk))
+cr = fm.get("cred") or {}
+results.append(ok(cr.get("same") is True and (cr.get("giza") or {}).get("page") == "https://commons.wikimedia.org/wiki/File:Pyramids_of_the_Giza_Necropolis.jpg"
+                  and (cr.get("giza") or {}).get("artist") == "KennyOMG" and (cr.get("giza") or {}).get("lic") == "CC BY-SA 4.0"
+                  and "KennyOMG" in (cr.get("html") or "")
+                  and cr.get("iconic") == ["Kirkko3.png", "Sudan_Juba_bridge.jpg"] and cr.get("iconicOld") == cr.get("iconic"),
+                  "the credits batch reads the same author, licence and file page from either form, and a page's lead image "
+                  "and the same file pinned from Commons (utm_source=en.wikipedia.org vs commons.wikimedia.org) are one photo (%s)" % cr))
+
 print("\n%d/%d passed" % (sum(results), len(results)))
 sys.exit(0 if all(results) else 1)
