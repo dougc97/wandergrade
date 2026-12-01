@@ -391,6 +391,62 @@ T("globe_spread", () => {
            apart: mk.slice(1).every((m) => Number.isFinite(m.x) && Number.isFinite(m.y)) };
 });
 T("globe_wrap", () => [tgWrap(-200), tgWrap(190), tgWrap(-180), tgWrap(180), tgWrap(-1000), tgWrap(1e6 + 0.5)]);
+// Round 23: turning it by hand, the place grabbed under the pointer both ways, live (a 300x300 box, r 129).
+T("globe_turn", () => {
+  const H = {}, cls = {}, out = {}, wa = window.addEventListener, wr = window.removeEventListener;
+  window.addEventListener = (t, f) => { H[t] = f; }; window.removeEventListener = (t, f) => { if (H[t] === f) delete H[t]; };
+  const el = { clientWidth: 300, clientHeight: 300, isConnected: true, querySelector: () => null, setPointerCapture() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 300, bottom: 300, width: 300, height: 300 }),
+    addEventListener() {}, removeEventListener() {}, classList: { add(c) { cls[c] = 1; }, remove(c) { delete cls[c]; } } };
+  const paints = [], rp = tgPaint; tgPaint = (f) => paints.push([!!f, Math.round(_tg.ctr.lat * 100) / 100]);
+  const elWas = _tg.el, ctrWas = _tg.ctr; _tg.el = el; _tg.drag = null;
+  const pe = (type, id, x, y, extra) => Object.assign({ pointerId: id, pointerType: type, button: 0, buttons: 1, clientX: x, clientY: y }, extra || {});
+  const view = () => tgView(300, 300);
+  const err = (P, X, Y) => { const q = globeProject(P[0], P[1], view()); return q[2] ? Math.hypot(q[0] - X, q[1] - Y) : 999; };
+  const line = (x0, y0, dx, dy, n) => { const a = []; for (let k = 0; k <= n; k++) a.push([x0 + dx * k, y0 + dy * k]); return a; };
+  const run = (type, id, pts, endType) => {
+    const P = globeInverse(pts[0][0], pts[0][1], view());
+    tgDragStart(pe(type, id, pts[0][0], pts[0][1]));
+    const rows = pts.slice(1).map((p) => { const b = [_tg.ctr.lon, _tg.ctr.lat]; H.pointermove(pe(type, id, p[0], p[1]));
+      return [_tg.ctr.lon, _tg.ctr.lat, P ? err(P, p[0], p[1]) : null, !!cls.tgdragging, _tg.ctr.lon - b[0], _tg.ctr.lat - b[1]]; });
+    const b = [_tg.ctr.lon, _tg.ctr.lat], e = pts[pts.length - 1];
+    H[endType || "pointerup"](pe(type, id, e[0], e[1], { buttons: 0 }));
+    return { rows, jump: Math.abs(_tg.ctr.lon - b[0]) + Math.abs(_tg.ctr.lat - b[1]), drag: _tg.drag, z: _tg.ctr.z, left: Object.keys(H).length };
+  };
+  const r2 = (v) => Math.round(v * 100) / 100, emax = (rows) => Math.max(...rows.map((r) => r[2]));
+  _tg.ctr = { lon: 100, lat: 10, z: 1 }; paints.length = 0;
+  const d = run("mouse", 1, line(120, 110, 6, 5, 10));
+  out.diag = { lats: d.rows.map((r) => r2(r[1])), errMax: emax(d.rows), jump: d.jump, drag: d.drag, z: d.z, left: d.left,
+               paints: paints.slice(), dragging: d.rows.every((r) => r[3]) && !cls.tgdragging };
+  // touch: a vertical-first move starts nothing (the page's: pan-y); sideways first, then up tilts it live
+  _tg.ctr = { lon: 100, lat: 10, z: 1 };
+  tgDragStart(pe("touch", 2, 150, 150)); H.pointermove(pe("touch", 2, 151, 190));
+  out.tVert = [_tg.ctr.lon, _tg.ctr.lat, !!cls.tgdragging]; H.pointercancel(pe("touch", 2, 151, 190));
+  paints.length = 0;
+  const t = run("touch", 3, [[150, 150], [175, 150], [175, 135], [175, 120], [175, 105]], "pointercancel");
+  out.touch = { started: t.rows[0][3], lats: t.rows.slice(1).map((r) => r2(r[1])), errMax: emax(t.rows), jump: t.jump, paints: paints.slice() };
+  // pressed off the disc (a corner): turned by the movement, as before, now live
+  _tg.ctr = { lon: 100, lat: 10, z: 1 };
+  const o = run("mouse", 4, line(10, 10, -4, 3, 3));
+  out.off = o.rows.map((r) => [r2(r[4]), r2(r[5])]);
+  // the tilt stops at ±60
+  _tg.ctr = { lon: 100, lat: 10, z: 1 };
+  const c1 = run("mouse", 5, line(150, 60, 0, 12, 20)), c2 = run("mouse", 6, line(150, 240, 0, -12, 20));
+  out.clamp = [Math.max(...c1.rows.map((r) => r[1])), Math.min(...c2.rows.map((r) => r[1])),
+               c1.rows.concat(c2.rows).every((r) => r[1] >= -60 && r[1] <= 60 && Number.isFinite(r[0]))];
+  // review A: the route's own view (fitted at the 60° stop, lon 159), dragged right along rows above the middle: never
+  // turned against the pointer (it went 150° the wrong way); review B: and a sideways drag never tilts it
+  out.rows = [0.45, 0.55, 0.65].map((f) => { _tg.ctr = { lon: 159, lat: 60, z: 1 };
+    const rr = run("mouse", 7, line(150 - 0.6 * 129, 150 - f * 129, 3, 0, Math.round(1.2 * 129 / 3))).rows;
+    return [rr.filter((q) => ((q[4] % 360) + 540) % 360 - 180 > 1e-9).length, rr.every((q) => q[1] === 60), r2(Math.max(...rr.map((q) => -(((q[4] % 360) + 540) % 360 - 180) / (3 / 129 / (Math.PI / 180)))))]; });
+  _tg.ctr = { lon: 100, lat: 25, z: 1 }; _gGeoM.length = 0;
+  for (let k = 1; k <= 3; k++) globeRaster({ lon: 10, lat: k, r: 50, cx: 60, cy: 60, w: 120, h: 120 }, 120, 120, { moving: true });
+  const sw = run("touch", 8, line(230, 120, -8, 0, 20), "pointercancel");
+  out.settle = _gGeoM.length;
+  out.sweep = [sw.rows.every((q) => q[1] === 25), sw.rows.every((q) => ((q[4] % 360) + 540) % 360 - 180 > 0)];
+  tgPaint = rp; _tg.el = elWas; _tg.ctr = ctrWas; _tg.drag = null; window.addEventListener = wa; window.removeEventListener = wr;
+  return out;
+});
 print(JSON.stringify(out));
 """
 
@@ -593,6 +649,31 @@ results.append(ok(sp_.get("overlap") == 0 and sp_.get("home") == [100, 100] and 
                   "tgSpread: six markers on one spot parted, none overlapping, home left where it is, all inside the box (%s)" % sp_))
 results.append(ok(G("globe_wrap") == [160, -170, -180, -180, 80, -79.5],
                   "tgWrap keeps a turned longitude within -180..180 (%s)" % G("globe_wrap")))
+# Round 23 (Doug, 2026-12-01: "the globe doesnt let me drag properly in the direction i want it to go")
+gt = G("globe_turn") or {}
+inc = lambda a: isinstance(a, list) and len(a) > 1 and all(a[i] > a[i - 1] for i in range(1, len(a)))
+dec = lambda a: isinstance(a, list) and len(a) > 1 and all(a[i] < a[i - 1] for i in range(1, len(a)))
+gd_ = gt.get("diag") or {}
+results.append(ok(inc(gd_.get("lats")) and gd_.get("errMax", 99) < 0.5 and gd_.get("dragging") is True,
+                  "turning it: a diagonal mouse drag tilts it move by move (%s), the place grabbed within %.3f px of the pointer"
+                  % (gd_.get("lats"), gd_.get("errMax", 99))))
+results.append(ok(gd_.get("jump") == 0 and gd_.get("drag") is None and gd_.get("z") == 1 and gd_.get("left") == 0
+                  and gd_.get("paints") == [[False, (gd_.get("lats") or [0])[-1]]],
+                  "letting go moves nothing (no tilt held for the release), the zoom kept, one sharp paint, the listeners gone %s" % gd_.get("paints")))
+gtt = gt.get("touch") or {}
+results.append(ok(gt.get("tVert") == [100, 10, False] and gtt.get("started") is True and dec(gtt.get("lats")) and gtt.get("errMax", 99) < 0.5
+                  and gtt.get("jump") == 0 and gtt.get("paints") == [[False, (gtt.get("lats") or [0])[-1]]],
+                  "touch: a vertical-first move starts nothing (the page scrolls); sideways first, then up tilts it live %s (within "
+                  "%.3f px); pointercancel leaves it there, sharp" % (gtt.get("lats"), gtt.get("errMax", 99))))
+step = round(4 / 129 / (3.141592653589793 / 180), 2)
+results.append(ok(gt.get("off") == [[step, round(3 / 129 / (3.141592653589793 / 180), 2)]] * 3,
+                  "pressed off the disc: turned by the pointer's movement (dx / r, dy / r: %s° a step), at once %s" % (step, gt.get("off"))))
+results.append(ok(gt.get("clamp") == [60, -60, True], "the tilt stops at ±60° %s" % gt.get("clamp")))
+results.append(ok(len(gt.get("rows") or []) == 3 and all(r[0] == 0 and r[1] is True and 1 <= r[2] <= 2.13 for r in gt["rows"])
+                  and gt.get("sweep") == [True, True] and gt.get("settle") == 1,
+                  "review A/B: the route's view at the 60° stop, dragged right along rows 0.45-0.65 r above the middle, never "
+                  "turns the wrong way and never tilts ([moves the wrong way, tilt kept, fastest rate x the old] %s); a sideways "
+                  "touch drag turns it east as it goes left and never tilts %s; letting go keeps one moving table (%s)" % (gt.get("rows"), gt.get("sweep"), gt.get("settle"))))
 
 # The first-paint stand-in and the styles
 HTML = open(P("public", "index.html"), encoding="utf-8").read()
