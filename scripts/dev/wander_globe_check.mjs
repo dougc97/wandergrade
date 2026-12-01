@@ -23,8 +23,10 @@
 //  The globe (Task 7; these seed wg_wlview=globe unless WG_SEED says otherwise):
 //   draw           Been FR, DE, JP + Want PE: the box (role img) in the map, canvas round(box x dpr), Been pixels
 //                  G_HL x L, Want WISH_GLOBE_RGB x L; the same pixels with html[data-theme] light and dark.
-//   drag           a sideways drag (mouse; touch on a phone) turns it by dx / r, a mouse's up/down tilts on release,
-//                  the spin stops, the last frame sharp; the page doesn't scroll.
+//   drag           (round 23) a diagonal mouse drag (touch on a phone: sideways, then sideways-then-up) turns it both
+//                  ways while it moves, the place pressed on staying under the pointer sideways (within 1 px; up/down
+//                  it may sit a few px off: a sideways move never tilts it), a sideways drag never tilts it, letting go
+//                  moves nothing; the spin stops, the last frame sharp; the page doesn't scroll.
 //   touch_scroll   (phone) a continent chip zooms the flat map (inline touch-action none), then a vertical swipe
 //                  that starts on the globe scrolls the page and turns nothing (host touch-action pan-y); again in
 //                  full screen: nothing turns, no error.
@@ -421,38 +423,64 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
         console.log('  shot ' + await shot(`wg-globe-draw-${W}-${dark ? 'dark' : 'light'}`)); }
     } else if (kase === 'drag') {
       await load();
-      const g0 = await evaluate(gst), r = 0.43 * Math.min(g0.box[0], g0.box[1]);
+      // the place under each press (in the view as drawn then) and the pointer as last seen, box px: how far the
+      // place is drawn from the pointer (grab) is the drag's error
+      await evaluate(`(function(){ const R = window.__gp = { P: null, ptr: null }, loc = (e) => { const b = _wlg.box.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+        window.addEventListener('pointerdown', (e) => { R.ptr = loc(e); R.P = globeInverse(R.ptr[0], R.ptr[1], wlgView(_wlg.box.clientWidth, _wlg.box.clientHeight)); }, true);
+        window.addEventListener('pointermove', (e) => { R.ptr = loc(e); }, true); return 1; })()`);
+      const grab = `(function(){ const R = window.__gp; if (!R.P || !R.ptr) return null; const q = globeProject(R.P[0], R.P[1], wlgView(_wlg.box.clientWidth, _wlg.box.clientHeight));
+        return q[2] ? +Math.hypot(q[0] - R.ptr[0], q[1] - R.ptr[1]).toFixed(2) : 999; })()`;
+      // the same, sideways only
+      const grabX = grab.replace('Math.hypot(q[0] - R.ptr[0], q[1] - R.ptr[1])', 'Math.abs(q[0] - R.ptr[0])');
+      const g0 = await evaluate(gst);
       const x = g0.rect.cx, y = g0.rect.cy;
       if (!phone) {
         await mouse('mouseMoved', x + 60, y, 0); await mouse('mousePressed', x + 60, y);
-        for (let k = 1; k <= 8; k++) { await mouse('mouseMoved', x + 60 - 15 * k, y - 5 * k); await sleep(30); }
+        const errs = [], exs = [], lats = [];
+        for (let k = 1; k <= 8; k++) { await mouse('mouseMoved', x + 60 - 15 * k, y - 5 * k); await sleep(30); errs.push(await evaluate(grab)); exs.push(await evaluate(grabX)); lats.push((await evaluate(gst)).ctr.lat); }
         await sleep(120);
         const mid = await evaluate(gst);
         await mouse('mouseReleased', x - 60, y - 40, 0);
         await sleep(400);
         const g1 = await evaluate(gst);
-        // the spin may have turned it a little between the reading and the press
-        const dlon = wrapLon(g1.ctr.lon - mid.ctr.lon), turned = wrapLon(mid.ctr.lon - g0.ctr.lon), want = 120 / r * 180 / Math.PI;
-        ok(Math.abs(turned - want) < want * 0.15 + 1 && Math.abs(dlon) < 0.01, `a 120px mouse drag to the left turns it ${turned.toFixed(1)}° (want ~${want.toFixed(1)}), at once`);
-        ok(mid.ctr.lat === g0.ctr.lat && g1.ctr.lat < g0.ctr.lat - 5 && mid.drag && !g1.drag,
-           `the drag's up/down tilts it once released (${g0.ctr.lat} during, ${g1.ctr.lat} after)`);
-        ok(mid.scale === mid.moveScale && g1.scale === g1.sharp && g1.spin === false && !g1.raf,
+        const turned = wrapLon(mid.ctr.lon - g0.ctr.lon);
+        ok(turned > 5 && lats.every((v, i) => v < (i ? lats[i - 1] : g0.ctr.lat)) && lats[lats.length - 1] < g0.ctr.lat - 3 && Math.max(...exs) <= 1 && Math.max(...errs) <= 12,
+           `a mouse drag left and up turns it ${turned.toFixed(1)}° east and tilts it as it moves (lat ${g0.ctr.lat} -> ${lats.map((v) => v.toFixed(1)).join(' ')}), the place pressed on within ${Math.max(...exs)} px of the pointer sideways (${Math.max(...errs)} px in all)`);
+        ok(mid.drag && !g1.drag && g1.ctr.lat === mid.ctr.lat && g1.ctr.lon === mid.ctr.lon,
+           `letting go moves nothing (${JSON.stringify(mid.ctr)} -> ${JSON.stringify(g1.ctr)})`);
+        ok(mid.scale <= mid.moveScale + 1e-9 && mid.scale >= mid.moveScale * 0.5 - 1e-9 && g1.scale === g1.sharp && g1.spin === false && !g1.raf,
            `drawn at ${mid.scale} while moving (move scale ${mid.moveScale}), ${g1.scale} after (dpr ${g1.dpr}); the spin stopped`);
         ok(g1.y === g0.y && g1.visited === g0.visited && g1.wishlist === g0.wishlist, 'the page did not scroll; nothing marked');
+        // straight sideways (review B): it turns, the tilt never moves
+        const s0 = await evaluate(gst), sl = [];
+        await mouse('mouseMoved', x - 80, y + 20, 0); await mouse('mousePressed', x - 80, y + 20);
+        for (let k = 1; k <= 10; k++) { await mouse('mouseMoved', x - 80 + 16 * k, y + 20); await sleep(20); sl.push((await evaluate(gst)).ctr.lat); }
+        await mouse('mouseReleased', x + 80, y + 20, 0); await sleep(300);
+        const s1 = await evaluate(gst);
+        ok(sl.every((v) => v === s0.ctr.lat) && s1.ctr.lat === s0.ctr.lat && wrapLon(s1.ctr.lon - s0.ctr.lon) < -5,
+           `a straight sideways drag right turns it ${wrapLon(s1.ctr.lon - s0.ctr.lon).toFixed(1)}° and never tilts it (lat ${s0.ctr.lat} -> ${[...new Set(sl)].join(' ')})`);
       } else {
         const pts = []; for (let k = 0; k <= 10; k++) pts.push([x + 60 - 12 * k, y]);
         await tchSwipe(pts);
-        const g1 = await evaluate(gst);
+        const g1 = await evaluate(gst), e1 = await evaluate(grabX);
         const turned = wrapLon(g1.ctr.lon - g0.ctr.lon);
-        ok(turned > 10 && g1.ctr.lat === g0.ctr.lat && !g1.drag && g1.spin === false && g1.scale === g1.sharp,
-           `a sideways touch drag turns it ${turned.toFixed(1)}°, no tilt, sharp after (${g1.scale}), spin stopped`);
+        ok(turned > 10 && e1 <= 1 && g1.ctr.lat === g0.ctr.lat && !g1.drag && g1.spin === false && g1.scale === g1.sharp,
+           `a sideways touch drag turns it ${turned.toFixed(1)}°, never tilts it (${g0.ctr.lat} -> ${g1.ctr.lat}), the place within ${e1} px of the finger sideways, sharp after (${g1.scale}), spin stopped`);
         ok(Math.abs(g1.y - g0.y) <= 1 && g1.visited === g0.visited, `the page stays (${g0.y} -> ${g1.y}); nothing marked`);
-        // sideways first, then up: once the drag is the globe's, its up/down tilts it on release (south comes up)
-        const pts2 = []; for (let k = 0; k <= 6; k++) pts2.push([x + 40 - 10 * k, y]); for (let k = 1; k <= 6; k++) pts2.push([x - 20, y - 12 * k]);
-        await tchSwipe(pts2);
-        const g2 = await evaluate(gst), wantLat = Math.max(-60, g1.ctr.lat - 72 / r * 180 / Math.PI);
-        ok(Math.abs(g2.ctr.lat - wantLat) < 1.5 && Math.abs(g2.y - g1.y) <= 1 && !g2.drag,
-           `a sideways-then-up touch drag tilts it on release (${g1.ctr.lat} -> ${g2.ctr.lat}, want ~${wantLat.toFixed(1)}); the page stays (${g1.y} -> ${g2.y})`);
+        // sideways first, then up: once the drag is the globe's, its up/down tilts it as it goes (south comes up)
+        await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x + 40, y }] });
+        for (let k = 1; k <= 6; k++) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + 40 - 10 * k, y }] }); await sleep(16); }
+        const lats = [], errs = [], exs = [];
+        for (let k = 1; k <= 6; k++) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x - 20, y: y - 12 * k }] }); await sleep(40);
+          lats.push((await evaluate(gst)).ctr.lat); errs.push(await evaluate(grab)); exs.push(await evaluate(grabX)); }
+        const mid = await evaluate(gst);
+        await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await sleep(500);
+        const g2 = await evaluate(gst);
+        // (up/down takes back part of what the sideways stretch left: the place's distance only shrinks)
+        ok(lats.every((v, i) => !i || v < lats[i - 1]) && Math.max(...exs) <= 1 && errs.every((e, i) => !i || e <= errs[i - 1] + 0.5) && errs[errs.length - 1] <= 3
+           && g2.ctr.lat === mid.ctr.lat && Math.abs(g2.y - g1.y) <= 1 && !g2.drag,
+           `a sideways-then-up touch drag tilts it live (lat ${lats.map((v) => v.toFixed(1)).join(' ')}, the place within ${Math.max(...exs)} px sideways, ${errs.join(' ')} px in all), nothing on release; the page stays (${g1.y} -> ${g2.y})`);
       }
     } else if (kase === 'touch_scroll') {
       if (!phone) { ok(false, 'touch_scroll runs at a phone width'); }
@@ -649,10 +677,12 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
         await after('an account merge adding Want ' + iso, iso, false);
       }
     } else if (kase === 'resize_mid_drag') {
+      // (mid-drag the visible canvas is the drawing's own size, round(box x the drawing scale); box x dpr at rest)
       const check = async (label) => {
         await sleep(500);
         const g = await evaluate(gst), d = await evaluate(disc);
-        ok(sizeOK(g) && Math.abs(d.w - d.h) <= 2 && g.boxIn, `${label}: canvas ${g.cv} = round(box ${g.box} x ${g.dpr}), the disc round (${d.w}x${d.h})`);
+        const fit = g.drag ? g.cv[0] === Math.round(g.box[0] * g.scale) && g.cv[1] === Math.round(g.box[1] * g.scale) : sizeOK(g);
+        ok(fit && Math.abs(d.w - d.h) <= 2 && g.boxIn, `${label}: canvas ${g.cv} = round(box ${g.box} x ${g.drag ? 'the drawing scale ' + g.scale : g.dpr}), the disc round (${d.w}x${d.h})`);
         return g;
       };
       if (process.env.WG_PART === 'touch') {
