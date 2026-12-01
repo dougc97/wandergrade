@@ -30,7 +30,9 @@ What it holds the code to:
   * the globe badge (round 16, moved in round 18): one aria-hidden
     canvas.pcglobe in a row postcard, outside its photo box (after the words,
     before the ✕), none on a map card; styles.css shows it from 960px as a
-    fixed 96-112px box in the card's right-hand space, narrower as a 72px
+    fixed 96-112px box right after the words (round 24: pcPin keeps the
+    words' width + a 4px pad per From country and fact set, taken again
+    only inside the reader's own input), narrower as a 72px
     badge over the photo's bottom-left corner (beside the words 601-959px,
     the flag then centred right of it; the strip on top at 600px and
     below), under the credit ⓘ, taking no taps; pcRender draws it, still,
@@ -127,6 +129,62 @@ const keepC = climate; climate = null;
 T("s_pending", () => postcardFacts("JP", { rowHasMonth: false, mapFact: null }));
 T("s_settled", () => postcardFacts("JP", { rowHasMonth: false, mapFact: null, settled: true }));
 climate = keepC;
+// pcPin (round 24): the words' width a row postcard keeps from 960px, decided on stubs (jsc has no
+// layout): the body's width is base (+ extra with "✓ On your trip" on its button) while measured
+// (flex: none), 9999 otherwise; time is ours (performance.now), input is pcInputStamp.
+T("pin", () => {
+  const keepMQ = PC_BADGE_MQ.matches, keepNow = performance.now, keepA = activities;
+  PC_BADGE_MQ.matches = true;
+  let now = 5000; performance.now = () => now;
+  const mk = (m, base, extra, label) => {
+    const at = {}, st = {}, trip = { textContent: label || "🧳 Add to trip" };
+    const b = { style: { flex: "" }, pend: null, base,
+      querySelector: (s) => (s === ".pctrip" ? trip : s.indexOf(".pcpend") === 0 ? b.pend : null),
+      getBoundingClientRect: () => ({ width: b.style.flex === "none" ? b.base + (trip.textContent.indexOf("✓") === 0 ? extra : 0) : 9999 }) };
+    const tr = { dataset: { m: m ? "3" : "" }, querySelectorAll: () => [] };
+    const el = { previousElementSibling: tr, getAttribute: (k) => (k in at ? at[k] : null), setAttribute: (k, v) => { at[k] = String(v); },
+      removeAttribute: (k) => { delete at[k]; }, style: { setProperty: (k, v) => { st[k] = v; } }, querySelector: (s) => (s === ".pcbody" ? b : null) };
+    const snap = () => [at["data-pcw-for"] === undefined ? null : at["data-pcw-for"], st["--pcw"] || null];
+    return { el, b, tr, trip, snap };
+  };
+  const r = {};
+  setOrigin("US");
+  // The open: the reader's click (stamped), then the first width, always taken; the trip button's
+  // other label measured too and put back; the body's flex put back.
+  let c = mk(false, 400.2, 3);
+  pcInputStamp({ isTrusted: true }); now += 1;
+  pcPin(c.el);
+  r.first = c.snap().concat([c.trip.textContent, c.b.style.flex]);
+  c.b.base = 300; now += 50; pcPin(c.el); r.same = c.snap();
+  // The fact set changes (an "Any time" row: 🧳 days, not 📅 months) with no input since: kept.
+  c.tr.dataset.m = "3"; now += 120; pcPin(c.el); r.noinput = c.snap();
+  // ... with the reader's input since the width was taken, inside 400 ms: taken again.
+  c.tr.dataset.m = ""; now += 2000; pcInputStamp({ isTrusted: true }); now += 30; pcPin(c.el); r.input = c.snap();
+  // ... the same input (it was before this width) does not take it again on the next flip.
+  c.b.base = 350; c.tr.dataset.m = "3"; now += 100; pcPin(c.el); r.again = c.snap();
+  // ... an input older than 400 ms: kept.
+  c.tr.dataset.m = ""; now += 1000; pcInputStamp({ isTrusted: true }); now += 401; pcPin(c.el); r.stale = c.snap();
+  // ... a script's own event (seedGeoDefaults' change on #valueOrigin): not input.
+  c.tr.dataset.m = "3"; now += 1000; pcInputStamp({ isTrusted: false }); now += 10; pcPin(c.el); r.untrusted = c.snap();
+  // ... another From country by the reader's own pick: taken again.
+  setOrigin("DE"); now += 1000; pcInputStamp({ isTrusted: true }); now += 5; c.b.base = 512.5; pcPin(c.el); r.from = c.snap();
+  // ... the late /api/geo answer (no input): the key moves on, the width stays.
+  setOrigin("GB"); now += 3000; pcPin(c.el); r.geo = c.snap();
+  // ... a screen that crosses 960px (force): taken again.
+  setOrigin("US"); now += 3000; c.b.base = 200; pcPin(c.el, true); r.force = c.snap();
+  // Opened on "✓ On your trip": "🧳 Add to trip" measured too (the wider of the two kept), label put back.
+  c = mk(true, 250, 5, "✓ On your trip"); now += 1000; pcPin(c.el); r.ontrip = c.snap().concat([c.trip.textContent]);
+  // Opened before the app's data, or with a fact other than the visa one waiting: all the room.
+  c = mk(false, 400, 3); c.b.pend = {}; now += 1000; pcPin(c.el); r.pend = c.snap();
+  c.b.pend = null; now += 100; pcPin(c.el); r.pendKept = c.snap();
+  activities = null; c = mk(false, 400, 3); now += 1000; pcPin(c.el); r.noacts = c.snap(); activities = keepA;
+  // Not on screen (0 wide): nothing kept, so it is taken when drawn again.
+  c = mk(false, 0, 0); now += 1000; pcPin(c.el); r.hidden = c.snap();
+  // Below 960px: nothing.
+  PC_BADGE_MQ.matches = false; c = mk(false, 400, 3); pcPin(c.el); r.narrow = c.snap();
+  PC_BADGE_MQ.matches = keepMQ; performance.now = keepNow; setOrigin("US");
+  return r;
+});
 // The photo loader, on a stubbed iconicPhotos (the guide hero's lookup).
 // wmThumbAt measures a file name's bytes with TextEncoder, which browsers
 // have and jsc doesn't.
@@ -357,18 +415,26 @@ results.append(ok(phone.get("left") == "16px" and phone.get("top") == "52px" and
                   "600px and below: the 72px badge over the photo strip's bottom-left corner (16px, 52px) (%s)" % phone))
 # Round 24 (Doug, 2026-12-01): from 960px the globe sits right after the words, not pushed to the far right
 # with the spare room between them: the words take the width they need (flex-basis var(--pcw), which
-# pcPin sets when the card opens, auto until then), the globe a 24-32px gap after them, the spare room
-# right of the globe by the ✕. Narrower screens and map cards keep .pcbody's flex: 1.
+# pcPin sets when the card opens, auto until then), the globe ~28px after them as the eye sees it, the spare
+# room right of the globe by the ✕. Narrower screens and map cards keep .pcbody's flex: 1.
 pcb_w = rule(".postcard:not(.pcmap) .pcbody", media(BESIDE_Q))
 results.append(ok(pcb_w.get("flex") == "0 1 var(--pcw, auto)" and rule(".pcbody").get("flex") == "1"
                   and ".pcbody" not in media(NARROW_Q) and "--pcw" not in re.sub("|".join(map(re.escape, media(BESIDE_Q, blocks=True))), "", CSSNC),
                   "from 960px a row postcard's words take the width they need (flex: 0 1 var(--pcw, auto)), "
                   "everywhere else all the room (flex: 1) (%s / %s)" % (pcb_w, rule(".pcbody").get("flex"))))
+# The gap is the card's 14px gap + PC_PIN_PAD, which pcPin adds to the width it keeps (the words' box ends
+# PAD past their longest line), not a margin on the globe: so where the words don't fit they get exactly
+# the room they had before round 24 (no earlier wrap between 960 and ~1100px). PAD 4, set by what the eye
+# sees: the globe's box sits ~20px after the end of the words' ink (14 + 4 + the rounding up + the last
+# letter's side bearing), and the drawn sphere ~9-10px inside its 104px canvas (its edge; in dark mode its
+# glow shows from ~6px), so the gap from the end of the words' ink to the sphere is ~28-30px in light mode
+# and ~25-27px to the glow in dark (by pixels at 960, 1280, 1440 and 2000@2, 2026-12-01: postcard_check's gap
+# case holds it to 24-32px).
 cgap = px(rule(".postcard").get("gap"))
-gml = px(wide.get("margin-left")) or 0
-results.append(ok(cgap and 24 <= cgap + gml <= 32 and not wide.get("margin-right") and "margin" not in wide,
-                  "  ... and the globe a short gap after them: the card's %spx gap + its %spx margin = %spx (24-32px)"
-                  % (cgap, gml, (cgap or 0) + gml)))
+pad = re.search(r"\nconst PC_PIN_PAD = (\d+);", APP)
+results.append(ok(cgap == 14 and pad and int(pad.group(1)) == 4 and not any(k.startswith("margin") for k in wide),
+                  "  ... and the globe a short gap after them: the card's %spx gap + PC_PIN_PAD %s inside the kept width = %spx "
+                  "of box, ~28px seen; no margin on the globe (%s)" % (cgap, pad and pad.group(1), (cgap or 0) + int(pad.group(1) if pad else 0), wide)))
 # The visa fact a non-US reader's late table fills in ("🛂 …" → "🛂 Visa req'd": up to 54px wider at 13.5px,
 # 4em, measured over every country for five readers) must not widen the words after the card opened: the
 # waiting ⓘ holds that room after it.
@@ -402,25 +468,69 @@ def body(name):
     return APP[i:j] if i >= 0 else ""
 results.append(ok("pcBadge(" in body("pcRender") and "pcBadge(" not in body("renderCountryCard"),
                   "the row postcard draws its badge (pcRender), a map card doesn't"))
-# pcPin: the words' width taken once when the card opens (from 960px), kept on its row for as long as it
-# stays open, so a fact filling in, a fact left out or the trip button's other label never slides the
-# globe (taken again only for another From country, the reader's own change); the width they need (flex
-# none, rounded up so the one line never wraps for a fraction), or all the room when opened before the
-# app's data (a served row: the one line still empty, a fact other than the visa one waiting); nothing
-# below 960px; a screen that crosses 960px with a card open pins then.
+# pcPin: the words' width taken when the card opens (from 960px), kept on its row for as long as it stays
+# open, so a fact filling in, a fact left out or the trip button's other label never slides the globe; the
+# width they need (flex none, the wider trip label, rounded up so the one line never wraps for a fraction,
+# + PC_PIN_PAD), or all the room when opened before the app's data (a served row: the one line still empty,
+# a fact other than the visa one waiting); nothing below 960px; a screen that crosses 960px with a card
+# open takes it then.
 pp = body("pcPin")
 pr = body("pcRender")
 results.append(ok(pp and "pcPin(el" in pr and pr.find("td.innerHTML = postcardHTML") < pr.find("pcPin(el") and "pcPin(" not in body("renderCountryCard"),
                   "the row postcard pins its words' width after drawing them (pcRender → pcPin), a map card doesn't"))
-results.append(ok(pp and "PC_BADGE_MQ.matches" in pp and re.search(r'el\.getAttribute\("data-pcw-for"\) === home\) return', pp)
-                  and 'const home = guidePassport()' in pp and 'el.setAttribute("data-pcw-for", home)' in pp
-                  and pp.count('setProperty("--pcw"') == 2 and 'style.flex = "none"' in pp and "Math.ceil(" in pp,
-                  "  ... from 960px only, once per open and From country (data-pcw-for), the width they need rounded up (%s)"
-                  % re.sub(r"\s+", " ", pp)[:160]))
+# Round 24 fix pass (orchestrator's decisions 1, 2, 5): the width is kept per From country AND fact set
+# (📅 months on a plain row, 🧳 days on one that names a month: the reader's month change swaps them), and
+# taken again for a new one only inside the reader's own input (pointerdown / keydown / click / change,
+# trusted, stamped in the capture phase) that came after the width was taken, within 400 ms: a late
+# /api/geo answer (seedGeoDefaults dispatches the change itself) or data landing never moves the globe.
+results.append(ok(pp and "PC_BADGE_MQ.matches" in pp and 'guidePassport() + "|" + (pcRowHasMonth(tr) ? "d" : "m")' in pp
+                  and 'el.setAttribute("data-pcw-for", key)' in pp and "if (was === key) return;" in pp
+                  and pp.count('setProperty("--pcw"') == 2 and 'style.flex = "none"' in pp and "Math.ceil(" in pp
+                  and "w + PC_PIN_PAD" in pp,
+                  "  ... from 960px only, per From country and fact set (data-pcw-for = home|d or home|m), the width they need "
+                  "rounded up, + PC_PIN_PAD (%s)" % re.sub(r"\s+", " ", pp)[:200]))
+stamp = re.search(r'for \(const t of \[((?:"[a-z]+"(?:, )?)+)\]\) document\.addEventListener\(t, pcInputStamp, true\);', APP)
+results.append(ok(stamp and set(json.loads("[" + stamp.group(1) + "]")) == {"pointerdown", "keydown", "click", "change"}
+                  and re.search(r"function pcInputStamp\(e\) \{ if \(e\.isTrusted\) _pcInputAt = performance\.now\(\); \}", APP)
+                  and re.search(r"\nconst PC_INPUT_MS = 400;", APP)
+                  and re.search(r"was !== null && !force && !\(_pcInputAt > el\._pcAt && now - _pcInputAt <= PC_INPUT_MS\)\) return;", pp),
+                  "  ... taken again only inside the reader's own input after it (trusted pointerdown/keydown/click/change, "
+                  "capture phase, 400 ms) (%s)" % (stamp and stamp.group(0))))
 results.append(ok(pp and re.search(r'!activities \|\| b\.querySelector\(\'\.pcpend:not\(\[data-k="visa"\]\)\'\)\) \{ el\.style\.setProperty\("--pcw", "100%"\)', pp),
                   "  ... all the room when opened before the app's data (no one line yet, a fact other than the visa one waiting)"))
+results.append(ok(re.search(r'\nconst PC_TRIP_LABELS = \["🧳 Add to trip", "✓ On your trip"\];', APP)
+                  and "o.inTrip ? PC_TRIP_LABELS[1] : PC_TRIP_LABELS[0]" in body("postcardHTML") and "PC_TRIP_LABELS[" in pp,
+                  "  ... the trip button's labels in one place (PC_TRIP_LABELS), both measured by pcPin"))
+# ... and the buttons row is never the words' widest line, so the gap reads from the one line and a toggle can't wrap
+# them: postcard_check's tripw case measured the shortest one line over all 190 countries (NP's, 31 characters,
+# 243.8px) against the widest buttons row with either label (232.9px, with "✓ On your trip"), 2026-12-01. Held here by
+# length: a one line shorter than NP's (the labels are pinned above) needs tripw run again.
+short1 = sorted((len(v["summary"]), k) for k, v in FIX["activities"].items() if isinstance(v, dict) and v.get("summary"))
+results.append(ok(len(short1) >= 190 and short1[0][0] >= 31,
+                  "  ... the shortest one line (%s, %d characters) no shorter than NP's 31, measured 243.8px against the widest "
+                  "buttons row's 232.9px (postcard_check tripw)" % (short1[0][1], short1[0][0]) if short1 else "no one lines"))
 mql = APP[APP.find("if (PC_BADGE_MQ) {"):APP.find("if (PC_BADGE_MQ) {") + 400]
-results.append(ok("pcPin(_pcOpen.el)" in mql, "  ... and a screen that crosses 960px with a card open pins it then"))
+results.append(ok("pcPin(_pcOpen.el, true)" in mql, "  ... and a screen that crosses 960px with a card open takes it then (forced)"))
+# The decisions, run (DRIVER "pin": base width 400.2, +3 with "✓ On your trip"; PAD 4).
+pin = js.get("pin") if isinstance(js.get("pin"), dict) else {}
+want_pin = {
+    "first": ["US|m", "408px", "🧳 Add to trip", ""],   # the open: max(400.2, 403.2) → 404 + 4; label and flex put back
+    "same": ["US|m", "408px"],                           # the same From and fact set: nothing taken again
+    "noinput": ["US|d", "408px"],                        # the fact set changed, no input since: kept
+    "input": ["US|m", "307px"],                          # the reader's input since, 30 ms before: taken again (303 + 4)
+    "again": ["US|d", "307px"],                          # that input was before the new width: not again
+    "stale": ["US|m", "307px"],                          # an input 401 ms old: kept
+    "untrusted": ["US|d", "307px"],                      # a script's own event: kept
+    "from": ["DE|d", "520px"],                           # the reader's own From pick: taken again (515.5 → 516 + 4)
+    "geo": ["GB|d", "520px"],                            # the late /api/geo answer: kept
+    "force": ["US|d", "207px"],                          # a screen crossing 960px: taken again
+    "ontrip": ["US|d", "259px", "✓ On your trip"],       # opened on the trip: the wider label (255) + 4, label put back
+    "pend": ["US|m", "100%"], "pendKept": ["US|m", "100%"], "noacts": ["US|m", "100%"],
+    "hidden": [None, None], "narrow": [None, None]}
+bad_pin = {k: [pin.get(k), v] for k, v in want_pin.items() if pin.get(k) != v}
+results.append(ok(pin and not bad_pin, "pcPin's decisions on stubs: open, fact-set change with/without input, stale and script events, "
+                  "From pick, late geo, 960px crossing, trip labels, waiting data, hidden, narrow (%s)"
+                  % (json.dumps(bad_pin, ensure_ascii=False)[:600] if bad_pin else "all %d" % len(want_pin))))
 gb = body("globeBadge")
 results.append(ok(gb and "requestAnimationFrame" not in gb and "requestAnimationFrame" not in body("pcBadge"), "the badge is drawn once, static (no animation frame)"))
 results.append(ok(re.search(r"function globeBadge\(iso, size\)", APP) and re.search(r"key = iso \+ \"\|\" \+ dpr \+ \"\|\" \+ size", gb)

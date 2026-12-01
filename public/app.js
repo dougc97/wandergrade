@@ -1871,6 +1871,9 @@ function pcPhotoHTML(ph) {
 // on the last fact's line. A map card keeps it at the end of its buttons:
 // there the facts wrap as a row and the map's own fact has a line to itself,
 // so after it the ⓘ would add a line.
+// The trip button's two labels (pcPin measures the wider, so a toggle never
+// wraps the buttons).
+const PC_TRIP_LABELS = ["🧳 Add to trip", "✓ On your trip"];
 function postcardHTML(iso, o) {
   o = o || {};
   const name = countryName(iso), act = activities && activities[iso];
@@ -1895,7 +1898,7 @@ function postcardHTML(iso, o) {
       <p class="pcfacts"><span class="pcfl">${facts.map((f, i) => `<span class="pcfact${f.pending ? " pcpend" : ""}${i === facts.length - 1 ? " pclast" : ""}" data-k="${f.k}">${f.html}</span>`).join('<span class="pcsep" aria-hidden="true"> · </span>')}</span>${
         o.secondary ? "" : info}${
         (o.hold || []).filter((k) => !facts.some((f) => f.k === k)).map((k) => `<span class="pchold" data-hold="${esc(k)}" aria-hidden="true">&nbsp;</span>`).join("")}</p>
-      <div class="pcbtns">${guide ? `<a class="pcbtn pcguide" href="${esc(guidePath(iso))}" data-cc="todo" aria-label="${esc("Full guide to " + countryNameInText(iso))}">Full guide →</a>` : ""}<button type="button" class="pcbtn pctrip${o.inTrip ? " on" : ""}" data-cc="trip">${o.inTrip ? "✓ On your trip" : "🧳 Add to trip"}</button>${o.secondary
+      <div class="pcbtns">${guide ? `<a class="pcbtn pcguide" href="${esc(guidePath(iso))}" data-cc="todo" aria-label="${esc("Full guide to " + countryNameInText(iso))}">Full guide →</a>` : ""}<button type="button" class="pcbtn pctrip${o.inTrip ? " on" : ""}" data-cc="trip">${o.inTrip ? PC_TRIP_LABELS[1] : PC_TRIP_LABELS[0]}</button>${o.secondary
         ? `<button type="button" class="pcbtn2${vis ? " on" : ""}" data-cc="visit" aria-pressed="${vis}">✓ Been</button><button type="button" class="pcbtn2${wish ? " on" : ""}" data-cc="wish" aria-pressed="${wish}">★ Want to go</button>${info}` : ""}</div>
     </div>${badge}
     <button type="button" class="pcclose" aria-label="Close the quick look">✕</button></div>`;
@@ -11973,32 +11976,62 @@ function pcRender(el, focusKey) {
 }
 // From 960px the words are only as wide as they need and the globe sits a
 // short gap after them (styles.css: .pcbody's flex-basis var(--pcw)). That
-// width is taken here, once, when the card opens, before it paints, and
-// kept on its row for as long as it stays open (a redraw, a re-sort that
-// moves it), so nothing that lands later slides the globe sideways: a
-// non-US reader's visa table (the waiting fact's hidden ⓘ holds room for
-// the widest label until then), a fact the loads leave out, the trip
-// button's other label. Taken again only for another From country (the
-// reader's own change, which redraws the table and every fact: "than the
-// Netherlands" is not "than the US"). The width they need, not what the
-// screen leaves them: a narrower screen shrinks them, a wider one gives it
-// back; rounded up, so the one line never wraps for a fraction of a pixel.
-// Opened before the app's data (a served row: the one line still empty, a
-// fact other than the visa one waiting), it keeps all the room instead, as
-// before. Below 960px (the globe a badge on the photo) the words take all
-// the room anyway, so nothing is taken; a screen that crosses 960px with a
-// card open takes it then (the listener under pcBadge).
-function pcPin(el) {
-  const home = guidePassport();
-  if (!PC_BADGE_MQ || !PC_BADGE_MQ.matches || el.getAttribute("data-pcw-for") === home) return;
-  const b = el.querySelector(".pcbody");
-  if (!b) return;
-  el.setAttribute("data-pcw-for", home);
+// width is taken here when the card opens, before it paints, and kept on
+// its row for as long as it stays open (a redraw, a re-sort that moves it),
+// so nothing that lands later slides the globe sideways: a non-US reader's
+// visa table (the waiting fact's hidden ⓘ holds room for the widest label
+// until then), a fact the loads leave out, the trip button's other label
+// (both labels are measured, the wider kept, so a toggle never wraps the
+// buttons either). The width they need, not what the screen leaves them: a
+// narrower screen shrinks them, a wider one gives it back; rounded up, so
+// the one line never wraps for a fraction of a pixel; plus PC_PIN_PAD, the
+// rest of the gap (the card's 14px gap is the other part), inside the width
+// rather than a margin on the globe, so where the words don't fit they get
+// exactly the room they always had. PAD 4, set by what the eye sees: the
+// drawn sphere's edge sits ~9-10px inside the 104px canvas (its glow from
+// ~6px in dark mode), so the gap from the end of the words' ink to the
+// sphere is ~28-30px, ~25-27px to the glow (by pixels:
+// scripts/dev/postcard_check.mjs, gap).
+// Kept per From country and fact set (📅 months on a plain row, 🧳 days on
+// one that names a month: data-pcw-for "US|m"), and taken again for a new
+// one only inside the reader's own input that came after the width was
+// taken (their month or From pick: renderValue redraws the card within the
+// pick, so the globe moves in the same frame, CLS-exempt). With no such
+// input (the late /api/geo answer, whose seedGeoDefaults dispatches the
+// change itself; a redraw as data lands) the key moves on and the width
+// stays, all the room included: the facts may be cut short ("…") until the
+// next open, but the globe never moves on its own. Opened before the app's
+// data (a served row: the one line still empty, a fact other than the visa
+// one waiting), it keeps all the room instead, as before. Below 960px (the
+// globe a badge on the photo) the words take all the room anyway, so
+// nothing is taken; a screen that crosses 960px with a card open takes it
+// then (force: the listener under pcBadge).
+let _pcInputAt = -1e9;
+const PC_INPUT_MS = 400;
+const PC_PIN_PAD = 4;
+// The reader's own input: when they last pressed, tapped, typed or picked
+// (the capture phase, so it is stamped before the control acts on it). A
+// script's own click or change is not trusted and stamps nothing.
+function pcInputStamp(e) { if (e.isTrusted) _pcInputAt = performance.now(); }
+for (const t of ["pointerdown", "keydown", "click", "change"]) document.addEventListener(t, pcInputStamp, true);
+function pcPin(el, force) {
+  if (!PC_BADGE_MQ || !PC_BADGE_MQ.matches) return;
+  const tr = el.previousElementSibling, b = el.querySelector(".pcbody");
+  if (!tr || !b) return;
+  const key = guidePassport() + "|" + (pcRowHasMonth(tr) ? "d" : "m"), was = el.getAttribute("data-pcw-for");
+  if (was === key) return;
+  el.setAttribute("data-pcw-for", key);
+  const now = performance.now();
+  if (was !== null && !force && !(_pcInputAt > el._pcAt && now - _pcInputAt <= PC_INPUT_MS)) return;
+  el._pcAt = now;
   if (!activities || b.querySelector('.pcpend:not([data-k="visa"])')) { el.style.setProperty("--pcw", "100%"); return; }
+  const t = b.querySelector(".pctrip"), lbl = t && t.textContent;
   b.style.flex = "none";
-  const w = Math.ceil(b.getBoundingClientRect().width);
+  let w = b.getBoundingClientRect().width;
+  if (t) { t.textContent = PC_TRIP_LABELS[lbl === PC_TRIP_LABELS[0] ? 1 : 0]; w = Math.max(w, b.getBoundingClientRect().width); t.textContent = lbl; }
   b.style.flex = "";
-  if (w) el.style.setProperty("--pcw", w + "px");
+  w = Math.ceil(w);
+  if (w) el.style.setProperty("--pcw", (w + PC_PIN_PAD) + "px");
   else el.removeAttribute("data-pcw-for");   // not on screen (a hidden tab): taken when it is drawn again
 }
 // The postcard's globe badge: the whole Earth centred on the country, the
@@ -12028,7 +12061,7 @@ function pcBadge(root, iso) {
   c.setAttribute("data-drawn", iso + "|" + px);
 }
 if (PC_BADGE_MQ) {
-  const redraw = () => { if (_pcOpen && _pcOpen.el.isConnected) { pcPin(_pcOpen.el); pcBadge(_pcOpen.el, _pcOpen.iso); } };
+  const redraw = () => { if (_pcOpen && _pcOpen.el.isConnected) { pcPin(_pcOpen.el, true); pcBadge(_pcOpen.el, _pcOpen.iso); } };
   if (PC_BADGE_MQ.addEventListener) PC_BADGE_MQ.addEventListener("change", redraw); else if (PC_BADGE_MQ.addListener) PC_BADGE_MQ.addListener(redraw);
 }
 // The photo box already showing this country's photo, to keep through a
