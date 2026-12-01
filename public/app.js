@@ -5536,15 +5536,17 @@ function heroCancel(img) {
 // for REPICK_MS (a turn resizes it several times). Only a width wider than
 // when it last settled counts: a narrower one never trades a copy in for a
 // smaller one, a height change is none (iOS's URL bar on scroll), and the
-// observer's first call only notes the width. el._ww holds the watch, one
-// per element.
+// observer's first call only notes the width. Hidden (display: none, width
+// 0), the width it comes back at is compared afresh: a turn hidden within
+// the wait still counts once shown. el._ww holds the watch, one per element.
 const REPICK_MS = 300;
 function watchWidth(el, grew) {
   if (!el || el._ww || !window.ResizeObserver) return;
   const s = el._ww = { w: 0, last: 0, t: 0 };
   new ResizeObserver(() => {
     const w = el.clientWidth;
-    if (!w || w === s.last) return;            // hidden (display: none), or only its height changed
+    if (!w) { s.last = 0; return; }            // hidden (display: none)
+    if (w === s.last) return;                  // only its height changed
     s.last = w;
     if (!s.w) { s.w = w; return; }             // its first width: nothing to compare with
     clearTimeout(s.t);
@@ -5711,7 +5713,7 @@ function openLightbox() {
   heroCancel(host && host.querySelector(".heroimg"));
   const lb = ensureLightbox();
   lb.hidden = false;
-  watchWidth(lb, lbRepick);
+  watchWidth(lb.querySelector(".lbimg"), lbRepick);
   document.body.style.overflow = "hidden";
   document.addEventListener("keydown", lbKey);
   lbTakeFocus(lb);
@@ -5726,7 +5728,7 @@ function openLightboxSingle(photo, have) {
   heroCancel(host && host.querySelector(".heroimg"));     // as openLightbox: nothing loads behind the viewer
   const lb = ensureLightbox();
   lb.hidden = false;
-  watchWidth(lb, lbRepick);
+  watchWidth(lb.querySelector(".lbimg"), lbRepick);
   document.body.style.overflow = "hidden";
   document.addEventListener("keydown", lbKey);
   const img = lb.querySelector(".lbimg");
@@ -5829,8 +5831,12 @@ function syncLightbox() {
   const multi = heroUrls.length > 1;
   lb.querySelectorAll(".lbnav").forEach((b) => { b.style.display = multi ? "" : "none"; });
 }
-// The open viewer grown wider (watchWidth: a phone turned sideways, the
-// window widened): the photo on show asks the screen's size again, up to the
+// The open viewer's photo drawn wider (watchWidth on .lbimg, the box lbFit
+// gives it: min(94vw, 90vh x its shape, its original)): a phone turned
+// either way, a window widened, or made taller for a photo its height
+// holds (a portrait turned upright: Elizabeth Tower from 196 CSS px to 367,
+// its 960 to 1280; watching #lightbox, the screen, saw only a wider
+// screen). The photo on show asks the screen's size again, up to the
 // original's width, swapped in when decoded, only where it holds more of the
 // photo than the copy shown (photoSwap). Never on a lean connection; a size
 // that failed is never asked again (the carousel's list, or a single
@@ -5999,10 +6005,13 @@ function photoSwap(img, p, urls, have, still, opt) {
     if (i >= todo.length) { ctl.im = null; return; }
     const im = ctl.im = new Image();
     ctl.u = todo[i];
+    // Never over a copy that holds more: the viewer's fallback (lbFallback)
+    // can draw the API's 1920 while a 960 started from the row's 330 is on
+    // its way (that 330 failed: 330, 1920, then 960 on screen).
     const show = () => {
       if (ctl.im !== im) return;
       ctl.im = null;
-      if (still()) img.src = todo[i];
+      if (still() && photoDetail(p, todo[i]) > photoDetail(p, img.getAttribute("src"))) img.src = todo[i];
     };
     im.onload = () => { if (typeof im.decode === "function") im.decode().then(show, show); else show(); };
     im.onerror = () => { if (ctl.im !== im) return; if (bad) bad.push(todo[i]); next(i + 1); };
@@ -14270,7 +14279,12 @@ function loadActivityThumbs(iso) {
     img.alt = (place || "Photo") + " — open the photo viewer";
     img.title = "view photo";
     img.tabIndex = 0; img.setAttribute("role", "button");
-    img.onerror = () => { img.onerror = () => { img.remove(); none(slot); }; img.src = p.thumb; };
+    // A thumb that fails tries the API's own URL (photoHeld: its 1920 thumb,
+    // or an unscaled original's 1280/960 step), the raw file only where it
+    // is 960px or less (Madagascar's 1916px lemur is 6.8 MB, for an 84px
+    // slot), else the slot shows its emoji.
+    const back = [photoHeld(p), p.w > 960 ? "" : p.thumb].filter((u, k, a) => u && u !== small && a.indexOf(u) === k);
+    img.onerror = () => { const u = back.shift(); if (u) img.src = u; else { img.onerror = null; img.remove(); none(slot); } };
     // It fades in over the slot's tint once it has loaded (styles.css).
     img.onload = () => img.classList.add("in");
     img.src = small;

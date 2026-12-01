@@ -150,6 +150,24 @@ builder, in that form and rewritten to the old one:
     host; an original itself stays on upload;
   * PHOTO_BAD reads the URL without its utm tail (a tail naming
     www.wikidata.org or a location_map campaign kept out good photos).
+
+Review fixes (round 21 review, 2026-12-01):
+  * the viewer's watch is on its photo (.lbimg, the box lbFit draws: min(94vw,
+    90vh x its shape, its original)), not on #lightbox (the screen): a
+    portrait turned upright (Elizabeth Tower 197 -> 367 CSS px: 960 -> 1280)
+    and a desktop window made taller (a 3:2 photo 675 -> 1203: 1920 -> 3840)
+    draw it wider on a screen no wider; the check stays width-only;
+  * every re-pick case runs again on the new URL form (thumbs on
+    thumb.wikimedia.org, originals and unscaled files on upload, utm tails),
+    with the same picks; photoDetail is asserted on new-form URLs (misread,
+    every sharpen and re-pick stops silently); a pinned file's full-size link
+    is the original, not the thumb; a viewer size that failed is never asked
+    again by its re-pick (the open's own list, the carousel's);
+  * a box hidden within the re-pick's wait (a tab switched away) and shown
+    again at its turned width still counts;
+  * photoSwap never draws a copy holding less than the one on screen: the
+    things-to-do viewer whose row thumb failed showed the API's 1920, then
+    the 960 asked from the 330 landed over it.
 """
 import json
 import os
@@ -238,6 +256,11 @@ loadPhotoCredits = function () { return Promise.resolve(); };
 const U = "https://upload.wikimedia.org/wikipedia/commons/";
 const big = (n, ow, ar) => ({ thumb: U + "thumb/a/ab/" + n + "/1920px-" + n, full: U + "a/ab/" + n, file: n, ow: ow, ar: ar || 1.5 });
 const small = (n, ow, ar) => ({ thumb: U + "a/ab/" + n, full: U + "a/ab/" + n, file: n, w: ow, ow: ow, ar: ar || 1.5 });
+// The same photos in Wikimedia's new URL form (round 21): the API's thumb on thumb.wikimedia.org, an original (and a
+// file handed back unscaled) on upload.wikimedia.org, each with its utm_* tail, as the live answers of 2026-11-30.
+const NTH = "https://thumb.wikimedia.org/wikipedia/commons/", NQ = "?utm_source=en.wikipedia.org&utm_campaign=api&utm_content=";
+const bigN = (n, ow, ar) => ({ ...big(n, ow, ar), thumb: NTH + "thumb/a/ab/" + n + "/1920px-" + n + NQ + "thumbnail", full: U + "a/ab/" + n + NQ + "original" });
+const smallN = (n, ow, ar) => ({ ...small(n, ow, ar), thumb: U + "a/ab/" + n + NQ + "thumbnail_unscaled", full: U + "a/ab/" + n + NQ + "original" });
 const px = (u) => { const m = /\/(?:[a-z]+-)?(?:page\d+-)?(\d+)px-[^/]*$/.exec(String(u).split("?")[0]); return m ? +m[1] : (u ? "orig" : null); };
 const scr = (w, h, dpr) => { window.innerWidth = w; window.innerHeight = h; window.devicePixelRatio = dpr; };
 const out = {};
@@ -372,7 +395,7 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
   const heroParts = {};
   heroHost.querySelector = (q) => (q === ".heroimg" ? heroImg : (heroParts[q] || (heroParts[q] = __mkEl())));
   scr(1512, 860, 2); heroHost.clientWidth = 1158;
-  const s1 = big("Luxor.jpg", 5650), s2 = big("Giza.jpg", 10104, 3.2), s3 = small("Gate.jpg", 1920);
+  let s1 = big("Luxor.jpg", 5650), s2 = big("Giza.jpg", 10104, 3.2), s3 = small("Gate.jpg", 1920);
   heroUrls = [s1, s2, s3]; heroIdx = 0; ccGuideIso = "EG";
   T("hero", () => {
     LOADS.length = 0; showHero();
@@ -652,7 +675,7 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
   });
 
   // --- re-pick on a bigger box (round 21): a phone turned sideways, a window widened ---------------------
-  const RP = [];               // every URL the re-pick cases ask
+  const RPS = {};              // every URL the re-pick cases ask, by pass ("" the old form, "N" the new)
   const settle = (el, w) => { el.clientWidth = w; resized(el); flush(); };    // the observer notes the width
   T("watchWidth", () => {      // the watcher itself: its first call notes the width, a height change is none, a storm settles once
     const el = __mkEl(), hits = [], f = () => hits.push(el.clientWidth);
@@ -667,9 +690,23 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     const back = hits.slice();
     el.clientWidth = 1200; resized(el); el.clientWidth = 800; resized(el); flush();              // wider and back within the wait: nothing
     watchWidth(el, f); flush();                                                                   // a second call adds no second observer
-    return { first, height, storm, timers, shrink, back, there: hits.length, twice: ROS.filter((o) => o.els.indexOf(el) >= 0).length };
+    const there = hits.length;
+    // a turn hidden within the wait (its tab switched away), shown again at the turned width: it counts, once
+    el.clientWidth = 360; resized(el); flush(); const pre = hits.length;
+    el.clientWidth = 802; resized(el); el.clientWidth = 0; resized(el); flush();                 // the wait ends while it is hidden
+    el.clientWidth = 802; resized(el); flush(); el.clientHeight = 300; resized(el); flush();
+    return { first, height, storm, timers, shrink, back, there, twice: ROS.filter((o) => o.els.indexOf(el) >= 0).length, hidden: hits.slice(pre) };
   });
-  T("repickDesk", () => {      // a desktop window loaded narrow (a 640px box at 2x) then widened
+  // The viewer's photo as lbFit draws it on this screen, min(94vw, 90vh x its shape, its original): .lbimg's width,
+  // what the viewer's watch sees (0 once the viewer is shut: display: none).
+  const lbDraw = () => { const p = lbSingle || heroUrls[heroIdx], ow = photoOW(p);
+    return lb.hidden ? 0 : Math.round(Math.min(window.innerWidth * 0.94, p.ar ? window.innerHeight * 0.9 * p.ar : Infinity, ow || Infinity)); };
+  const lbTurn = () => { lbImg.clientWidth = lbDraw(); resized(lbImg); };
+  // The re-pick cases, run on the old URL form (sfx "", big/small) and again on the new one (sfx "N", bigN/smallN:
+  // s1-s3 swapped for their new-form twins): the same picks either way.
+  const repickCases = (sfx, B) => {
+  const RP = RPS[sfx] = [];
+  T("repickDesk" + sfx, () => {      // a desktop window loaded narrow (a 640px box at 2x) then widened
     desk(); heroUrls = [s1, s3, s2]; heroImg._shown = false; heroImg._bad = null; scr(1280, 800, 2);
     settle(heroHost, 640); heroImg._photo = heroImg._pre = null; LOADS.length = 0;
     showHero(); flush(); RP.push(...LOADS);
@@ -683,7 +720,7 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     LOADS.length = 0; heroStep(1); const tapNow = LOADS.map(tg); flush(); RP.push(...LOADS);
     return { before, grown, shrink, again, tap: { now: tapNow, asked: uniq(LOADS).map(tg), shown: tg(heroImg.src) } };
   });
-  T("repickPhone", () => {     // a 3x phone turned sideways (390x844 -> 844x390: a 360x220 box -> 802x300) and back
+  T("repickPhone" + sfx, () => {     // a 3x phone turned sideways (390x844 -> 844x390: a 360x220 box -> 802x300) and back
     phone(360, 220, [s1, s2, s3]); settle(heroHost, 360);
     showHero(); flush(); RP.push(...LOADS);
     const before = { asked: uniq(LOADS).map(tg), shown: tg(heroImg.src) };
@@ -698,7 +735,7 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     LOADS.length = 0; scr(390, 844, 3); heroHost.clientWidth = 360; heroImg.clientHeight = 220; resized(heroHost); flush();
     return { before, turned, tap, back: LOADS.map(tg) };
   });
-  T("repickWarm", () => {      // the next slide warmed upright at a size too small sideways: shown at once on a tap, then sharpened
+  T("repickWarm" + sfx, () => {      // the next slide warmed upright at a size too small sideways: shown at once on a tap, then sharpened
     phone(360, 220, [s2, s1, s3]); settle(heroHost, 360);
     showHero(); flush(); RP.push(...LOADS);
     const before = { asked: uniq(LOADS).map(tg), shown: tg(heroImg.src) };
@@ -709,7 +746,7 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     return { before, turned, tap: { now: tapNow, asked: uniq(LOADS).map(tg), shown: tg(heroImg.src),
              order: at("ask Gate@1920") > 0 && at("ask Gate@1920") < at("ask Luxor@1920") } };
   });
-  T("repickStorm", () => {     // a rotation storm (several widths before it settles): one wait, one request
+  T("repickStorm" + sfx, () => {     // a rotation storm (several widths before it settles): one wait, one request
     phone(360, 220, [s1, s2, s3]); settle(heroHost, 360);
     showHero(); flush(); LOADS.length = 0; EV.length = 0;
     scr(844, 390, 3); heroImg.clientHeight = 300;
@@ -717,7 +754,7 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     flush(); RP.push(...LOADS);
     return { asked: uniq(LOADS).map(tg), shown: tg(heroImg.src), fired: EV.filter((e) => /^timer/.test(e)) };
   });
-  T("repickEarly", () => {     // turned sideways before the first copy is in: nothing more is asked until it has loaded
+  T("repickEarly" + sfx, () => {     // turned sideways before the first copy is in: nothing more is asked until it has loaded
     phone(360, 220, [s1, s2, s3]); settle(heroHost, 360);
     const f = photoAt(s1, 360, "first"); HOLD[f] = 1;
     showHero(); flush();
@@ -726,7 +763,7 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     release(f); flush(); RP.push(...LOADS);
     return { held, asked: uniq(LOADS).map(tg), shown: tg(heroImg.src), first: tg(f), frozen: f === oldHero(s1, 360, 3) };
   });
-  T("repickMidSlide", () => {  // a slide change while the re-pick's copy is on its way: dropped, never drawn on the next slide
+  T("repickMidSlide" + sfx, () => {  // a slide change while the re-pick's copy is on its way: dropped, never drawn on the next slide
     phone(360, 220, [s1, s2, s3]); settle(heroHost, 360); showHero(); flush();
     scr(844, 390, 3); heroImg.clientHeight = 300;
     const want = (heroHost.clientWidth = 802, heroSrc(0)); HOLD[want] = 1;
@@ -736,7 +773,7 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     release(want); delete HOLD[want]; flush(); RP.push(...LOADS);
     return { asked, cancelled, shown: tg(heroImg.src), luxorOn: /Luxor/.test(heroImg.src) };
   });
-  T("repickInFlight", () => {  // a sharper copy on its way when the box grows: a smaller one is dropped for the bigger ask, one as big is left to land
+  T("repickInFlight" + sfx, () => {  // a sharper copy on its way when the box grows: a smaller one is dropped for the bigger ask, one as big is left to land
     phone(360, 220, [s1, s2, s3]); settle(heroHost, 360);
     const up = photoAt(s1, 360, "hero"); HOLD[up] = 1;           // the upright sharp copy (1280), still loading
     showHero(); flush();
@@ -753,7 +790,7 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     release(sharp); delete HOLD[sharp]; flush(); r.desk.shown = tg(heroImg.src);
     return r;
   });
-  T("repickFail", () => {      // the re-pick's size fails: what is shown stays, and that size is never asked again
+  T("repickFail" + sfx, () => {      // the re-pick's size fails: what is shown stays, and that size is never asked again
     phone(360, 220, [s1, s2, s3]); settle(heroHost, 360); showHero(); flush();
     scr(844, 390, 3); heroImg.clientHeight = 300; heroHost.clientWidth = 802;
     const want = heroSrc(0); FAIL[want] = 1; LOADS.length = 0;
@@ -764,7 +801,7 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     delete FAIL[want];
     return { want: tg(want), n: LOADS.filter((u) => u === want).length, shown, after: tg(heroImg.src), broken: !heroImg.src };
   });
-  T("repickLean", () => {      // Save-Data or a 3G link: turning or widening asks nothing
+  T("repickLean" + sfx, () => {      // Save-Data or a 3G link: turning or widening asks nothing
     const r = {};
     for (const [k, c] of [["save", { saveData: true }], ["3g", { effectiveType: "3g" }]]) {
       phone(360, 220, [s1, s2, s3]); settle(heroHost, 360); navigator.connection = c;
@@ -775,33 +812,81 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
       heroHost.clientWidth = 982; resized(heroHost); flush();
       const deskAsk = LOADS.map(tg);
       phone(360, 220, [s1, s2, s3]); settle(heroHost, 360); showHero(); flush();
-      lb.clientWidth = 390; openLightbox(); flush(); settle(lb, 390); LOADS.length = 0;
-      scr(844, 390, 3); lb.clientWidth = 844; resized(lb); flush();
+      openLightbox(); lbTurn(); flush(); LOADS.length = 0;
+      scr(844, 390, 3); lbTurn(); flush();
       r[k] = { phone: phoneAsk, desk: deskAsk, viewer: LOADS.map(tg) };
-      closeLightbox(); flush(); lb.clientWidth = 0; resized(lb);
+      closeLightbox(); flush(); lbTurn();
       navigator.connection = undefined;
     }
     return r;
   });
-  T("repickViewer", () => {    // the viewer open while the phone turns: the viewer asks its bigger copy, the carousel waits for it to close
+  T("repickViewer" + sfx, () => {    // the viewer open while the phone turns: the viewer asks its bigger copy, the carousel waits for it to close
     phone(360, 220, [s1, s2, s3]); settle(heroHost, 360); showHero(); flush();
-    lb.clientWidth = 390; openLightbox(); flush(); settle(lb, 390);
+    openLightbox(); lbTurn(); flush();
     const open = tg(lbImg.src);
     LOADS.length = 0;
-    scr(844, 390, 3); lb.clientWidth = 844; resized(lb); heroHost.clientWidth = 802; heroImg.clientHeight = 300; resized(heroHost); flush(); RP.push(...LOADS);
+    scr(844, 390, 3); lbTurn(); heroHost.clientWidth = 802; heroImg.clientHeight = 300; resized(heroHost); flush(); RP.push(...LOADS);
     const turned = { asked: uniq(LOADS).map(tg), viewer: tg(lbImg.src), carousel: tg(heroImg.src) };
     LOADS.length = 0; closeLightbox(); flush(); RP.push(...LOADS);
     const closed = { asked: uniq(LOADS).map(tg), carousel: tg(heroImg.src) };
     // the things-to-do viewer turned too: up to the screen's size, once
-    scr(390, 844, 3); lb.clientWidth = 0; resized(lb);
-    const act = big("Sphinx.jpg", 3872); lb.clientWidth = 390; openLightboxSingle(act); flush(); settle(lb, 390);
+    scr(390, 844, 3); lbTurn();
+    const act = B("Sphinx.jpg", 3872); openLightboxSingle(act); lbTurn(); flush();
     const single0 = tg(lbImg.src);
-    LOADS.length = 0; scr(844, 390, 3); lb.clientWidth = 844; resized(lb); flush(); RP.push(...LOADS);
+    LOADS.length = 0; scr(844, 390, 3); lbTurn(); flush(); RP.push(...LOADS);
     const single = { start: single0, asked: uniq(LOADS).map(tg), shown: tg(lbImg.src) };
-    closeLightbox(); flush(); lb.clientWidth = 0; resized(lb);
+    closeLightbox(); flush(); lbTurn();
     return { open, turned, closed, single };
   });
-  T("repickSteps", () => RP.filter((u) => u && !STEPS.has(px(u))).map(tg));
+  T("repickViewerTall" + sfx, () => {   // the viewer's photo drawn wider on a screen no wider: a portrait turned upright, a window made taller
+    const r = {}, tower = B("Tower.jpg", 4347, 0.56), torii = B("Torii.jpg", 5765, 1.5);
+    // Elizabeth Tower (its height holds it in the viewer): 197 CSS px across at 844x390@3 (its 960), 367 upright (1280)
+    phone(802, 300, [s1, s2, s3], 844, 390); settle(heroHost, 802); showHero(); flush();
+    openLightboxSingle(tower); lbTurn(); flush();
+    const start = { w: lbImg.clientWidth, shown: tg(lbImg.src) }; LOADS.length = 0;
+    scr(390, 844, 3); lbTurn(); flush(); RP.push(...LOADS);
+    r.upright = { start, w: lbImg.clientWidth, asked: uniq(LOADS).map(tg), shown: tg(lbImg.src) };
+    closeLightbox(); flush(); lbTurn();
+    // a desktop window made taller, 1280x500 -> 1280x1000 at 2x: a 3:2 photo from 675 CSS px (its 1920) to 1203 (3840)
+    desk(); scr(1280, 500, 2); settle(heroHost, 1158); showHero(); flush();
+    openLightboxSingle(torii); lbTurn(); flush();
+    const start2 = { w: lbImg.clientWidth, shown: tg(lbImg.src) }; LOADS.length = 0;
+    scr(1280, 1000, 2); lbTurn(); flush(); RP.push(...LOADS);
+    r.taller = { start: start2, w: lbImg.clientWidth, asked: uniq(LOADS).map(tg), shown: tg(lbImg.src) };
+    LOADS.length = 0; scr(1280, 500, 2); lbTurn(); flush(); r.shorter = LOADS.map(tg);
+    closeLightbox(); flush(); lbTurn();
+    return r;
+  });
+  T("repickViewerBad" + sfx, () => {    // the viewer's bigger copy and the API's own URL fail: each asked once, what is shown stays
+    const r = {}, tower = B("Tower.jpg", 4347, 0.56);
+    // a things-to-do photo (the open's own list, lb._sbad): upright, sideways, upright again
+    phone(802, 300, [s1, s2, s3], 844, 390); settle(heroHost, 802); showHero(); flush();
+    openLightboxSingle(tower); lbTurn(); flush();
+    scr(390, 844, 3); const want = viewerSrc(tower), held = photoHeld(tower); FAIL[want] = FAIL[held] = 1; LOADS.length = 0;
+    lbTurn(); flush(); scr(844, 390, 3); lbTurn(); flush(); scr(390, 844, 3); lbTurn(); flush();
+    r.single = { want: tg(want), n: LOADS.filter((u) => u === want).length, nHeld: LOADS.filter((u) => u === held).length, shown: tg(lbImg.src) };
+    delete FAIL[want]; delete FAIL[held]; closeLightbox(); flush(); lbTurn();
+    // the carousel's viewer (the carousel's list, img._bad): a window widened, 640 -> 1280 at 2x, narrowed, widened again
+    desk(); heroImg._bad = null; scr(640, 800, 2); settle(heroHost, 598); heroImg._photo = heroImg._pre = null; showHero(); flush();
+    openLightbox(); lbTurn(); flush();
+    scr(1280, 800, 2); const w2 = viewerSrc(s1), h2 = photoHeld(s1); FAIL[w2] = FAIL[h2] = 1; LOADS.length = 0;
+    lbTurn(); flush(); scr(640, 800, 2); lbTurn(); flush(); scr(1280, 800, 2); lbTurn(); flush();
+    r.carousel = { want: tg(w2), n: LOADS.filter((u) => u === w2).length, nHeld: LOADS.filter((u) => u === h2).length, shown: tg(lbImg.src) };
+    delete FAIL[w2]; delete FAIL[h2]; closeLightbox(); flush(); lbTurn();
+    return r;
+  });
+  T("repickSteps" + sfx, () => RP.filter((u) => u && !STEPS.has(px(u))).map(tg));
+  };
+  repickCases("", big);
+  // the new form: thumbs on thumb.wikimedia.org, originals on upload, utm tails on both
+  const olds = [s1, s2, s3];
+  s1 = bigN("Luxor.jpg", 5650); s2 = bigN("Giza.jpg", 10104, 3.2); s3 = smallN("Gate.jpg", 1920);
+  repickCases("N", bigN);
+  [s1, s2, s3] = olds;
+  // every URL the new-form pass asks: a /thumb/ step on thumb.wikimedia.org, an original on upload, each with its tail
+  T("repickFormN", () => RPS.N.filter((u) => u && (!/[?]utm_source=en\.wikipedia\.org&utm_campaign=api&utm_content=[a-z_]+$/.test(u)
+    || (/\/thumb\//.test(u) ? !/^https:\/\/thumb\.wikimedia\.org\//.test(u) : !/^https:\/\/upload\.wikimedia\.org\//.test(u)))).map((u) => u.slice(0, 120)));
+  T("repickFormNn", () => RPS.N.filter((u) => u).length);
   scr(1512, 860, 2); settle(heroHost, 1158);
   desk();
 
@@ -836,6 +921,13 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     const sm = wmThumbAt(act.thumb, 330, act.w); FAIL[viewerSrc(act)] = 1; FAIL[act.thumb] = 1;
     openLightboxSingle(act); flush(); const end = lbImg.src; delete FAIL[viewerSrc(act)]; delete FAIL[act.thumb]; closeLightbox();
     return { stays: end === sm, px: px(end) };
+  });
+  T("singleHeldFirst", () => {   // the row's 330 fails: the API's 1920 shown in its place is never traded for the 960 on its way
+    scr(844, 390, 3); const tower = big("Tower.jpg", 4347, 0.56), sm = wmThumbAt(tower.thumb, 330, tower.w);
+    FAIL[sm] = 1; LOADS.length = 0; openLightboxSingle(tower); flush();
+    const r = { asked: LOADS.map(tg), shown: tg(lbImg.src) };
+    delete FAIL[sm]; closeLightbox(); flush(); scr(1512, 860, 2);
+    return r;
   });
   T("singleRow", () => {   // the row's own thumb, as drawn, is the one shown first
     const row = U + "thumb/a/ab/Sphinx.jpg/500px-Sphinx.jpg";
@@ -887,7 +979,8 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     const wd = { giza: await wikiIconic("Giza tail"), juba: await wikiIconic("Juba tail"), kubu: await wikiIconic({ file: "Kubu tail.jpg", label: "x" }),
                  map: await wikiIconic("Egypt map") };
     CRED.tail = { giza: !!(wd.giza && /wikidata/.test(wd.giza.thumb)), juba: !!(wd.juba && /location_map/.test(wd.juba.full)),
-                  kubu: !!(wd.kubu && /wikidata/.test(wd.kubu.full)), fullKept: !!(wd.giza && wd.giza.full !== wd.giza.thumb), map: wd.map };
+                  kubu: !!(wd.kubu && /wikidata/.test(wd.kubu.full) && wd.kubu.full !== wd.kubu.thumb && /utm_content=original$/.test(wd.kubu.full)),
+                  fullKept: !!(wd.giza && wd.giza.full !== wd.giza.thumb), map: wd.map };
     ["Giza tail", "Juba tail", "File:Kubu tail.jpg", "Egypt map"].forEach((t) => { delete ANSWERS[t]; });
   } catch (e) { out.forms = { error: String(e && e.stack || e) }; }
   T("forms", () => {
@@ -946,6 +1039,11 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     r.kept = {};
     for (const k in g) r.kept[k] = [g[k].w || 0, g[k].ow || 0, Math.round((g[k].ar || 0) * 1000) / 1000, g[k].file, host(g[k].thumb), host(g[k].full)];
     r.picks = { gizaHero, juHeld, viHeld, fiHero, kubuHero, tiffAt, cJubaAt };
+    // photoDetail past the utm tail: the step a URL holds (capped by the original), the original's width for an original
+    r.detail = { gizaThumb: photoDetail(g.giza, g.giza.thumb), giza3840: photoDetail(g.giza, gizaHero), gizaFull: photoDetail(g.giza, g.giza.full),
+                 juba: photoDetail(g.juba, g.juba.thumb), juHeld: photoDetail(g.juba, juHeld), viHeld: photoDetail(g.vilnius, viHeld),
+                 kubu: photoDetail(g.kubu, kubuHero), tiff: photoDetail(g.tiff, tiffAt), cJuba: photoDetail(g.cjuba, cJubaAt),
+                 old: photoDetail(FORM.old.giza, FORM.old.giza.thumb) };
     r.cred = { same: JSON.stringify(CRED.new) === JSON.stringify(CRED.old), giza: CRED.new.giza, html: CRED.new.html, iconic: CRED.new.iconic, iconicOld: CRED.old.iconic };
     r.tail = CRED.tail;
     return r;
@@ -1236,10 +1334,12 @@ results.append(ok(js.get("iconic") == [U + "thumb/a/ab/Luxor_Temple.jpg/1920px-L
                   "iconicPhotos keeps the API's URLs; heroThumb is gone (%s)" % js.get("iconic")))
 # --- re-pick on a bigger box (round 21) ---------------------------------------------------------------------
 ww = g("watchWidth")
-results.append(ok(ww == {"first": 0, "height": 0, "storm": [900], "timers": ["timer300"], "shrink": 1, "back": [900, 800], "there": 2, "twice": 1},
+results.append(ok(ww == {"first": 0, "height": 0, "storm": [900], "timers": ["timer300"], "shrink": 1, "back": [900, 800], "there": 2, "twice": 1,
+                        "hidden": [802]},
                   "the width watcher: its first call only notes the width, a height change (iOS's URL bar) is none, a storm of widths "
                   "settles once (300ms after the last) at the width it ends on, a shrink is nothing, a box hidden and back wider counts, "
-                  "wider and back within the wait is nothing, one observer per element (%s)" % ww))
+                  "wider and back within the wait is nothing, one observer per element; a turn hidden within the wait (a tab switched "
+                  "away) still counts once shown, once (%s)" % ww))
 rd = g("repickDesk")
 results.append(ok(rd.get("before") == {"asked": ["Luxor@1280", "Gate@1280"], "shown": "Luxor@1280"}
                   and rd.get("grown") == {"early": 0, "asked": ["Luxor@1920"], "shown": "Luxor@1920"} and rd.get("shrink") == 0
@@ -1289,6 +1389,11 @@ results.append(ok(ri.get("before") == ["Luxor@960", "Giza@3840", "Luxor@1280"]
                   and ri.get("desk") == {"asked": [], "shown": "Luxor@3840"},
                   "the box grows while a sharper copy is on its way: an upright 1280 is dropped (its load cancelled, never drawn, "
                   "even once it lands) for the sideways 1920, swapped in; a desktop's 3840 that still holds what a wider box needs is left to land, nothing asked beside it (%s)" % ri))
+hf = g("singleHeldFirst")
+results.append(ok(hf == {"asked": ["Tower@330", "Tower@960", "Tower@1920"], "shown": "Tower@1920"},
+                  "the things-to-do viewer whose row thumb fails: the API's 1920 drawn in its place stays, the 960 asked from the "
+                  "330 lands on nothing smaller (photoSwap never draws a copy holding less than the one shown: it used to go 330, "
+                  "1920, then 960) (%s)" % hf))
 rv = g("repickViewer")
 results.append(ok(rv.get("open") == "Luxor@1280" and rv.get("turned") == {"asked": ["Luxor@1920"], "viewer": "Luxor@1920", "carousel": "Luxor@1280"}
                   and rv.get("closed") == {"asked": ["Luxor@1920"], "carousel": "Luxor@1920"},
@@ -1296,7 +1401,36 @@ results.append(ok(rv.get("open") == "Luxor@1280" and rv.get("turned") == {"asked
                   "the carousel behind waits, and closing the viewer gives it the same copy (%s)" % rv))
 results.append(ok(rv.get("single") == {"start": "Sphinx@1280", "asked": ["Sphinx@1920"], "shown": "Sphinx@1920"},
                   "a things-to-do photo's viewer turned too: its sideways size, once (%s)" % rv.get("single")))
-results.append(ok(js.get("repickSteps") == [], "every URL the re-pick cases ask is a thumbnail step (%s)" % js.get("repickSteps")))
+vt = g("repickViewerTall")
+results.append(ok(vt.get("upright") == {"start": {"w": 197, "shown": "Tower@960"}, "w": 367, "asked": ["Tower@1280"], "shown": "Tower@1280"},
+                  "a portrait in the things-to-do viewer, the phone turned upright (Elizabeth Tower, ar 0.56: 197 CSS px across "
+                  "sideways, 367 upright, the screen narrower): the viewer's photo is drawn wider, so it asks its 1280 for 1100 "
+                  "device px and swaps it in (the watch is on .lbimg, lbFit's box; on #lightbox, the screen, it asked nothing) (%s)"
+                  % vt.get("upright")))
+results.append(ok(vt.get("taller") == {"start": {"w": 675, "shown": "Torii@1920"}, "w": 1203, "asked": ["Torii@3840"], "shown": "Torii@3840"}
+                  and vt.get("shorter") == [],
+                  "a desktop window made taller (1280x500 -> 1280x1000 at 2x, the same width): a 3:2 photo its height held grows "
+                  "from 675 CSS px to 1203, so its 3840 for 2406 device px; shorter again asks nothing (%s)"
+                  % {k: vt.get(k) for k in ("taller", "shorter")}))
+vb = g("repickViewerBad")
+results.append(ok(vb.get("single") == {"want": "Tower@1280", "n": 1, "nHeld": 1, "shown": "Tower@960"}
+                  and vb.get("carousel") == {"want": "Luxor@3840", "n": 1, "nHeld": 1, "shown": "Luxor@1280"},
+                  "the viewer's bigger copy and the API's own URL failing (a things-to-do photo turned upright, sideways, upright "
+                  "again; the carousel's viewer widened, narrowed, widened again): each asked once, never again (the open's own "
+                  "list, the carousel's), what is shown stays (%s)" % vb))
+SUITE = ("repickDesk", "repickPhone", "repickWarm", "repickStorm", "repickEarly", "repickMidSlide", "repickInFlight", "repickFail",
+         "repickLean", "repickViewer", "repickViewerTall", "repickViewerBad")
+diff = {k: (js.get(k), js.get(k + "N")) for k in SUITE if js.get(k) != js.get(k + "N") or not js.get(k)}
+results.append(ok(not diff,
+                  "every re-pick case run again on Wikimedia's new URL form (thumbs on thumb.wikimedia.org, originals and files "
+                  "handed back unscaled on upload, utm tails on both): the same copies asked, swapped in and drawn, case by case "
+                  "(photoDetail reads a step past a utm tail: misread, the sharp copy and every re-pick would stop) (%s)"
+                  % json.dumps(diff)[:900]))
+results.append(ok(js.get("repickFormN") == [] and (js.get("repickFormNn") or 0) > 20,
+                  "and every one of its %s URLs keeps its tail, a /thumb/ step on thumb.wikimedia.org, an original on upload "
+                  "(%s)" % (js.get("repickFormNn"), js.get("repickFormN"))))
+results.append(ok(js.get("repickSteps") == [] and js.get("repickStepsN") == [],
+                  "every URL the re-pick cases ask is a thumbnail step (%s)" % [js.get("repickSteps"), js.get("repickStepsN")]))
 
 # --- Wikimedia's new URL form (the live answers of 2026-11-30) and the old form -------------------------------
 fm = g("forms")
@@ -1350,6 +1484,12 @@ results.append(ok(pk.get("gizaHero") == TH + "thumb/9/96/Pyramids_of_the_Giza_Ne
                   "Vilnius's (1800px) 1280, /thumb/ steps of the unscaled originals on thumb.wikimedia.org (upload's thumbs lost "
                   "their rate-limit exception on 2026-11-23, and its cache for them is a colder one), their thumbnail_unscaled tail kept; Helsinki Cathedral's PNG 1920; a pinned Commons "
                   "JPEG's 3840; the TIFF's lossy-page1-1280 on a 3x phone; Commons' unscaled Juba at its 1280 step (%s)" % pk))
+dt = fm.get("detail") or {}
+results.append(ok(dt == {"gizaThumb": 1920, "giza3840": 3840, "gizaFull": 10104, "juba": 1024, "juHeld": 960, "viHeld": 1280,
+                         "kubu": 2399, "tiff": 1280, "cJuba": 1024, "old": 1920},
+                  "photoDetail reads a new-form URL's step past its utm tail (Giza's 1920 thumb 1920, its 3840 3840, its original "
+                  "10104; Juba's unscaled original 1024, its 960 step 960; a pinned Commons 3840 capped by its 2399px file; the "
+                  "TIFF's lossy-page1-1280 1280), as the old form's: the sharp copy and every re-pick decide on it (%s)" % dt))
 cr = fm.get("cred") or {}
 results.append(ok(cr.get("same") is True and (cr.get("giza") or {}).get("page") == "https://commons.wikimedia.org/wiki/File:Pyramids_of_the_Giza_Necropolis.jpg"
                   and (cr.get("giza") or {}).get("artist") == "KennyOMG" and (cr.get("giza") or {}).get("lic") == "CC BY-SA 4.0"

@@ -21,7 +21,13 @@
 // or on the other host, is served from the cache and old mode needs no live request (stats.offline 0
 // under WC_OFFLINE=1). cacheKey(url) is that lookup, for a harness that serves cached images itself
 // (by key) instead of through enableWikiCache. stats.apiNew / stats.apiOld count the API answers served
-// in each form (one with no image URL counts in neither); stats.norm the images found by file path.
+// in each form (one with no image URL counts in neither); stats.norm the images found by file path, and
+// stats.cross those of them found on the other host (a /thumb/ step only: an old-form upload.wikimedia.org
+// step, or a step built from an unscaled original on thumb.wikimedia.org).
+// An original (a path with no /thumb/) asked on thumb.wikimedia.org is answered as live answers it, a 301
+// to Commons' front page (2026-12-01: the Juba bridge original there), so the page shows a broken image:
+// never the cached upload.wikimedia.org copy, which would hide that break (stats.thumbOrig counts them;
+// the front page it points to is a local stub, never fetched).
 import fs from 'node:fs'; import crypto from 'node:crypto'; import os from 'node:os'; import path from 'node:path';
 const DIR = (process.env.WC_DIR || path.join(os.tmpdir(), 'wg-wikicache')) + '/';
 fs.mkdirSync(DIR, { recursive: true });
@@ -29,13 +35,19 @@ export const FORM = process.env.WC_FORM === 'old' ? 'old' : 'new';
 const UA = 'WanderGrade-dev/1.0 (hello@wandergrade.com)';
 const KEEP = ['content-type', 'access-control-allow-origin', 'cache-control', 'last-modified', 'etag'];
 let chain = Promise.resolve();
-export const stats = { hit: 0, miss: 0, fail: 0, offline: 0, norm: 0, apiNew: 0, apiOld: 0 };
+export const stats = { hit: 0, miss: 0, fail: 0, offline: 0, norm: 0, cross: 0, thumbOrig: 0, apiNew: 0, apiOld: 0 };
 const sha1 = (s) => crypto.createHash('sha1').update(s).digest('hex');
 const have = (key) => fs.existsSync(DIR + key + '.json') && fs.existsSync(DIR + key + '.bin');
 const IMG = /^https?:\/\/(?:upload|thumb)\.wikimedia\.org(\/[^?#]*)/;
 // An image's file path, its host and query dropped ("/wikipedia/commons/thumb/9/96/X.jpg/960px-X.jpg"); null
 // for anything else (an API call, a page).
 export const imagePath = (url) => { const m = IMG.exec(url || ''); return m ? m[1] : null; };
+// An original asked on thumb.wikimedia.org: live, a 301 to Commons' front page.
+export const thumbHostOriginal = (url) => /^https?:\/\/thumb\.wikimedia\.org\//.test(url || '') && !/\/thumb\//.test(imagePath(url) || '');
+const FRONT = 'https://commons.wikimedia.org/';
+const MOVED = () => ({ status: 301, headers: [['location', FRONT], ['content-type', 'text/plain'], ['access-control-allow-origin', '*']], body: Buffer.alloc(0) });
+const FRONT_PAGE = () => ({ status: 200, headers: [['content-type', 'text/html; charset=utf-8']], body: Buffer.from('<!doctype html><title>Wikimedia Commons</title>') });
+const hostOf = (url) => (/^https?:\/\/([^/]+)/.exec(url || '') || [])[1] || '';
 // The old form of an API answer's text: the utm tails dropped, thumb.wikimedia.org back to upload. The tail's
 // characters only, never past a quote or a space (thumbattribs.srcset's " 2x" stays).
 export const oldForm = (text) => text.replace(/\?utm_[A-Za-z0-9_=&.%-]*/g, '').split('https://thumb.wikimedia.org/').join('https://upload.wikimedia.org/');
@@ -55,17 +67,24 @@ function byPath() {
   return index;
 }
 // The cache key a URL is served from: its own, else (an image) any cached copy of the same file path, else
-// its own (a miss).
+// its own (a miss). An original on thumb.wikimedia.org has only its own (never cached: live 301s).
 export function cacheKey(url) {
   const key = sha1(url);
-  if (have(key)) return key;
+  if (have(key) || thumbHostOriginal(url)) return key;
   const p = imagePath(url), alt = p && byPath().get(p);
   return alt && have(alt) ? alt : key;
 }
 const read = (key) => ({ ...JSON.parse(fs.readFileSync(DIR + key + '.json', 'utf8')), body: fs.readFileSync(DIR + key + '.bin') });
 async function getEntry(url) {
+  if (thumbHostOriginal(url)) { stats.thumbOrig++; return MOVED(); }
+  if (url === FRONT) return FRONT_PAGE();
   const key = cacheKey(url);
-  if (have(key)) { stats.hit++; if (key !== sha1(url)) stats.norm++; return read(key); }
+  if (have(key)) {
+    stats.hit++;
+    const e = read(key);
+    if (key !== sha1(url)) { stats.norm++; if (hostOf(e.url) !== hostOf(url)) stats.cross++; }
+    return e;
+  }
   if (process.env.WC_OFFLINE === '1') { stats.offline++; return { status: 503, headers: [['content-type', 'text/plain']], body: Buffer.from('offline') }; }
   const p = chain.then(async () => {
     if (have(key)) return read(key);

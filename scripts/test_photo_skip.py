@@ -28,7 +28,10 @@
     a title still going through pageimages; PHOTO_LICENCE_OK and
     gallery_entry.LICENCE_OK agree on a table of licence names;
   * an activity photo is named for its row's label, as is the viewer it
-    opens, never its subject (a Commons file name, a disambiguation);
+    opens, never its subject (a Commons file name, a disambiguation); a
+    thumb that fails tries the API's own URL (photoHeld), the raw file only
+    where it is 960px or less, then shows its emoji: an unscaled 1916px
+    original (6.8 MB) never fills an 84px slot (round 21 review);
   * photo_sweep.py, offline: a kept pinned file Commons has since deleted,
     relicensed or shrunk is flagged, and the hero strip it saves for raters
     is the desktop hero's 1158x300 centre crop.
@@ -377,6 +380,8 @@ results.append(ok(s1.get("places") == ["Golden Circle", "Lumley Beach", "Wat Aru
 # ("File:Aurora Borealis over … (16283783717).jpg — open the photo viewer") and 9 a
 # Wikipedia disambiguation ("Blue Lagoon (geothermal spa)").
 THUMB_DRIVER = r"""
+// jsc has no TextEncoder: wmThumbAt only reads a name's byte length.
+if (typeof TextEncoder === "undefined") this.TextEncoder = function () { this.encode = (s) => ({ length: unescape(encodeURIComponent(s)).length }); };
 activities = JSON.parse(read(ACTS_PATH));
 ccGuideIso = "IS";
 renderActivity("IS");
@@ -389,15 +394,25 @@ html.replace(/<span class="actthumbslot" data-subj="([^"]*)" data-place="([^"]*)
 });
 function unesc(s) { return s.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"); }
 document.querySelectorAll = (q) => (q.indexOf("actthumbslot") >= 0 ? slots : []);
-document.createElement = () => { const on = {}, el = __mkEl(); el.addEventListener = (k, f) => { on[k] = f; }; el._on = on; made.push(el); return el; };
+document.createElement = () => { const on = {}, el = __mkEl(); el.addEventListener = (k, f) => { on[k] = f; }; el._on = on;
+  el.remove = () => { el._removed = true; }; made.push(el); return el; };
 let n = 0;
+// Rows 1 and 4: a scaled thumb (the API's 1920); row 2: a 1916px original handed back unscaled (Madagascar's lemur, 6.8 MB);
+// row 3: an 800px one.
+const AW = { 2: 1916, 3: 800 }, UP = "https://upload.wikimedia.org/wikipedia/commons/";
 actPhoto = async (subj) => { n++; const f = "P" + n + ".jpg";
-  return { thumb: "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/" + f + "/1920px-" + f, full: "https://upload.wikimedia.org/wikipedia/commons/a/ab/" + f, file: f }; };
+  return AW[n] ? { thumb: UP + "a/ab/" + f, full: UP + "a/ab/" + f, file: f, w: AW[n], ow: AW[n], ar: 1.5 }
+               : { thumb: UP + "thumb/a/ab/" + f + "/1920px-" + f, full: UP + "a/ab/" + f, file: f }; };
 loadPhotoCredits = async () => {};
 openLightboxSingle = (p) => { opened.push(photoWhere(p, "IS")); };
 loadActivityThumbs("IS").then(() => {
   made.forEach((img) => img._on.click && img._on.click());
-  print(JSON.stringify({ subj: slots.map((x) => x.dataset.subj), alts: made.map((i) => i.alt), opened: opened }));
+  // each thumb failing over and over: the URLs it tries, in order, and whether its slot gives up (its emoji)
+  const tag = (u) => { const m = /\/(\d+)px-[^/?]*$/.exec(u || ""); return (/^https:\/\/thumb\./.test(u) ? "th:" : "up:") + (m ? m[1] : "orig"); };
+  const fails = made.map((img) => { const seen = [tag(img.src)];
+    for (let i = 0; i < 5 && img.onerror; i++) { const was = img.src; img.onerror(); if (img.src !== was) seen.push(tag(img.src)); }
+    return { seen, removed: !!img._removed }; });
+  print(JSON.stringify({ subj: slots.map((x) => x.dataset.subj), alts: made.map((i) => i.alt), opened: opened, fails }));
 }).catch((e) => print(JSON.stringify({ error: String(e && e.stack || e) })));
 """
 import tempfile  # noqa: E402
@@ -419,5 +434,10 @@ results.append(ok(any(x.startswith("File:") for x in th.get("subj", [])) and "Bl
                                            "Blue Lagoon spa, Iceland", "Ring Road drive, Iceland"],
                   "each activity photo is named for its row, never its subject's file name or disambiguation, "
                   "and so is the viewer it opens %s" % ({k: th[k] for k in ("alts", "opened", "error") if k in th})))
+results.append(ok(th.get("fails") == [{"seen": ["up:330", "up:1920"], "removed": True}, {"seen": ["th:330", "th:1280"], "removed": True},
+                                      {"seen": ["th:330", "up:orig"], "removed": True}, {"seen": ["up:330", "up:1920"], "removed": True}],
+                  "a things-to-do thumb that fails tries the API's own URL (photoHeld: the 1920 thumb, or an unscaled original's "
+                  "1280 step), the raw file only where it is 960px or less (the 800px one), then shows its emoji: a 1916px "
+                  "original (6.8 MB for Madagascar's lemur) is never loaded into an 84px slot (%s)" % th.get("fails")))
 print("\n%d/%d passed" % (sum(results), len(results)))
 sys.exit(0 if all(results) else 1)
