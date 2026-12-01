@@ -2035,12 +2035,14 @@ a.tiplink { position: relative; color: inherit; text-decoration: none; cursor: p
 /* "Book tours & activities in X" under the things-to-do list (app.js
    renderActivity, its stand-in guide_sizers.acts): the lead-in, then the
    Viator and GetYourGuide buttons (the old Viator button's look). One line
-   where it fits; else the lead-in takes its own line (always on a phone) and
-   the two buttons stay side by side under it. */
+   where it fits; else the lead-in takes its own line (always on a phone),
+   balanced so no word sits alone, and the two buttons sit side by side
+   under it wherever they fit (with text enlarged on a narrow phone, one
+   under the other, never past the card). */
 .tourrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0 4px; }
-.tourlead { font-size: 14px; font-weight: 700; }
-.tourbtns { display: flex; gap: 8px; white-space: nowrap; }
-.tourbtn { display: inline-block; padding: 8px 14px; border: 1px solid var(--line);
+.tourlead { font-size: 14px; font-weight: 700; text-wrap: balance; }
+.tourbtns { display: flex; flex-wrap: wrap; gap: 8px; }
+.tourbtn { display: inline-block; white-space: nowrap; padding: 8px 14px; border: 1px solid var(--line);
   border-radius: 10px; font-size: 13.5px; font-weight: 600; color: var(--ink); text-decoration: none;
   background: var(--card2); }
 .tourbtn:hover { border-color: var(--green); color: var(--green); }

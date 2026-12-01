@@ -8,27 +8,34 @@ visitor in the owner's stats).
     /usr/bin/python3 scripts/test_gyg_link.py
 
   * app.js GYG_PID is Doug's GetYourGuide partner ID, DXJ07XU;
-  * gygURL (run under jsc) returns a country-level search on
-    www.getyourguide.com/s/ with the link builder's parameters, in its
-    order after the search ("Deep links 101": ?partner_id=; the builder's
-    output: &utm_medium=online_publisher&placement=…&cmp=…, cmp being the
-    campaign that GetYourGuide's Campaigns report splits by):
-      https://www.getyourguide.com/s/?q=<name>&partner_id=DXJ07XU&utm_medium=online_publisher&placement=content-top&cmp=guide-<iso, lower case>
-    Japan typed out in full; for every guide's own name (country-names.json)
-    and the hard names (Côte d'Ivoire, São Tomé and Príncipe, Trinidad &
-    Tobago, Bosnia and Herzegovina, Curaçao) the q decodes back to the name
-    and nothing in the link needs escaping inside an href attribute (no
-    quote, angle bracket or character reference);
+  * app.js GYG_LOC gives each guide its GetYourGuide country page, picked
+    from GetYourGuide's own country sitemap (scripts/gyg-country-pages.txt,
+    the Wayback Machine's copy of 2026-05-01): the page whose slug is the
+    guide's (public/slugs.json), else ALIASES below (GetYourGuide's own name
+    for the country); nothing else, and nothing guessed for a guide whose
+    country isn't in it (on a mismatch the test prints the list to paste);
+    fxtracker/guide_sizers.GYG_ANY is exactly GYG_LOC's countries;
+  * gygURL(iso) (run under jsc) returns that page with the link builder's
+    parameters, in its order ("Deep links 101": ?partner_id=; the
+    builder's output: &utm_medium=online_publisher&placement=…&cmp=…, cmp
+    being the campaign that GetYourGuide's Campaigns report splits by):
+      https://www.getyourguide.com/<page>/?partner_id=DXJ07XU&utm_medium=online_publisher&placement=content-top&cmp=guide-<iso, lower case>
+    Japan, Côte d'Ivoire, England and Türkiye typed out; never the search
+    (/s/?q=, which GetYourGuide's edge cache answers with one stored page
+    whatever the q), plain ASCII with nothing to escape in an href; null
+    for a guide with no page;
   * renderActivity (all of app.js under jsc, scripts/appjs_harness.js)
     draws the tours block as one lead-in, "🎟️ Book tours & activities in
     <Country>", then two buttons, Viator first, then GetYourGuide, each
     opened in a new tab with rel="sponsored nofollow noopener", a title
-    like Viator's and an accessible name that says the country and the
-    site; then "Affiliate links — …" (plural); no logo, no price, and
-    "affiliate", never "partner", in any words a reader sees or hears;
+    like Viator's and an accessible name that says the country, the site
+    and "(new tab)"; then "Affiliate links — …" (plural); where
+    GetYourGuide has no page, Viator's button alone and "Affiliate link —
+    …"; no logo, no price, and "affiliate", never "partner", in any words a
+    reader sees or hears;
   * no tours block at all where guideNoBookings is true (any government's
     "do not travel": Afghanistan, Japan forced), and while it isn't known
-    the block waits as before (data-wait), with both buttons inside it;
+    the block waits as before (data-wait), with its buttons inside it;
   * the served stand-in (fxtracker/guide_sizers.acts) has the same block
     with no href, title or label (nothing a script or crawler follows), the
     drawn one's markup less those, for every guide; none where the server
@@ -40,9 +47,11 @@ visitor in the owner's stats).
   * /privacy names GetYourGuide with the tours (render_privacy), and
     scripts/test_privacy.py looks for it;
   * styles.css: the two buttons have the old Viator button's look
-    (.tourbtn), the row wraps (lead-in on its own line on a phone, the pair
-    kept together), no new class an ad-block list could take for an ad (no
-    "ad…" class: EasyList hides classes such as .adv…);
+    (.tourbtn), the row wraps (lead-in on its own line on a phone, balanced),
+    the pair wraps too (one under the other when enlarged text can't fit
+    both on a narrow phone; each button one line), no new class an ad-block
+    list could take for an ad (no "ad…" class: EasyList hides classes such
+    as .adv…);
   * no gmail address in any file this round touches.
 """
 import glob
@@ -97,48 +106,94 @@ def jsc(prog):
         return {"error": (r.stderr or r.stdout)[-500:]}
 
 
-def want(name, iso):
-    return ("https://www.getyourguide.com/s/?q=%s&partner_id=%s&utm_medium=online_publisher&placement=content-top&cmp=guide-%s"
-            % (quote(name, safe="-_.!~*'()"), PID, iso.lower()))
+def js_block(name):
+    """A multi-line `const NAME = (() => { ... })();` block."""
+    m = re.search(r"^const %s = \(\(\) => \{.*?^\}\)\(\);$" % re.escape(name), APP, re.M | re.S)
+    return m.group(0) if m else ""
+
+
+QS = "partner_id=%s&utm_medium=online_publisher&placement=content-top&cmp=guide-" % PID
+
+
+def want(iso):
+    page = LOC.get(iso)
+    return "https://www.getyourguide.com/%s/?%s%s" % (page, QS, iso.lower()) if page else None
 
 
 # --- the partner ID -------------------------------------------------------------------
 results.append(ok(js_const("GYG_PID") == 'const GYG_PID = "%s";' % PID,
                   "app.js GYG_PID is %s (%s)" % (PID, js_const("GYG_PID") or "missing")))
 
+# --- GYG_LOC: GetYourGuide's own country pages ------------------------------------------
+# A guide whose slug isn't GetYourGuide's: GetYourGuide's own name for the same
+# country, the same page under its sitemap's current slug.
+ALIASES = {
+    "TR": "turkiye",                            # its 2023 sitemap had turkey-l169039, the same page
+    "KG": "kyrgyz-republic",                    # the guide's slug is kyrgyzstan
+    "CD": "democratic-republic-of-the-congo",   # the guide's slug is dr-congo
+}
+PAGES = [ln.strip() for ln in open(P("scripts", "gyg-country-pages.txt"), encoding="utf-8")
+         if ln.strip() and not ln.startswith("#")]
+BY_SLUG = {re.sub(r"-l\d+$", "", pg): pg for pg in PAGES}
+SLUGS = load("public", "slugs.json")
+EXPECT = {}
+for slug, iso in SLUGS.items():
+    pg = BY_SLUG.get(ALIASES.get(iso, slug))
+    if pg:
+        EXPECT[iso] = pg
+got = jsc(js_block("GYG_LOC") + "\nprint(JSON.stringify(GYG_LOC));")
+LOC = got if isinstance(got, dict) and "error" not in got else {}
+paste = " ".join("%s:%s" % (i, EXPECT[i]) for i in sorted(EXPECT))
+results.append(ok(len(PAGES) == 216 and all(re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*-l\d+", pg) for pg in PAGES)
+                  and len(BY_SLUG) == len(PAGES),
+                  "scripts/gyg-country-pages.txt: GetYourGuide's %d country pages, one per slug" % len(PAGES)))
+results.append(ok(LOC == EXPECT and all(pg in PAGES for pg in LOC.values()),
+                  "app.js GYG_LOC is exactly the guides' pages in GetYourGuide's country sitemap, by slug or ALIASES "
+                  "(%d of %d guides; none for %s)%s"
+                  % (len(LOC), len(set(SLUGS.values())), " ".join(sorted(set(SLUGS.values()) - set(EXPECT))),
+                     "" if LOC == EXPECT else "\n        paste into GYG_LOC (and guide_sizers.GYG_ANY):\n        " + paste
+                     + ("" if LOC else "\n        " + str(got)[:300]))))
+results.append(ok(guide_sizers.GYG_ANY == frozenset(EXPECT),
+                  "fxtracker/guide_sizers.GYG_ANY is exactly GYG_LOC's countries (only there: %s; only in GYG_LOC: %s)"
+                  % (sorted(guide_sizers.GYG_ANY - set(EXPECT)), sorted(set(EXPECT) - guide_sizers.GYG_ANY))))
+
 # --- gygURL ---------------------------------------------------------------------------
-HARD = {"CI": "Côte d'Ivoire", "ST": "São Tomé and Príncipe", "TT": "Trinidad & Tobago",
-        "BA": "Bosnia and Herzegovina", "CW": "Curaçao", "GB-ENG": "England"}
-cases = [[NAMES.get(i, i), i] for i in GUIDES] + [[n, i] for i, n in HARD.items()]
-got = jsc("\n".join([js_const("GYG_PID"), js_fn("gygURL")]) + """
+got = jsc("\n".join([js_const("GYG_PID"), js_block("GYG_LOC"), js_fn("gygURL")]) + """
 const C = %s;
-print(JSON.stringify(C.map(([n, i]) => gygURL(n, i))));""" % json.dumps(cases))
+print(JSON.stringify(C.map((i) => gygURL(i))));""" % json.dumps(GUIDES))
 urls = got if isinstance(got, list) else []
 err = "" if urls else " " + str(got.get("error"))
-JP = "https://www.getyourguide.com/s/?q=Japan&partner_id=DXJ07XU&utm_medium=online_publisher&placement=content-top&cmp=guide-jp"
-results.append(ok(len(urls) == len(cases) and urls[cases.index(["Japan", "JP"])] == JP,
-                  "Japan: exactly %s (%s%s)" % (JP, urls[cases.index(["Japan", "JP"])] if urls else None, err)))
+by = dict(zip(GUIDES, urls))
+TYPED = {
+    "JP": "https://www.getyourguide.com/japan-l169034/?partner_id=DXJ07XU&utm_medium=online_publisher&placement=content-top&cmp=guide-jp",
+    "CI": "https://www.getyourguide.com/cote-d-ivoire-l169087/?partner_id=DXJ07XU&utm_medium=online_publisher&placement=content-top&cmp=guide-ci",
+    "GB-ENG": "https://www.getyourguide.com/england-l159651/?partner_id=DXJ07XU&utm_medium=online_publisher&placement=content-top&cmp=guide-gb-eng",
+    "TR": "https://www.getyourguide.com/turkiye-l169039/?partner_id=DXJ07XU&utm_medium=online_publisher&placement=content-top&cmp=guide-tr",
+}
+results.append(ok(len(urls) == len(GUIDES) and all(by.get(i) == u for i, u in TYPED.items())
+                  and by.get("BD") is None and by.get("CU") is None,
+                  "Japan, Côte d'Ivoire, England and Türkiye exactly; none for Bangladesh or Cuba (%s%s)"
+                  % ([by.get(i) for i in TYPED], err)))
 bad = []
-for (name, iso), u in zip(cases, urls):
-    s = urlsplit(u)
-    q = parse_qsl(s.query, keep_blank_values=True)
-    if (u != want(name, iso) or s.scheme != "https" or s.netloc != "www.getyourguide.com" or s.path != "/s/"
-            or [k for k, _ in q] != ["q", "partner_id", "utm_medium", "placement", "cmp"]
-            or dict(q) != {"q": name, "partner_id": PID, "utm_medium": "online_publisher", "placement": "content-top",
+for iso, u in zip(GUIDES, urls):
+    if u is None:
+        if iso in LOC:
+            bad.append((iso, u))
+        continue
+    s_ = urlsplit(u)
+    q = parse_qsl(s_.query, keep_blank_values=True)
+    if (u != want(iso) or s_.scheme != "https" or s_.netloc != "www.getyourguide.com" or s_.path != "/%s/" % LOC.get(iso)
+            or "/s/" in u or "q=" in u
+            or [k for k, _ in q] != ["partner_id", "utm_medium", "placement", "cmp"]
+            or dict(q) != {"partner_id": PID, "utm_medium": "online_publisher", "placement": "content-top",
                            "cmp": "guide-" + iso.lower()}
-            or html.unescape(u) != u or re.search(r"[\"'<>\s]", u.replace("'", "")) or not re.fullmatch(r"guide-[a-z]{2}(-[a-z]{3})?", dict(q)["cmp"])):
+            or not u.isascii() or html.unescape(u) != u or re.search(r"[\"'<>\s%]", u)
+            or not re.fullmatch(r"guide-[a-z]{2}(-[a-z]{3})?", dict(q)["cmp"])):
         bad.append((iso, u))
-results.append(ok(len(urls) == len(cases) and not bad,
-                  "every guide's name and the hard ones: the search for that name, partner_id %s, utm_medium "
-                  "online_publisher, placement content-top, cmp guide-<iso>, nothing to escape in an href (%s)"
-                  % (PID, bad[:3])))
-by = {iso: u for (n, iso), u in zip(cases, urls)}
-results.append(ok(by.get("CI") == "https://www.getyourguide.com/s/?q=C%C3%B4te%20d'Ivoire&partner_id=DXJ07XU"
-                                  "&utm_medium=online_publisher&placement=content-top&cmp=guide-ci"
-                  and "q=Trinidad%20%26%20Tobago&" in by.get("TT", "") and "q=S%C3%A3o%20Tom%C3%A9%20and%20Pr%C3%ADncipe&" in by.get("ST", "")
-                  and "cmp=guide-gb-eng" in by.get("GB-ENG", ""),
-                  "Côte d'Ivoire, Trinidad & Tobago, São Tomé and Príncipe and England written out (%s)"
-                  % [by.get(i) for i in ("CI", "TT", "ST", "GB-ENG")]))
+results.append(ok(len(urls) == len(GUIDES) and not bad and sum(u is not None for u in urls) == len(LOC),
+                  "every guide with a page: that page, partner_id %s, utm_medium online_publisher, placement "
+                  "content-top, cmp guide-<iso>, never the search, plain ASCII with nothing to escape in an href; "
+                  "null for the rest (%d links; %s)" % (PID, sum(u is not None for u in urls), bad[:3])))
 
 # --- renderActivity under jsc -----------------------------------------------------------
 DRIVER = r"""
@@ -196,21 +251,25 @@ for iso in GUIDES:
     ls = links(t)
     nt = name_in(iso)
     lead = re.search(r'<span class="tourlead">(.*?)</span>', t)
-    ok_ = (len(ls) == 2 and lead is not None and html.unescape(lead.group(1)) == "🎟️ Book tours & activities in " + nt
-           and [x.get("text").strip() for x in ls] == ["Viator ↗", "GetYourGuide ↗"]
+    sites = ("Viator", "GetYourGuide") if iso in LOC else ("Viator",)
+    note = ("Affiliate links" if iso in LOC else "Affiliate link") + " — we may earn a commission, at no extra cost to you."
+    ok_ = (len(ls) == len(sites) and lead is not None and html.unescape(lead.group(1)) == "🎟️ Book tours & activities in " + nt
+           and [x.get("text").strip() for x in ls] == [x + " ↗" for x in sites]
            and ls[0].get("href", "").startswith("https://www.viator.com/searchResults/all?text=")
-           and html.unescape(ls[1].get("href", "")) == want(NAMES.get(iso, iso), iso)
+           and (len(ls) == 1 or html.unescape(ls[1].get("href", "")) == want(iso))
            and all(x.get("target") == "_blank" and x.get("rel") == "sponsored nofollow noopener" for x in ls)
-           and [html.unescape(x.get("title", "")) for x in ls] == ["Browse bookable tours & experiences in %s on %s" % (nt, s) for s in ("Viator", "GetYourGuide")]
+           and [html.unescape(x.get("title", "")) for x in ls] == ["Browse bookable tours & experiences in %s on %s" % (nt, s) for s in sites]
            and [html.unescape(x.get("aria-label", "")) for x in ls]
-               == ["Book tours & activities in %s on %s" % (name_in(iso), s) for s in ("Viator", "GetYourGuide")]
-           and t.count('<p class="affnote">Affiliate links — we may earn a commission, at no extra cost to you.</p>') == 1
-           and "Affiliate link " not in t and "on Viator</span>" not in t)
+               == ["Book tours & activities in %s on %s (new tab)" % (nt, s) for s in sites]
+           and t.count('<p class="affnote">%s</p>' % note) == 1 and t.count("affnote") == 1
+           and "on Viator</span>" not in t and ("getyourguide" in t.lower()) == (iso in LOC))
     if not ok_:
         bad.append((iso, t[:400]))
 results.append(ok(len(js["drawn"]) == len(GUIDES) and not bad,
                   "every guide's tours block: the lead-in, then Viator and GetYourGuide (new tab, sponsored nofollow "
-                  "noopener, titles, names with the country and the site), then the plural affiliate note (%s)" % bad[:1]))
+                  "noopener, titles, names with the country, the site and \"(new tab)\"), then the plural affiliate "
+                  "note; Viator's alone and the singular note where GetYourGuide has no page (%d guides) (%s)"
+                  % (len(GUIDES) - len(LOC), bad[:1])))
 jp = tours(js["drawn"].get("JP", ""))
 results.append(ok(jp and re.search(r"<img|<svg|<picture|logo|\$|€|£|\bfrom\b|\d", re.sub(r'(href|title|aria-label)="[^"]*"', "", jp), re.I) is None
                   and "partner" not in heard(jp).lower() and "affiliate" in heard(jp).lower(),
@@ -221,9 +280,9 @@ results.append(ok(len(js["nob"]) == len(GUIDES) and not dnt and "guidetours" not
                   "where guideNoBookings is true (any government's \"do not travel\"; Afghanistan): no tours block, "
                   "no Viator or GetYourGuide link, on all %d guides %s" % (len(GUIDES), dnt[:4])))
 wt = [iso for iso in GUIDES if not re.search(r'<div class="guidetours" data-wait>', js["wait"].get(iso, ""))
-      or len(links(tours(js["wait"].get(iso, "")))) != 2]
+      or len(links(tours(js["wait"].get(iso, "")))) != (2 if iso in LOC else 1)]
 results.append(ok(len(js["wait"]) == len(GUIDES) and not wt,
-                  "while it isn't known: the block, both buttons inside, holds its room unseen (data-wait) %s" % wt[:4]))
+                  "while it isn't known: the block, its buttons inside, holds its room unseen (data-wait) %s" % wt[:4]))
 
 # --- the stand-in -----------------------------------------------------------------------
 def bare(h):
@@ -242,15 +301,18 @@ results.append(ok(not bad and all("href" not in tours(SZ[i]) and "aria-label" no
 results.append(ok('<div class="guidetours"><div class="tourrow"><span class="tourlead">🎟️ Book tours &amp; activities in Japan</span>'
                   '<span class="tourbtns"><a class="tourbtn">Viator <span class="ext">↗</span></a>'
                   '<a class="tourbtn">GetYourGuide <span class="ext">↗</span></a></span></div>'
-                  '<p class="affnote">Affiliate links — we may earn a commission, at no extra cost to you.</p></div>' in SZ["JP"],
-                  "Japan's stand-in, typed out"))
+                  '<p class="affnote">Affiliate links — we may earn a commission, at no extra cost to you.</p></div>' in SZ["JP"]
+                  and '<div class="guidetours"><div class="tourrow"><span class="tourlead">🎟️ Book tours &amp; activities in Bangladesh</span>'
+                  '<span class="tourbtns"><a class="tourbtn">Viator <span class="ext">↗</span></a></span></div>'
+                  '<p class="affnote">Affiliate link — we may earn a commission, at no extra cost to you.</p></div>' in SZ["BD"],
+                  "Japan's and Bangladesh's (no GetYourGuide page) stand-ins, typed out"))
 
 # --- the rows keep their one pill; no other GetYourGuide link -----------------------------
 results.append(ok("viatorURL(name)" in js_fn("renderTripBook") and "gygURL" not in js_fn("renderTripBook")
-                  and APP.count("gygURL(") == 2,
+                  and APP.count("gygURL(") == 2 and "gygURL(iso)" in js_fn("renderActivity"),
                   "the Trip tab's and Top Picks' rows keep their one Viator pill; gygURL is called once, by renderActivity"))
 LINK = re.compile(r"getyourguide\.com", re.I)
-outside = APP.replace(js_fn("gygURL"), "")
+outside = APP.replace(js_fn("gygURL"), "").replace(js_block("GYG_LOC"), "")
 others = ["public/app.js"] if LINK.search(outside) else []
 for path in ["public/index.html", "server.py"] + sorted(glob.glob(P("fxtracker", "*.py"))):
     path = os.path.relpath(P(path), ROOT)
@@ -278,10 +340,13 @@ results.append(ok(btn is not None and all(k in btn for k in ("padding: 8px 14px"
                                                                "font-size: 13.5px", "font-weight: 600", "background: var(--card2)"))
                   and rule(".tourbtn:hover") == "border-color: var(--green); color: var(--green);"
                   and rule(".tourbtn .ext") == "font-size: 11px; opacity: .6;"
-                  and row is not None and "flex-wrap: wrap" in row and pair is not None and "white-space: nowrap" in pair
+                  and "white-space: nowrap" in btn
+                  and row is not None and "flex-wrap: wrap" in row and pair is not None and "flex-wrap: wrap" in pair
+                  and "nowrap" not in pair and "text-wrap: balance" in (rule(".tourlead") or "")
                   and ".viatorbtn" not in CSS,
-                  "styles.css: both buttons have the old Viator button's look and hover; the row wraps and keeps the pair "
-                  "together (%s | %s | %s)" % (btn, row, pair)))
+                  "styles.css: both buttons have the old Viator button's look and hover, each one line; the row and the "
+                  "pair wrap (side by side wherever they fit, never past the card), the lead-in balanced "
+                  "(%s | %s | %s | %s)" % (btn, row, pair, rule(".tourlead"))))
 new = set(re.findall(r'class="([^"]+)"', tours(js["drawn"].get("JP", "")))) | set(re.findall(r'class="([^"]+)"', tours(SZ["JP"])))
 cls = {c for v in new for c in v.split()}
 results.append(ok(cls and not [c for c in cls if c.startswith("ad") or re.search(r"sponsor|affil|partner|banner|promo", c)],
@@ -289,7 +354,8 @@ results.append(ok(cls and not [c for c in cls if c.startswith("ad") or re.search
 
 # --- no gmail -------------------------------------------------------------------------------
 touched = ["public/app.js", "public/styles.css", "fxtracker/guide_sizers.py", "fxtracker/render_privacy.py",
-           "scripts/test_gyg_link.py", "scripts/test_privacy.py", "scripts/test_acts_standin.py"]
+           "scripts/test_gyg_link.py", "scripts/test_privacy.py", "scripts/test_acts_standin.py",
+           "scripts/gyg-country-pages.txt"]
 gm = [p for p in touched if re.search(r"[A-Za-z0-9._%+-]+@gmail\.com", open(P(p), encoding="utf-8").read(), re.I)]
 results.append(ok(not gm, "no gmail address in the files this round touches (%s)" % gm))
 

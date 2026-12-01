@@ -36,7 +36,8 @@ says where:
     (Stay22 Allez to Booking.com and Vrbo, aid=wandergrade, lat/lng, dates;
     hostelworldURL, Partnerize's hostelworld.prf.hn with HW_CAMREF, a
     pubref naming the guide and the Hostelworld country page), viatorURL,
-    gygURL (GetYourGuide's search with GYG_PID and a cmp naming the guide),
+    gygURL (GetYourGuide's country page with GYG_PID and a cmp naming the
+    guide),
     insuranceHref and render_guide._EKTA (EKTA via tp.media).
   * Third-party content: app.js's Wikipedia and Commons API calls (fetch, no
     credentials) and the photos they return (upload. and thumb.wikimedia.org,
