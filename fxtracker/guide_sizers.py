@@ -607,10 +607,13 @@ def acts(iso, name_in_text, no_bookings=False):
     summary = (a.get("summary") or "").strip()
     chips = "".join('<span class="chip2">' + (PROFILE_EMOJI[p] + " " if p in PROFILE_EMOJI else "") + esc(p) + '</span>'
                     for p in a.get("profile") or [])
+    # The lead-in and its two buttons, Viator then GetYourGuide (renderActivity's
+    # tourBtn, less the links' targets, titles and accessible names).
     tours = "" if no_bookings else (
-        '<div class="guidetours"><a class="viatorbtn">🎟️ Book tours &amp; activities in ' + name
-        + ' <span class="muted">on Viator</span> <span class="ext">↗</span></a>'
-        '<p class="affnote">Affiliate link — we may earn a commission, at no extra cost to you.</p></div>')
+        '<div class="guidetours"><div class="tourrow"><span class="tourlead">🎟️ Book tours &amp; activities in '
+        + name + '</span><span class="tourbtns"><a class="tourbtn">Viator <span class="ext">↗</span></a>'
+        '<a class="tourbtn">GetYourGuide <span class="ext">↗</span></a></span></div>'
+        '<p class="affnote">Affiliate links — we may earn a commission, at no extra cost to you.</p></div>')
     return _wrap(iso, head + '<div class="actbody">'
                  + ('<p class="actsummary muted">' + esc(summary) + '</p>' if summary else "")
                  + '<div class="chips">' + chips + '</div>'

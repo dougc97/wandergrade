@@ -13941,6 +13941,22 @@ function viatorURL(q) {
   return "https://www.viator.com/searchResults/all?text=" + encodeURIComponent(q) +
          "&pid=" + VIATOR_PID + "&mcid=" + VIATOR_MCID + "&medium=link";
 }
+// GetYourGuide affiliate (tours & activities), beside Viator under each
+// guide's "Top things to do" (Doug, 2026-12-01): Doug's direct partner
+// account (8% commission, 31-day cookie). A country-level search in the
+// deep-link form GetYourGuide's partner help centre documents ("Deep links
+// 101": ?partner_id=; its link builder adds utm_medium=online_publisher,
+// placement= and the optional cmp=): placement says where on the page the
+// link sits (the things to do lead the guide, under the photos), cmp names
+// the guide ("guide-jp", "guide-gb-eng") so GetYourGuide's Campaigns report
+// splits clicks and bookings per guide. Only renderActivity calls it: the
+// Trip and Top Picks rows keep their one Viator pill.
+// scripts/test_gyg_link.py.
+const GYG_PID = "DXJ07XU";
+function gygURL(q, iso) {
+  return "https://www.getyourguide.com/s/?q=" + encodeURIComponent(q) + "&partner_id=" + GYG_PID +
+         "&utm_medium=online_publisher&placement=content-top&cmp=guide-" + String(iso).toLowerCase();
+}
 
 // ---- Canada's words beside a place inside one of its avoid-all zones -----------
 // An ⓘ after the label of a "Top things to do" or "What's in season" item whose
@@ -14047,13 +14063,23 @@ function renderActivity(iso) {
   // opened in the app: most countries get it); hidden, taking none, where
   // the stand-in has none. Hidden while waiting as it was, the button came
   // a line later and took the whole guide under it down.
+  // One lead-in, then a button per site, Viator first, then GetYourGuide
+  // (Doug, 2026-12-01): the row wraps (styles.css .tourrow), the pair kept
+  // together, so on a phone the lead-in has its own line and the buttons sit
+  // side by side under it. Each button's accessible name says the country
+  // and the site. No whitespace between the row's parts: the stand-in
+  // (guide_sizers.acts) is this markup, less the links' targets, titles and
+  // names.
   const nb = guideNoBookings(iso);
   const sz = nb == null ? host.querySelector(".gsizer") : null;
   const wait = nb == null && !(sz && sz.dataset.for === iso && !sz.querySelector(".guidetours"));
+  const tourBtn = (href, site) => `<a class="tourbtn" href="${href}" target="_blank" rel="sponsored nofollow noopener" `
+    + `title="Browse bookable tours & experiences in ${esc(nameT)} on ${site}" aria-label="Book tours &amp; activities in ${esc(nameT)} on ${site}">`
+    + `${site} <span class="ext">↗</span></a>`;
   const tours = nb === true ? "" : `<div class="guidetours"${nb === false ? "" : wait ? " data-wait" : " hidden"}>
-    <a class="viatorbtn" href="${viatorURL(name)}" target="_blank" rel="sponsored nofollow noopener"
-       title="Browse bookable tours & experiences in ${esc(nameT)} on Viator">🎟️ Book tours &amp; activities in ${esc(nameT)} <span class="muted">on Viator</span> <span class="ext">↗</span></a>
-    <p class="affnote">Affiliate link — we may earn a commission, at no extra cost to you.</p></div>`;
+    <div class="tourrow"><span class="tourlead">🎟️ Book tours &amp; activities in ${esc(nameT)}</span><span class="tourbtns">`
+    + tourBtn(viatorURL(name), "Viator") + tourBtn(gygURL(name, iso), "GetYourGuide") + `</span></div>
+    <p class="affnote">Affiliate links — we may earn a commission, at no extra cost to you.</p></div>`;
   // h3 under the h2 (an h4 skipped a level); .acth3 keeps the h4's size.
   // What's in season left this block: it is about timing, and sits under the
   // weather chart.
