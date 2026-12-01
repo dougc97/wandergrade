@@ -1323,35 +1323,46 @@ results.append(ok(APP.count('"Your travel map on a globe') == 1 and "Your travel
 # --- Round 23: the drag follows the pointer both ways ------------------------------------------------------
 # Doug, 2026-12-01: "the globe doesnt let me drag properly in the direction i want it to go" -- a drag's up/down
 # only tilted it once the button was let go (a jump), and a diagonal turned it sideways only. Now:
-#   * the place grabbed stays under the pointer (globeTurn / globeGrab: the centre's latitude and longitude
-#     that put it there, north up, the latitude within ±60): along a diagonal, a vertical and a horizontal drag
-#     the drawn place is within half a pixel of the pointer; the latitude changes move by move; letting go
+#   * the place grabbed follows the pointer (globeTurn), each axis by its own movement: sideways only spins
+#     it (the place's x stays under the pointer's), up/down only tilts it (its y follows, taking back part of
+#     what a sideways curve left), north up, the latitude within ±60: along a diagonal and a vertical drag the
+#     drawn place is within half a pixel of the pointer; the latitude changes move by move; letting go
 #     changes nothing (no jump), then one sharp paint;
-#   * drag right -> the surface goes right (the centre's longitude falls); the first move past the 3px dead
-#     zone stops the spin for good;
+#   * a purely sideways drag never tilts it, however far or often (review B: holding the place exactly with
+#     north up made every sideways sweep tilt it, up to the 60° stop);
+#   * drag right -> the surface goes right (the centre's longitude falls), always: near a pole too (review A:
+#     holding the place past the pole turned it backwards); a move's step eases from holding the place (up to
+#     2x the old rate) over to the old rate by 4x, so its rate never jumps, and no move turns it over 15°
+#     more than the old rate would; at the tilt stop the way back is live at once;
+#   * the first move past the 3px dead zone stops the spin for good;
 #   * pressed off the disc (beside it in a wide box), or once the pointer leaves the disc: turned by the
-#     pointer's movement (dx / r sideways, dy / r up/down, as before, now live); back well inside (0.8 r) the
-#     place under the pointer is taken and followed;
+#     pointer's movement (dx / r sideways, dy / r up/down, as before, now live); back on the disc the place
+#     under the pointer is taken and followed; the box moving under a held pointer (a wheel scroll) turns
+#     nothing;
 #   * touch: a vertical-first swipe never starts a drag (the page scrolls: pan-y); sideways first, then up/down
 #     tilts live; pointercancel leaves the view where it is;
 #   * while a drag tilts it, a slow frame lowers the drawing scale a step (WLG_DRAG_K, two frames over
 #     WLG_DRAG_MS), never under half the move scale, and a run of fast ones raises it back; the spin and frames
 #     at rest never use it;
-#   * a moving frame's geometry is rebuilt in one reused table (globeGeo's moving slot), never churning the
-#     three kept at rest, and draws the same bytes as the rest path for the same view.
+#   * a moving frame's geometry goes in its own list (globeGeo's three moving tables, the oldest's arrays
+#     reused), never churning the three kept at rest, and draws the same bytes as the rest path for the same
+#     view; each list keeps to its bytes; a drag draws its tilt in 0.25° steps on a visible canvas the size of
+#     the drawing (box x dpr again at rest, the exact tilt).
 PRE23 = DRIVER7[:DRIVER7.index('T("marks",')] + re.search(r"^const pe = .*?\n.*?\n", DRIVER7, re.M).group(0)
 DRIVER23 = PRE23 + r"""
 const view0 = () => wlgView(_wlg.box.clientWidth, _wlg.box.clientHeight);
 const errAt = (P, X, Y) => { const q = globeProject(P[0], P[1], view0()); return q[2] ? Math.hypot(q[0] - X, q[1] - Y) : 999; };
+const exAt = (P, X) => { const q = globeProject(P[0], P[1], view0()); return q[2] ? Math.abs(q[0] - X) : 999; };
 // press at pts[0], then each move: [lon, lat, the press's place's distance from the pointer (null: pressed off the disc)]
 const path = (type, id, pts) => { const P = globeInverse(pts[0][0], pts[0][1], view0());
   wlgDragStart(pe(type, id, pts[0][0], pts[0][1]));
-  return { P, rows: pts.slice(1).map((p) => { wlgDragMove(pe(type, id, p[0], p[1])); return [_wlg.ctr.lon, _wlg.ctr.lat, P ? errAt(P, p[0], p[1]) : null]; }) }; };
+  return { P, rows: pts.slice(1).map((p) => { wlgDragMove(pe(type, id, p[0], p[1])); return [_wlg.ctr.lon, _wlg.ctr.lat, P ? errAt(P, p[0], p[1]) : null, P ? exAt(P, p[0]) : null]; }) }; };
 const end = (type, id, x, y, extra) => wlgDragEnd(pe(type, id, x, y, Object.assign({ buttons: 0 }, extra || {})));
 const line = (x0, y0, dx, dy, n) => { const a = []; for (let k = 0; k <= n; k++) a.push([x0 + dx * k, y0 + dy * k]); return a; };
 const stubPaint = () => { const paints = [], real = wlgPaint; wlgPaint = (m) => paints.push([m, r2(_wlg.ctr.lon), r2(_wlg.ctr.lat)]);
   return { paints, done: () => { wlgPaint = real; } }; };
 const emax = (rows) => Math.max(...rows.map((r) => r[2]));
+const rises = (a) => a.every((v, i) => !i || ((((v - a[i - 1]) % 360) + 540) % 360 - 180) > 0);
 const fresh23 = (lon, lat) => { de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480); _wlg.ctr = { lon, lat }; };
 T("diag", () => { fresh23(10, 10); const sp = stubPaint();
   const d = path("mouse", 1, line(303, 200, 12, 8, 10)); const st = _wlg.drag, before = [_wlg.ctr.lon, _wlg.ctr.lat], spin = _wlg.spin;
@@ -1362,16 +1373,31 @@ T("diag", () => { fresh23(10, 10); const sp = stubPaint();
 T("vert", () => { fresh23(10, 20); const d = path("mouse", 2, line(443, 300, 0, -12, 10)); end("mouse", 2, 443, 180);
   return { lats: d.rows.map((r) => r2(r[1])), errMax: emax(d.rows) }; });
 T("horiz", () => { fresh23(10, 20); const d = path("mouse", 3, line(363, 240, 20, 0, 6)); end("mouse", 3, 483, 240);
-  return { lons: d.rows.map((r) => r2(r[0])), errMax: emax(d.rows) }; });
+  return { lons: d.rows.map((r) => r2(r[0])), lats: d.rows.map((r) => r[1]), exMax: Math.max(...d.rows.map((r) => r[3])), errMax: emax(d.rows) }; });
+// review B: purely sideways sweeps (1px steps, globeTurn itself) in the 684x480 box (r 206.4) and the 360 phone box
+// (r 154.8), from several tilts and rows: the tilt after each move; three phone swipes one after another
+const sweep = (r, w, h, ctr, fx0, fx1, fy, step) => { const view = () => ({ lon: ctr.lon, lat: ctr.lat, r, cx: w / 2, cy: h / 2, w, h });
+  const X0 = w / 2 + fx0 * r, X1 = w / 2 + fx1 * r, Y = h / 2 + fy * r, n = Math.ceil(Math.abs(X1 - X0) / step);
+  const st = { P: globeInverse(X0, Y, view()), px: X0, py: Y }, lats = [];
+  for (let i = 1; i <= n; i++) { const c = globeTurn(st, X0 + (X1 - X0) * i / n, Y, view()); ctr.lon = c.lon; ctr.lat = c.lat; lats.push(c.lat); }
+  return lats; };
+T("sweeps", () => { const out = { rows: [] };
+  for (const [l0, a, b, y] of [[45, 0.6, -0.85, 0], [45, 0, -0.6, 0], [45, 0.7, -0.2, -0.3], [45, -0.2, 0.8, -0.3], [45, 0.8, -0.8, 0], [20, 0.6, -0.6, 0.3], [60, 0.5, -0.5, 0], [-30, -0.7, 0.7, 0.5]]) {
+    const lats = sweep(206.4, 684, 480, { lon: 0, lat: l0 }, a, b, y, 1); out.rows.push([l0, Math.min(...lats), Math.max(...lats)]); }
+  out.phone = [[45, 0.4, -0.7, 0], [45, 0.6, -0.3, 0], [20, 0.4, -0.7, 0], [-30, 0.4, -0.7, 0]].map(([l0, a, b, y]) => { const c = { lon: 0, lat: l0 }, after = [];
+    for (let k = 0; k < 3; k++) { sweep(154.8, 360, 360, c, a, b, y, 3); after.push(c.lat); } return [l0, after]; });
+  // and in the real box through wlgDragMove: a sweep left along the middle row
+  fresh23(10, 45); const d = path("mouse", 51, line(530, 240, -10, 0, 30)); end("mouse", 51, 230, 240);
+  out.box = [Math.min(...d.rows.map((r) => r[1])), Math.max(...d.rows.map((r) => r[1])), rises(d.rows.map((r) => r[0]))];   // dragged left: the centre goes east
+  return out; });
 T("clamp", () => { fresh23(10, 20); const a = path("mouse", 4, line(363, 100, 0, 15, 25)); end("mouse", 4, 363, 475);
   const b = path("mouse", 5, line(363, 380, 0, -15, 25)); end("mouse", 5, 363, 5);
   return { max: r2(Math.max(...a.rows.map((r) => r[1]))), min: r2(Math.min(...b.rows.map((r) => r[1]))),
            all: a.rows.concat(b.rows).every((r) => r[1] >= -60 && r[1] <= 60 && Number.isFinite(r[0])) }; });
 T("off_disc", () => { fresh23(10, 20); const out = [];
-  wlgDragStart(pe("mouse", 6, 110, 240)); let P = null;
-  for (const p of line(110, 240, 15, 3, 16).slice(1)) { const b = [_wlg.ctr.lon, _wlg.ctr.lat]; wlgDragMove(pe("mouse", 6, p[0], p[1]));
-    if (!P && _wlg.drag.P) P = _wlg.drag.P.slice();
-    out.push([r2(_wlg.ctr.lon - b[0]), r2(_wlg.ctr.lat - b[1]), !!_wlg.drag.P, P ? errAt(P, p[0], p[1]) : null]); }
+  wlgDragStart(pe("mouse", 6, 110, 240));
+  for (const p of line(110, 240, 15, 3, 16).slice(1)) { const b = [_wlg.ctr.lon, _wlg.ctr.lat], H = _wlg.drag.P && _wlg.drag.P.slice(); wlgDragMove(pe("mouse", 6, p[0], p[1]));
+    out.push([r2(_wlg.ctr.lon - b[0]), r2(_wlg.ctr.lat - b[1]), !!_wlg.drag.P, H ? r2(exAt(H, p[0])) : null, r2(Math.hypot(p[0] - 363, p[1] - 240) / 206.4)]); }
   end("mouse", 6, 350, 288); return out; });
 T("leave_disc", () => { fresh23(10, 20); const out = []; wlgDragStart(pe("mouse", 7, 363, 240));
   for (const p of line(363, 240, 15, 0, 18).slice(1)) { const b = [_wlg.ctr.lon, _wlg.ctr.lat]; wlgDragMove(pe("mouse", 7, p[0], p[1]));
@@ -1404,22 +1430,60 @@ T("pace", () => { fresh23(10, 20); const out = {}; let clock = 0, cost = 40;
   _wlg.drag = { id: 2, moved: true }; wlgPaint(true); out.kept = r2(_wlg.scale);                                 // the next drag starts where the last one left it
   _wlg.box.clientWidth = 360; _wlg.box.clientHeight = 360; _wlg.ctr.lat += 0.5; wlgPaint(true); out.newBox = r2(_wlg.scale);   // a new box starts afresh
   _wlg.drag = null; performance.now = pn; globeDraw = gd; return out; });
-// where north-up can't put the place under the pointer (a view at the 60° stop, the place at 60°N dragged far sideways):
-// it turns smoothly and boundedly, and the place is drawn as near the pointer as that tilt allows (a brute-force scan)
-T("reach", () => { fresh23(10, 60); const out = { rows: [] }; const P = globeInverse(363, 240, view0());
-  wlgDragStart(pe("mouse", 41, 363, 240)); let prev = [_wlg.ctr.lon, _wlg.ctr.lat];
-  for (const p of line(363, 240, -14, -7, 10).slice(1)) {
-    wlgDragMove(pe("mouse", 41, p[0], p[1])); const v = view0(), e = errAt(P, p[0], p[1]);
-    let best = 1e9; for (let k = -18000; k < 18000; k++) { const q = globeProject(P[0], P[1], Object.assign({}, v, { lon: k / 100 }));
-      if (q[2]) best = Math.min(best, Math.hypot(q[0] - p[0], q[1] - p[1])); }
-    out.rows.push([r2(_wlg.ctr.lon - prev[0]), r2(_wlg.ctr.lat), r2(e), r2(best)]); prev = [_wlg.ctr.lon, _wlg.ctr.lat]; }
-  end("mouse", 41, 223, 170);
-  // the pole itself in hand (drawn at the top of a 60° view): small moves turn it a little, nothing NaN
-  fresh23(10, 60); const py = 240 - 0.5 * 206.4; wlgDragStart(pe("mouse", 42, 363, py)); const pr = [];
-  for (const p of [[366, py], [366, py - 3], [360, py - 3], [360, py + 3], [366, py + 3]]) { const b = _wlg.ctr.lon;
-    wlgDragMove(pe("mouse", 42, p[0], p[1])); const H = _wlg.drag.P;
-    pr.push([r2(Math.abs(((_wlg.ctr.lon - b) % 360 + 540) % 360 - 180)), Number.isFinite(_wlg.ctr.lat), H ? r2(errAt(H, p[0], p[1])) : null]); }
-  end("mouse", 42, 366, py + 3); out.pole = pr; return out; });
+// review A: sideways rows above the middle of a view tilted to the 60° stop (and 45°), both ways, 3px steps, the
+// Trip globe's r 120.4 and the box's r 206.4: the turn rate move by move against the old dx / r
+T("pole_rows", () => { const out = { moves: 0, back: 0, lurch: 0, maxRate: 0, tilted: 0 };
+  for (const r of [120.4, 206.4]) for (const t of [60, 45, -60]) for (const fy of [-0.65, -0.55, -0.45, -0.35, 0.45]) for (const dir of [1, -1]) {
+    let ctr = { lon: 159, lat: t }; const view = () => ({ lon: ctr.lon, lat: ctr.lat, r, cx: 300, cy: 300, w: 600, h: 600 });
+    const X0 = 300 - 0.6 * r * dir, Y = 300 + fy * r, st = { P: globeInverse(X0, Y, view()), px: X0, py: Y }; let prev = null;
+    for (let X = X0 + 3 * dir; Math.abs(X - 300) <= 0.6 * r + 1e-9; X += 3 * dir) {
+      const c = globeTurn(st, X, Y, view()), rate = -((((c.lon - ctr.lon) % 360) + 540) % 360 - 180) / (3 * dir / r / G_RAD);
+      out.moves++; if (rate < -1e-9) out.back++; if (c.lat !== ctr.lat) out.tilted++; out.maxRate = Math.max(out.maxRate, rate);
+      if (prev != null && prev > 0.05 && rate > 0.05 && (rate / prev > 2 || prev / rate > 2)) out.lurch++;
+      prev = rate; ctr = c; } }
+  out.maxRate = r2(out.maxRate); return out; });
+// review A: at the 60° stop the way back is live: dragged down past the stop, then back up, 1px a move
+T("stop_back", () => { const out = [];
+  for (const r of [206.4, 435]) { let ctr = { lon: 0, lat: 45 }; const view = () => ({ lon: ctr.lon, lat: ctr.lat, r, cx: 500, cy: 500, w: 1000, h: 1000 });
+    const st = { P: globeInverse(520, 500 - 0.5 * r, view()), px: 520, py: 500 - 0.5 * r }; let y = st.py;
+    for (; y < 500 + 0.5 * r; y++) ctr = globeTurn(st, 520, y + 1, view());
+    const top = ctr.lat; let k = 0; for (; k < 400; k++) { y--; const c = globeTurn(st, 520, y, view()); const moved = c.lat !== ctr.lat; ctr = c; if (moved) break; }
+    out.push([top, k + 1]); }
+  return out; });
+// review B: one fast move (45px) pressed near a pole at the stop, eight ways: the most it turns against the old step
+T("flick", () => { let worst = 0, over = 0;
+  for (const t of [60, -60]) for (const fy of [-0.5, -0.4, 0.4, 0.5]) for (let a = 0; a < 8; a++) {
+    const r = 120.4, ctr = { lon: 159, lat: t }, view = { lon: ctr.lon, lat: ctr.lat, r, cx: 140, cy: 140, w: 280, h: 280 };
+    const X = 140, Y = 140 + fy * r, st = { P: globeInverse(X, Y, view), px: X, py: Y }, dx = 45 * Math.cos(a * Math.PI / 4), dy = 45 * Math.sin(a * Math.PI / 4);
+    const c = globeTurn(st, X + dx, Y + dy, view), turned = Math.max(Math.abs((((c.lon - ctr.lon) % 360) + 540) % 360 - 180), Math.abs(c.lat - ctr.lat));
+    const oldStep = Math.max(Math.abs(dx), Math.abs(dy)) / r / G_RAD; worst = Math.max(worst, turned);
+    if (turned > Math.max(oldStep, 15) + 1e-9) over++; }
+  return { worst: r2(worst), over }; });
+// the pole itself in hand (drawn at the top of a 60° view): small moves turn it a little, nothing NaN
+T("pole", () => { fresh23(10, 60); const py = 240 - 0.5 * 206.4; wlgDragStart(pe("mouse", 42, 363, py)); const pr = [];
+  for (const p of [[366, py], [366, py - 3], [360, py - 3], [360, py + 3], [366, py + 3]]) { const b = [_wlg.ctr.lon, _wlg.ctr.lat];
+    wlgDragMove(pe("mouse", 42, p[0], p[1]));
+    pr.push([r2(Math.max(Math.abs(((_wlg.ctr.lon - b[0]) % 360 + 540) % 360 - 180), Math.abs(_wlg.ctr.lat - b[1]))), Number.isFinite(_wlg.ctr.lat) && Number.isFinite(_wlg.ctr.lon)]); }
+  end("mouse", 42, 366, py + 3); return pr; });
+// review B: the page scrolled 200px by wheel with the button held, then a 1px move: it turns by that 1px only
+T("scroll_mid", () => { fresh23(10, 30); let top = 0; _wlg.box.getBoundingClientRect = () => ({ left: 0, top, right: 726, bottom: top + 480, width: 726, height: 480 });
+  wlgDragStart(pe("mouse", 61, 363, 200)); for (let k = 1; k <= 4; k++) wlgDragMove(pe("mouse", 61, 363 + 5 * k, 200 + 2 * k));
+  const b = [_wlg.ctr.lon, _wlg.ctr.lat]; top = -200; wlgDragMove(pe("mouse", 61, 383, 209));
+  const out = [r2(Math.abs(((_wlg.ctr.lon - b[0]) % 360 + 540) % 360 - 180)), r2(Math.abs(_wlg.ctr.lat - b[1]))];
+  const b2 = [_wlg.ctr.lon, _wlg.ctr.lat]; wlgDragMove(pe("mouse", 61, 383, 214)); out.push(r2(_wlg.ctr.lat - b2[1]), !!_wlg.drag.P);
+  end("mouse", 61, 383, 214); return out; });
+// a drag's frames: the visible canvas the drawing's own size and the tilt in 0.25° steps; at rest box x dpr, exact
+T("drag_canvas", () => { fresh23(10, 20.13); _wlg.dragK = 0; _wlg.dragKFor = "726x480"; const lats = [], gd = globeDraw; globeDraw = function (c, v) { lats.push(v.lat); return gd.apply(this, arguments); };
+  _wlg.drag = { id: 1, moved: true }; wlgPaint(true); const mv = [_wlg.cv.width, _wlg.cv.height, _wlg.base.width, _wlg.base.height];
+  _wlg.ctr.lat = 20.2; wlgPaint(true);
+  _wlg.drag = null; wlgPaint(true); const spin = [_wlg.cv.width, _wlg.cv.height];
+  wlgPaint(false); const rest = [_wlg.cv.width, _wlg.cv.height, _wlg.scale]; globeDraw = gd;
+  // letting go keeps only the newest moving table (globeSettle)
+  const v = { lon: 10, r: 100, cx: 120, cy: 120, w: 240, h: 240 }; _gGeoM.length = 0;
+  for (let k = 1; k <= 3; k++) globeRaster(Object.assign({}, v, { lat: k }), 240, 240, { moving: true });
+  const newest = _gGeoM[0], sp = stubPaint(); const was = _gGeoM.length;
+  wlgDragStart(pe("mouse", 71, 363, 240)); wlgDragMove(pe("mouse", 71, 383, 250)); end("mouse", 71, 383, 250); sp.done();
+  return { lats, mv, spin, rest, settle: [was, _gGeoM.length, _gGeoM[0] === newest] }; });
 T("edges", () => { const out = {};
   // a box with no size (out of the page mid-drag): the centre stays, nothing NaN
   const st = { P: [10, 20], px: 5, py: 5 }, c = globeTurn(st, 40, 60, { lon: 12, lat: 30, r: 0, cx: 0, cy: 0, w: 0, h: 0 });
@@ -1434,23 +1498,31 @@ T("edges", () => { const out = {};
 const fnv = (d) => { let h = 2166136261; for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 16777619) >>> 0; } return h; };
 T("geo_moving", () => { const v = { lon: 10, lat: 20, r: 100, cx: 120, cy: 120, w: 240, h: 240 }, out = {};
   const colors = new Map([["FR", [10, 125, 40]], ["PE", [249, 115, 22]], ["JP", [10, 125, 40]]]);
-  _gGeo.length = 0; _gGeoT = null;
+  _gGeo.length = 0; _gGeoM.length = 0;
   globeRaster(v, 240, 240, { colors }); globeRaster(Object.assign({}, v, { lat: 40 }), 300, 300, { colors });
-  const kept = _gGeo.map((g) => g.key).join(";"), mv = [];
-  let buf = null, reused = 0;
+  const kept = _gGeo.map((g) => g.key).join(";"), mv = [], bufs = [];
   for (let k = 0; k < 6; k++) { const vk = Object.assign({}, v, { lat: 20 + 0.7 * (k + 1) });
-    mv.push(fnv(globeRaster(vk, 240, 240, { colors, moving: true })));
-    if (buf && _gGeoT.pix === buf) reused++; buf = _gGeoT.pix; }
-  out.kept = _gGeo.map((g) => g.key).join(";") === kept && _gGeo.length === 2; out.reused = reused;
-  out.slotKey = _gGeoT && _gGeoT.key.split("|").slice(-1)[0];
-  _gGeo.length = 0; _gGeoT = null; const rest = [];
+    mv.push(fnv(globeRaster(vk, 240, 240, { colors, moving: true }))); bufs.push(_gGeoM[0].pix); }
+  out.kept = _gGeo.map((g) => g.key).join(";") === kept && _gGeo.length === 2;
+  out.own = new Set(bufs.slice(0, 3)).size === 3; out.reused = bufs[3] === bufs[0] && bufs[4] === bufs[1] && bufs[5] === bufs[2]; out.len = _gGeoM.length;
+  // back to a tilt drawn two frames ago: found, moved to the front, nothing rebuilt
+  const was = _gGeoM.map((g) => g.pix); globeRaster(Object.assign({}, v, { lat: 20 + 0.7 * 5 }), 240, 240, { colors, moving: true });
+  out.hit = _gGeoM[0].pix === was[1] && _gGeoM[1].pix === was[0] && _gGeoM[2].pix === was[2];
+  _gGeo.length = 0; _gGeoM.length = 0; const rest = [];
   for (let k = 0; k < 6; k++) rest.push(fnv(globeRaster(Object.assign({}, v, { lat: 20 + 0.7 * (k + 1) }), 240, 240, { colors })));
   out.same = mv.join(",") === rest.join(","); out.distinct = new Set(mv).size;
-  // a smaller frame reuses the slot's bigger arrays; a rest call never lands in it
-  globeRaster(Object.assign({}, v, { lat: 1 }), 240, 240, { colors, moving: true }); const big = _gGeoT.pix;
-  globeRaster(Object.assign({}, v, { lat: 2, r: 60, cx: 70, cy: 70, w: 140, h: 140 }), 140, 140, { colors, moving: true });
-  out.smaller = _gGeoT.pix === big && _gGeoT.n < big.length;
-  const t0 = _gGeoT; globeRaster(Object.assign({}, v, { lat: 3 }), 240, 240, { colors }); out.restApart = _gGeoT === t0 && _gGeo[0].key.endsWith("3.0000");
+  // a smaller frame fits the oldest's bigger arrays; a rest call never lands in the moving list
+  _gGeoM.length = 0; for (let k = 1; k <= 3; k++) globeRaster(Object.assign({}, v, { lat: k }), 240, 240, { colors, moving: true });
+  const big = _gGeoM[2].pix; globeRaster(Object.assign({}, v, { lat: 4, r: 60, cx: 70, cy: 70, w: 140, h: 140 }), 140, 140, { colors, moving: true });
+  out.smaller = _gGeoM[0].pix === big && _gGeoM[0].n < big.length;
+  const m0 = _gGeoM.slice(); globeRaster(Object.assign({}, v, { lat: 5 }), 240, 240, { colors }); out.restApart = _gGeoM.every((g, i) => g === m0[i]) && _gGeo[0].key.endsWith("5.0000");
+  // bytes: rest tables of an 800x800 globe (r 390: 9.7 MB each) keep to G_GEO_REST_B (two), the newest always kept
+  _gGeo.length = 0; const V = { lon: 0, r: 390, cx: 400, cy: 400, w: 800, h: 800 };
+  for (let k = 0; k < 3; k++) globeGeo(Object.assign({}, V, { lat: k }), 800, 800);
+  out.restBytes = [_gGeo.length, Math.round(globeGeoBytes(_gGeo) / 1e5) / 10, _gGeo[0].key.endsWith("|2.0000")];
+  const huge = globeGeo(Object.assign({}, V, { r: 1200, cx: 1250, cy: 1250, w: 2500, h: 2500 }), 2500, 2500);   // 92 MB alone: kept, alone
+  out.alone = _gGeo.length === 1 && _gGeo[0] === huge;
+  _gGeo.length = 0; _gGeoM.length = 0;
   return out; });
 print(JSON.stringify(R));
 """
@@ -1477,20 +1549,29 @@ results.append(ok(dec(v23.get("lats")) and v23.get("errMax", 99) < 0.5,
                   "a vertical drag (up, right of centre): the latitude falls move by move %s, the place within %.3f px"
                   % (v23.get("lats"), v23.get("errMax", 99))))
 h23 = G23("horiz")
-results.append(ok(dec(h23.get("lons")) and h23.get("errMax", 99) < 0.5,
-                  "drag right: the surface goes right (the centre's longitude falls %s), the place within %.3f px"
-                  % (h23.get("lons"), h23.get("errMax", 99))))
+results.append(ok(dec(h23.get("lons")) and h23.get("exMax", 99) < 0.5 and len(set(h23.get("lats") or [0, 1])) == 1 and h23["lats"][0] == 20,
+                  "drag right: the surface goes right (the centre's longitude falls %s), the place's x within %.3f px of the "
+                  "pointer's (%.1f px in all: a circle of latitude draws as a curve), and the tilt never moves %s"
+                  % (h23.get("lons"), h23.get("exMax", 99), h23.get("errMax", 99), sorted(set(h23.get("lats") or [])))))
+sw = G23("sweeps")
+results.append(ok(len(sw.get("rows") or []) == 8 and all(r[1] == r[0] and r[2] == r[0] for r in sw["rows"])
+                  and [p[1] for p in sw.get("phone") or []] == [[p[0]] * 3 for p in sw.get("phone") or []] and len(sw.get("phone") or []) == 4
+                  and sw.get("box") == [45, 45, True],
+                  "review B: sideways sweeps never tilt it, 1px at a time across the box (tilt [from, min, max] %s), three phone "
+                  "swipes in a row from 45, 20 and -30 (%s), and through the real box's drag left (tilt min, max, turned east each move: %s)" % (sw.get("rows"), sw.get("phone"), sw.get("box"))))
 c23 = G23("clamp")
 results.append(ok(c23.get("max") == 60 and c23.get("min") == -60 and c23.get("all") is True,
                   "the tilt stops at ±60° (%s / %s), never past it, nothing NaN" % (c23.get("max"), c23.get("min"))))
 o23 = G23("off_disc") or []
 step_lon, step_lat = round(-15 / 206.4 / (math.pi / 180), 2), round(3 / 206.4 / (math.pi / 180), 2)
 first_held = next((i for i, r in enumerate(o23) if r[2]), None)
-results.append(ok(len(o23) == 16 and first_held == 5 and all(r[:3] == [step_lon, step_lat, False] for r in o23[:5])
-                  and all(r[2] and r[3] < 0.5 for r in o23[first_held:]),
-                  "pressed beside the disc: turned by the movement (%s°, %s° a step, live) until the pointer is well inside "
-                  "(0.8 r: step %s), then the place under it is held (within %.3f px) %s"
-                  % (step_lon, step_lat, first_held, max([r[3] for r in o23 if r[3] is not None] or [99]), [r[:3] for r in o23[:7]])))
+on_disc = next((i for i, r in enumerate(o23) if r[4] <= 1), None)
+results.append(ok(len(o23) == 16 and first_held == on_disc == 3 and all(r[:3] == [step_lon, step_lat, False] for r in o23[:3])
+                  and all(r[2] for r in o23[first_held:]) and all(r[0] < 0 and r[1] > 0 for r in o23)
+                  and all(r[3] < 0.5 for r in o23[first_held + 4:]),
+                  "pressed beside the disc: turned by the movement (%s°, %s° a step, live) until the pointer is on the disc "
+                  "(step %s), then the place under it is taken and followed (its x within %.3f px once in), never the other way %s"
+                  % (step_lon, step_lat, first_held, max([r[3] for r in o23[(first_held or 0) + 4:]] or [99]), [r[:3] for r in o23[:7]])))
 l23 = G23("leave_disc") or []
 out_rows = [r for r in l23 if (r[0] - 363) / 206.4 > 1]
 results.append(ok(len(l23) == 18 and out_rows and all(r[1:] == [step_lon, 0, False] for r in out_rows)
@@ -1522,40 +1603,62 @@ results.append(ok(pc.get("spin") == ks[0] and pc.get("rest") == 2 and pc.get("ke
                   "the spin (%s) and a frame at rest (%s) never use it; the next drag starts where the last one ended (%s); a new "
                   "box size starts afresh (%s)" % (pc.get("spin"), pc.get("rest"), pc.get("kept"), pc.get("newBox"))))
 gm = G23("geo_moving")
-results.append(ok(gm.get("kept") is True and gm.get("reused") == 5 and gm.get("slotKey") == "24.2000" and gm.get("same") is True
-                  and gm.get("distinct") == 6 and gm.get("smaller") is True and gm.get("restApart") is True,
-                  "moving frames rebuild one reused table (5 of 6 reused), never the three kept at rest, and draw the rest path's "
-                  "bytes for each view; a smaller frame fits the bigger arrays; a rest call stays out of the slot %s" % gm))
-rc = G23("reach") or {}
-rr = rc.get("rows") or []
-turn_max = 4 * math.hypot(14, 7) / 206.4 / (math.pi / 180)          # G_TURN_MAX x a move's own rate
-results.append(ok(len(rr) == 10 and all(0 <= r[0] <= turn_max for r in rr) and all(r[1] <= 60 for r in rr) and all(abs(r[2] - r[3]) <= 0.5 for r in rr)
-                  and any(r[2] > 0.5 for r in rr) and all(r[1] == 60 for r in rr if r[2] > 0.5) and all(r[2] <= 0.5 for r in rr if r[1] < 60),
-                  "a 60° view, a place at 60°N dragged 156px up and left: it turns east a bounded step at a time (%s°, at most "
-                  "%.1f); the place stays under the pointer while some tilt can put it there, and once none can, the tilt holds at "
-                  "its stop and the place is drawn as near the pointer as that tilt lets it (px drawn / best: %s; tilt %s)"
-                  % ([r[0] for r in rr], turn_max, [(r[2], r[3]) for r in rr], [r[1] for r in rr])))
-po = rc.get("pole") or []
-pole_max = 4 * 6 / 206.4 / (math.pi / 180)
-results.append(ok(len(po) == 5 and all(r[1] for r in po) and max(r[0] for r in po) <= pole_max + 0.01
-                  and all(r[2] is not None and r[2] < 0.5 for r in po),
-                  "the pole itself in hand (holding it exactly would swing the globe a quarter turn a move): 3-6px moves turn it "
-                  "at most G_TURN_MAX x their own rate (%.2f°), each time taking the place then under the pointer, nothing NaN %s"
+results.append(ok(gm.get("kept") is True and gm.get("own") is True and gm.get("reused") is True and gm.get("len") == 3
+                  and gm.get("hit") is True and gm.get("same") is True and gm.get("distinct") == 6 and gm.get("smaller") is True
+                  and gm.get("restApart") is True,
+                  "moving frames keep three tables of their own (then each new one rebuilds the oldest's arrays), never touching "
+                  "the ones kept at rest; a tilt drawn two frames back is found, not rebuilt; same bytes as the rest path for each "
+                  "view; a smaller frame fits the bigger arrays; a rest call stays out of the moving list %s" % gm))
+results.append(ok(gm.get("restBytes") == [2, 19.5, True] and gm.get("alone") is True,
+                  "review A: the tables kept at rest keep to 24 MB (two 9.7 MB ones of an 800x800 globe, the newest first %s); "
+                  "one bigger than that is still kept, alone (%s)" % (gm.get("restBytes"), gm.get("alone"))))
+dc = G23("drag_canvas")
+results.append(ok(dc.get("lats") == [20.25, 20.2, 20.2] and dc.get("mv") == [1089, 720, 1089, 720] and dc.get("spin") == [1452, 960]
+                  and dc.get("rest") == [1452, 960, 2] and dc.get("settle") == [3, 1, True],
+                  "a drag's frames draw the tilt in 0.25° steps (drawn at %s: 20.13 and then 20.2 both draw 20.25, so the second "
+                  "frame is the first one copied) on a visible canvas the drawing's own size (canvas, drawing: %s); the spin and "
+                  "the frame at rest are box x dpr again (%s, %s), at the exact tilt; letting go keeps only the newest moving "
+                  "table (%s)" % (dc.get("lats"), dc.get("mv"), dc.get("spin"), dc.get("rest"), dc.get("settle"))))
+pr = G23("pole_rows")
+results.append(ok(pr.get("moves", 0) > 1000 and pr.get("back") == 0 and pr.get("lurch") == 0 and pr.get("tilted") == 0 and 1 <= pr.get("maxRate", 99) <= 2.13,
+                  "review A: sideways rows above the middle of a globe at the 60° stop (and 45°, and -60°), both ways: it never "
+                  "turns against the pointer, its rate never jumps over 2x move to move, at most 2.13x the old rate, the tilt "
+                  "left alone %s" % pr))
+sb = G23("stop_back")
+results.append(ok(isinstance(sb, list) and len(sb) == 2 and all(t == 60 and k <= 2 for t, k in sb),
+                  "review A: dragged down to the 60° stop and on, then back up: the tilt moves back within 2px of the turn "
+                  "(r 206.4, r 435: [tilt, px] %s)" % sb))
+fl = G23("flick")
+results.append(ok(fl.get("over") == 0 and 0 < fl.get("worst", 99) <= 21.42,
+                  "review B: one fast 45px move pressed near a pole never turns it more than the old step (or 15°): at most %s° "
+                  "(the old step 21.4°) %s" % (fl.get("worst"), fl)))
+po = G23("pole") or []
+pole_max = 2.13 * 6 / 206.4 / (math.pi / 180)
+results.append(ok(len(po) == 5 and all(r[1] for r in po) and 0 < max(r[0] for r in po) <= pole_max,
+                  "the pole itself in hand: 3-6px moves turn it a little (at most %.2f°, 2.13x their own rate), nothing NaN %s"
                   % (pole_max, po)))
+sm = G23("scroll_mid") or []
+one = 2.13 / 206.4 / (math.pi / 180)
+results.append(ok(len(sm) == 4 and sm[0] <= 0.01 and sm[1] <= one + 0.01 and 0 < sm[2] <= one * 5 + 0.01 and sm[3] is True,
+                  "review B: the box scrolled 200px under a held mouse, then a 1px move: it turns by that 1px only (lon %s°, "
+                  "tilt %s°; was 12°), and the next move tilts it as usual (%s°), the place under the pointer taken again %s"
+                  % (sm[0] if sm else None, sm[1] if len(sm) > 1 else None, sm[2] if len(sm) > 2 else None, sm)))
 ed = G23("edges")
 results.append(ok(ed.get("zero") == [12, 30, 5, 5] and ed.get("spin") == [5, 400, 250] and ed.get("noSpin") == 5.3,
                   "a box with no size turns nothing (no NaN); pressed mid-spin, the place taken is the one drawn under the "
                   "pointer (the centre back to the longitude on screen); after the spin, the centre is left alone %s" % ed))
-SRC = {n: (re.search(r"^function %s\(.*?^\}" % n, APP, re.M | re.S) or [""])[0] for n in ("wlgDragMove", "wlgDragEnd", "tgDragStart", "globeTurn", "globeGrab", "tgPaint", "wlgPaint")}
+SRC = {n: (re.search(r"^function %s\(.*?^\}" % n, APP, re.M | re.S) or [""])[0] for n in ("wlgDragMove", "wlgDragEnd", "tgDragStart", "globeTurn", "globeRebase", "globeAt", "tgPaint", "wlgPaint")}
 results.append(ok("globeDraw(b, view, fast ? { highlight: new Set(_tg.hl), moving: true } : { highlight: new Set(_tg.hl) });" in SRC["tgPaint"]
                   and "globeDraw(b, view, moving ? { colors: _wlg.marks || new Map(), moving: true } : { colors: _wlg.marks || new Map() });" in SRC["wlgPaint"],
                   "both globes' moving frames (the Trip globe's 1x drag frames, the Wander List's moving ones) use globeGeo's moving "
                   "slot; frames at rest pass exactly what they did"))
-results.append(ok(SRC["wlgDragMove"] and "globeTurn(" in SRC["wlgDragMove"] and "lat1" not in SRC["wlgDragMove"] + SRC["wlgDragEnd"]
-                  and "globeTurn(" in SRC["tgDragStart"] and "lat1" not in SRC["tgDragStart"]
-                  and SRC["globeGrab"] and not re.search(r"\b(wlg\w*|_wlg|WLG_\w+|_tg\b|tg[A-Z]\w*)", SRC["globeGrab"] + SRC["globeTurn"]),
-                  "both hand-turned globes move through globeTurn (no tilt held for the release); globeGrab/globeTurn know "
-                  "neither globe"))
+results.append(ok(SRC["wlgDragMove"] and "globeTurn(" in SRC["wlgDragMove"] and "globeRebase(" in SRC["wlgDragMove"]
+                  and "lat1" not in SRC["wlgDragMove"] + SRC["wlgDragEnd"]
+                  and "globeTurn(" in SRC["tgDragStart"] and "globeRebase(" in SRC["tgDragStart"] and "lat1" not in SRC["tgDragStart"]
+                  and SRC["globeTurn"] and SRC["globeRebase"] and "function globeGrab(" not in APP
+                  and not re.search(r"\b(wlg\w*|_wlg|WLG_\w+|_tg\b|tg[A-Z]\w*)", SRC["globeTurn"] + SRC["globeRebase"] + SRC["globeAt"]),
+                  "both hand-turned globes move through globeTurn after globeRebase (no tilt held for the release); globeTurn "
+                  "and globeRebase know neither globe"))
 
 passed = sum(1 for r_ in results if r_)
 print("\n%d/%d passed" % (passed, len(results)))

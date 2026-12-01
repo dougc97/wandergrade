@@ -10,6 +10,7 @@
 //   GD_FS=1   wl: ⛶ full screen first
 //   GD_PATH   diag (default) | vert | horiz | sidevert (sideways first, then down: a touch's way to tilt)
 //   GD_DX GD_DY  the path's size in CSS px (default 200, 150; negative: left / up), centred on the box
+//   GD_OY     moves the path down by this many CSS px (negative: up), e.g. a sideways row above the middle
 //   GD_MS GD_STEPS  its duration and moves (default 2000 ms, 60 moves)
 //   GD_CPU    Emulation.setCPUThrottlingRate for the drag (default 1)
 //   GD_OUT    a folder for <tag>.json (every frame) ; GD_SHOTS a folder for a frame strip (4 frames + after release;
@@ -17,11 +18,16 @@
 //   GD_TAG    the run's name
 // Prints box {...} and SUMMARY {frames, fps, latChanges (frames whose centre latitude moved during the drag), lat
 // [start, last in drag, after release], jump (the centre's largest move between the last drag frame and after
-// release), errMed/errP90/errMax (px between the place pressed on and the pointer; after the tilt stops at ±60°
-// the place falls behind the pointer by design), movePaint (ms per moving paint), relPaint [t, ms, ...] (the sharp
+// release), errMed/errP90/errMax (px between the place pressed on and the pointer: a sideways move never tilts it,
+// and a circle of latitude draws as a curve, so a sideways stretch leaves the place a little above or below the
+// pointer, which later up/down movement takes back in part; past the ±60° stop the place stays behind; a move that
+// can't hold it, near a pole or the rim, takes the place then under the pointer instead), exMed/exMax (that
+// distance sideways only), movePaint (ms per moving paint), relPaint [t, ms, ...] (the sharp
 // frame on release), paintsPerS (moving paints a second: what the eye sees; GD_STEPS=120 moves the pointer at
 // 60 Hz like a real mouse), frameIv (ms between frames), slowFrames (> 20 ms), scales (the moving paints' drawing
-// scales), long (long tasks)}. Wikipedia/Wikimedia through wikicache.mjs; anything else off the machine refused.
+// scales), long (long tasks), backwards (frames whose centre turned against the pointer's sideways movement: drag
+// right, the surface must go right), rateJumps (frames whose turn rate, against the old dx / r, changed over 2x
+// from the frame before)}. Wikipedia/Wikimedia through wikicache.mjs; anything else off the machine refused.
 import fs from 'node:fs';
 import { enableWikiCache } from './wikicache.mjs';
 const LIST = ["AR","AT","BS","BO","BA","BR","CA","CL","CN","CO","CZ","DO","GB-ENG","FR","DE","GR","GT","HU","IS","IT",
@@ -78,9 +84,9 @@ export default async ({ send, on, evaluate, nav, sleep }) => {
     window[__G.paint] = function (m) { const t = performance.now(); p0(m); R.paints.push([+(t - (R.t0 || t)).toFixed(1), +(performance.now() - t).toFixed(2), m ? 1 : 0, +__G.ctr().lat.toFixed(3), +__G.sc(m).toFixed(3)]); };
     try { new PerformanceObserver((l) => { for (const e of l.getEntries()) R.long.push([+(e.startTime - (R.t0 || 0)).toFixed(0), +e.duration.toFixed(0)]); }).observe({ type: 'longtask', buffered: false }); } catch (e) {}
     const step = (now) => {
-      const v = __G.view(box.clientWidth, box.clientHeight), c = __G.ctr(); let err = null;
-      if (R.P && R.ptr) { const q = globeProject(R.P[0], R.P[1], v); err = q[2] ? +Math.hypot(q[0] - R.ptr[0], q[1] - R.ptr[1]).toFixed(1) : -1; }
-      R.rows.push([+(now - (R.t0 || now)).toFixed(1), +c.lon.toFixed(3), +c.lat.toFixed(3), __G.drag() ? 1 : 0, err, R.ptr ? R.ptr.map(Math.round) : null]);
+      const v = __G.view(box.clientWidth, box.clientHeight), c = __G.ctr(); let err = null, ex = null;
+      if (R.P && R.ptr) { const q = globeProject(R.P[0], R.P[1], v); err = q[2] ? +Math.hypot(q[0] - R.ptr[0], q[1] - R.ptr[1]).toFixed(1) : -1; ex = q[2] ? +Math.abs(q[0] - R.ptr[0]).toFixed(1) : -1; }
+      R.rows.push([+(now - (R.t0 || now)).toFixed(1), +c.lon.toFixed(3), +c.lat.toFixed(3), __G.drag() ? 1 : 0, err, R.ptr ? R.ptr.map(Math.round) : null, ex]);
       if (R.rows.length < 4000) requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
@@ -89,7 +95,7 @@ export default async ({ send, on, evaluate, nav, sleep }) => {
     r: __G.view(el.clientWidth, el.clientHeight).r, ctr: __G.ctr(), rect: [b.left, b.top, b.width, b.height], sx: scrollX, sy: scrollY }; })()`);
   console.log('box ' + JSON.stringify(g));
   if (E.GD_CPU) await send('Emulation.setCPUThrottlingRate', { rate: +E.GD_CPU });
-  const sx = g.x - (PATH === 'vert' ? 0 : DX / 2), sy = g.y - (PATH === 'horiz' ? 0 : DY / 2);
+  const sx = g.x - (PATH === 'vert' ? 0 : DX / 2), sy = g.y - (PATH === 'horiz' ? 0 : DY / 2) + (+(E.GD_OY || 0));
   const at = (k) => {
     const t = k / STEPS;
     if (PATH === 'vert') return [sx, sy + DY * t];
@@ -138,19 +144,29 @@ export default async ({ send, on, evaluate, nav, sleep }) => {
   const rows = R.rows.filter((r) => r[0] >= 0), drag = rows.filter((r) => r[3]), after = rows.filter((r) => !r[3] && r[0] > 0);
   const d0 = drag[0], dN = drag[drag.length - 1], aN = after[after.length - 1];
   const errs = drag.map((r) => r[4]).filter((v) => v != null && v >= 0).sort((a, b) => a - b);
+  const exs = drag.map((r) => r[6]).filter((v) => v != null && v >= 0).sort((a, b) => a - b);
   const mp = R.paints.filter((p) => p[2] === 1).map((p) => p[1]).sort((a, b) => a - b);
   const q = (a, f) => (a.length ? a[Math.min(a.length - 1, Math.floor(a.length * f))] : null);
   const ivs = []; for (let i = 1; i < drag.length; i++) ivs.push(drag[i][0] - drag[i - 1][0]);
   ivs.sort((a, b) => a - b);
   const durS = drag.length > 1 ? (dN[0] - d0[0]) / 1000 : 0;
   const wrap = (v) => ((v % 360) + 540) % 360 - 180;
+  let backwards = 0, rateJumps = 0, prevRate = null;
+  for (let i = 1; i < drag.length; i++) {
+    const a = drag[i - 1], b = drag[i], dx = a[5] && b[5] ? b[5][0] - a[5][0] : 0, dl = wrap(b[1] - a[1]);
+    if (!dx) { if (dl) prevRate = null; continue; }
+    if (dl * dx > 1e-9) backwards++;
+    const rate = -dl / (dx / g.r * 180 / Math.PI);
+    if (prevRate != null && prevRate > 0.05 && rate > 0.05 && (rate / prevRate > 2 || prevRate / rate > 2)) rateJumps++;
+    prevRate = rate;
+  }
   console.log('SUMMARY ' + JSON.stringify({ tag, cpu: +(E.GD_CPU || 1), frames: drag.length, fps: durS ? +(drag.length / durS).toFixed(1) : null,
     latChanges: drag.filter((r, i) => i && r[2] !== drag[i - 1][2]).length, lat: [d0 && d0[2], dN && dN[2], aN && aN[2]],
     jump: dN && aN ? +Math.max(Math.abs(wrap(aN[1] - dN[1])), Math.abs(aN[2] - dN[2])).toFixed(3) : null,
-    errMed: q(errs, 0.5), errP90: q(errs, 0.9), errMax: errs[errs.length - 1],
+    errMed: q(errs, 0.5), errP90: q(errs, 0.9), errMax: errs[errs.length - 1], exMed: q(exs, 0.5), exMax: exs[exs.length - 1],
     movePaint: { n: mp.length, med: q(mp, 0.5), p90: q(mp, 0.9), max: mp[mp.length - 1] },
     paintsPerS: durS && d0 ? +(R.paints.filter((p) => p[2] === 1 && p[0] >= d0[0] && p[0] <= dN[0]).length / durS).toFixed(1) : null, relPaint: R.paints.filter((p) => p[2] === 0).slice(-1)[0],
     frameIv: { med: q(ivs, 0.5), p90: q(ivs, 0.9), max: ivs[ivs.length - 1] }, slowFrames: ivs.filter((v) => v > 20).length,
     scales: [...new Set(R.paints.filter((p) => p[2] === 1).map((p) => p[4]))],
-    long: R.long.length, longMax: R.long.reduce((m, l) => Math.max(m, l[1]), 0) }));
+    long: R.long.length, longMax: R.long.reduce((m, l) => Math.max(m, l[1]), 0), backwards, rateJumps }));
 };

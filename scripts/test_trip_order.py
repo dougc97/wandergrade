@@ -434,6 +434,16 @@ T("globe_turn", () => {
   const c1 = run("mouse", 5, line(150, 60, 0, 12, 20)), c2 = run("mouse", 6, line(150, 240, 0, -12, 20));
   out.clamp = [Math.max(...c1.rows.map((r) => r[1])), Math.min(...c2.rows.map((r) => r[1])),
                c1.rows.concat(c2.rows).every((r) => r[1] >= -60 && r[1] <= 60 && Number.isFinite(r[0]))];
+  // review A: the route's own view (fitted at the 60° stop, lon 159), dragged right along rows above the middle: never
+  // turned against the pointer (it went 150° the wrong way); review B: and a sideways drag never tilts it
+  out.rows = [0.45, 0.55, 0.65].map((f) => { _tg.ctr = { lon: 159, lat: 60, z: 1 };
+    const rr = run("mouse", 7, line(150 - 0.6 * 129, 150 - f * 129, 3, 0, Math.round(1.2 * 129 / 3))).rows;
+    return [rr.filter((q) => ((q[4] % 360) + 540) % 360 - 180 > 1e-9).length, rr.every((q) => q[1] === 60), r2(Math.max(...rr.map((q) => -(((q[4] % 360) + 540) % 360 - 180) / (3 / 129 / (Math.PI / 180)))))]; });
+  _tg.ctr = { lon: 100, lat: 25, z: 1 }; _gGeoM.length = 0;
+  for (let k = 1; k <= 3; k++) globeRaster({ lon: 10, lat: k, r: 50, cx: 60, cy: 60, w: 120, h: 120 }, 120, 120, { moving: true });
+  const sw = run("touch", 8, line(230, 120, -8, 0, 20), "pointercancel");
+  out.settle = _gGeoM.length;
+  out.sweep = [sw.rows.every((q) => q[1] === 25), sw.rows.every((q) => ((q[4] % 360) + 540) % 360 - 180 > 0)];
   tgPaint = rp; _tg.el = elWas; _tg.ctr = ctrWas; _tg.drag = null; window.addEventListener = wa; window.removeEventListener = wr;
   return out;
 });
@@ -659,6 +669,11 @@ step = round(4 / 129 / (3.141592653589793 / 180), 2)
 results.append(ok(gt.get("off") == [[step, round(3 / 129 / (3.141592653589793 / 180), 2)]] * 3,
                   "pressed off the disc: turned by the pointer's movement (dx / r, dy / r: %s° a step), at once %s" % (step, gt.get("off"))))
 results.append(ok(gt.get("clamp") == [60, -60, True], "the tilt stops at ±60° %s" % gt.get("clamp")))
+results.append(ok(len(gt.get("rows") or []) == 3 and all(r[0] == 0 and r[1] is True and 1 <= r[2] <= 2.13 for r in gt["rows"])
+                  and gt.get("sweep") == [True, True] and gt.get("settle") == 1,
+                  "review A/B: the route's view at the 60° stop, dragged right along rows 0.45-0.65 r above the middle, never "
+                  "turns the wrong way and never tilts ([moves the wrong way, tilt kept, fastest rate x the old] %s); a sideways "
+                  "touch drag turns it east as it goes left and never tilts %s; letting go keeps one moving table (%s)" % (gt.get("rows"), gt.get("sweep"), gt.get("settle"))))
 
 # The first-paint stand-in and the styles
 HTML = open(P("public", "index.html"), encoding="utf-8").read()
