@@ -101,6 +101,28 @@ Fixer, round 19 (2026-11-30):
     photo: only once the slide's copy is drawn (in at once from cache, or
     loaded and decoded, or failed for good), never over the slide before.
 
+Re-pick on a bigger box (round 21, Doug 2026-11-30 "go with your
+recommendations on both"): the carousel kept the size it picked at page
+load, so a 390@3 phone turned sideways kept its 1280 in what became 2406
+device px, and a window loaded narrow then widened kept 1280 in 1964. Now:
+  * the carousel's box, and the open viewer, are watched for width (a
+    ResizeObserver: its first call only notes the width, a height change
+    is none, a storm settles once, 300ms after the last); grown wider than
+    when it last settled, the slide on show asks again by the rules that
+    picked it (desktop: past 1.15x short at up to 2x, 640 -> 982 @2: 1920;
+    phone: 390 -> 802 @3: 1920 by the sideways cap, never 3840), swapped in
+    when decoded; a narrower box asks nothing, nor does Save-Data or 3G;
+  * a finished swap no longer blocks the next ask (img._swap stayed set
+    and heroSharpen was a no-op for that slide forever); a smaller copy on
+    its way is dropped for the bigger ask, one as big is left to land;
+  * nothing is asked before the first copy has loaded (the first paint and
+    its bytes as before); a slide change drops a re-pick on its way; a size
+    that failed is never asked again; the viewer re-picks its own copy, the
+    carousel behind it waits for it to close;
+  * the next slide's copy warmed at the old size is shown on a tap (in
+    already: one load, never asked twice, never traded for a smaller one),
+    then sharpened by the usual rules where the new box needs more.
+
 Wikimedia's new URL form (round 21, 2026-12-01): since September 2026 the
 APIs hand every thumb back on thumb.wikimedia.org, originals on
 upload.wikimedia.org, each with a utm_* tail (pithumbsize=1600 answers a
@@ -188,7 +210,16 @@ Image = function () { return mkImg(); };
 function flush() { for (var i = 0; i < 40 && Q.length; i++) Q.splice(0).forEach(function (f) { f(); }); }
 function flush1() { Q.splice(0).forEach(function (f) { f(); }); }
 // Timers run on the next flush round; their delays are kept.
-setTimeout = function (f, ms) { TIMERS.push(ms); Q.push(function () { EV.push("timer" + ms); f(); }); return 0; };
+var TID = 0, CLEARED = {};
+setTimeout = function (f, ms) { var id = ++TID; TIMERS.push(ms); Q.push(function () { if (CLEARED[id]) return; EV.push("timer" + ms); f(); }); return id; };
+clearTimeout = function (id) { CLEARED[id] = 1; };
+// A ResizeObserver: its first call (the size at observe) on the next flush round, as a browser's next frame; then
+// one whenever resized(el) says the element's box changed (the test sets el.clientWidth first).
+var ROS = [];
+ResizeObserver = function (cb) { var self = this, els = []; ROS.push({ cb: cb, els: els });
+  this.observe = function (el) { els.push(el); Q.push(function () { if (els.indexOf(el) >= 0) cb([{ target: el }], self); }); };
+  this.unobserve = function (el) { var i = els.indexOf(el); if (i >= 0) els.splice(i, 1); }; this.disconnect = function () { els.length = 0; }; };
+const resized = (el) => ROS.forEach((o) => { if (o.els.indexOf(el) >= 0) o.cb([{ target: el }]); });
 countryName = function () { return "Egypt"; };
 this.DOMParser = function () { this.parseFromString = (s) => ({ body: { textContent: String(s).replace(/<[^>]*>/g, "") } }); };
 loadPhotoCredits = function () { return Promise.resolve(); };
@@ -289,7 +320,7 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     const bad = [], firstDiff = [], lossless = [], heroBig = [], under3 = [], belowFirst = [], wideOver = [], wideOff = [];
     let n = 0;
     for (const ext of ["jpg", "png"]) for (const ow of [362, 640, 800, 900, 960, 1000, 1100, 1280, 1500, 1890, 1920, 2000, 2833, 3000, 3840, 4000, 5650, 10104])
-      for (const ar of [0.66, 1, 1.5, 2.2, 4]) for (const dpr of [1, 1.5, 2, 2.625, 3, 3.5, 4]) for (const cssW of [0, 84, 174, 360, 726, 1158, 1421, 1805]) {
+      for (const ar of [0.66, 1, 1.5, 2.2, 4]) for (const dpr of [1, 1.5, 2, 2.625, 3, 3.5, 4]) for (const cssW of [0, 84, 174, 360, 640, 726, 802, 982, 1158, 1421, 1805]) {
         window.devicePixelRatio = dpr;
         const p = ow > 1920 ? big("F." + ext, ow, ar) : small("F." + ext, ow, ar);
         for (const u of [photoAt(p, cssW), photoAt(p, cssW, "first"), photoAt(p, cssW, "hero"), wmThumbAt(p.thumb, 330, p.w)]) {
@@ -345,36 +376,37 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     return { first: px(first), firstWas: px(oldHero(s3, 1158, 2)), sharp: heroImg.src };
   });
   T("hero1x", () => {           // a 1x desktop: the first size is already sharp, nothing more is asked
-    scr(1920, 1000, 1); heroIdx = 0; heroImg._photo = null; LOADS.length = 0; showHero(); flush();
+    scr(1920, 1000, 1); heroIdx = 0; heroImg._photo = heroImg._pre = null; LOADS.length = 0; showHero(); flush();
     return LOADS.map(px);
   });
   T("saveData", () => {
     scr(1512, 860, 2); navigator.connection = { saveData: true };
+    heroImg._pre = null;       // nothing warmed at another screen's size (hero1x's 1x copy): the slide's first size at 2x
     heroIdx = 1; LOADS.length = 0; showHero(); flush();
     navigator.connection = undefined;
     return LOADS.map(px);
   });
   T("lean", () => {            // a connection the browser rates below 4G: no sharper copy either
     scr(1512, 860, 2); navigator.connection = { effectiveType: "3g" };
-    heroIdx = 0; heroImg._photo = null; LOADS.length = 0; showHero(); flush();
+    heroIdx = 0; heroImg._photo = heroImg._pre = null; LOADS.length = 0; showHero(); flush();
     navigator.connection = undefined;
     return LOADS.map(px);
   });
   T("heroWait", () => {        // the sharp copy waits for the first copy, 800ms and the next slide's warm load
-    scr(1512, 860, 2); heroIdx = 0; heroImg._photo = null; LOADS.length = 0; TIMERS.length = 0;
+    scr(1512, 860, 2); heroIdx = 0; heroImg._photo = heroImg._pre = null; LOADS.length = 0; TIMERS.length = 0;
     showHero();
     flush1();                  // the first copy and the warm load land; the 800ms timer is set
     const afterLoad = LOADS.slice(2).map(px);
     flush1();                  // the timer: now the sharp copy is asked
     const afterTimer = LOADS.slice(2).map(px), timers = TIMERS.slice();
     flush();
-    heroIdx = 2; heroImg._photo = null; LOADS.length = 0;
+    heroIdx = 2; heroImg._photo = heroImg._pre = null; LOADS.length = 0;
     const warm = heroSrc(0, "first");
     HOLD[warm] = 1; showHero(); flush(); delete HOLD[warm];
     return { timers, afterLoad, afterTimer, held: LOADS.map(px) };
   });
   T("heroCancel", () => {      // a slide change drops the sharp load in flight
-    scr(1512, 860, 2); heroIdx = 0; heroImg._photo = null; LOADS.length = 0;
+    scr(1512, 860, 2); heroIdx = 0; heroImg._photo = heroImg._pre = null; LOADS.length = 0;
     showHero(); flush1(); flush1();
     const sharp = LOADS[LOADS.length - 1];
     heroStep(1);
@@ -389,7 +421,7 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
   lb.querySelectorAll = () => [];
   lb.hidden = true;
   T("viewer", () => {
-    scr(1512, 860, 2); heroIdx = 0; heroImg._photo = null; showHero(); flush();
+    scr(1512, 860, 2); heroIdx = 0; heroImg._photo = heroImg._pre = null; showHero(); flush();
     LOADS.length = 0; openLightbox();
     const have = lbImg.src, asked = LOADS.slice();
     flush();
@@ -402,7 +434,7 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     return { px: px(shown), raw: LOADS.filter((u) => u === s3.thumb).length };
   });
   T("behindViewer", () => {    // the carousel doesn't sharpen behind the open viewer; closing it picks up
-    scr(1512, 860, 2); heroIdx = 0; heroImg._photo = null;
+    scr(1512, 860, 2); heroIdx = 0; heroImg._photo = heroImg._pre = null;
     showHero(); openLightbox(); flush();
     const whileOpen = px(heroImg.src), viewer = px(lbImg.src);
     closeLightbox(); flush();
@@ -410,28 +442,28 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
   });
   T("viewerPortrait", () => {  // a portrait one arrow away: warmed and shown at the viewer's 960, not its 1920 cover crop
     const keep = heroUrls, tower = big("Dom.jpg", 3062, 0.62);
-    scr(1280, 800, 2); heroUrls = [s1, tower, s3]; heroIdx = 0; heroImg._photo = null;
+    scr(1280, 800, 2); heroUrls = [s1, tower, s3]; heroIdx = 0; heroImg._photo = heroImg._pre = null;
     showHero(); flush(); LOADS.length = 0; openLightbox();
     const warmed = LOADS.slice(-2).map(px);
     flush(); LOADS.length = 0; heroStep(1);           // the carousel behind starts its 1920; the viewer doesn't wait for it
     const shown = px(lbImg.src), carousel = px(heroImg.src);
     flush(); const after = px(lbImg.src);
     closeLightbox(); flush();
-    heroUrls = keep; heroIdx = 0; heroImg._photo = null; scr(1512, 860, 2);
+    heroUrls = keep; heroIdx = 0; heroImg._photo = heroImg._pre = null; scr(1512, 860, 2);
     return { warmed, shown, carousel, after };
   });
   T("noRaw", () => {           // an unscaled 1916px portrait (Madagascar's 6.8 MB lemur): the viewer never asks the file
     const lem = small("Lemur.jpg", 1916, 0.75), r = {};
-    heroUrls = [lem, s1]; heroIdx = 0; heroImg._photo = null;
+    heroUrls = [lem, s1]; heroIdx = 0; heroImg._photo = heroImg._pre = null;
     scr(1920, 1000, 1); LOADS.length = 0; showHero(); flush(); openLightbox(); flush();
     r.x1 = { raw: LOADS.filter((u) => u === lem.thumb).length, shown: px(lbImg.src) };
     closeLightbox();
-    scr(1512, 860, 2); heroIdx = 1; heroImg._photo = null; showHero(); flush(); openLightbox(); flush();
+    scr(1512, 860, 2); heroIdx = 1; heroImg._photo = heroImg._pre = null; showHero(); flush(); openLightbox(); flush();
     LOADS.length = 0; heroStep(1); flush();
     r.arrow = { raw: LOADS.filter((u) => u === lem.thumb).length, shown: px(lbImg.src) };
     closeLightbox(); flush();
     r.hero = px(heroImg.src);
-    heroUrls = [s1, s2, s3]; heroIdx = 0; heroImg._photo = null;
+    heroUrls = [s1, s2, s3]; heroIdx = 0; heroImg._photo = heroImg._pre = null;
     return r;
   });
 
@@ -439,10 +471,10 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
   const PH = [];               // every URL the phone cases ask
   const phone = (w, h, urls, sw, sh) => {        // a new carousel on a 3x phone (box w x h; the screen 390x844, or sw x sh)
     scr(sw || 390, sh || 844, 3); heroHost.clientWidth = w; heroImg.clientHeight = h;
-    heroCancel(heroImg); heroImg._photo = null; heroImg._shown = false; heroImg._bad = null;
+    heroCancel(heroImg); heroImg._photo = heroImg._pre = null; heroImg._shown = false; heroImg._bad = null;
     heroUrls = urls; heroIdx = 0; LOADS.length = 0; EV.length = 0; IDLE.length = 0;
   };
-  const desk = () => { heroUrls = [s1, s2, s3]; heroIdx = 0; heroImg._photo = null; heroHost.clientWidth = 1158; heroImg.clientHeight = 300; scr(1512, 860, 2); };
+  const desk = () => { heroUrls = [s1, s2, s3]; heroIdx = 0; heroImg._photo = heroImg._pre = null; heroHost.clientWidth = 1158; heroImg.clientHeight = 300; scr(1512, 860, 2); };
   T("phoneFlow", () => {       // Luxor (5650px, 3:2) then Giza (a 3.2 panorama) in a 360x220 box
     phone(360, 220, [s1, s2, s3]);
     showHero();
@@ -606,6 +638,159 @@ ANSWERS["File:Pinned beach.jpg"] = { query: { pages: { "-1": { title: "File:Pinn
     showHero(); const before = LOADS.map(tg); flush();
     return { before, asked: uniq(LOADS).map(tg), idle: IDLE.length, timer: TIMERS.indexOf(800) >= 0 };
   });
+
+  // --- re-pick on a bigger box (round 21): a phone turned sideways, a window widened ---------------------
+  const RP = [];               // every URL the re-pick cases ask
+  const settle = (el, w) => { el.clientWidth = w; resized(el); flush(); };    // the observer notes the width
+  T("watchWidth", () => {      // the watcher itself: its first call notes the width, a height change is none, a storm settles once
+    const el = __mkEl(), hits = [], f = () => hits.push(el.clientWidth);
+    el.clientWidth = 600; TIMERS.length = 0; watchWidth(el, f); flush();
+    const first = hits.length;
+    el.clientHeight = 500; resized(el); flush(); const height = hits.length;
+    EV.length = 0;
+    el.clientWidth = 700; resized(el); el.clientWidth = 650; resized(el); el.clientWidth = 900; resized(el); flush();
+    const storm = hits.slice(), timers = EV.filter((e) => /^timer/.test(e));
+    el.clientWidth = 500; resized(el); flush(); const shrink = hits.length;
+    el.clientWidth = 0; resized(el); flush(); el.clientWidth = 800; resized(el); flush();         // hidden, back wider than it was
+    const back = hits.slice();
+    el.clientWidth = 1200; resized(el); el.clientWidth = 800; resized(el); flush();              // wider and back within the wait: nothing
+    watchWidth(el, f); flush();                                                                   // a second call adds no second observer
+    return { first, height, storm, timers, shrink, back, there: hits.length, twice: ROS.filter((o) => o.els.indexOf(el) >= 0).length };
+  });
+  T("repickDesk", () => {      // a desktop window loaded narrow (a 640px box at 2x) then widened
+    desk(); heroUrls = [s1, s3, s2]; heroImg._shown = false; heroImg._bad = null; scr(1280, 800, 2);
+    settle(heroHost, 640); heroImg._photo = heroImg._pre = null; LOADS.length = 0;
+    showHero(); flush(); RP.push(...LOADS);
+    const before = { asked: uniq(LOADS).map(tg), shown: tg(heroImg.src) };
+    LOADS.length = 0; heroHost.clientWidth = 982; resized(heroHost); const early = LOADS.length;
+    flush(); RP.push(...LOADS);
+    const grown = { early, asked: uniq(LOADS).map(tg), shown: tg(heroImg.src) };
+    LOADS.length = 0; heroHost.clientWidth = 640; resized(heroHost); flush(); const shrink = LOADS.length;
+    LOADS.length = 0; scr(1512, 860, 2); heroHost.clientWidth = 1158; resized(heroHost); flush(); RP.push(...LOADS);
+    const again = { asked: uniq(LOADS).map(tg), shown: tg(heroImg.src) };
+    LOADS.length = 0; heroStep(1); const tapNow = LOADS.map(tg); flush(); RP.push(...LOADS);
+    return { before, grown, shrink, again, tap: { now: tapNow, asked: uniq(LOADS).map(tg), shown: tg(heroImg.src) } };
+  });
+  T("repickPhone", () => {     // a 3x phone turned sideways (390x844 -> 844x390: a 360x220 box -> 802x300) and back
+    phone(360, 220, [s1, s2, s3]); settle(heroHost, 360);
+    showHero(); flush(); RP.push(...LOADS);
+    const before = { asked: uniq(LOADS).map(tg), shown: tg(heroImg.src) };
+    LOADS.length = 0; TIMERS.length = 0;
+    scr(844, 390, 3); heroHost.clientWidth = 802; heroImg.clientHeight = 300; resized(heroHost);
+    const early = LOADS.length; flush(); RP.push(...LOADS);
+    const turned = { early, asked: uniq(LOADS).map(tg), shown: tg(heroImg.src), wait: TIMERS.slice() };
+    // a tap: slide 2's warm copy (its upright 3840) is shown as it is, nothing asked for it again
+    LOADS.length = 0; heroStep(1); const tapNow = LOADS.map(tg); flush(); RP.push(...LOADS);
+    const tap = { now: tapNow, asked: uniq(LOADS).map(tg), shown: tg(heroImg.src) };
+    // upright again: a shrink asks nothing (Giza would want 3840 upright; it has it)
+    LOADS.length = 0; scr(390, 844, 3); heroHost.clientWidth = 360; heroImg.clientHeight = 220; resized(heroHost); flush();
+    return { before, turned, tap, back: LOADS.map(tg) };
+  });
+  T("repickWarm", () => {      // the next slide warmed upright at a size too small sideways: shown at once on a tap, then sharpened
+    phone(360, 220, [s2, s1, s3]); settle(heroHost, 360);
+    showHero(); flush(); RP.push(...LOADS);
+    const before = { asked: uniq(LOADS).map(tg), shown: tg(heroImg.src) };
+    LOADS.length = 0; scr(844, 390, 3); heroHost.clientWidth = 802; heroImg.clientHeight = 300; resized(heroHost); flush(); RP.push(...LOADS);
+    const turned = { asked: uniq(LOADS).map(tg), shown: tg(heroImg.src) };
+    LOADS.length = 0; EV.length = 0; heroStep(1); const tapNow = LOADS.map(tg); flush(); RP.push(...LOADS);
+    const at = (e) => EV.indexOf(e);
+    return { before, turned, tap: { now: tapNow, asked: uniq(LOADS).map(tg), shown: tg(heroImg.src),
+             order: at("ask Gate@1920") > 0 && at("ask Gate@1920") < at("ask Luxor@1920") } };
+  });
+  T("repickStorm", () => {     // a rotation storm (several widths before it settles): one wait, one request
+    phone(360, 220, [s1, s2, s3]); settle(heroHost, 360);
+    showHero(); flush(); LOADS.length = 0; EV.length = 0;
+    scr(844, 390, 3); heroImg.clientHeight = 300;
+    for (const w of [500, 640, 760, 700, 802]) { heroHost.clientWidth = w; resized(heroHost); }
+    flush(); RP.push(...LOADS);
+    return { asked: uniq(LOADS).map(tg), shown: tg(heroImg.src), fired: EV.filter((e) => /^timer/.test(e)) };
+  });
+  T("repickEarly", () => {     // turned sideways before the first copy is in: nothing more is asked until it has loaded
+    phone(360, 220, [s1, s2, s3]); settle(heroHost, 360);
+    const f = photoAt(s1, 360, "first"); HOLD[f] = 1;
+    showHero(); flush();
+    scr(844, 390, 3); heroHost.clientWidth = 802; heroImg.clientHeight = 300; resized(heroHost); flush();
+    const held = uniq(LOADS).map(tg);
+    release(f); flush(); RP.push(...LOADS);
+    return { held, asked: uniq(LOADS).map(tg), shown: tg(heroImg.src), first: tg(f), frozen: f === oldHero(s1, 360, 3) };
+  });
+  T("repickMidSlide", () => {  // a slide change while the re-pick's copy is on its way: dropped, never drawn on the next slide
+    phone(360, 220, [s1, s2, s3]); settle(heroHost, 360); showHero(); flush();
+    scr(844, 390, 3); heroImg.clientHeight = 300;
+    const want = (heroHost.clientWidth = 802, heroSrc(0)); HOLD[want] = 1;
+    LOADS.length = 0; resized(heroHost); flush();
+    const asked = LOADS.map(tg);
+    heroStep(1); const cancelled = LOADS.indexOf("") >= 0;
+    release(want); delete HOLD[want]; flush(); RP.push(...LOADS);
+    return { asked, cancelled, shown: tg(heroImg.src), luxorOn: /Luxor/.test(heroImg.src) };
+  });
+  T("repickInFlight", () => {  // a sharper copy on its way when the box grows: a smaller one is dropped for the bigger ask, one as big is left to land
+    phone(360, 220, [s1, s2, s3]); settle(heroHost, 360);
+    const up = photoAt(s1, 360, "hero"); HOLD[up] = 1;           // the upright sharp copy (1280), still loading
+    showHero(); flush();
+    const before = uniq(LOADS).map(tg); LOADS.length = 0;
+    scr(844, 390, 3); heroHost.clientWidth = 802; heroImg.clientHeight = 300; resized(heroHost); flush();
+    const turned = { asked: LOADS.map(tg), shown: tg(heroImg.src) };
+    release(up); delete HOLD[up]; flush();
+    const r = { before, turned, after: tg(heroImg.src) };
+    desk(); heroImg._bad = null; settle(heroHost, 1158); heroImg._photo = heroImg._pre = null;
+    const sharp = photoAt(s1, 1158, "hero"); HOLD[sharp] = 1;    // the desktop's 3840, still loading
+    showHero(); flush(); LOADS.length = 0;
+    heroHost.clientWidth = 1240; resized(heroHost); flush();     // wider, and 3840 still holds what it needs
+    r.desk = { asked: LOADS.map(tg) };
+    release(sharp); delete HOLD[sharp]; flush(); r.desk.shown = tg(heroImg.src);
+    return r;
+  });
+  T("repickFail", () => {      // the re-pick's size fails: what is shown stays, and that size is never asked again
+    phone(360, 220, [s1, s2, s3]); settle(heroHost, 360); showHero(); flush();
+    scr(844, 390, 3); heroImg.clientHeight = 300; heroHost.clientWidth = 802;
+    const want = heroSrc(0); FAIL[want] = 1; LOADS.length = 0;
+    resized(heroHost); flush();
+    const shown = tg(heroImg.src);
+    scr(390, 844, 3); heroHost.clientWidth = 360; heroImg.clientHeight = 220; resized(heroHost); flush();
+    scr(844, 390, 3); heroHost.clientWidth = 802; heroImg.clientHeight = 300; resized(heroHost); flush();
+    delete FAIL[want];
+    return { want: tg(want), n: LOADS.filter((u) => u === want).length, shown, after: tg(heroImg.src), broken: !heroImg.src };
+  });
+  T("repickLean", () => {      // Save-Data or a 3G link: turning or widening asks nothing
+    const r = {};
+    for (const [k, c] of [["save", { saveData: true }], ["3g", { effectiveType: "3g" }]]) {
+      phone(360, 220, [s1, s2, s3]); settle(heroHost, 360); navigator.connection = c;
+      showHero(); flush(); LOADS.length = 0;
+      scr(844, 390, 3); heroHost.clientWidth = 802; heroImg.clientHeight = 300; resized(heroHost); flush();
+      const phoneAsk = LOADS.map(tg);
+      desk(); heroImg._bad = null; scr(1280, 800, 2); settle(heroHost, 640); heroImg._photo = heroImg._pre = null; showHero(); flush(); LOADS.length = 0;
+      heroHost.clientWidth = 982; resized(heroHost); flush();
+      const deskAsk = LOADS.map(tg);
+      phone(360, 220, [s1, s2, s3]); settle(heroHost, 360); showHero(); flush();
+      lb.clientWidth = 390; openLightbox(); flush(); settle(lb, 390); LOADS.length = 0;
+      scr(844, 390, 3); lb.clientWidth = 844; resized(lb); flush();
+      r[k] = { phone: phoneAsk, desk: deskAsk, viewer: LOADS.map(tg) };
+      closeLightbox(); flush(); lb.clientWidth = 0; resized(lb);
+      navigator.connection = undefined;
+    }
+    return r;
+  });
+  T("repickViewer", () => {    // the viewer open while the phone turns: the viewer asks its bigger copy, the carousel waits for it to close
+    phone(360, 220, [s1, s2, s3]); settle(heroHost, 360); showHero(); flush();
+    lb.clientWidth = 390; openLightbox(); flush(); settle(lb, 390);
+    const open = tg(lbImg.src);
+    LOADS.length = 0;
+    scr(844, 390, 3); lb.clientWidth = 844; resized(lb); heroHost.clientWidth = 802; heroImg.clientHeight = 300; resized(heroHost); flush(); RP.push(...LOADS);
+    const turned = { asked: uniq(LOADS).map(tg), viewer: tg(lbImg.src), carousel: tg(heroImg.src) };
+    LOADS.length = 0; closeLightbox(); flush(); RP.push(...LOADS);
+    const closed = { asked: uniq(LOADS).map(tg), carousel: tg(heroImg.src) };
+    // the things-to-do viewer turned too: up to the screen's size, once
+    scr(390, 844, 3); lb.clientWidth = 0; resized(lb);
+    const act = big("Sphinx.jpg", 3872); lb.clientWidth = 390; openLightboxSingle(act); flush(); settle(lb, 390);
+    const single0 = tg(lbImg.src);
+    LOADS.length = 0; scr(844, 390, 3); lb.clientWidth = 844; resized(lb); flush(); RP.push(...LOADS);
+    const single = { start: single0, asked: uniq(LOADS).map(tg), shown: tg(lbImg.src) };
+    closeLightbox(); flush(); lb.clientWidth = 0; resized(lb);
+    return { open, turned, closed, single };
+  });
+  T("repickSteps", () => RP.filter((u) => u && !STEPS.has(px(u))).map(tg));
+  scr(1512, 860, 2); settle(heroHost, 1158);
   desk();
 
   // --- the viewer from a things-to-do photo ----------------------------------------------
@@ -843,7 +1028,8 @@ results.append(ok((a3.get("desk") or {}) == {"peyto": 1920, "two": 1920},
 
 gr = g("grid")
 results.append(ok(gr.get("n", 0) > 40000 and gr.get("nbad") == 0,
-                  "%s URLs over JPEG and PNG x 18 originals x 5 shapes x 7 screens (1x to 4x) x 8 boxes: every width is a thumbnail step, no original past 1920px (%s)"
+                  "%s URLs over JPEG and PNG x 18 originals x 5 shapes x 7 screens (1x to 4x) x 11 boxes (640, 802 and 982 among them: a phone turned, "
+                  "a window widened): every width is a thumbnail step, no original past 1920px (%s)"
                   % (gr.get("n"), gr.get("bad"))))
 results.append(ok(gr.get("nfirstDiff") == 0, "the carousel's first request is the file the page asked for before, in every case (%s)" % gr.get("firstDiff")))
 results.append(ok(gr.get("nlossless") == 0, "a PNG is never asked past 1920px or past its own width, in any case (%s)" % gr.get("lossless")))
@@ -1020,6 +1206,70 @@ results.append(ok(tf.get("phone") == U + "thumb/a/ab/Beit.tif/lossy-page1-1280px
 results.append(ok(js.get("iconic") == [U + "thumb/a/ab/Luxor_Temple.jpg/1920px-Luxor_Temple.jpg", U + "a/ab/Gouina.jpg"]
                   and "heroThumb" not in APP,
                   "iconicPhotos keeps the API's URLs; heroThumb is gone (%s)" % js.get("iconic")))
+# --- re-pick on a bigger box (round 21) ---------------------------------------------------------------------
+ww = g("watchWidth")
+results.append(ok(ww == {"first": 0, "height": 0, "storm": [900], "timers": ["timer300"], "shrink": 1, "back": [900, 800], "there": 2, "twice": 1},
+                  "the width watcher: its first call only notes the width, a height change (iOS's URL bar) is none, a storm of widths "
+                  "settles once (300ms after the last) at the width it ends on, a shrink is nothing, a box hidden and back wider counts, "
+                  "wider and back within the wait is nothing, one observer per element (%s)" % ww))
+rd = g("repickDesk")
+results.append(ok(rd.get("before") == {"asked": ["Luxor@1280", "Gate@1280"], "shown": "Luxor@1280"}
+                  and rd.get("grown") == {"early": 0, "asked": ["Luxor@1920"], "shown": "Luxor@1920"} and rd.get("shrink") == 0
+                  and rd.get("again") == {"asked": ["Luxor@3840"], "shown": "Luxor@3840"},
+                  "a desktop window loaded narrow (a 640px box at 2x: 1280, sharp enough) then widened to 982px (1964 device px): "
+                  "once the width settles, 1920 swapped in; narrower again asks nothing; widened to 1158px, 3840 (a finished swap "
+                  "never blocks the next) (%s)" % {k: rd.get(k) for k in ("before", "grown", "shrink", "again")}))
+results.append(ok(rd.get("tap") == {"now": ["Gate@1280", "Giza@1920"], "asked": ["Gate@1280", "Giza@1920", "Gate@1920"], "shown": "Gate@1920"},
+                  "then a tap: the next slide's copy warmed at the narrow box is shown (no second ask for it), then sharpened by the "
+                  "desktop's rule (%s)" % rd.get("tap")))
+rp = g("repickPhone")
+results.append(ok(rp.get("before") == {"asked": ["Luxor@960", "Giza@3840", "Luxor@1280"], "shown": "Luxor@1280"}
+                  and rp.get("turned") == {"early": 0, "asked": ["Luxor@1920"], "shown": "Luxor@1920", "wait": [300]},
+                  "a 3x phone turned sideways (a 360x220 box to 802x300: 2406 device px): nothing until the width settles, then "
+                  "the slide on show's 1920 (held sideways at 1920, never 3840), swapped in (%s)" % {k: rp.get(k) for k in ("before", "turned")}))
+results.append(ok(rp.get("tap") == {"now": ["Giza@3840"], "asked": ["Giza@3840", "Gate@1920"], "shown": "Giza@3840"} and rp.get("back") == [],
+                  "a tap then shows slide 2's copy warmed upright (its 3840, already in) as it is, never asked again nor traded for "
+                  "a smaller one, and warms the next at the sideways size; upright again asks nothing (%s)" % {k: rp.get(k) for k in ("tap", "back")}))
+rw = g("repickWarm")
+results.append(ok(rw.get("before") == {"asked": ["Giza@1920", "Luxor@1280", "Giza@3840"], "shown": "Giza@3840"}
+                  and rw.get("turned") == {"asked": [], "shown": "Giza@3840"}
+                  and (rw.get("tap") or {}).get("now") == ["Luxor@1280"] and (rw.get("tap") or {}).get("asked") == ["Luxor@1280", "Gate@1920", "Luxor@1920"]
+                  and (rw.get("tap") or {}).get("shown") == "Luxor@1920" and (rw.get("tap") or {}).get("order") is True,
+                  "the next slide warmed upright at a size too small sideways (Luxor's 1280): a tap shows it at once (from cache, "
+                  "not wasted), warms the next slide, then sharpens it to its sideways 1920; a panorama already past what sideways "
+                  "needs asks nothing (%s)" % rw))
+rs = g("repickStorm")
+results.append(ok(rs == {"asked": ["Luxor@1920"], "shown": "Luxor@1920", "fired": ["timer300"]},
+                  "a rotation storm (five widths before it settles): one wait, one request (%s)" % rs))
+re_ = g("repickEarly")
+results.append(ok(re_.get("held") == ["Luxor@960"] and re_.get("asked") == ["Luxor@960", "Giza@1920", "Luxor@1920"]
+                  and re_.get("shown") == "Luxor@1920" and re_.get("frozen") is True,
+                  "turned before the first copy is in: nothing more is asked until it has loaded (the first paint and its bytes as "
+                  "before); then the next slide and the sharp copy at the sideways box (%s)" % re_))
+rm = g("repickMidSlide")
+results.append(ok(rm.get("asked") == ["Luxor@1920"] and rm.get("cancelled") is True and rm.get("luxorOn") is False and rm.get("shown") == "Giza@3840",
+                  "a slide change while the re-pick's copy is on its way drops it; it never lands on the next slide (%s)" % rm))
+rf = g("repickFail")
+results.append(ok(rf.get("n") == 1 and rf.get("shown") == "Luxor@1280" and rf.get("after") == "Luxor@1280" and rf.get("broken") is False,
+                  "the re-pick's size failing leaves what is shown, and turning again never asks it twice (%s)" % rf))
+rl = g("repickLean")
+results.append(ok(rl == {"save": {"phone": [], "desk": [], "viewer": []}, "3g": {"phone": [], "desk": [], "viewer": []}},
+                  "Save-Data or a 3G link: turning a phone or widening a window asks nothing, the carousel's or the viewer's (%s)" % rl))
+ri = g("repickInFlight")
+results.append(ok(ri.get("before") == ["Luxor@960", "Giza@3840", "Luxor@1280"]
+                  and ri.get("turned") == {"asked": ["", "Luxor@1920", "Luxor@1920"], "shown": "Luxor@1920"} and ri.get("after") == "Luxor@1920"
+                  and ri.get("desk") == {"asked": [], "shown": "Luxor@3840"},
+                  "the box grows while a sharper copy is on its way: an upright 1280 is dropped (its load cancelled, never drawn, "
+                  "even once it lands) for the sideways 1920, swapped in; a desktop's 3840 that still holds what a wider box needs is left to land, nothing asked beside it (%s)" % ri))
+rv = g("repickViewer")
+results.append(ok(rv.get("open") == "Luxor@1280" and rv.get("turned") == {"asked": ["Luxor@1920"], "viewer": "Luxor@1920", "carousel": "Luxor@1280"}
+                  and rv.get("closed") == {"asked": ["Luxor@1920"], "carousel": "Luxor@1920"},
+                  "the viewer open while the phone turns: the viewer asks its sideways size (1920 for 526x351 CSS px) and swaps it in; "
+                  "the carousel behind waits, and closing the viewer gives it the same copy (%s)" % rv))
+results.append(ok(rv.get("single") == {"start": "Sphinx@1280", "asked": ["Sphinx@1920"], "shown": "Sphinx@1920"},
+                  "a things-to-do photo's viewer turned too: its sideways size, once (%s)" % rv.get("single")))
+results.append(ok(js.get("repickSteps") == [], "every URL the re-pick cases ask is a thumbnail step (%s)" % js.get("repickSteps")))
+
 # --- Wikimedia's new URL form (the live answers of 2026-11-30) and the old form -------------------------------
 fm = g("forms")
 TH, UPL = "https://thumb.wikimedia.org/wikipedia/commons/", "https://upload.wikimedia.org/wikipedia/commons/"

@@ -5482,9 +5482,12 @@ function heroText(img, p) {
 // behind the open viewer (closeLightbox asks again), never on a lean
 // connection. A slide change cancels it (heroCancel): clicking through used
 // to pile up 3840px loads ahead of the next slide.
+// A copy swapped in (or every one failed) leaves the slide open to the next
+// ask, a bigger box's (heroRepick) or the viewer closing: only a load still
+// on its way (img._swap.im) holds it.
 function heroSharpen() {
   const host = $("guideHero"), img = host && host.querySelector(".heroimg"), p = heroUrls[heroIdx];
-  if (!img || !p || img._photo !== p || !img._ready || img._swap || dataLean()) return;
+  if (!img || !p || img._photo !== p || !img._ready || (img._swap && img._swap.im) || dataLean()) return;
   const lb = $("lightbox");
   if (lb && !lb.hidden) return;
   const phone = heroPhone(), bad = img._bad = img._bad || [];
@@ -5506,10 +5509,11 @@ function heroSharpen() {
 function heroWarmNext(img, p) {
   const lb = $("lightbox");
   if (!img._warm && img._photo === p && !(lb && !lb.hidden)) {
-    const bad = img._bad = img._bad || [], u = heroUrls.length > 1 ? heroSrc((heroIdx + 1) % heroUrls.length) : "";
+    const n = heroUrls.length, bad = img._bad = img._bad || [], u = n > 1 ? heroSrc((heroIdx + 1) % n) : "";
     if (!u || bad.indexOf(u) >= 0) img._warm = "in";
     else {
       img._warm = "busy";
+      img._pre = { p: heroUrls[(heroIdx + 1) % n], u };    // the tap onto it shows this copy (showHero)
       const im = new Image(), done = () => {
         if (img._photo !== p || img._warm !== "busy") return;
         img._warm = "in";
@@ -5525,10 +5529,60 @@ function heroWarmNext(img, p) {
 function heroCancel(img) {
   if (img && img._swap) { img._swap.cancel(); img._swap = null; }
 }
+// A box grown wider after its photo's copies were picked (a phone turned
+// sideways: 390@3's 360px box becomes 802px, 2406 device px, where its copy
+// holds 1280; a window loaded narrow then widened: 1280 in 1964 device px)
+// asks again, by the rules that picked them, once its width has held still
+// for REPICK_MS (a turn resizes it several times). Only a width wider than
+// when it last settled counts: a narrower one never trades a copy in for a
+// smaller one, a height change is none (iOS's URL bar on scroll), and the
+// observer's first call only notes the width. el._ww holds the watch, one
+// per element.
+const REPICK_MS = 300;
+function watchWidth(el, grew) {
+  if (!el || el._ww || !window.ResizeObserver) return;
+  const s = el._ww = { w: 0, last: 0, t: 0 };
+  new ResizeObserver(() => {
+    const w = el.clientWidth;
+    if (!w || w === s.last) return;            // hidden (display: none), or only its height changed
+    s.last = w;
+    if (!s.w) { s.w = w; return; }             // its first width: nothing to compare with
+    clearTimeout(s.t);
+    s.t = setTimeout(() => {
+      s.t = 0;
+      const now = el.clientWidth;
+      if (!now) return;
+      const up = now > s.w;
+      s.w = now;
+      if (up) grew();
+    }, REPICK_MS);
+  }).observe(el);
+}
+// The carousel's box grown wider: the slide on show asks its size again
+// (heroSharpen: the desktop's past-1.15x rule at up to 2x; the phone path's
+// own, held at 1920 sideways, a PNG within 15%, 1920 past 12 MP, 5% short
+// allowed), swapped in when decoded (photoSwap: same <img>, same box, no
+// shift). Nothing before its first copy is in (heroSharpen waits for it),
+// on a lean connection or behind the open viewer (closing it asks). A
+// sharper copy already on its way that holds what the box now needs is left
+// to land; a smaller one is dropped for the bigger ask. Later slides ask
+// their own size when shown; the next slide's copy warmed at the old size
+// is shown on a tap, then sharpened if the box needs more (showHero).
+function heroRepick() {
+  const host = $("guideHero"), img = host && host.querySelector(".heroimg"), p = heroUrls[heroIdx], lb = $("lightbox");
+  if (!img || !p || img._photo !== p || dataLean() || (lb && !lb.hidden)) return;
+  const sw = img._swap;
+  if (sw && sw.im) {
+    if (photoDetail(p, sw.u) >= photoDetail(p, heroSrc(heroIdx))) return;
+    heroCancel(img);
+  }
+  heroSharpen();
+}
 function showHero() {
   const host = $("guideHero");
   const img = host && host.querySelector(".heroimg");
   if (!img) return;
+  watchWidth(host, heroRepick);
   const p = heroUrls[heroIdx];
   // A redraw of the slide on show (its credit landing) reloads nothing.
   if (img._photo !== p) {
@@ -5542,8 +5596,13 @@ function showHero() {
     // shows (lbQuick), one load for both: it used to fetch its own sharp
     // copy nobody saw (Bulgaria's two 3840 panoramas, 2.8 MB, behind the
     // viewer's 1280s); closing the viewer sharpens it (heroSharpen).
-    const phone = heroPhone(), lb = $("lightbox");
-    const want = phone && lb && !lb.hidden && !lbSingle ? lbQuick(heroIdx) : heroSrc(heroIdx, phone && img._shown ? "hero" : "first");
+    // A slide warmed before its box changed (a phone turned, a window
+    // widened: img._pre) shows that copy, in already or on its way: one
+    // load, never a second copy of it; a bigger box's size follows by the
+    // usual rules (heroSharpen), a smaller one's is never asked.
+    const phone = heroPhone(), lb = $("lightbox"), pre = img._pre && img._pre.p === p ? img._pre.u : "";
+    const want = phone && lb && !lb.hidden && !lbSingle ? lbQuick(heroIdx)
+      : img._shown && pre && (img._bad || []).indexOf(pre) < 0 ? pre : heroSrc(heroIdx, phone && img._shown ? "hero" : "first");
     img._shown = true;
     // A size Wikimedia won't serve falls back to the API's own thumb (an
     // unscaled original's held step: never a raw file past 960px), then the
@@ -5583,8 +5642,10 @@ function showHero() {
       // The next slide only, the likeliest tap, at its first size: every one
       // used to load at once.
       if (heroUrls.length > 1) {
-        const im = new Image(); im.onload = im.onerror = go;
-        im.src = heroSrc((heroIdx + 1) % heroUrls.length, "first");
+        const n = heroUrls.length, u = heroSrc((heroIdx + 1) % n, "first"), im = new Image();
+        im.onload = im.onerror = go;
+        img._pre = { p: heroUrls[(heroIdx + 1) % n], u };     // the tap onto it shows this copy
+        im.src = u;
       } else go();
     }
   }
@@ -5650,6 +5711,7 @@ function openLightbox() {
   heroCancel(host && host.querySelector(".heroimg"));
   const lb = ensureLightbox();
   lb.hidden = false;
+  watchWidth(lb, lbRepick);
   document.body.style.overflow = "hidden";
   document.addEventListener("keydown", lbKey);
   lbTakeFocus(lb);
@@ -5664,6 +5726,7 @@ function openLightboxSingle(photo, have) {
   heroCancel(host && host.querySelector(".heroimg"));     // as openLightbox: nothing loads behind the viewer
   const lb = ensureLightbox();
   lb.hidden = false;
+  watchWidth(lb, lbRepick);
   document.body.style.overflow = "hidden";
   document.addEventListener("keydown", lbKey);
   const img = lb.querySelector(".lbimg");
@@ -5680,7 +5743,8 @@ function openLightboxSingle(photo, have) {
   img.onload = null;
   img.src = small;
   if (lb._swap) lb._swap.cancel();
-  lb._swap = photoSwap(img, photo, [viewerSrc(photo), photoHeld(photo)], small, () => !lb.hidden && lbSingle === photo);
+  lb._sbad = [];                                           // its sizes that failed, this open (lbRepick skips them)
+  lb._swap = photoSwap(img, photo, [viewerSrc(photo), photoHeld(photo)], small, () => !lb.hidden && lbSingle === photo, { bad: lb._sbad });
   lb.querySelector(".lbcount").textContent = "";
   lb.querySelectorAll(".lbnav").forEach((b) => { b.style.display = "none"; });
   lbTakeFocus(lb);
@@ -5764,6 +5828,31 @@ function syncLightbox() {
   }
   const multi = heroUrls.length > 1;
   lb.querySelectorAll(".lbnav").forEach((b) => { b.style.display = multi ? "" : "none"; });
+}
+// The open viewer grown wider (watchWidth: a phone turned sideways, the
+// window widened): the photo on show asks the screen's size again, up to the
+// original's width, swapped in when decoded, only where it holds more of the
+// photo than the copy shown (photoSwap). Never on a lean connection; a size
+// that failed is never asked again (the carousel's list, or a single
+// photo's for this open); a copy on its way that holds as much is left to
+// land. The carousel behind it waits for the viewer to close (heroSharpen).
+function lbRepick() {
+  const lb = $("lightbox");
+  if (!lb || lb.hidden || dataLean()) return;
+  const img = lb.querySelector(".lbimg"), have = img.getAttribute("src"), one = lbSingle, idx = heroIdx;
+  const ph = one || heroUrls[idx];
+  if (!ph || !have) return;
+  const host = $("guideHero"), hero = host && host.querySelector(".heroimg");
+  const bad = one ? (lb._sbad = lb._sbad || []) : hero ? (hero._bad = hero._bad || []) : [];
+  const urls = [viewerSrc(ph), photoHeld(ph)].filter((u) => bad.indexOf(u) < 0);
+  if (!urls.length) return;
+  const sw = lb._swap;
+  if (sw && sw.im) {
+    if (photoDetail(ph, sw.u) >= photoDetail(ph, urls[0])) return;
+    sw.cancel();
+  }
+  lb._swap = photoSwap(img, ph, urls, have, one ? () => !lb.hidden && lbSingle === one
+                                                 : () => !lb.hidden && !lbSingle && heroIdx === idx, { bad });
 }
 function lbKey(e) {
   if (e.key === "Escape") closeLightbox();
@@ -5886,20 +5975,23 @@ function photoDetail(p, u) {
 // urls[0] holds no more of the photo than have, nothing at all is asked: a
 // box already sharp loads nothing, and a fallback (an unscaled original,
 // say) is never the upgrade. A URL that fails is pushed to opt.bad.
-// Returns a handle whose cancel() drops the load in flight (null if none).
+// Returns a handle whose cancel() drops the load in flight (null if none);
+// im is that load (null once it has landed, failed for good or been
+// cancelled) and u the URL it asks.
 function photoSwap(img, p, urls, have, still, opt) {
   const bad = opt && opt.bad;
   const base = photoDetail(p, have), want = urls[0];
   if (!want || want === have || photoDetail(p, want) <= base) return null;
   const todo = [want].concat(urls.slice(1).filter((u, i, a) =>
     u && u !== have && u !== want && a.indexOf(u) === i && photoDetail(p, u) > base));
-  const ctl = { im: null, cancel() {
+  const ctl = { im: null, u: "", cancel() {
     const im = ctl.im; ctl.im = null;
     if (im) { im.onload = im.onerror = null; im.src = ""; }
   } };
   const next = (i) => {
     if (i >= todo.length) { ctl.im = null; return; }
     const im = ctl.im = new Image();
+    ctl.u = todo[i];
     const show = () => {
       if (ctl.im !== im) return;
       ctl.im = null;
