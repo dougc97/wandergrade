@@ -94,6 +94,10 @@ export function served(url, e) {
   return FORM === 'old' ? { ...e, body: Buffer.from(text, 'utf8') } : e;
 }
 export async function enableWikiCache(send, on) {
+  // The by-path index is built here, before the page loads: built at the first lookup that needs it (an
+  // unscaled original's thumb on the other host), its scan of the metas (~0.7 s for 6k entries) stalled
+  // that load's every request.
+  byPath();
   on(async (d) => {
     if (d.method !== 'Fetch.requestPaused') return;
     const { requestId, request } = d.params;
