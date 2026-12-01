@@ -1862,8 +1862,9 @@ function pcPhotoHTML(ph) {
 // .pcphoto); without one it shows the flag on a tint. A row's postcard (not a
 // map card's: that one sits under its own map) carries a globe badge, a
 // canvas after the words that pcRender draws (pcBadge); decorative, so
-// aria-hidden. styles.css places it: from 960px in the card's right-hand
-// space, narrower over the photo's corner. The facts' one ⓘ
+// aria-hidden. styles.css places it: from 960px right after the words
+// (pcPin keeps them as wide as they need), narrower over the photo's
+// corner. The facts' one ⓘ
 // (its tip covers every fact) ends a row postcard's facts line, right after
 // the last fact (.pcfl holds the facts, cut short with "…" if they run out
 // of room, so the ⓘ never is); a held empty line goes after it, so it stays
@@ -11966,8 +11967,39 @@ function pcRender(el, focusKey) {
                                      inTrip: tripHas(iso), secondary: false, settled: !!o && o.settledFor === home, hold });
   if (shown) td.querySelector(".pcphoto").replaceWith(shown);
   else pcWireImg(td);
+  pcPin(el);
   pcBadge(td, iso);
   pcRefocus(td, focusKey);
+}
+// From 960px the words are only as wide as they need and the globe sits a
+// short gap after them (styles.css: .pcbody's flex-basis var(--pcw)). That
+// width is taken here, once, when the card opens, before it paints, and
+// kept on its row for as long as it stays open (a redraw, a re-sort that
+// moves it), so nothing that lands later slides the globe sideways: a
+// non-US reader's visa table (the waiting fact's hidden ⓘ holds room for
+// the widest label until then), a fact the loads leave out, the trip
+// button's other label. Taken again only for another From country (the
+// reader's own change, which redraws the table and every fact: "than the
+// Netherlands" is not "than the US"). The width they need, not what the
+// screen leaves them: a narrower screen shrinks them, a wider one gives it
+// back; rounded up, so the one line never wraps for a fraction of a pixel.
+// Opened before the app's data (a served row: the one line still empty, a
+// fact other than the visa one waiting), it keeps all the room instead, as
+// before. Below 960px (the globe a badge on the photo) the words take all
+// the room anyway, so nothing is taken; a screen that crosses 960px with a
+// card open takes it then (the listener under pcBadge).
+function pcPin(el) {
+  const home = guidePassport();
+  if (!PC_BADGE_MQ || !PC_BADGE_MQ.matches || el.getAttribute("data-pcw-for") === home) return;
+  const b = el.querySelector(".pcbody");
+  if (!b) return;
+  el.setAttribute("data-pcw-for", home);
+  if (!activities || b.querySelector('.pcpend:not([data-k="visa"])')) { el.style.setProperty("--pcw", "100%"); return; }
+  b.style.flex = "none";
+  const w = Math.ceil(b.getBoundingClientRect().width);
+  b.style.flex = "";
+  if (w) el.style.setProperty("--pcw", w + "px");
+  else el.removeAttribute("data-pcw-for");   // not on screen (a hidden tab): taken when it is drawn again
 }
 // The postcard's globe badge: the whole Earth centred on the country, the
 // country in the site green (a ring round a tiny one). Still: drawn once per
@@ -11996,7 +12028,7 @@ function pcBadge(root, iso) {
   c.setAttribute("data-drawn", iso + "|" + px);
 }
 if (PC_BADGE_MQ) {
-  const redraw = () => { if (_pcOpen && _pcOpen.el.isConnected) pcBadge(_pcOpen.el, _pcOpen.iso); };
+  const redraw = () => { if (_pcOpen && _pcOpen.el.isConnected) { pcPin(_pcOpen.el); pcBadge(_pcOpen.el, _pcOpen.iso); } };
   if (PC_BADGE_MQ.addEventListener) PC_BADGE_MQ.addEventListener("change", redraw); else if (PC_BADGE_MQ.addListener) PC_BADGE_MQ.addListener(redraw);
 }
 // The photo box already showing this country's photo, to keep through a

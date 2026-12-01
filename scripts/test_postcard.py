@@ -324,12 +324,12 @@ CSSNC = re.sub(r"/\*.*?\*/", "", CSS, flags=re.S)
 def rule(sel, css=CSSNC):
     m = re.search(r"(?:^|[}\s])" + re.escape(sel) + r"\s*\{([^}]*)\}", css)
     return {k.strip(): v.strip() for k, v in (d.split(":", 1) for d in m.group(1).split(";") if ":" in d)} if m else {}
-def media(q, css=CSSNC):
-    """The body of every @media block whose query is q, joined."""
+def media(q, css=CSSNC, blocks=False):
+    """The body of every @media block whose query is q, joined (blocks: as a list)."""
     out, i = [], 0
     while True:
         i = css.find("@media " + q + " {", i)
-        if i < 0: return "\n".join(out)
+        if i < 0: return out if blocks else "\n".join(out)
         j, depth = css.index("{", i) + 1, 1
         k = j
         while depth:
@@ -355,6 +355,28 @@ results.append(ok(wide.get("position") == "static" and px(wide.get("width")) and
                   "from 960px: a static, fixed %s box beside the words (96-112px, flex: none) (%s)" % (wide.get("width"), wide)))
 results.append(ok(phone.get("left") == "16px" and phone.get("top") == "52px" and "width" not in phone,
                   "600px and below: the 72px badge over the photo strip's bottom-left corner (16px, 52px) (%s)" % phone))
+# Round 24 (Doug, 2026-12-01): from 960px the globe sits right after the words, not pushed to the far right
+# with the spare room between them: the words take the width they need (flex-basis var(--pcw), which
+# pcPin sets when the card opens, auto until then), the globe a 24-32px gap after them, the spare room
+# right of the globe by the ✕. Narrower screens and map cards keep .pcbody's flex: 1.
+pcb_w = rule(".postcard:not(.pcmap) .pcbody", media(BESIDE_Q))
+results.append(ok(pcb_w.get("flex") == "0 1 var(--pcw, auto)" and rule(".pcbody").get("flex") == "1"
+                  and ".pcbody" not in media(NARROW_Q) and "--pcw" not in re.sub("|".join(map(re.escape, media(BESIDE_Q, blocks=True))), "", CSSNC),
+                  "from 960px a row postcard's words take the width they need (flex: 0 1 var(--pcw, auto)), "
+                  "everywhere else all the room (flex: 1) (%s / %s)" % (pcb_w, rule(".pcbody").get("flex"))))
+cgap = px(rule(".postcard").get("gap"))
+gml = px(wide.get("margin-left")) or 0
+results.append(ok(cgap and 24 <= cgap + gml <= 32 and not wide.get("margin-right") and "margin" not in wide,
+                  "  ... and the globe a short gap after them: the card's %spx gap + its %spx margin = %spx (24-32px)"
+                  % (cgap, gml, (cgap or 0) + gml)))
+# The visa fact a non-US reader's late table fills in ("🛂 …" → "🛂 Visa req'd": up to 54px wider at 13.5px,
+# 4em, measured over every country for five readers) must not widen the words after the card opened: the
+# waiting ⓘ holds that room after it.
+pww = rule(".postcard:not(.pcmap) .pcfacts .pcinfo.pcwait", media(BESIDE_Q))
+mr = re.fullmatch(r"(\d+(?:\.\d+)?)em", pww.get("margin-right", ""))
+results.append(ok(mr and 4 <= float(mr.group(1)) <= 5.5 and set(pww) == {"margin-right"},
+                  "from 960px a waiting ⓘ holds room for the widest visa label after it (margin-right %s, 4-5.5em) (%s)"
+                  % (pww.get("margin-right"), pww)))
 mq = re.search(r'PC_BADGE_MQ = window\.matchMedia \? window\.matchMedia\("([^"]+)"\)', APP)
 pxs = re.search(r"pcBadgePx = \(\) => \(PC_BADGE_MQ && PC_BADGE_MQ\.matches \? (\d+) : (\d+)\)", APP)
 results.append(ok(mq and mq.group(1) == BESIDE_Q and pxs and int(pxs.group(1)) == px(wide.get("width")) and pxs.group(2) == "72",
@@ -380,6 +402,25 @@ def body(name):
     return APP[i:j] if i >= 0 else ""
 results.append(ok("pcBadge(" in body("pcRender") and "pcBadge(" not in body("renderCountryCard"),
                   "the row postcard draws its badge (pcRender), a map card doesn't"))
+# pcPin: the words' width taken once when the card opens (from 960px), kept on its row for as long as it
+# stays open, so a fact filling in, a fact left out or the trip button's other label never slides the
+# globe (taken again only for another From country, the reader's own change); the width they need (flex
+# none, rounded up so the one line never wraps for a fraction), or all the room when opened before the
+# app's data (a served row: the one line still empty, a fact other than the visa one waiting); nothing
+# below 960px; a screen that crosses 960px with a card open pins then.
+pp = body("pcPin")
+pr = body("pcRender")
+results.append(ok(pp and "pcPin(el" in pr and pr.find("td.innerHTML = postcardHTML") < pr.find("pcPin(el") and "pcPin(" not in body("renderCountryCard"),
+                  "the row postcard pins its words' width after drawing them (pcRender → pcPin), a map card doesn't"))
+results.append(ok(pp and "PC_BADGE_MQ.matches" in pp and re.search(r'el\.getAttribute\("data-pcw-for"\) === home\) return', pp)
+                  and 'const home = guidePassport()' in pp and 'el.setAttribute("data-pcw-for", home)' in pp
+                  and pp.count('setProperty("--pcw"') == 2 and 'style.flex = "none"' in pp and "Math.ceil(" in pp,
+                  "  ... from 960px only, once per open and From country (data-pcw-for), the width they need rounded up (%s)"
+                  % re.sub(r"\s+", " ", pp)[:160]))
+results.append(ok(pp and re.search(r'!activities \|\| b\.querySelector\(\'\.pcpend:not\(\[data-k="visa"\]\)\'\)\) \{ el\.style\.setProperty\("--pcw", "100%"\)', pp),
+                  "  ... all the room when opened before the app's data (no one line yet, a fact other than the visa one waiting)"))
+mql = APP[APP.find("if (PC_BADGE_MQ) {"):APP.find("if (PC_BADGE_MQ) {") + 400]
+results.append(ok("pcPin(_pcOpen.el)" in mql, "  ... and a screen that crosses 960px with a card open pins it then"))
 gb = body("globeBadge")
 results.append(ok(gb and "requestAnimationFrame" not in gb and "requestAnimationFrame" not in body("pcBadge"), "the badge is drawn once, static (no animation frame)"))
 results.append(ok(re.search(r"function globeBadge\(iso, size\)", APP) and re.search(r"key = iso \+ \"\|\" \+ dpr \+ \"\|\" \+ size", gb)

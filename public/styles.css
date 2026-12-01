@@ -309,9 +309,11 @@ select { padding: 7px 10px; border: 1px solid var(--border-input); border-radius
   background: rgba(0,0,0,.5); color: #fff; z-index: 2; }
 /* A row's postcard: a still globe of where the country is (app.js pcBadge),
    a canvas after the words. Its box is fixed from first paint, so nothing
-   moves when it draws; it takes no taps. From 960px it sits in the card's
-   right-hand space, right of the words and left of the ✕, vertically
-   centred, 104px: inside the 112px photo's height, so the card is no taller
+   moves when it draws; it takes no taps. From 960px it sits right after the
+   words, 28px on (the card's 14px gap + its 14px margin), so photo, words
+   and globe read as one group and the spare room goes to the right, by the
+   ✕ (the words' width: the second 960px block below); vertically centred,
+   104px: inside the 112px photo's height, so the card is no taller
    for it. Narrower, the words need that room (beside them it made cards
    taller below 860px and cut a "…" into longer facts lines below 960px), so
    it stays a 72px badge over the photo's bottom-left corner, 6px in, under
@@ -327,7 +329,7 @@ select { padding: 7px 10px; border: 1px solid var(--border-input); border-radius
   .postcard:not(.pcmap) .pcphoto { padding-left: 78px; }
 }
 @media (min-width: 960px) {
-  .pcglobe { position: static; flex: none; width: 104px; height: 104px; filter: none; }
+  .pcglobe { position: static; flex: none; width: 104px; height: 104px; margin-left: 14px; filter: none; }
 }
 /* Its focus ring inside the dot: the photo box's rounded, clipped corner cut
    the browser's own ring off on two sides. */
@@ -357,6 +359,20 @@ select { padding: 7px 10px; border: 1px solid var(--border-input); border-radius
 /* The line of a fact this open showed waiting that then had nothing to say
    (app.js postcardHTML's hold): kept, empty, so the card doesn't shrink. */
 .pchold { visibility: hidden; }
+/* From 960px a row's postcard has its words only as wide as they need, so
+   the globe sits right after them. That width is taken when the card opens
+   (app.js pcPin sets --pcw on its row, auto until then) and kept while it
+   stays open: nothing that lands later (a non-US reader's visa table, a
+   fact the loads leave out, the trip button's other label) slides the
+   globe sideways. Too little room and they shrink, the facts cut short
+   ("…") as before. While the visa fact waits ("🛂 …"), its hidden ⓘ holds
+   room after it for the widest label ("Visa req'd", 54px more than "…" at
+   13.5px: 4em), so the width taken has room for whichever comes. Map cards (no
+   globe) and narrower screens keep all the room (.pcbody's flex: 1). */
+@media (min-width: 960px) {
+  .postcard:not(.pcmap) .pcbody { flex: 0 1 var(--pcw, auto); }
+  .postcard:not(.pcmap) .pcfacts .pcinfo.pcwait { margin-right: 4.5em; }
+}
 .pcbtns { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 1px; }
 .pcbtn { display: inline-flex; align-items: center; min-height: 34px; box-sizing: border-box; padding: 6px 13px;
   border-radius: 9px; font-size: 13.5px; font-weight: 700; line-height: 1.25; text-decoration: none; cursor: pointer; }

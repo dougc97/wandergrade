@@ -3,8 +3,14 @@
 // Env:
 //   PC_BASE   the local server (never production)
 //   PC_CASE   rows | keys | gems | served | filters | ratesdown | ratesslow | advdown | visa | photo | maps | maps2 | layout
-//             | cut | shots | net | cls | globe   (PC_DROP=1 with visa: the late table has no entry for the country;
+//             | cut | shots | net | cls | globe | still   (PC_DROP=1 with visa: the late table has no entry for the country;
 //             PC_BASELINE=1 with globe: a base tree without the badge, only the open's layout shift)
+//   PC_DPR    the screen's density (default 1; a phone 2)
+//   PC_SLOW_VISA  ms to hold /visa-passport.json back (still: a non-US reader's late visa table)
+//   PC_URL    the page to open (default /; still with "/?vmf=1": the "Any time" rows)
+//   PC_HOLD   still: ms to watch each open (default 2500)
+//   PC_WARM   1: a warm visit (the page loaded once first and its first four rows' postcards opened, so its
+//             files and their photos are in the browser's cache), then loaded again for the case
 //   PC_W, PC_H the viewport (below 700 wide: a phone, touch + a phone UA)
 //   PC_SEED   localStorage to start from, JSON of strings ('{"fx_origin":"DE"}')
 //   PC_FIX    recorded /api answers, <dir>/<sha1(path + query)>.json ({status, ct, body base64})
@@ -85,10 +91,12 @@ export default async (ctx) => {
     ${seed ? `try { var s = ${seed}; for (var k in s) localStorage.setItem(k, s[k]); } catch (e) {}` : ''}` });
   const slow = [];
   if (CASE === 'visa') slow.push({ re: /\/visa-passport\.json/, ms: 2500 });
+  else if (process.env.PC_SLOW_VISA) slow.push({ re: /\/visa-passport\.json/, ms: +process.env.PC_SLOW_VISA });
   if (CASE === 'ratesslow') slow.push({ re: /\/api\/rates(\?|$)/, ms: 6000 });
   if (CASE === 'photo') slow.push({ re: /(upload|thumb)\.wikimedia\.org|wikipedia\.org\/w\/api\.php/, ms: 2000 });
   const st = await intercept(ctx, { rates: CASE === 'ratesdown' ? 'net' : 'ok', adv: CASE === 'advdown' ? 'net' : 'ok', slow });
   await setSize(W, H, PHONE);
+  if (process.env.PC_DPR) await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: +process.env.PC_DPR, mobile: PHONE });
   if (process.env.PC_SCHEME) await ctx.scheme(process.env.PC_SCHEME === 'dark');   // light | dark (default: the browser's)
   if (process.env.PC_NET) {
     const [lat, kbps] = process.env.PC_NET.split(',').map(Number);
@@ -232,7 +240,12 @@ export default async (ctx) => {
     ok(r2 === 0, `${tag}: a click on the notice opens nothing`);
     return finish();
   }
-  await nav(BASE + '/', 500);
+  if (process.env.PC_WARM) {
+    await nav(BASE + (process.env.PC_URL || '/'), 500);
+    if ((await waitFor(ready, 25000)) === true) for (const iso of (await rows()).slice(0, 4)) {
+      await click(`#topCards tr[data-iso="${iso}"] td.rank`); await sleep(1500); await press('Escape'); await sleep(200); }
+  }
+  await nav(BASE + (process.env.PC_URL || '/'), 500);
   const r0 = await waitFor(ready, 25000);
   if (!ok(r0 === true, `${tag}: Top Picks drawn by the app`)) return finish();
   const list = await rows();
@@ -492,9 +505,11 @@ export default async (ctx) => {
     // the fact shown waiting keeps its line, empty, instead of the card losing a line.
     if (process.env.PC_DROP) await evaluate(`(() => { const orig = visaInfo; visaInfo = (i, p) => (i === '${a}' ? null : orig(i, p)); })()`);
     // The facts' ⓘ, every frame: held hidden while a fact before it waits, so it shows once, where it ends up.
-    await evaluate(`(() => { window.__ix = []; window.__ixOn = true; let last = '';
-      const f = () => { const i = document.querySelector('tr.pcrow .pcinfo');
+    // Round 24: and the globe (from 960px right after the words), every frame: it never moves.
+    await evaluate(`(() => { window.__ix = []; window.__gx = []; window.__ixOn = true; let last = '', lastG = '';
+      const f = () => { const i = document.querySelector('tr.pcrow .pcinfo'), g = document.querySelector('tr.pcrow canvas.pcglobe'), c = g && g.closest('.postcard');
         if (i) { const k = getComputedStyle(i).visibility + '@' + Math.round(i.getBoundingClientRect().left * 10) / 10; if (k !== last) { window.__ix.push(k); last = k; } }
+        if (g) { const r = g.getBoundingClientRect(), q = c.getBoundingClientRect(), k = Math.round((r.left - q.left) * 10) / 10 + ',' + Math.round((r.top - q.top) * 10) / 10; if (k !== lastG) { window.__gx.push(k); lastG = k; } }
         if (window.__ixOn) requestAnimationFrame(f); };
       requestAnimationFrame(f); return 1; })()`);
     await click(`#topCards tr[data-iso="${a}"] td.rank`);
@@ -509,6 +524,8 @@ export default async (ctx) => {
     const after = await m();
     const sh = await evaluate(`window.__shifts.filter((x) => x.t > ${t0} + 400)`);
     const ix = await evaluate(`(() => { window.__ixOn = false; return window.__ix; })()`);
+    const gx = await evaluate('window.__gx');
+    if (CASE === 'visa') ok(gx.length === 1, `${tag}: the globe never moved as the visa fact filled in (${gx.join(' → ')})`);
     if (CASE === 'visa') {
       const shown = [...new Set(ix.filter((k) => k.startsWith('visible@')))];
       ok(ix.length && ix[0].startsWith('hidden@') && shown.length === 1 && ix[ix.length - 1].startsWith('visible@'),
@@ -595,13 +612,15 @@ export default async (ctx) => {
   }
 
   if (CASE === 'globe') {
-    // The globe badge (round 16; round 18 moved it): drawn (opaque pixels, some the highlight green);
-    // from 960px a 104x104 box in the card's right-hand space (right of the words, left of the ✕,
-    // vertically centred, over no text), narrower 72x72 at 6px from the photo's bottom-left, under the
+    // The globe badge (round 16; round 18 moved it, round 24 to right after the words): drawn (opaque
+    // pixels, some the highlight green); from 960px a 104x104 box 24-32px after the words (the spare room
+    // right of it, by the ✕; vertically centred, over no text), narrower 72x72 at 6px from the photo's bottom-left, under the
     // credit ⓘ (still what a tap there hits), the flag centred beside it from 601px (in the plain photo
     // from 960px); redrawn rows keep it; a map card has none; opening a postcard adds no layout shift.
     // PC_BASELINE=1 (a base tree): only the shift is measured.
     const a = list[0];
+    // A non-US reader's visa table in first (no fact waiting at the open, so the gap is the plain one).
+    await evaluate(`(async () => { if (guidePassport() !== 'US' && typeof ensureVisaMatrix === 'function') await ensureVisaMatrix(); return 1; })()`);
     const cls0 = await evaluate('window.__cls');
     await click(`#topCards tr[data-iso="${a}"] td.rank`);
     await sleep(1200);
@@ -627,8 +646,8 @@ export default async (ctx) => {
     if (!ok(g && g.drawn === a + '|' + PX, `${tag}: ${a}'s postcard has its globe badge drawn at ${PX}px (${JSON.stringify(g)})`)) return finish();
     ok(g.n === 1 && g.aria === 'true' && !g.inPhoto && g.w === Math.round(PX * Math.min(g.dpr, 2)) && g.h === g.w, `${tag}: one badge, aria-hidden, outside .pcphoto, ${g.w}px backing for ${g.dpr}x (DPR capped at 2)`);
     ok(g.op > g.px * 0.35 && g.hl > 0, `${tag}: the badge has the globe's pixels (${g.op} of ${g.px} opaque) and the highlight green (${g.hl})`);
-    if (BESIDE) ok(g.cw === 104 && g.ch === 104 && !g.overPhoto && g.rightOfWords >= 10 && g.toX >= 0 && Math.abs(g.mid) <= 1 && !g.overText && !g.overX,
-                   `${tag}: 104x104 in the right-hand space: right of the words (${g.rightOfWords}px), left of the ✕ (${g.toX}px), centred (${g.mid}), over no text or ✕`);
+    if (BESIDE) ok(g.cw === 104 && g.ch === 104 && !g.overPhoto && g.rightOfWords >= 24 && g.rightOfWords <= 32 && g.toX >= 0 && Math.abs(g.mid) <= 1 && !g.overText && !g.overX,
+                   `${tag}: 104x104 right after the words (${g.rightOfWords}px, 24-32), the spare room to its right (${g.toX}px to the ✕), centred (${g.mid}), over no text or ✕`);
     else ok(g.cw === 72 && g.ch === 72 && g.left === 6 && g.bottom === 6 && !g.overText && !g.overX, `${tag}: 72x72, 6px in from the photo's bottom-left (${g.cw}x${g.ch} at ${g.left},${g.bottom})`);
     ok(g.pe === 'none', `${tag}: the badge takes no taps (${g.pe})`);
     const wantFlag = W > 600 && !BESIDE ? 78 + (g.boxW - 78) / 2 : g.boxW / 2;
@@ -700,6 +719,72 @@ export default async (ctx) => {
       await evaluate(`document.querySelector('#map path[data-iso="${iso}"]').dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
       await waitFor(`(() => { const i = document.querySelector('.countrycard img.pcimg'); return i && i.complete && !document.querySelector('.countrycard .pcpend'); })()`, 8000);
       await snap('map-currency', '.countrycard');
+    }
+    return finish();
+  }
+
+  if (CASE === 'still') {
+    // Round 24: from 960px the globe sits right after the words (24-32px on, the spare room to its right)
+    // and never moves once the card has painted: watched every frame from the click for PC_HOLD ms (a
+    // late visa table with PC_SLOW_VISA and a non-US PC_SEED), no layout shift recorded after the open
+    // (CLS 0), the facts not cut short where the words had room, no sideways scroll. The first Top Picks
+    // rows (PC_ISOS: these countries instead), then the first Hidden gems row; the first open is the cold
+    // one (the page just loaded), the rest warm.
+    const HOLD = +process.env.PC_HOLD || 2500, BESIDE = W >= 960;
+    const want = (process.env.PC_ISOS || '').split(',').filter(Boolean);
+    const targets = [];
+    if (want.length) for (const iso of want) targets.push(['#topCards', iso]);
+    else { for (const iso of list.slice(0, 4)) targets.push(['#topCards', iso]);
+      await evaluate(`(() => { const d = document.getElementById('gemsBox'); if (d && !d.open) { d.open = true; d.dispatchEvent(new Event('toggle')); } })()`);
+      await sleep(800);
+      const gl = await rows('#gemRows');
+      if (gl.length) targets.push(['#gemRows', gl[0]]); }
+    for (const [host, iso] of targets) {
+      // A country not in the list (PC_ISOS): its card opened under the host's first row (the row's data-iso
+      // swapped first), the same postcard as under its own row.
+      const sel = await evaluate(`(() => { const h = document.querySelector('${host}'); let tr = h.querySelector('tr[data-iso="${iso}"]');
+        if (!tr) { tr = h.querySelector('table.gradetable:not(.skeleton) tbody tr[data-iso]'); if (!tr) return null; tr.dataset.iso = '${iso}'; tr.dataset.swapped = '1'; }
+        return '${host} tr[data-iso="${iso}"] td.rank'; })()`);
+      if (!ok(!!sel, `${tag}: ${iso}'s row in ${host}`)) continue;
+      await evaluate(`(() => { window.__gx = []; window.__gxOn = true; let last = '';
+        const f = () => { const c = document.querySelector('tr.pcrow .postcard'), g = c && c.querySelector('canvas.pcglobe'), b = c && c.querySelector('.pcbody');
+          if (g) { const r = g.getBoundingClientRect(), k = c.getBoundingClientRect();
+            const s = Math.round((r.left - k.left) * 10) / 10 + ',' + Math.round((r.top - k.top) * 10) / 10 + ',' + Math.round(r.width) + '|' + Math.round(b.getBoundingClientRect().width * 10) / 10;
+            if (s !== last) { window.__gx.push([Math.round(performance.now()), s]); last = s; } }
+          if (window.__gxOn) requestAnimationFrame(f); };
+        requestAnimationFrame(f); return 1; })()`);
+      const c0 = await evaluate('window.__cls'), n0 = await evaluate('window.__shifts.length');
+      await click(sel);
+      await sleep(HOLD);
+      const r = await evaluate(`(() => { window.__gxOn = false; const c = document.querySelector('tr.pcrow .postcard'); if (!c) return null;
+        const g = c.querySelector('canvas.pcglobe').getBoundingClientRect(), b = c.querySelector('.pcbody'), br = b.getBoundingClientRect(), k = c.getBoundingClientRect();
+        const fl = c.querySelector('.pcfl'), i = c.querySelector('.pcinfo'), x = c.querySelector('.pcclose').getBoundingClientRect();
+        b.style.flex = 'none'; const need = b.getBoundingClientRect().width; b.style.flex = '';
+        const tr = c.closest('tr.pcrow');
+        return { iso: tr.getAttribute('data-pc-iso'), frames: window.__gx, gap: Math.round((g.left - br.right) * 10) / 10, toX: Math.round(x.left - g.right),
+          body: Math.round(br.width * 10) / 10, need: Math.round(need * 10) / 10, pcw: tr.style.getPropertyValue('--pcw'), card: Math.round(k.width),
+          cut: fl.scrollWidth > fl.clientWidth + 1, info: i ? getComputedStyle(i).visibility : null, pend: c.querySelectorAll('.pcpend').length,
+          mid: Math.round((g.top + g.bottom) / 2 - (k.top + k.bottom) / 2), h: Math.round(k.height * 10) / 10, facts: fl.textContent.slice(0, 90),
+          sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }; })()`);
+      const c1 = await evaluate('window.__cls'), sh = await evaluate(`window.__shifts.slice(${n0})`);
+      if (!ok(r && r.iso === iso, `${tag}: ${iso}'s postcard open (${r && r.iso})`)) continue;
+      console.log('STILL ' + JSON.stringify({ tag, iso, host, ...r, cls: +(c1 - c0).toFixed(5) }));
+      const pos = [...new Set(r.frames.map((f) => f[1].split('|')[0]))];
+      ok(pos.length === 1, `${tag}: ${iso}: the globe never moved after the card painted (${r.frames.map((f) => f[0] + ':' + f[1]).join(' → ')})`);
+      ok(c1 - c0 === 0 && !sh.length, `${tag}: ${iso}: no layout shift after the open (CLS +${+(c1 - c0).toFixed(5)}) ${JSON.stringify(sh).slice(0, 200)}`);
+      if (BESIDE) {
+        const roomShort = r.body < r.need - 0.5;
+        // The gap after the words: 28px, more only where the visa fact waited at the open (its room held), or
+        // where the words wrapped short of their box (too little room: the globe then at the right, as before).
+        ok(r.gap >= 24 && (r.gap <= 32 || roomShort || process.env.PC_SLOW_VISA), `${tag}: ${iso}: the globe ${r.gap}px after the words (body ${r.body} of ${r.need} needed, --pcw ${r.pcw}), ${r.toX}px of spare room to its right`);
+        ok(Math.abs(r.mid) <= 1 && r.h <= 138.5, `${tag}: ${iso}: centred (${r.mid}), the card ${r.h}px tall`);
+        ok(!r.cut || roomShort, `${tag}: ${iso}: the facts cut short only where the words had too little room (${r.cut ? 'cut' : 'whole'}: "${r.facts}")`);
+      }
+      ok(r.info === 'visible' && r.pend === 0, `${tag}: ${iso}: everything filled in, the facts' ⓘ shown (${r.info}, ${r.pend} waiting)`);
+      ok(r.sw <= r.cw, `${tag}: ${iso}: no sideways scroll (${r.sw} <= ${r.cw})`);
+      await press('Escape');
+      await evaluate(`(() => { const t = document.querySelector('tr[data-swapped]'); if (t) { delete t.dataset.swapped; } return 1; })()`);
+      await sleep(300);
     }
     return finish();
   }
