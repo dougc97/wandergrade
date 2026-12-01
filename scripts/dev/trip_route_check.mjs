@@ -529,8 +529,10 @@ export default async (ctx) => {
   }
 
   if (CASE === 'turn') {
-    // Turning it: a sideways drag turns it (the longitude, kept within -180..180), a mouse's up/down tilts it once
-    // the drag ends; on a phone a vertical swipe over it scrolls the page and turns nothing.
+    // Turning it (round 23): a drag turns it both ways as it moves, the place pressed on staying under the pointer
+    // (within 1 px, or as near as the 60° tilt stop allows), the longitude kept within -180..180, and letting go
+    // moves nothing; on a phone a vertical swipe
+    // over it scrolls the page and turns nothing, a sideways one turns it, and sideways-then-up tilts it live.
     await seed(trip(['KH', 'TH', 'VN']));
     await nav(BASE + '/?tab=trip', 0);
     await waitFor(filled);
@@ -539,20 +541,47 @@ export default async (ctx) => {
     await sleep(300);
     const at = await evaluate(`(() => { const b = document.querySelector('#tripBar .tripglobe').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2, sy: scrollY }; })()`);
     let g0 = await globe();
+    // the place under each press and the pointer as last seen (box px): how far the place is drawn from the pointer
+    await evaluate(`(() => { const el = document.querySelector('#tripBar .tripglobe'), R = window.__gp = { P: null, ptr: null };
+      const loc = (e) => { const b = el.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+      window.addEventListener('pointerdown', (e) => { R.ptr = loc(e); R.P = globeInverse(R.ptr[0], R.ptr[1], tgView(el.clientWidth, el.clientHeight)); }, true);
+      window.addEventListener('pointermove', (e) => { R.ptr = loc(e); }, true); return 1; })()`);
+    const grab = `(() => { const el = document.querySelector('#tripBar .tripglobe'), R = window.__gp; if (!R.P || !R.ptr) return null;
+      const q = globeProject(R.P[0], R.P[1], tgView(el.clientWidth, el.clientHeight)); return q[2] ? +Math.hypot(q[0] - R.ptr[0], q[1] - R.ptr[1]).toFixed(2) : 999; })()`;
+    // the nearest the place can be drawn to the pointer at the tilt drawn (any longitude): the route is fitted at the
+    // 60° stop, so past a point no tilt within it can put the place under the pointer
+    const best = `(() => { const el = document.querySelector('#tripBar .tripglobe'), R = window.__gp; if (!R.P || !R.ptr) return null;
+      const v = tgView(el.clientWidth, el.clientHeight); let b = 1e9;
+      for (let k = -1800; k < 1800; k++) { const q = globeProject(R.P[0], R.P[1], Object.assign({}, v, { lon: k / 10 })); if (q[2]) b = Math.min(b, Math.hypot(q[0] - R.ptr[0], q[1] - R.ptr[1])); }
+      return +b.toFixed(2); })()`;
     if (!PHONE) {
       const mv = (type, x, y, btn = 'left', buttons = 1) => send('Input.dispatchMouseEvent', { type, x, y, button: btn, buttons, clickCount: 1 });
       await mv('mouseMoved', at.x, at.y, 'none', 0);
       await mv('mousePressed', at.x, at.y);
-      for (let k = 1; k <= 8; k++) { await mv('mouseMoved', at.x - 10 * k, at.y - 5 * k); await sleep(30); }
+      const lats = [], errs = [], bests = [];
+      for (let k = 1; k <= 8; k++) { await mv('mouseMoved', at.x - 10 * k, at.y - 5 * k); await sleep(30); lats.push((await globe()).ctr.lat); errs.push(await evaluate(grab)); bests.push(await evaluate(best)); }
       await sleep(100);
       const mid = await globe();
       await mv('mouseReleased', at.x - 80, at.y - 40);
       await sleep(200);
       const g1 = await globe(), sy1 = await evaluate('scrollY');
-      const r = await evaluate(`tgView(document.querySelector('#tripBar .tripglobe').clientWidth, document.querySelector('#tripBar .tripglobe').clientHeight).r`);
-      const dlon = ((g1.ctr.lon - g0.ctr.lon + 540) % 360) - 180, wantD = 80 / r * 180 / Math.PI;
-      ok(Math.abs(dlon - wantD) < 0.5 && g1.ctr.lon >= -180 && g1.ctr.lon < 180, `${tag}: an 80px drag to the left turns it ${dlon.toFixed(1)} degrees east (want ${wantD.toFixed(1)}), longitude ${g1.ctr.lon.toFixed(1)}`);
-      ok(mid.ctr.lat === g0.ctr.lat && g1.ctr.lat < g0.ctr.lat - 5, `${tag}: a drag upward tilts it south, once dropped (${mid.ctr.lat} during, ${g1.ctr.lat.toFixed(1)} after)`);
+      const dlon = ((g1.ctr.lon - g0.ctr.lon + 540) % 360) - 180;
+      const near = errs.every((e, i) => e <= bests[i] + 1 && (lats[i] >= 59.95 || e <= 1)) && lats.every((v) => v <= 60);
+      ok(dlon > 5 && g1.ctr.lon >= -180 && g1.ctr.lon < 180 && near && g1.ctr.lat === mid.ctr.lat && g1.ctr.lon === mid.ctr.lon,
+         `${tag}: an 80px drag up and left turns it ${dlon.toFixed(1)} degrees east, the place pressed on under the pointer while a tilt within 60° can put it there and as near as it can be after (px ${errs.join(' ')}; best ${bests.join(' ')}; tilt ${lats.map((v) => v.toFixed(1)).join(' ')}), letting go moves nothing, longitude ${g1.ctr.lon.toFixed(1)}`);
+      // straight up: south comes up, move by move
+      const at1 = await evaluate(`(() => { const b = document.querySelector('#tripBar .tripglobe').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+      await mv('mouseMoved', at1.x, at1.y, 'none', 0);
+      await mv('mousePressed', at1.x, at1.y);
+      const vl = [], ve = [];
+      for (let k = 1; k <= 6; k++) { await mv('mouseMoved', at1.x, at1.y - 10 * k); await sleep(30); vl.push((await globe()).ctr.lat); ve.push(await evaluate(grab)); }
+      await sleep(100);
+      const vm = await globe();
+      await mv('mouseReleased', at1.x, at1.y - 60);
+      await sleep(200);
+      const gv = await globe();
+      ok(vl.every((v, i) => v < (i ? vl[i - 1] : g1.ctr.lat)) && vl[vl.length - 1] < g1.ctr.lat - 10 && Math.max(...ve) <= 1 && gv.ctr.lat === vm.ctr.lat && gv.ctr.lon === vm.ctr.lon,
+         `${tag}: a drag upward tilts it south as it moves (${g1.ctr.lat.toFixed(1)} -> ${vl.map((v) => v.toFixed(1)).join(' ')}), the place within ${Math.max(...ve)} px, letting go moves nothing`);
       ok(sy1 === at.sy && JSON.stringify(g1.rows) === JSON.stringify(g0.rows) && g1.drawn === 'route', `${tag}: the page didn't scroll, the list didn't change`);
       // keep turning: still within -180..180
       for (let i = 0; i < 3; i++) {
@@ -577,9 +606,21 @@ export default async (ctx) => {
       const at2 = await evaluate(`(() => { const b = document.querySelector('#tripBar .tripglobe').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2, sy: scrollY }; })()`);
       const hs = []; for (let k = 0; k <= 10; k++) hs.push([at2.x + 60 - 12 * k, at2.y]);
       await touch(hs);
-      const g2 = await globe(), sy2 = await evaluate('scrollY');
-      ok(Math.abs(g2.ctr.lon - g1.ctr.lon) > 5 && g2.ctr.lat === g1.ctr.lat && Math.abs(sy2 - at2.sy) <= 1,
-         `${tag}: a sideways swipe turns it (${g1.ctr.lon.toFixed(1)} -> ${g2.ctr.lon.toFixed(1)}), the page stays (${at2.sy} -> ${sy2})`);
+      const g2 = await globe(), sy2 = await evaluate('scrollY'), e2 = await evaluate(grab);
+      ok(Math.abs(g2.ctr.lon - g1.ctr.lon) > 5 && e2 <= 1 && Math.abs(sy2 - at2.sy) <= 1,
+         `${tag}: a sideways swipe turns it (${g1.ctr.lon.toFixed(1)} -> ${g2.ctr.lon.toFixed(1)}), the place within ${e2} px of the finger, the page stays (${at2.sy} -> ${sy2})`);
+      // sideways first, then up: its up/down tilts it as it goes (south comes up)
+      await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at2.x + 30, y: at2.y }] });
+      for (let k = 1; k <= 5; k++) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at2.x + 30 - 8 * k, y: at2.y }] }); await sleep(16); }
+      const lats = [], errs = [];
+      for (let k = 1; k <= 5; k++) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at2.x - 10, y: at2.y - 10 * k }] }); await sleep(40);
+        lats.push((await globe()).ctr.lat); errs.push(await evaluate(grab)); }
+      const mid = await globe();
+      await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await sleep(400);
+      const g3 = await globe(), sy3 = await evaluate('scrollY');
+      ok(lats.every((v, i) => !i || v < lats[i - 1]) && Math.max(...errs) <= 1 && g3.ctr.lat === mid.ctr.lat && Math.abs(sy3 - sy2) <= 1,
+         `${tag}: sideways then up tilts it live (${lats.map((v) => v.toFixed(1)).join(' ')}, within ${Math.max(...errs)} px), nothing on release, the page stays`);
     }
     return finish();
   }

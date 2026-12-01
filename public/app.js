@@ -7982,11 +7982,17 @@ function globeViewFor(iso, size) {
 // pixel, 3-5 MB for a 2x Trip globe, and six kept grew to 15-19 MB after a
 // few tilts. globeRaster's per-pixel country ids share one buffer (_gIdb),
 // grown to the largest canvas, rather than one per entry.
-let _gGeo = [], _gIdb = null;
-function globeGeo(view, devW, devH) {
+// moving (a frame drawn while a globe is turned by hand or spins): the
+// table goes in one slot of its own (_gGeoT), rebuilt in place, its arrays
+// reused while big enough, and never among the three kept: a drag that tilts
+// rebuilds it every frame, and as a new entry each time that was 2-5 MB of
+// fresh arrays a frame, pushing the frames at rest out. Same values either
+// way: a moving frame draws exactly what the rest path would for that view.
+let _gGeo = [], _gGeoT = null, _gIdb = null;
+function globeGeo(view, devW, devH, moving) {
   const dpr = devW / (view.w || view.cx * 2);
   const key = [devW, devH, dpr, view.cx, view.cy, view.r, view.lat].map((v) => (+v).toFixed(4)).join("|");
-  const hit = _gGeo.find((g) => g.key === key);
+  const hit = _gGeo.find((g) => g.key === key) || (_gGeoT && _gGeoT.key === key ? _gGeoT : null);
   if (hit) return hit;
   const cxd = view.cx * dpr, cyd = view.cy * dpr, rd = view.r * dpr;
   const p0 = view.lat * G_RAD, c0 = Math.cos(p0), s0 = Math.sin(p0);
@@ -7995,8 +8001,9 @@ function globeGeo(view, devW, devH) {
   lx /= lm; ly /= lm; lz /= lm;
   const x0 = Math.max(0, Math.floor(cxd - rd)), x1 = Math.min(devW - 1, Math.ceil(cxd + rd));
   const y0 = Math.max(0, Math.floor(cyd - rd)), y1 = Math.min(devH - 1, Math.ceil(cyd + rd));
-  const cap = Math.max(0, (x1 - x0 + 1) * (y1 - y0 + 1));
-  const pix = new Uint32Array(cap), colf = new Float32Array(cap), row = new Uint32Array(cap), lum = new Float32Array(cap);
+  const cap = Math.max(0, (x1 - x0 + 1) * (y1 - y0 + 1)), t = moving && _gGeoT && _gGeoT.pix.length >= cap ? _gGeoT : null;
+  const pix = t ? t.pix : new Uint32Array(cap), colf = t ? t.colf : new Float32Array(cap);
+  const row = t ? t.row : new Uint32Array(cap), lum = t ? t.lum : new Float32Array(cap);
   let n = 0;
   for (let py = y0; py <= y1; py++) {
     for (let px = x0; px <= x1; px++) {
@@ -8012,6 +8019,7 @@ function globeGeo(view, devW, devH) {
     }
   }
   const g = { key, n, pix, colf, row, lum, dpr };
+  if (moving) { _gGeoT = g; return g; }
   _gGeo.unshift(g);
   if (_gGeo.length > 3) _gGeo.length = 3;
   return g;
@@ -8035,13 +8043,14 @@ function globeColorsOf(opts) {
 // guide-only places as their parent; a -99 feature never), shaded; a white
 // outline round the highlight with a soft glow outside it, and a faint line
 // between countries (a coloured one too: it gets no outline or glow). Pure
-// (no canvas), so jsc can test it.
+// (no canvas), so jsc can test it. opts.moving: a frame of a globe being
+// turned (globeGeo's moving slot; the same pixels).
 function globeRaster(view, devW, devH, opts, out) {
   const d = out || new Uint8ClampedArray(devW * devH * 4);
   if (out) d.fill(0);
   const m = globeMask();
   if (!m) return d;
-  const g = globeGeo(view, devW, devH);
+  const g = globeGeo(view, devW, devH, !!(opts && opts.moving));
   const want = new Set([...((opts && opts.highlight) || [])].map((i) => GUIDE_PARENT[i] || i));
   const hl = new Uint8Array(m.isoAt.length);
   let anyHl = 0;
@@ -8100,7 +8109,8 @@ function globeRaster(view, devW, devH, opts, out) {
 // it; highlight wins for the same place; no colors or an empty Map draws as
 // before), dots: ([lon, lat] | {ll, label})[], arcs: {a, b, dashed,
 // label}[], home: [lon, lat], gloss: false (no gloss highlight; default
-// true), rimMax: the rim's widest in CSS px (default none: R/26)}. Before
+// true), rimMax: the rim's widest in CSS px (default none: R/26), moving:
+// a frame of a globe being turned (globeRaster's; the same pixels)}. Before
 // world.geojson is in: a plain sea disc in the same place. Static: the
 // caller decides when to redraw.
 let _gScratch = null, _gImg = null;
@@ -8253,6 +8263,89 @@ function globeBadge(iso, size) {
   _gBadges.set(key, cv);
   if (_gBadges.size > 24) _gBadges.delete(_gBadges.keys().next().value);
   return cv;
+}
+// Turning a globe by hand (the Trip route's and the Wander List's, round
+// 23): the place grabbed stays under the pointer, both ways, as it moves.
+// Before, sideways moved the longitude by dx / r at once but up/down was
+// only applied when the drag ended, so a diagonal drag went sideways and the
+// globe then jumped (Doug, 2026-12-01: "the globe doesnt let me drag
+// properly in the direction i want it to go").
+// The tilt (the centre's latitude) stays within ±G_TILT_MAX: past 60° the
+// globe shows little but the pole's empty ice, and at 90° turning it
+// sideways would only spin it about the middle.
+const G_TILT_MAX = 60;
+// The centre {lon, lat} that puts the place P ([lon, lat]) under the box
+// point (X, Y) (CSS px), north kept up: the latitude solves asin(z·sin φ0 +
+// y·cos φ0) = P's latitude (two roots: the one nearer the view's own, so a
+// drag never flips over the pole), then the longitude puts P's meridian
+// under the pointer. Where no centre does it within ±maxLat (P too far
+// north or south to show at that point, or the tilt at its stop), the
+// latitude goes as near as it can and the longitude is the one that draws P
+// nearest the pointer at that latitude (P runs along its circle of
+// latitude: a step down from the view's own longitude to the nearest
+// point, so it moves on smoothly and never round the back of the globe).
+// Putting P's meridian under the pointer there instead swung the globe by
+// up to 90° when the pointer passed level with the pole (a Trip route
+// fitted at 60°N: an 80px drag turned it 86°). Null off the disc.
+function globeGrab(P, X, Y, view, maxLat) {
+  const x = (X - view.cx) / view.r, y = (view.cy - Y) / view.r, r2 = x * x + y * y;
+  if (r2 > 1) return null;
+  const z = Math.sqrt(1 - r2), A = Math.sqrt(y * y + z * z);
+  if (A < 1e-9) return null;
+  const turn = (a) => Math.atan2(Math.sin(a), Math.cos(a));               // radians into -π..π
+  const wrap = (lon) => (((lon % 360) + 540) % 360) - 180;
+  const sp = Math.sin(P[1] * G_RAD), cp = Math.cos(P[1] * G_RAD), k = sp / A;
+  const al = Math.atan2(y, z), b = Math.asin(Math.max(-1, Math.min(1, k)));
+  const now = view.lat * G_RAD, c1 = turn(b - al), c2 = turn(Math.PI - b - al);
+  const pick = Math.abs(turn(c1 - now)) <= Math.abs(turn(c2 - now)) ? c1 : c2;
+  const lat = Math.max(-maxLat, Math.min(maxLat, pick / G_RAD)), p0 = lat * G_RAD, c0 = Math.cos(p0), s0 = Math.sin(p0);
+  if (Math.abs(k) <= 1 && lat === pick / G_RAD) return { lon: wrap(P[0] - Math.atan2(x, z * c0 - y * s0) / G_RAD), lat };
+  // P drawn at d = its longitude less the centre's: (cp·sin d, c0·sp − s0·cp·cos d), on the near side while
+  // s0·sp + c0·cp·cos d > 0; its squared distance from the pointer, walked downhill from the view's own d
+  const far = (d) => { if (s0 * sp + c0 * cp * Math.cos(d) <= 0) return Infinity;
+    const u = cp * Math.sin(d) - x, v = c0 * sp - s0 * cp * Math.cos(d) - y; return u * u + v * v; };
+  let d = turn((P[0] - view.lon) * G_RAD), fd = far(d), step = Math.PI / 32;
+  for (let i = 0; i < 400 && step > 1e-7; i++) {
+    const fu = far(d + step), fl = far(d - step);
+    if (fu < fd && fu <= fl) { d += step; fd = fu; } else if (fl < fd) { d -= step; fd = fl; } else step /= 2;
+  }
+  return { lon: wrap(P[0] - d / G_RAD), lat };
+}
+// One pointer move turns a globe at most G_TURN_MAX times the rate a drag
+// always turned at (the pointer's movement / r, either way): with the place
+// in hand near a pole, or near the rim, keeping it exactly under the pointer
+// would swing the globe round (the pole itself: a 3px move, a quarter turn).
+const G_TURN_MAX = 4;
+// One pointer move of a globe turned by hand. st: the drag (P: the place in
+// hand, or null; px, py: the pointer's last box position, CSS px); (X, Y):
+// the pointer now; view: the globe as drawn. Returns the new centre {lon,
+// lat}. With a place in hand and the pointer on the disc: globeGrab, unless
+// that turns it more than G_TURN_MAX allows. Otherwise (that, off the disc,
+// or pressed off it: beside the globe in a wide box) it turns by the
+// pointer's movement since its last move, dx / r sideways and dy / r up/down
+// (the rate the globes always turned at), and the place now under the
+// pointer is taken instead, or the hand let go off the disc; the place is
+// taken again once the pointer is back well inside (0.8 of the radius:
+// nearer the rim a pixel is many degrees, and taking hold there lurched the
+// globe). A move with no pointer movement (the box resized mid-drag) turns
+// it no more than a 1px move may. Drag right, the surface goes right.
+function globeTurn(st, X, Y, view) {
+  if (!(view.r > 0)) return { lon: view.lon, lat: view.lat };            // a box with no size (out of the page): stay
+  let c = st.P ? globeGrab(st.P, X, Y, view, G_TILT_MAX) : null, held = !!c;
+  if (c) {
+    const lim = G_TURN_MAX * Math.max(1, Math.abs(X - st.px), Math.abs(Y - st.py)) / view.r / G_RAD;
+    if (Math.abs((((c.lon - view.lon) % 360) + 540) % 360 - 180) > lim || Math.abs(c.lat - view.lat) > lim) c = null;
+  }
+  if (!c) {
+    const lon = view.lon - (X - st.px) / view.r / G_RAD;
+    c = { lon: (((lon % 360) + 540) % 360) - 180, lat: Math.max(-G_TILT_MAX, Math.min(G_TILT_MAX, view.lat + (Y - st.py) / view.r / G_RAD)) };
+    const x = (X - view.cx) / view.r, y = (Y - view.cy) / view.r, r2 = x * x + y * y;
+    if (r2 > 1) st.P = null;
+    else if ((held || !st.P) && r2 <= 0.64) st.P = globeInverse(X, Y, Object.assign({}, view, c));
+    else if (held) st.P = null;
+  }
+  st.px = X; st.py = Y;
+  return c;
 }
 // ---- end of small globes ------------------------------------------------------
 
@@ -9592,10 +9685,11 @@ function tripDragStart(e) {
 // is fixed from first paint (index.html's stand-in has it): above the list,
 // beside it from 901px, so drawing it moves nothing. The view centres on
 // home and the stops (the point whose farthest place is nearest), once per
-// set of countries: a reorder or the legs landing never move it. A sideways
-// drag turns it (touch-action: pan-y leaves a vertical swipe to the page; a
-// mouse's up/down tilts it when the drag ends, the costly rebuild done
-// once), drawn at 1x while it moves. The arcs draw in once, the first time a
+// set of countries: a reorder or the legs landing never move it. A drag
+// turns it, the place grabbed following the pointer both ways (globeTurn;
+// touch-action: pan-y leaves a vertical swipe to the page, so a touch drag
+// starts only sideways, and then its up/down tilts it too), drawn at 1x
+// while it moves. The arcs draw in once, the first time a
 // route is shown, never under reducedMotion(); the animation stops while
 // the box is offscreen (another tab), the page hidden or the box gone, and
 // resumes where it was. The list (its leg lines) is the text equivalent;
@@ -9756,7 +9850,7 @@ function tgPaint(fast) {
   if (_tg.baseKey !== key || !_tg.base) {
     const b = _tg.base || (_tg.base = document.createElement("canvas"));
     b.width = Math.round(w * bd); b.height = Math.round(h * bd);
-    globeDraw(b, view, { highlight: new Set(_tg.hl) });
+    globeDraw(b, view, fast ? { highlight: new Set(_tg.hl), moving: true } : { highlight: new Set(_tg.hl) });
     _tg.baseKey = key;
   }
   const x = cv.getContext("2d");
@@ -9884,24 +9978,25 @@ function tgSpread(mk, w, h) {
     if (!hit) break;
   }
 }
-// Turning it: sideways follows the pointer at once (the globe's light and
-// rows stay; only the longitude moves); a mouse's up/down is the tilt,
-// applied when the drag ends. A touch's vertical swipe never gets here as a
-// drag: the page scrolls (touch-action: pan-y) and the browser cancels it.
+// Turning it (globeTurn): the place pressed on follows the pointer, sideways
+// and up/down, move by move, so letting go changes nothing but the
+// sharpness. A touch's drag starts only sideways (past 3px): its vertical
+// swipe is the page's (touch-action: pan-y), the browser cancels it, and
+// nothing turns; once sideways, its up/down tilts it too.
 function tgDragStart(e) {
   if (e.button !== 0 || _tg.drag || !_tg.ctr || !_tg.el) return;
-  const el = _tg.el;
-  const st = { id: e.pointerId, x: e.clientX, y: e.clientY, lon: _tg.ctr.lon, lat: _tg.ctr.lat,
-               r: tgView(el.clientWidth, el.clientHeight).r || 1, mouse: e.pointerType === "mouse", moved: false, lat1: null };
+  const el = _tg.el, b = el.getBoundingClientRect(), X = e.clientX - b.left, Y = e.clientY - b.top;
+  const st = { id: e.pointerId, x: e.clientX, y: e.clientY, mouse: e.pointerType === "mouse", moved: false,
+               P: globeInverse(X, Y, tgView(el.clientWidth, el.clientHeight)), px: X, py: Y };
   _tg.drag = st;
   try { el.setPointerCapture(e.pointerId); } catch (x) {}
   const move = (ev) => {
     if (ev.pointerId !== st.id) return;
     const dx = ev.clientX - st.x, dy = ev.clientY - st.y;
-    if (!st.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
+    if (!st.moved && Math.abs(dx) < 3 && (!st.mouse || Math.abs(dy) < 3)) return;
     if (!st.moved) { st.moved = true; el.classList.add("tgdragging"); }
-    _tg.ctr.lon = tgWrap(st.lon - dx / st.r / G_RAD);
-    if (st.mouse) st.lat1 = Math.max(-60, Math.min(60, st.lat + dy / st.r / G_RAD));
+    const r = el.getBoundingClientRect(), c = globeTurn(st, ev.clientX - r.left, ev.clientY - r.top, tgView(el.clientWidth, el.clientHeight));
+    _tg.ctr.lon = c.lon; _tg.ctr.lat = c.lat;
     if (!_tg.dragRaf) _tg.dragRaf = requestAnimationFrame(() => { _tg.dragRaf = 0; if (_tg.drag) tgPaint(true); });
   };
   const end = (ev) => {
@@ -9913,7 +10008,6 @@ function tgDragStart(e) {
     el.removeEventListener("lostpointercapture", end);
     el.classList.remove("tgdragging");
     if (_tg.dragRaf) { cancelAnimationFrame(_tg.dragRaf); _tg.dragRaf = 0; }
-    if (st.lat1 != null) _tg.ctr.lat = st.lat1;
     if (st.moved) tgPaint(false);
   };
   window.addEventListener("pointermove", move);
@@ -14626,13 +14720,14 @@ function toggleMapMark(iso) {
 // The globe (wlgShow): your marks on round 16's small globe (globeDraw with
 // per-country colours, wlgMarks), in a box over the hidden flat map. Its own
 // state, the Trip globe's lifecycle copied, never shared with it. A drag turns
-// it: sideways follows the pointer at once, its up/down tilts it when the
-// drag ends (the costly rebuild done once; on touch only once the drag has
-// gone sideways, so far-south or far-north marks can be reached on a phone),
-// and a vertical swipe scrolls the page (the host is touch-action: pan-y
-// pinch-zoom in Globe view, which beats attachMapZoom's inline none;
-// styles.css). It's drawn at WLG_MOVE_SCALE while it moves and sharp after
-// (WLG_SHARP_PX at most: a full-screen globe on a big 2x screen). Untouched, it spins slowly
+// it, the place grabbed following the pointer sideways and up/down as it
+// moves (globeTurn, round 23; on touch the drag starts only sideways, then
+// its up/down tilts it too, so far-south or far-north marks can be reached on
+// a phone), and a vertical swipe scrolls the page (the host is touch-action:
+// pan-y pinch-zoom in Globe view, which beats attachMapZoom's inline none;
+// styles.css). It's drawn at WLG_MOVE_SCALE while it moves (a step lower
+// while tilting frames run slow: WLG_DRAG_MS) and sharp after (WLG_SHARP_PX at
+// most: a full-screen globe on a big 2x screen). Untouched, it spins slowly
 // (a turn a minute) until the first drag; never under reducedMotion(), and it
 // pauses offscreen, in a hidden tab and in Map view. ⌂ re-centres it on your
 // Been countries; ⛶ takes the whole map (the globe re-sizes with it). Its
@@ -14652,6 +14747,21 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;   // one repaint per m
 // and on each ⌂ and drag release there. Never under 1 (a bigger box is on a
 // desktop screen).
 const WLG_SHARP_PX = 1.4e6;
+// A drag that tilts the globe rebuilds its per-pixel geometry every frame
+// (globeGeo: an asin and an atan2 a disc pixel; a sideways turn is only a
+// column shift), about 1.5x a turn's frame. Measured 2026-12-01 (headless
+// Chrome on Apple silicon, software compositing, 34 marks, a whole moving
+// paint): on a normal CPU 7 ms for the 360px phone box, 13 ms for the 684x480
+// desktop one, 16 ms for a 1070x750 one at 2x (main's turn-only frames: 5, 9,
+// 12), and a drag runs at 60 frames a second at those sizes; at 4x CPU 28, 51
+// and 67 ms (turn-only 19, 35, 50). So the move scale stands, and a slower
+// device steps itself down: two tilting frames in a row whose drawing takes
+// over WLG_DRAG_MS (one 60 Hz frame) take the next factor of WLG_DRAG_K (each
+// about 0.7x the pixels; never under half), eight in a row under 0.45x it
+// take the one before. At 4x CPU that holds the phone at 60 frames a second
+// and the desktop box at 37 (main: 29, turning only). The step is kept for the
+// next drag in a box of that size. The spin and frames at rest never use it.
+const WLG_DRAG_MS = 16, WLG_DRAG_K = [1, 0.84, 0.71, 0.59, 0.5];
 // ui/btns: the switch and its two buttons; uiPtr: a press stopped before
 // attachMapZoom (the switch's, or one over nothing in Globe view), whose
 // release is stopped too. box/cv: the globe's box and canvas; ro/io/vis: its
@@ -14663,9 +14773,13 @@ const WLG_SHARP_PX = 1.4e6;
 // its clock; spin: false for good after the first drag; lastLon: the
 // longitude last painted. drag/dragRaf: a drag in progress. opened: the globe
 // has been drawn on screen this page view (its one globe_open count sent).
+// dragK: the WLG_DRAG_K step a drag draws at, learnt in a box of size dragKFor;
+// slow/fast: tilting frames in a row over / well under WLG_DRAG_MS; baseLat/
+// baseSc: the latitude and scale the kept base was drawn at.
 const _wlg = { ui: null, btns: null, uiPtr: null, box: null, cv: null, ro: null, io: null, vis: false, ctr: null,
                startCtr: null, marks: null, marksSig: null, scale: 0, sharp: 0, base: null, baseKey: "", raf: 0, spinT: null,
-               spin: true, lastLon: null, drag: null, dragRaf: 0, opened: false };
+               spin: true, lastLon: null, drag: null, dragRaf: 0, opened: false,
+               dragK: 0, dragKFor: "", slow: 0, fast: 0, baseLat: null, baseSc: 0 };
 function wlView() { return document.documentElement.getAttribute("data-wlv") === "globe" ? "globe" : "map"; }
 const wlgDpr = () => Math.min(window.devicePixelRatio || 1, 2);
 function wlgSharp(w, h) { return Math.min(wlgDpr(), Math.max(1, Math.sqrt(WLG_SHARP_PX / (w * h)))); }
@@ -14752,9 +14866,9 @@ function wlgView(w, h) {
   return { lon: c.lon, lat: c.lat, r: 0.43 * Math.min(w, h), cx: w / 2, cy: h / 2, w, h };
 }
 // One frame: the globe at this density (moving: WLG_MOVE_SCALE, less in a
-// box over 480px, never over a frame at rest's; at rest wlgSharp: the
-// screen's, capped at 2, and WLG_SHARP_PX device px at most), the archipelago
-// dots over it (wlgDots),
+// box over 480px, never over a frame at rest's, and during a drag times its
+// WLG_DRAG_K step; at rest wlgSharp: the screen's, capped at 2, and
+// WLG_SHARP_PX device px at most), the archipelago dots over it (wlgDots),
 // redrawn only when its size, density, view or marks change, then copied
 // onto the visible canvas at full size. Nothing while the box has no width
 // (Map view, a hidden tab) or is out of the page.
@@ -14765,15 +14879,19 @@ function wlgPaint(moving) {
   if (!w || !h) return;
   const dpr = wlgDpr(), dw = Math.round(w * dpr), dh = Math.round(h * dpr);
   if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; }
-  const view = wlgView(w, h);
-  const sharp = wlgSharp(w, h), sc = moving ? Math.min(WLG_MOVE_SCALE, WLG_MOVE_SCALE * 480 / Math.min(w, h), sharp) : sharp;
+  const view = wlgView(w, h), sharp = wlgSharp(w, h), drag = moving && !!_wlg.drag;
+  if (drag && _wlg.dragKFor !== w + "x" + h) { _wlg.dragKFor = w + "x" + h; _wlg.dragK = 0; _wlg.slow = _wlg.fast = 0; }
+  const sc = moving ? Math.min(WLG_MOVE_SCALE, WLG_MOVE_SCALE * 480 / Math.min(w, h), sharp) * (drag ? WLG_DRAG_K[_wlg.dragK] : 1) : sharp;
   const key = [w, h, sc, view.lon, view.lat, view.r, _wlg.marksSig, globeMask() ? 1 : 0].join("|");
   if (_wlg.baseKey !== key || !_wlg.base) {
     const b = _wlg.base || (_wlg.base = document.createElement("canvas")), bw = Math.round(w * sc), bh = Math.round(h * sc);
     if (b.width !== bw || b.height !== bh) { b.width = bw; b.height = bh; }
-    globeDraw(b, view, { colors: _wlg.marks || new Map() });
+    // a drag's frame whose geometry is rebuilt (a new tilt or scale) is timed for wlgPace
+    const tilt = drag && (view.lat !== _wlg.baseLat || sc !== _wlg.baseSc), t0 = tilt ? performance.now() : 0;
+    globeDraw(b, view, moving ? { colors: _wlg.marks || new Map(), moving: true } : { colors: _wlg.marks || new Map() });
     wlgDots(b, view, _wlg.marks);
-    _wlg.baseKey = key;
+    if (tilt) wlgPace(performance.now() - t0);
+    _wlg.baseKey = key; _wlg.baseLat = view.lat; _wlg.baseSc = sc;
   }
   const x = cv.getContext("2d");
   if (!x) return;
@@ -14787,6 +14905,19 @@ function wlgPaint(moving) {
   // the first globe on screen this page view (by the switch or the remembered
   // choice; a build behind another tab has no width and waits for its paint)
   if (!_wlg.opened) { _wlg.opened = true; wlCount("globe_open"); }
+}
+// A drag's tilting frame took ms to draw (WLG_DRAG_MS, WLG_DRAG_K): two in a
+// row over the budget step the drawing scale down, eight in a row under 0.45x
+// it (the step up costs about 1.4x: still within it) step it back up.
+function wlgPace(ms) {
+  if (ms > WLG_DRAG_MS) {
+    _wlg.fast = 0;
+    if (++_wlg.slow >= 2) { _wlg.slow = 0; _wlg.dragK = Math.min(WLG_DRAG_K.length - 1, _wlg.dragK + 1); }
+    return;
+  }
+  _wlg.slow = 0;
+  if (ms >= WLG_DRAG_MS * 0.45) _wlg.fast = 0;
+  else if (++_wlg.fast >= 8) { _wlg.fast = 0; _wlg.dragK = Math.max(0, _wlg.dragK - 1); }
 }
 // Globe view on (the switch, or a remembered choice after each drawMap):
 // the box made once and put first in the map, the start centre fixed the
@@ -14884,8 +15015,13 @@ function wlgDragStart(e) {
     wlgDragEnd(null);
   }
   if (!_wlg.ctr) _wlg.ctr = { lon: 0, lat: 20 };
-  _wlg.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, lon: _wlg.ctr.lon, lat: _wlg.ctr.lat,
-                r: wlgView(box.clientWidth, box.clientHeight).r || 1, mouse: e.pointerType === "mouse", moved: false, lat1: null };
+  // the spin repaints once a mask column has turned (WLG_SPIN_STEP): back to the
+  // longitude on screen, so the place taken is the one under the pointer
+  if (_wlg.spin && _wlg.lastLon != null) _wlg.ctr.lon = _wlg.lastLon;
+  // the place pressed on (null beside the disc) and the pointer in box px: globeTurn's
+  const b = box.getBoundingClientRect(), X = e.clientX - b.left, Y = e.clientY - b.top;
+  _wlg.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, mouse: e.pointerType === "mouse", moved: false,
+                P: globeInverse(X, Y, wlgView(box.clientWidth, box.clientHeight)), px: X, py: Y };
   wlgSpinGo();                              // paused while pressed
   try { box.setPointerCapture(e.pointerId); } catch (x) {}
   box.addEventListener("pointermove", wlgDragMove);
@@ -14907,8 +15043,9 @@ function wlgDragMove(ev) {
     _wlg.spin = false;                      // the first drag stops the spin for good
     _wlg.box.classList.add("wlgdragging");
   }
-  _wlg.ctr.lon = tgWrap(st.lon - dx / st.r / G_RAD);
-  st.lat1 = Math.max(-60, Math.min(60, st.lat + dy / st.r / G_RAD));
+  // both ways at once, the place grabbed under the pointer; one paint a frame
+  const box = _wlg.box, b = box.getBoundingClientRect();
+  _wlg.ctr = globeTurn(st, ev.clientX - b.left, ev.clientY - b.top, wlgView(box.clientWidth, box.clientHeight));
   if (!_wlg.dragRaf) _wlg.dragRaf = requestAnimationFrame(() => { _wlg.dragRaf = 0; if (_wlg.drag) wlgPaint(true); });
 }
 function wlgDragEnd(ev) {
@@ -14923,8 +15060,7 @@ function wlgDragEnd(ev) {
   box.classList.remove("wlgdragging");
   if (_wlg.dragRaf) { cancelAnimationFrame(_wlg.dragRaf); _wlg.dragRaf = 0; }
   try { if (box.hasPointerCapture(st.id)) box.releasePointerCapture(st.id); } catch (x) {}
-  if (st.lat1 != null) _wlg.ctr.lat = st.lat1;
-  if (st.moved) wlgPaint(false);
+  if (st.moved) wlgPaint(false);            // where it is, sharp: nothing was held back for the release
   wlgSpinGo();                              // a press that never moved: the spin goes on
 }
 // ⌂ in Globe view (capture phase on #visitedMap, before the zoom buttons'
