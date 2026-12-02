@@ -177,11 +177,12 @@ BLOCK = r"(?:div|ul|li|p|h2|h3)"
 def layout(h):
     """Markup as far as its size goes: whitespace collapsed (and none at a
     block's edges), the attributes that size nothing dropped (link targets,
-    titles, the photo subjects, the ⓘ's words and index), an ⓘ live or stale
+    titles and accessible names (the tours buttons'), the photo subjects,
+    the ⓘ's words and index), an ⓘ live or stale
     alike (both take its room), the h2 and h3 as the stand-in's divs."""
     h = re.sub(r"\s+", " ", h).strip()
     h = re.sub(r"\s*(</?%s\b[^>]*>)\s*" % BLOCK, r"\1", h)
-    h = re.sub(r' (?:href|target|rel|title|data-subj|data-place|data-emo|data-zm|data-tip|aria-hidden|tabindex)="[^"]*"', "", h)
+    h = re.sub(r' (?:href|target|rel|title|aria-label|data-subj|data-place|data-emo|data-zm|data-tip|aria-hidden|tabindex)="[^"]*"', "", h)
     h = h.replace('class="muted zonemark stale"', 'class="muted zonemark"')
     h = re.sub(r"<h2>(.*?)</h2>", r'<div class="gh2">\1</div>', h)
     h = re.sub(r'<h3 class="acth3">(.*?)</h3>', r'<div class="acth3">\1</div>', h)

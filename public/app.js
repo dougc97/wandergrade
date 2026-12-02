@@ -14241,6 +14241,80 @@ function viatorURL(q) {
   return "https://www.viator.com/searchResults/all?text=" + encodeURIComponent(q) +
          "&pid=" + VIATOR_PID + "&mcid=" + VIATOR_MCID + "&medium=link";
 }
+// GetYourGuide affiliate (tours & activities), beside Viator under each
+// guide's "Top things to do" (Doug, 2026-12-01): Doug's direct partner
+// account (8% commission, 31-day cookie). The country's own GetYourGuide
+// page in exactly the form Doug's Partner Portal link builder writes for
+// this account (2026-12-01, given /japan-l169034/ and the campaign
+// guide-jp: ?partner_id=DXJ07XU&utm_medium=online_publisher&cmp=guide-jp,
+// in that order, nothing else): cmp names the guide ("guide-jp",
+// "guide-gb-eng") so GetYourGuide's Campaigns report splits clicks and
+// bookings per guide.
+// Never its search (/s/?q=): GetYourGuide's edge cache answers that with one
+// stored page whatever the q (2026-12-01: "Explore Sydney" for Japan, Côte
+// d'Ivoire and Bosnia and Herzegovina alike). Only renderActivity calls it:
+// the Trip and Top Picks rows keep their one Viator pill.
+// scripts/test_gyg_link.py.
+const GYG_PID = "DXJ07XU";
+// Each guide's GetYourGuide country page, /<page>/: GetYourGuide's own list
+// of them, its country sitemap (scripts/gyg-country-pages.txt, the copy of
+// 2026-05-01). The guide's slug where GetYourGuide's is the same, else its
+// own name for that country: Türkiye, the Kyrgyz Republic and the Democratic
+// Republic of the Congo. GetYourGuide's sitemap keeps only countries with
+// tours to book; a guide whose country isn't in it (Bangladesh, Cuba,
+// Gabon, Guam ...) has no GetYourGuide button, never a guessed page. The
+// served stand-in knows the same countries (guide_sizers.GYG_ANY, kept in
+// step by scripts/test_gyg_link.py, which prints this list when they differ).
+const GYG_LOC = (() => {
+  const m = {};
+  ("AE:united-arab-emirates-l169038 AL:albania-l169053 AM:armenia-l169060 AO:angola-l169057 " +
+    "AR:argentina-l168992 AT:austria-l169004 AU:australia-l168949 AW:aruba-l169061 AZ:azerbaijan-l169062 " +
+    "BA:bosnia-and-herzegovina-l169073 BB:barbados-l169066 BE:belgium-l169005 BG:bulgaria-l169077 " +
+    "BH:bahrain-l169064 BI:burundi-l169078 BJ:benin-l169069 BN:brunei-l169076 BO:bolivia-l169072 " +
+    "BR:brazil-l169000 BS:bahamas-l169063 BT:bhutan-l169071 BW:botswana-l169074 BZ:belize-l169068 " +
+    "CA:canada-l168991 CD:democratic-republic-of-the-congo-l169085 CG:republic-of-the-congo-l169209 " +
+    "CH:switzerland-l169023 CI:cote-d-ivoire-l169087 CL:chile-l168993 CM:cameroon-l169080 CN:china-l169032 " +
+    "CO:colombia-l168994 CR:costa-rica-l168995 CV:cape-verde-l169081 CW:curacao-l169198 CY:cyprus-l169006 " +
+    "CZ:czechia-l169019 DE:germany-l169009 DJ:djibouti-l169210 DK:denmark-l169020 " +
+    "DO:dominican-republic-l169091 DZ:algeria-l169054 EC:ecuador-l169092 EE:estonia-l169026 EG:egypt-l169049 " +
+    "ER:eritrea-l169094 ES:spain-l169003 ET:ethiopia-l169095 FI:finland-l169007 FJ:fiji-l169098 " +
+    "FK:falkland-islands-l169097 FO:faroe-islands-l169096 FR:france-l169008 GB:united-kingdom-l169017 " +
+    "GB-ENG:england-l159651 GB-SCT:scotland-l618 GB-WLS:wales-l624 GE:georgia-l169103 GG:guernsey-l169111 " +
+    "GH:ghana-l169104 GL:greenland-l169106 GM:gambia-l169102 GR:greece-l169010 GT:guatemala-l169110 " +
+    "GW:guinea-bissau-l169214 GY:guyana-l169112 HK:hong-kong-l169041 HN:honduras-l169114 HR:croatia-l169088 " +
+    "HU:hungary-l169024 ID:indonesia-l169044 IE:ireland-l169016 IL:israel-l169033 IM:isle-of-man-l169117 " +
+    "IN:india-l169037 IQ:iraq-l169116 IS:iceland-l169030 IT:italy-l169011 JM:jamaica-l169118 " +
+    "JO:jordan-l169120 JP:japan-l169034 KE:kenya-l169122 KG:kyrgyz-republic-l169125 KH:cambodia-l169079 " +
+    "KP:north-korea-l169123 KR:south-korea-l169035 KW:kuwait-l169124 KZ:kazakhstan-l169121 LA:laos-l169126 " +
+    "LB:lebanon-l169127 LK:sri-lanka-l169048 LR:liberia-l169217 LS:lesotho-l169128 LT:lithuania-l169028 " +
+    "LU:luxembourg-l169012 LV:latvia-l169027 LY:libya-l169129 MA:morocco-l169143 MD:moldova-l169139 " +
+    "ME:montenegro-l169142 MG:madagascar-l169133 MK:north-macedonia-l169132 ML:mali-l169218 " +
+    "MM:myanmar-l169145 MN:mongolia-l169141 MR:mauritania-l169220 MU:mauritius-l169137 MW:malawi-l169134 " +
+    "MX:mexico-l169001 MY:malaysia-l169045 MZ:mozambique-l169144 NA:namibia-l169146 NC:new-caledonia-l169148 " +
+    "NG:nigeria-l169151 NI:nicaragua-l169149 NL:netherlands-l169014 NO:norway-l169022 NP:nepal-l169147 " +
+    "NZ:new-zealand-l168989 OM:oman-l169153 PA:panama-l169156 PE:peru-l168997 PG:papua-new-guinea-l169157 " +
+    "PH:philippines-l169047 PK:pakistan-l169046 PL:poland-l169018 PR:puerto-rico-l169159 PS:palestine-l169155 " +
+    "PT:portugal-l169015 PY:paraguay-l168996 QA:qatar-l169160 RO:romania-l169162 RS:serbia-l169172 " +
+    "RU:russia-l169029 RW:rwanda-l169163 SA:saudi-arabia-l169036 SB:solomon-islands-l169174 SD:sudan-l169176 " +
+    "SE:sweden-l169025 SG:singapore-l169042 SI:slovenia-l169002 SK:slovakia-l169021 SL:sierra-leone-l169229 " +
+    "SN:senegal-l169171 SO:somalia-l169175 SR:suriname-l169177 SS:south-sudan-l169235 SV:el-salvador-l169093 " +
+    "SZ:eswatini-l169179 TD:chad-l169083 TG:togo-l169183 TH:thailand-l169040 TJ:tajikistan-l169181 " +
+    "TL:timor-leste-l169182 TM:turkmenistan-l169187 TN:tunisia-l169186 TR:turkiye-l169039 " +
+    "TT:trinidad-and-tobago-l169185 TW:taiwan-l169043 TZ:tanzania-l169051 UG:uganda-l169189 " +
+    "US:united-states-l168990 UY:uruguay-l168998 UZ:uzbekistan-l169191 VE:venezuela-l168999 " +
+    "VN:vietnam-l169193 VU:vanuatu-l169192 XK:kosovo-l169200 YE:yemen-l169234 ZA:south-africa-l169050 " +
+    "ZM:zambia-l169195 ZW:zimbabwe-l169196").split(" ").forEach((p) => {
+    const [iso, page] = p.split(":");
+    m[iso] = page;
+  });
+  return m;
+})();
+// The guide's GetYourGuide link, or null where GetYourGuide has no page for it.
+function gygURL(iso) {
+  const page = GYG_LOC[iso];
+  return page ? "https://www.getyourguide.com/" + page + "/?partner_id=" + GYG_PID +
+    "&utm_medium=online_publisher&cmp=guide-" + String(iso).toLowerCase() : null;
+}
 
 // ---- Canada's words beside a place inside one of its avoid-all zones -----------
 // An ⓘ after the label of a "Top things to do" or "What's in season" item whose
@@ -14347,13 +14421,24 @@ function renderActivity(iso) {
   // opened in the app: most countries get it); hidden, taking none, where
   // the stand-in has none. Hidden while waiting as it was, the button came
   // a line later and took the whole guide under it down.
+  // One lead-in, then a button per site, Viator first, then GetYourGuide
+  // where it has a page for the country (Doug, 2026-12-01; gygURL): the row
+  // wraps (styles.css .tourrow), so on a phone the lead-in has its own line
+  // and the buttons sit side by side under it wherever they fit. Each
+  // button's accessible name says the country, the site and the new tab.
+  // No whitespace between the row's parts: the stand-in (guide_sizers.acts)
+  // is this markup, less the links' targets, titles and names.
   const nb = guideNoBookings(iso);
   const sz = nb == null ? host.querySelector(".gsizer") : null;
   const wait = nb == null && !(sz && sz.dataset.for === iso && !sz.querySelector(".guidetours"));
+  const tourBtn = (href, site) => `<a class="tourbtn" href="${href}" target="_blank" rel="sponsored nofollow noopener" `
+    + `title="Browse bookable tours & experiences in ${esc(nameT)} on ${site}" aria-label="Book tours &amp; activities in ${esc(nameT)} on ${site} (new tab)">`
+    + `${site} <span class="ext">↗</span></a>`;
+  const gyg = gygURL(iso);
   const tours = nb === true ? "" : `<div class="guidetours"${nb === false ? "" : wait ? " data-wait" : " hidden"}>
-    <a class="viatorbtn" href="${viatorURL(name)}" target="_blank" rel="sponsored nofollow noopener"
-       title="Browse bookable tours & experiences in ${esc(nameT)} on Viator">🎟️ Book tours &amp; activities in ${esc(nameT)} <span class="muted">on Viator</span> <span class="ext">↗</span></a>
-    <p class="affnote">Affiliate link — we may earn a commission, at no extra cost to you.</p></div>`;
+    <div class="tourrow"><span class="tourlead">🎟️ Book tours &amp; activities in ${esc(nameT)}</span><span class="tourbtns">`
+    + tourBtn(viatorURL(name), "Viator") + (gyg ? tourBtn(gyg, "GetYourGuide") : "") + `</span></div>
+    <p class="affnote">Affiliate link${gyg ? "s" : ""} — we may earn a commission, at no extra cost to you.</p></div>`;
   // h3 under the h2 (an h4 skipped a level); .acth3 keeps the h4's size.
   // What's in season left this block: it is about timing, and sits under the
   // weather chart.

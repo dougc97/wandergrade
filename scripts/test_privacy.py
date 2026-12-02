@@ -144,8 +144,8 @@ SECTIONS = ["device", "analytics", "country", "account", "newsletter", "partners
             "sharing", "hosting", "never", "rights", "contact"]
 missing = [s for s in SECTIONS if '<section id="%s">' % s not in body]
 results.append(ok(not missing, "every section is there (missing: %s)" % missing))
-results.append(ok("Last updated 30 November 2026" in text and RP.UPDATED == "2026-11-30",
-                  "the last-updated date reads 30 November 2026"))
+results.append(ok("Last updated 1 December 2026" in text and RP.UPDATED == "2026-12-01",
+                  "the last-updated date reads 1 December 2026"))
 results.append(ok(body.count('href="mailto:hello@wandergrade.com"') >= 3, "hello@wandergrade.com, as a mailto link"))
 results.append(ok(body.count('<!--email_off--><a href="mailto:hello@wandergrade.com">hello@wandergrade.com</a><!--/email_off-->')
                   == body.count("mailto:") and "[email" not in body,
@@ -238,10 +238,10 @@ results.append(ok(not unnamed, "every third-party host the pages load is named o
 # A link with a partner ID in app.js: marker=, aid, pid=, a tp.media redirect
 # or a Partnerize camref (hostelworld.prf.hn, to a www.hostelworld.com page).
 BRANDS = {"www.aviasales.com": ["Aviasales", "Travelpayouts"], "www.stay22.com": ["Stay22"],
-          "www.viator.com": ["Viator"], "tp.media": ["Travelpayouts", "EKTA"],
+          "www.viator.com": ["Viator"], "www.getyourguide.com": ["GetYourGuide"], "tp.media": ["Travelpayouts", "EKTA"],
           "hostelworld.prf.hn": ["Hostelworld", "Partnerize"], "www.hostelworld.com": ["Hostelworld"]}
 partner_hosts = set()
-for fn in ["flightSearchURL", "viatorURL", "insuranceHref", "renderGuideStay", "hostelworldURL"]:
+for fn in ["flightSearchURL", "viatorURL", "gygURL", "insuranceHref", "renderGuideStay", "hostelworldURL"]:
     m = re.search(r"^function %s\(.*?^\}" % fn, APP, re.M | re.S)
     if m:
         partner_hosts |= set(re.findall(r"\"https://([a-z0-9.-]+)/", m.group(0)))
@@ -250,7 +250,8 @@ results.append(ok(partner_hosts and partner_hosts <= set(BRANDS),
 stays = set(re.findall(r"stay22\.com/allez/([a-z]+)\?", APP))
 names = sorted({n for h in partner_hosts for n in BRANDS.get(h, [h])}
                | {{"booking": "Booking.com", "vrbo": "Vrbo"}.get(s, s) for s in stays})
-results.append(ok(all(n in text for n in names) and "hostelworld.prf.hn" in partner_hosts,
+results.append(ok(all(n in text for n in names) and "hostelworld.prf.hn" in partner_hosts
+                  and "www.getyourguide.com" in partner_hosts,
                   "names the partners: %s (missing: %s)"
                   % (", ".join(names), [n for n in names if n not in text])))
 results.append(ok("Hostelworld (through Partnerize)" in text and "plain link" not in text.lower()
