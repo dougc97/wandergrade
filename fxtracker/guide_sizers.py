@@ -569,6 +569,18 @@ def activity_emoji(text):
     return next((em for rx, em in ACT_EMOJI if rx.search(t)), "📍")
 
 
+# The guides with a GetYourGuide country page: app.js GYG_LOC's countries
+# (scripts/test_gyg_link.py keeps the two in step). Elsewhere the tours block
+# has Viator's button alone.
+GYG_ANY = frozenset((
+    "AE AL AM AO AR AT AU AW AZ BA BB BE BG BH BI BJ BN BO BR BS BT BW BZ CA CD CG CH CI CL CM CN "
+    "CO CR CV CW CY CZ DE DJ DK DO DZ EC EE EG ER ES ET FI FJ FK FO FR GB GB-ENG GB-SCT GB-WLS GE "
+    "GG GH GL GM GR GT GW GY HK HN HR HU ID IE IL IM IN IQ IS IT JM JO JP KE KG KH KP KR KW KZ LA "
+    "LB LK LR LS LT LU LV LY MA MD ME MG MK ML MM MN MR MU MW MX MY MZ NA NC NG NI NL NO NP NZ OM "
+    "PA PE PG PH PK PL PR PS PT PY QA RO RS RU RW SA SB SD SE SG SI SK SL SN SO SR SS SV SZ TD TG "
+    "TH TJ TL TM TN TR TT TW TZ UG US UY UZ VE VN VU XK YE ZA ZM ZW").split())
+
+
 def acts(iso, name_in_text, no_bookings=False):
     """"Things to do in X" as renderActivity draws it, right under the photos:
     the heading, the one-line summary, the profile chips, "🎒 Top things to
@@ -607,10 +619,15 @@ def acts(iso, name_in_text, no_bookings=False):
     summary = (a.get("summary") or "").strip()
     chips = "".join('<span class="chip2">' + (PROFILE_EMOJI[p] + " " if p in PROFILE_EMOJI else "") + esc(p) + '</span>'
                     for p in a.get("profile") or [])
+    # The lead-in and its buttons, Viator then GetYourGuide where it has a page
+    # for the country (renderActivity's tourBtn, less the links' targets,
+    # titles and accessible names).
+    gyg = iso in GYG_ANY
     tours = "" if no_bookings else (
-        '<div class="guidetours"><a class="viatorbtn">🎟️ Book tours &amp; activities in ' + name
-        + ' <span class="muted">on Viator</span> <span class="ext">↗</span></a>'
-        '<p class="affnote">Affiliate link — we may earn a commission, at no extra cost to you.</p></div>')
+        '<div class="guidetours"><div class="tourrow"><span class="tourlead">🎟️ Book tours &amp; activities in '
+        + name + '</span><span class="tourbtns"><a class="tourbtn">Viator <span class="ext">↗</span></a>'
+        + ('<a class="tourbtn">GetYourGuide <span class="ext">↗</span></a>' if gyg else '') + '</span></div>'
+        '<p class="affnote">Affiliate link' + ('s' if gyg else '') + ' — we may earn a commission, at no extra cost to you.</p></div>')
     return _wrap(iso, head + '<div class="actbody">'
                  + ('<p class="actsummary muted">' + esc(summary) + '</p>' if summary else "")
                  + '<div class="chips">' + chips + '</div>'
