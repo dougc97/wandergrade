@@ -5127,7 +5127,7 @@ async function wikiIconic(subject, minW, minH) {
     const page = j.query && j.query.pages && Object.values(j.query.pages)[0];
     const t = page && page.thumbnail;
     const thumb = t && t.source;
-    if (!thumb || PHOTO_BAD.test(thumb)) return null;
+    if (!thumb || PHOTO_BAD.test(photoPath(thumb))) return null;
     // A lead image Wikipedia's editors chose can be a soft phone snapshot or a
     // hazy aerial (Sri Lanka's Galle Fort and Adam's Peak were). The October
     // 2026 sweep looked at every gallery photo and listed the rejects by file
@@ -5140,7 +5140,7 @@ async function wikiIconic(subject, minW, minH) {
     if ((t.width || 0) < minW && (t.height || 0) < minH) return null;
     const orig = page.original && page.original.source;
     // file = the File: page name, for the author/licence credit.
-    const p = { thumb, full: (orig && !PHOTO_BAD.test(orig)) ? orig : thumb, file: page.pageimage || "" };
+    const p = { thumb, full: (orig && !PHOTO_BAD.test(photoPath(orig))) ? orig : thumb, file: page.pageimage || "" };
     // Its shape, so a box can ask for the width it really fills (photoAt).
     if (t.width > 0 && t.height > 0) p.ar = t.width / t.height;
     // A file no wider than the 1600px asked comes back as itself, no /NNNpx-
@@ -5194,7 +5194,7 @@ async function commonsPhoto(name, minW, minH) {
     // The credit came with the photo: loadPhotoCredits finds it known and
     // asks nothing more.
     _photoCredit[file] = credit;
-    const p = { thumb, full: (ii.url && !PHOTO_BAD.test(ii.url)) ? ii.url : thumb, file };
+    const p = { thumb, full: (ii.url && !PHOTO_BAD.test(photoPath(ii.url))) ? ii.url : thumb, file };
     if (ii.width > 0 && ii.height > 0) p.ar = ii.width / ii.height;
     if (!/\/thumb\//.test(thumb)) p.w = ii.width || 0;   // unscaled: as wikiIconic's
     if (ii.width > 0) p.ow = ii.width;                    // the original's width, as wikiIconic's
@@ -5486,9 +5486,12 @@ function heroText(img, p) {
 // behind the open viewer (closeLightbox asks again), never on a lean
 // connection. A slide change cancels it (heroCancel): clicking through used
 // to pile up 3840px loads ahead of the next slide.
+// A copy swapped in (or every one failed) leaves the slide open to the next
+// ask, a bigger box's (heroRepick) or the viewer closing: only a load still
+// on its way (img._swap.im) holds it.
 function heroSharpen() {
   const host = $("guideHero"), img = host && host.querySelector(".heroimg"), p = heroUrls[heroIdx];
-  if (!img || !p || img._photo !== p || !img._ready || img._swap || dataLean()) return;
+  if (!img || !p || img._photo !== p || !img._ready || (img._swap && img._swap.im) || dataLean()) return;
   const lb = $("lightbox");
   if (lb && !lb.hidden) return;
   const phone = heroPhone(), bad = img._bad = img._bad || [];
@@ -5510,10 +5513,11 @@ function heroSharpen() {
 function heroWarmNext(img, p) {
   const lb = $("lightbox");
   if (!img._warm && img._photo === p && !(lb && !lb.hidden)) {
-    const bad = img._bad = img._bad || [], u = heroUrls.length > 1 ? heroSrc((heroIdx + 1) % heroUrls.length) : "";
+    const n = heroUrls.length, bad = img._bad = img._bad || [], u = n > 1 ? heroSrc((heroIdx + 1) % n) : "";
     if (!u || bad.indexOf(u) >= 0) img._warm = "in";
     else {
       img._warm = "busy";
+      img._pre = { p: heroUrls[(heroIdx + 1) % n], u };    // the tap onto it shows this copy (showHero)
       const im = new Image(), done = () => {
         if (img._photo !== p || img._warm !== "busy") return;
         img._warm = "in";
@@ -5529,10 +5533,62 @@ function heroWarmNext(img, p) {
 function heroCancel(img) {
   if (img && img._swap) { img._swap.cancel(); img._swap = null; }
 }
+// A box grown wider after its photo's copies were picked (a phone turned
+// sideways: 390@3's 360px box becomes 802px, 2406 device px, where its copy
+// holds 1280; a window loaded narrow then widened: 1280 in 1964 device px)
+// asks again, by the rules that picked them, once its width has held still
+// for REPICK_MS (a turn resizes it several times). Only a width wider than
+// when it last settled counts: a narrower one never trades a copy in for a
+// smaller one, a height change is none (iOS's URL bar on scroll), and the
+// observer's first call only notes the width. Hidden (display: none, width
+// 0), the width it comes back at is compared afresh: a turn hidden within
+// the wait still counts once shown. el._ww holds the watch, one per element.
+const REPICK_MS = 300;
+function watchWidth(el, grew) {
+  if (!el || el._ww || !window.ResizeObserver) return;
+  const s = el._ww = { w: 0, last: 0, t: 0 };
+  new ResizeObserver(() => {
+    const w = el.clientWidth;
+    if (!w) { s.last = 0; return; }            // hidden (display: none)
+    if (w === s.last) return;                  // only its height changed
+    s.last = w;
+    if (!s.w) { s.w = w; return; }             // its first width: nothing to compare with
+    clearTimeout(s.t);
+    s.t = setTimeout(() => {
+      s.t = 0;
+      const now = el.clientWidth;
+      if (!now) return;
+      const up = now > s.w;
+      s.w = now;
+      if (up) grew();
+    }, REPICK_MS);
+  }).observe(el);
+}
+// The carousel's box grown wider: the slide on show asks its size again
+// (heroSharpen: the desktop's past-1.15x rule at up to 2x; the phone path's
+// own, held at 1920 sideways, a PNG within 15%, 1920 past 12 MP, 5% short
+// allowed), swapped in when decoded (photoSwap: same <img>, same box, no
+// shift). Nothing before its first copy is in (heroSharpen waits for it),
+// on a lean connection or behind the open viewer (closing it asks). A
+// sharper copy already on its way that holds what the box now needs is left
+// to land; a smaller one is dropped for the bigger ask. Later slides ask
+// their own size when shown; the next slide's copy warmed at the old size
+// is shown on a tap, then sharpened if the box needs more (showHero).
+function heroRepick() {
+  const host = $("guideHero"), img = host && host.querySelector(".heroimg"), p = heroUrls[heroIdx], lb = $("lightbox");
+  if (!img || !p || img._photo !== p || dataLean() || (lb && !lb.hidden)) return;
+  const sw = img._swap;
+  if (sw && sw.im) {
+    if (photoDetail(p, sw.u) >= photoDetail(p, heroSrc(heroIdx))) return;
+    heroCancel(img);
+  }
+  heroSharpen();
+}
 function showHero() {
   const host = $("guideHero");
   const img = host && host.querySelector(".heroimg");
   if (!img) return;
+  watchWidth(host, heroRepick);
   const p = heroUrls[heroIdx];
   // A redraw of the slide on show (its credit landing) reloads nothing.
   if (img._photo !== p) {
@@ -5546,8 +5602,13 @@ function showHero() {
     // shows (lbQuick), one load for both: it used to fetch its own sharp
     // copy nobody saw (Bulgaria's two 3840 panoramas, 2.8 MB, behind the
     // viewer's 1280s); closing the viewer sharpens it (heroSharpen).
-    const phone = heroPhone(), lb = $("lightbox");
-    const want = phone && lb && !lb.hidden && !lbSingle ? lbQuick(heroIdx) : heroSrc(heroIdx, phone && img._shown ? "hero" : "first");
+    // A slide warmed before its box changed (a phone turned, a window
+    // widened: img._pre) shows that copy, in already or on its way: one
+    // load, never a second copy of it; a bigger box's size follows by the
+    // usual rules (heroSharpen), a smaller one's is never asked.
+    const phone = heroPhone(), lb = $("lightbox"), pre = img._pre && img._pre.p === p ? img._pre.u : "";
+    const want = phone && lb && !lb.hidden && !lbSingle ? lbQuick(heroIdx)
+      : img._shown && pre && (img._bad || []).indexOf(pre) < 0 ? pre : heroSrc(heroIdx, phone && img._shown ? "hero" : "first");
     img._shown = true;
     // A size Wikimedia won't serve falls back to the API's own thumb (an
     // unscaled original's held step: never a raw file past 960px), then the
@@ -5587,8 +5648,10 @@ function showHero() {
       // The next slide only, the likeliest tap, at its first size: every one
       // used to load at once.
       if (heroUrls.length > 1) {
-        const im = new Image(); im.onload = im.onerror = go;
-        im.src = heroSrc((heroIdx + 1) % heroUrls.length, "first");
+        const n = heroUrls.length, u = heroSrc((heroIdx + 1) % n, "first"), im = new Image();
+        im.onload = im.onerror = go;
+        img._pre = { p: heroUrls[(heroIdx + 1) % n], u };     // the tap onto it shows this copy
+        im.src = u;
       } else go();
     }
   }
@@ -5654,6 +5717,7 @@ function openLightbox() {
   heroCancel(host && host.querySelector(".heroimg"));
   const lb = ensureLightbox();
   lb.hidden = false;
+  watchWidth(lb.querySelector(".lbimg"), lbRepick);
   document.body.style.overflow = "hidden";
   document.addEventListener("keydown", lbKey);
   lbTakeFocus(lb);
@@ -5668,6 +5732,7 @@ function openLightboxSingle(photo, have) {
   heroCancel(host && host.querySelector(".heroimg"));     // as openLightbox: nothing loads behind the viewer
   const lb = ensureLightbox();
   lb.hidden = false;
+  watchWidth(lb.querySelector(".lbimg"), lbRepick);
   document.body.style.overflow = "hidden";
   document.addEventListener("keydown", lbKey);
   const img = lb.querySelector(".lbimg");
@@ -5684,7 +5749,8 @@ function openLightboxSingle(photo, have) {
   img.onload = null;
   img.src = small;
   if (lb._swap) lb._swap.cancel();
-  lb._swap = photoSwap(img, photo, [viewerSrc(photo), photoHeld(photo)], small, () => !lb.hidden && lbSingle === photo);
+  lb._sbad = [];                                           // its sizes that failed, this open (lbRepick skips them)
+  lb._swap = photoSwap(img, photo, [viewerSrc(photo), photoHeld(photo)], small, () => !lb.hidden && lbSingle === photo, { bad: lb._sbad });
   lb.querySelector(".lbcount").textContent = "";
   lb.querySelectorAll(".lbnav").forEach((b) => { b.style.display = "none"; });
   lbTakeFocus(lb);
@@ -5769,6 +5835,35 @@ function syncLightbox() {
   const multi = heroUrls.length > 1;
   lb.querySelectorAll(".lbnav").forEach((b) => { b.style.display = multi ? "" : "none"; });
 }
+// The open viewer's photo drawn wider (watchWidth on .lbimg, the box lbFit
+// gives it: min(94vw, 90vh x its shape, its original)): a phone turned
+// either way, a window widened, or made taller for a photo its height
+// holds (a portrait turned upright: Elizabeth Tower from 196 CSS px to 367,
+// its 960 to 1280; watching #lightbox, the screen, saw only a wider
+// screen). The photo on show asks the screen's size again, up to the
+// original's width, swapped in when decoded, only where it holds more of the
+// photo than the copy shown (photoSwap). Never on a lean connection; a size
+// that failed is never asked again (the carousel's list, or a single
+// photo's for this open); a copy on its way that holds as much is left to
+// land. The carousel behind it waits for the viewer to close (heroSharpen).
+function lbRepick() {
+  const lb = $("lightbox");
+  if (!lb || lb.hidden || dataLean()) return;
+  const img = lb.querySelector(".lbimg"), have = img.getAttribute("src"), one = lbSingle, idx = heroIdx;
+  const ph = one || heroUrls[idx];
+  if (!ph || !have) return;
+  const host = $("guideHero"), hero = host && host.querySelector(".heroimg");
+  const bad = one ? (lb._sbad = lb._sbad || []) : hero ? (hero._bad = hero._bad || []) : [];
+  const urls = [viewerSrc(ph), photoHeld(ph)].filter((u) => bad.indexOf(u) < 0);
+  if (!urls.length) return;
+  const sw = lb._swap;
+  if (sw && sw.im) {
+    if (photoDetail(ph, sw.u) >= photoDetail(ph, urls[0])) return;
+    sw.cancel();
+  }
+  lb._swap = photoSwap(img, ph, urls, have, one ? () => !lb.hidden && lbSingle === one
+                                                 : () => !lb.hidden && !lbSingle && heroIdx === idx, { bad });
+}
 function lbKey(e) {
   if (e.key === "Escape") closeLightbox();
   else if (lbSingle) return;                       // single-photo view: no carousel
@@ -5798,14 +5893,21 @@ const fileKey = (u) => {
 // original a step at or above its own width — Wikimedia serves a step past a
 // file's width scaled up (a 2000px file at 3840px, an 800px one at 960px:
 // 200s, 2026-11-29), all of the file's detail at a bounded JPEG size. A
-// TIFF's thumbs are named lossy-page1-<w>px-…: the prefix stays.
+// TIFF's thumbs are named lossy-page1-<w>px-…: the prefix stays. A thumb
+// keeps its host and its utm_* tail; an original's /thumb/ form goes on
+// thumb.wikimedia.org, where MediaWiki has served every thumb since
+// September 2026 (T427465), tail kept: upload.wikimedia.org's thumbs lost
+// their rate-limit exception on 2026-11-23 ("nearly all hotlinks") and come
+// from a colder cache there (the same 960px Juba bridge: a miss on upload,
+// a hit on thumb, the same bytes). An original itself stays on upload (the
+// thumb host answers one with a 301 to Commons' front page).
 function wmThumbAt(url, w, origW, grow) {
   const t = /^(.*\/thumb\/.+\/(?:lossy-|lossless-)?(?:page\d+-)?)(\d+)(px-[^/?]+(?:\?.*)?)$/.exec(url || "");
   if (t) return (grow ? w > 0 && w !== +t[2] : w < +t[2]) ? t[1] + w + t[3] : url;
-  const o = /^(https:\/\/(?:upload|thumb)\.wikimedia\.org\/wikipedia\/[^/]+\/)([0-9a-f]\/[0-9a-f]{2}\/)([^/?]+\.(?:jpe?g|png|gif|webp))(\?.*)?$/i.exec(url || "");
+  const o = /^https:\/\/(?:upload|thumb)\.wikimedia\.org(\/wikipedia\/[^/]+\/)([0-9a-f]\/[0-9a-f]{2}\/)([^/?]+\.(?:jpe?g|png|gif|webp))(\?.*)?$/i.exec(url || "");
   if (!o || !(w > 0 && (grow ? origW > 0 : origW > w))) return url;
   try { if (new TextEncoder().encode(decodeURIComponent(o[3])).length > 160) return url; } catch (e) { return url; }
-  return o[1] + "thumb/" + o[2] + o[3] + "/" + w + "px-" + o[3] + (o[4] || "");
+  return "https://thumb.wikimedia.org" + o[1] + "thumb/" + o[2] + o[3] + "/" + w + "px-" + o[3] + (o[4] || "");
 }
 // The original file's width: ow (wikiIconic, commonsPhoto), or w for one the
 // API handed back unscaled; 0 when unknown.
@@ -5890,24 +5992,30 @@ function photoDetail(p, u) {
 // urls[0] holds no more of the photo than have, nothing at all is asked: a
 // box already sharp loads nothing, and a fallback (an unscaled original,
 // say) is never the upgrade. A URL that fails is pushed to opt.bad.
-// Returns a handle whose cancel() drops the load in flight (null if none).
+// Returns a handle whose cancel() drops the load in flight (null if none);
+// im is that load (null once it has landed, failed for good or been
+// cancelled) and u the URL it asks.
 function photoSwap(img, p, urls, have, still, opt) {
   const bad = opt && opt.bad;
   const base = photoDetail(p, have), want = urls[0];
   if (!want || want === have || photoDetail(p, want) <= base) return null;
   const todo = [want].concat(urls.slice(1).filter((u, i, a) =>
     u && u !== have && u !== want && a.indexOf(u) === i && photoDetail(p, u) > base));
-  const ctl = { im: null, cancel() {
+  const ctl = { im: null, u: "", cancel() {
     const im = ctl.im; ctl.im = null;
     if (im) { im.onload = im.onerror = null; im.src = ""; }
   } };
   const next = (i) => {
     if (i >= todo.length) { ctl.im = null; return; }
     const im = ctl.im = new Image();
+    ctl.u = todo[i];
+    // Never over a copy that holds more: the viewer's fallback (lbFallback)
+    // can draw the API's 1920 while a 960 started from the row's 330 is on
+    // its way (that 330 failed: 330, 1920, then 960 on screen).
     const show = () => {
       if (ctl.im !== im) return;
       ctl.im = null;
-      if (still()) img.src = todo[i];
+      if (still() && photoDetail(p, todo[i]) > photoDetail(p, img.getAttribute("src"))) img.src = todo[i];
     };
     im.onload = () => { if (typeof im.decode === "function") im.decode().then(show, show); else show(); };
     im.onerror = () => { if (ctl.im !== im) return; if (bad) bad.push(todo[i]); next(i + 1); };
@@ -5945,6 +6053,10 @@ function actThumbSrc(p) {
   return wmThumbAt(p.thumb, need > 330 ? 500 : 330, p.w);
 }
 // Reject non-scenic files (flags, coats of arms, maps, diagrams) by filename.
+// Tested on the URL without its query (photoPath): the APIs tag every image
+// URL utm_source=<the wiki asked>&utm_campaign=…&utm_content=…, and a tail
+// naming www.wikidata.org or a new campaign would match it.
+const photoPath = (u) => String(u || "").split("?")[0];
 const PHOTO_BAD = /map|flag|locator|coat|orthographic|projection|seal|logo|icon|diagram|\.svg|location|adm[_ ]|administrative|emblem|wikidata|collage|montage/i;
 // The licences a pinned Commons file (commonsPhoto) may carry: CC BY and
 // CC BY-SA in any version or port, which the credit line's author + licence +
@@ -14552,7 +14664,12 @@ function loadActivityThumbs(iso) {
     img.alt = (place || "Photo") + " — open the photo viewer";
     img.title = "view photo";
     img.tabIndex = 0; img.setAttribute("role", "button");
-    img.onerror = () => { img.onerror = () => { img.remove(); none(slot); }; img.src = p.thumb; };
+    // A thumb that fails tries the API's own URL (photoHeld: its 1920 thumb,
+    // or an unscaled original's 1280/960 step), the raw file only where it
+    // is 960px or less (Madagascar's 1916px lemur is 6.8 MB, for an 84px
+    // slot), else the slot shows its emoji.
+    const back = [photoHeld(p), p.w > 960 ? "" : p.thumb].filter((u, k, a) => u && u !== small && a.indexOf(u) === k);
+    img.onerror = () => { const u = back.shift(); if (u) img.src = u; else { img.onerror = null; img.remove(); none(slot); } };
     // It fades in over the slot's tint once it has loaded (styles.css).
     img.onload = () => img.classList.add("in");
     img.src = small;
