@@ -323,6 +323,10 @@ results.append(ok(w == {"RW": "Do not travel within 10 kilometers of Rwanda\u201
                         "BJ": "Do Not Travel to areas of Benin bordering Burkina Faso .",
                         "KH": "Do Not Travel to Areas along the Cambodian and Thai border due to unrest ."},
                   "the US feed's \"Do not travel\" words, cut at the next tier or the staff rules; level 4 left out (%s)" % w))
+# Egypt's row (late November 2026) opens its list "Americans should not travel to:".
+w_eg = g.us_passages("""<rss><channel><item><title>Egypt - Level 2: Exercise Increased Caution</title><description>Exercise increased caution in Egypt. Americans should reconsider travel to: Western and Libyan Deserts due to terrorism. Americans should not travel to: Central and Northern Sinai due to terrorism.</description></item></channel></rss>""")
+results.append(ok(w_eg == {"EG": "should not travel to: Central and Northern Sinai due to terrorism."},
+                  "a list that opens \"should not travel to\" is read like \"Do not travel to\" (%s)" % w_eg))
 seen_us = {"us": {"countries": {"RW": {"fp": g.fingerprint(w["RW"]), "skip": {"Lake Kivu": {}}},
                                 "TD": {"fp": "000000000000"}}}}
 results.append(ok(not g.us_review_problems("RW", w["RW"], skip=seen_us)
@@ -359,7 +363,9 @@ results.append(ok(not g.us_review_problems("MX", w2["MX"], skip=seen_mx)
 # Oman's row (reissued 2026-10-23) is read the same way: its markup splits the
 # lead word ("<b>Do not trave</b>l to:"), so the feed shows no list and the
 # whole row is fingerprinted and noted.
-unlisted_rows = ("MX", "IN", "CI", "MA", "MG", "CY", "KG", "CV", "OM")
+# Morocco's row stopped saying some areas have increased risk in November
+# 2026, so it has no entry any more.
+unlisted_rows = ("MX", "IN", "CI", "MG", "CY", "KG", "CV", "OM")
 results.append(ok(all(us_countries.get(iso, {}).get("note") and re.fullmatch(r"[0-9a-f]{12}", us_countries[iso].get("fp", ""))
                       for iso in unlisted_rows)
                   and "Guerrero" in us_countries["MX"]["note"] and "Kashmir" in us_countries["IN"]["note"]

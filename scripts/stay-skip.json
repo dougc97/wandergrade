@@ -1,6 +1,6 @@
 {
- "asof": "2026-10-30",
- "about": "Canada's regional 'Avoid all travel' blocks the stay spots were checked against (Global Affairs Canada's feed of 2026-10-15, then its live feed on 2026-10-18, again on 2026-10-30: Ethiopia's border band now takes in Eritrea, Saudi Arabia's Asir, Jazan and Najran block lost a doubled 'to', and its Riyadh airport block became one naming Dammam's airport too; no place moved in or out): per country, each block by its heading, a fingerprint of its words, and the places inside it that never become stay anchors. Under 'us', the same for the US State Department's regional 'Do not travel' areas where it names them (its RSS feed of 2026-10-18, again on 2026-10-31: Tunisia's words are unchanged but the feed now lists it once, and Oman's advisory reissued on 23 October adds Duqm city and Musandam province; no chip moved in or out): per country below level 4, a fingerprint of the feed's 'Do Not Travel to' words and the places inside an area they name. Where the feed says some areas have increased risk but names none (Mexico, India), the whole row is fingerprinted and its 'note' records the review by hand against travel.state.gov. A skipped place may carry its point ('ll') and other names ('aka'); a candidate within 5 km of that point, or under one of those names, is skipped too. Under 'marks', the guide places inside a block that carry an ⓘ with Canada's words for it (fxtracker/avoid_marks.py). scripts/gen_stay_spots.py --check flags a block or a US list that is new, gone or reworded, and a mark whose block is.",
+ "asof": "2026-12-03",
+ "about": "Canada's regional 'Avoid all travel' blocks the stay spots were checked against (Global Affairs Canada's feed of 2026-10-15, then its live feed on 2026-10-18, again on 2026-10-30: Ethiopia's border band now takes in Eritrea, Saudi Arabia's Asir, Jazan and Najran block lost a doubled 'to', and its Riyadh airport block became one naming Dammam's airport too; no place moved in or out; and on 2026-12-03: Ecuador's border block fixed 'activty', Tunisia's 'Malloula' became 'Maloula', Saudi Arabia's Asir, Jazan and Najran block says 'interceptions', and two blocks are new — Saudi Arabia's King Abdullah Financial District in Riyadh, about 7 km from the Kingdom Centre chip and 16 km from the Riyadh chip, and Oman's 10 km Yemen border band, 700 km or more from every Omani chip, with no guide place inside either): per country, each block by its heading, a fingerprint of its words, and the places inside it that never become stay anchors. Under 'us', the same for the US State Department's regional 'Do not travel' areas where it names them (its RSS feed of 2026-10-18, again on 2026-10-31: Tunisia's words are unchanged but the feed now lists it once, and Oman's advisory reissued on 23 October adds Duqm city and Musandam province; no chip moved in or out; and on 2026-12-03: Guatemala's reasons were shortened, Egypt's list now opens 'Americans should not travel to' with fewer areas, Morocco's row no longer says some areas have increased risk, so its entry is gone, and Eritrea's new 'within 50 miles of Eritrea's land borders' takes in Asmara and Qohaito): per country below level 4, a fingerprint of the feed's 'Do Not Travel to' words and the places inside an area they name. Where the feed says some areas have increased risk but names none (Mexico, India), the whole row is fingerprinted and its 'note' records the review by hand against travel.state.gov. A skipped place may carry its point ('ll') and other names ('aka'); a candidate within 5 km of that point, or under one of those names, is skipped too. Under 'marks', the guide places inside a block that carry an ⓘ with Canada's words for it (fxtracker/avoid_marks.py). scripts/gen_stay_spots.py --check flags a block or a US list that is new, gone or reworded, and a mark whose block is.",
  "countries": {
   "AM": {
    "Eastern border with Azerbaijan - Avoid all travel": {
@@ -157,7 +157,7 @@
   },
   "EC": {
    "Border areas - Avoid all travel": {
-    "fp": "21378ec2a7f6"
+    "fp": "0485777f61b6"
    },
    "Minefields near the southern portion of the border with Peru - Avoid all travel": {
     "fp": "2d463f5b6981"
@@ -431,6 +431,11 @@
     }
    }
   },
+  "OM": {
+   "Border with Yemen - Avoid all travel": {
+    "fp": "8837dabeb254"
+   }
+  },
   "PA": {
    "Areas south of Metetí - Avoid all travel": {
     "fp": "8b1696a54dee"
@@ -469,10 +474,13 @@
     "fp": "53b422cb7e43"
    },
    "Provinces of Asir, Jazan and Najran - Avoid all travel": {
-    "fp": "3d7e38f8f8a3"
+    "fp": "83f7f18ee758"
    },
    "Border with Yemen - Avoid all travel": {
     "fp": "c48514173c1b"
+   },
+   "King Abdullah Financial District - Avoid all travel": {
+    "fp": "a17d29d3efe7"
    }
   },
   "TD": {
@@ -565,7 +573,7 @@
   },
   "TN": {
    "Regional advisory - Avoid all travel": {
-    "fp": "76a5439ce935",
+    "fp": "79f9505336fe",
     "skip": {
      "Sbeitla": {
       "where": "Kasserine governorate (OSM)",
@@ -600,7 +608,7 @@
   }
  },
  "us": {
-  "asof": "2026-10-31",
+  "asof": "2026-12-03",
   "countries": {
    "AM": {
     "fp": "0a348f97071e"
@@ -660,7 +668,40 @@
     "fp": "d1eeec12a886"
    },
    "EG": {
-    "fp": "d36d4342e085"
+    "fp": "61c2c13014cf",
+    "note": "Reviewed keep (2026-12-03): the advisory reissued in late November 2026 says \"Americans should not travel to: The Libyan and Sudan border regions including the Hala’ib Triangle … Central and Northern Sinai\" and moves the Western Desert down to \"reconsider travel\"; the border regions name no distance, so they are reviewed by hand, not a skip. On the map Aswan, the chip nearest Sudan, is about 232 km from it, Giza and Cairo about 600 km from Libya, and no chip or guide place is in Sinai (the guide's Sharm el-Sheikh, named beside Hurghada, is South Sinai)."
+   },
+   "ER": {
+    "fp": "142dcb030a48",
+    "skip": {
+     "Asmara": {
+      "where": "the city's point is 79–80 km from Ethiopia (OSM reverse geocoding 2026-12-03: Ethiopia at 80 km bearing 165–172°, Eritrea at 79 km); the coarse map says 68 km",
+      "us": "Do Not Travel within 50 miles of Eritrea's land borders",
+      "ll": [
+       15.33583,
+       38.94111
+      ],
+      "aka": [
+       "Asmera",
+       "Asmara: A Modernist African City",
+       "Enda Mariam Cathedral, Asmara",
+       "Fiat Tagliero Building",
+       "Cinema Impero"
+      ]
+     },
+     "Qohaito": {
+      "where": "about 34 km from Ethiopia on the coarse map",
+      "us": "Do Not Travel within 50 miles of Eritrea's land borders",
+      "ll": [
+       14.86611,
+       39.42389
+      ],
+      "aka": [
+       "Koloe",
+       "Kohaito"
+      ]
+     }
+    }
    },
    "ET": {
     "fp": "750ce488fa9d",
@@ -679,7 +720,7 @@
     "fp": "c4cf4385a5ac"
    },
    "GT": {
-    "fp": "c9df43bb86d7"
+    "fp": "4c60f7b60531"
    },
    "HN": {
     "fp": "731fb8eaf54e"
@@ -726,10 +767,6 @@
    },
    "KW": {
     "fp": "936f8411a6cb"
-   },
-   "MA": {
-    "fp": "f66e74bb07aa",
-    "note": "The feed's row names no area. Search-engine copies of travel.state.gov's 4 September 2026 advisory show no Do Not Travel or Reconsider Travel area. Merzouga, the chip nearest a border, is about 32 km from Algeria."
    },
    "MG": {
     "fp": "b354e997d892",
@@ -1072,9 +1109,9 @@
      "place": "Empty Quarter (its south-west, in Najran)",
      "cls": "A~",
      "block": "Provinces of Asir, Jazan and Najran - Avoid all travel",
-     "fp": "3d7e38f8f8a3",
-     "words": "Avoid all travel to the provinces of Asir, Jazan and Najran due to the risk of armed strikes, drone attacks and military debris from interception.",
-     "checked": "2026-10-30"
+     "fp": "83f7f18ee758",
+     "words": "Avoid all travel to the provinces of Asir, Jazan and Najran due to the risk of armed strikes, drone attacks and military debris from interceptions.",
+     "checked": "2026-12-03"
     },
     {
      "surface": "activity",
