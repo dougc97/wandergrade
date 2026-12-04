@@ -548,19 +548,22 @@ def expected(nl, pk, v, d):
     # banknote sentence is there only when a pick has the dollar line, its
     # banknote held to "marks"; flights is named only when a card or gem has
     # a fare grade (with no fare data at all no row shows one). A window
-    # names its first and last months, each pick in its best month of them,
-    # and asks "Going a set month?"; one month reads as the single-month
-    # issue.
+    # names its first and last months, with both years where it crosses the
+    # year end ("November 2027 to January 2028"), each pick in its best
+    # month of them, and asks "Have a month in mind?" (Doug, 2026-11-26);
+    # one month reads as the single-month issue ("Going another month?").
     flights = any(s.get("fly") is not None for s in picks + gems)
+    span = ("%s to %s" % (first, last) if years[0] == years[-1]
+            else "%s %d to %s %d" % (first, years[0], last, years[-1]))
     line("intro", "%d top pick%s%s, %sgraded A+ to F %son %s.%s "
                   "%s Pick your travel month%s→"
          % (len(picks), "" if len(picks) == 1 else "s",
-            " for %s" % first if one else ", %s to %s" % (first, last),
+            " for %s" % first if one else ", " + span,
             "" if one else "each ", "" if one else "in its best month ",
             "money, safety, weather and flights" if flights else "money, safety and weather",
             " %s%smarks where your %s goes further than usual right now." % (v.fx_emoji, NB, v.noun)
             if nstrong else "",
-            "Going another month?" if one else "Going a set month?", NB))
+            "Going another month?" if one else "Have a month in mind?", NB))
     links.append(("text", site if usd else "%s/?vo=%s" % (site, v.home_iso),
                   "Pick your travel month%s→" % NB, GREEN, False))
 
@@ -657,7 +660,8 @@ def expected(nl, pk, v, d):
     # clause to the scoring code; test_digest_variants 8 holds the facts.)
     # The flights sentence, with what "~" means, is there when a card or gem
     # has a fare grade.
-    # In a window issue the badge and the weather are each card's month's.
+    # In a window issue the badge and the weather are each card's month's
+    # (the badge clause in Doug's 2026-11-26 words).
     line("key", ("Reading the grades: {badge} "
                  "{money}{nb}is local prices against {home}. "
                  "{shield}{nb}is the {main} advisory level (Level{nb}1{nb}={nb}A, Level{nb}2{nb}={nb}B) "
@@ -668,7 +672,7 @@ def expected(nl, pk, v, d):
          .format(money=MONEY, shield=SHIELD, sun=SUN, plane=PLANE, nb=NB, home=v.vs_place,
                  main=main, month="%s’s" % first if one else "that month’s",
                  badge="the badge is the Overall grade, an equal mix of the others." if one
-                 else "the badge is the month’s Overall, mixing the others equally."))
+                 else "the badge is that month’s Overall, an equal mix of the rest."))
     switch = "" if usd else (" Want another currency’s edition? Reply and say which, or change it in your "
                              "account on wandergrade.com (sign in with this address).")
     # The date's hyphens are U+2011 (non-breaking, same look), so a mail app

@@ -1038,7 +1038,8 @@ def window_label(win):
 def window_span(win, years):
     """The window with its year, as send_digest's log says it: "February to
     April 2027", across two years "Nov 2026 to Jan 2027", one month
-    "February 2027". (The email itself prints no year since Dec 2026.)"""
+    "February 2027". (The email itself prints no year since Dec 2026, but
+    in the intro of a window across the year end: render_digest.)"""
     first, last = _MONTH_SLUGS[win[0] - 1].capitalize(), _MONTH_SLUGS[win[-1] - 1].capitalize()
     if len(win) == 1:
         return "%s %d" % (first, years[0])
@@ -1073,8 +1074,9 @@ def _grade_key(v, mn, flights=True, window=False):
           weight, and picks._score's Overall is their weighted mean over the
           ones a place has (a place with no weather or fare data is averaged
           over the rest, hence "the others", not "the four").
-      (`window`, an issue of more than one month) the badge is the month's
-      Overall, mixing the others equally
+      (`window`, an issue of more than one month) the badge is that
+      month's Overall, an equal mix of the rest (Doug's words, 2026-11-26;
+      "the month's Overall, mixing the others equally" before)
           picks.build_variant scores each country in every window month with
           picks._score and keeps the whole score of the month
           home_picks.best_of_window chooses: the badge's "value" is that
@@ -1114,11 +1116,11 @@ def _grade_key(v, mn, flights=True, window=False):
           usual"), but a distance-based one is the year-round fare, so
           "that month's fare" would be untrue for those cards.
 
-    With `window` the key is 54 words in the USD edition (55 with one
-    month): naming the month in the badge and weather clauses costs one
-    word, and "mixing the others equally" says "an equal mix of the others"
-    in two fewer. test_digest_variants holds both within 70 (69 with the
-    window until review #21's shorter money clause).
+    With `window` the key is 56 words in the USD edition (55 with one
+    month): the badge clauses are 12 words each, and "that month's usual
+    weather" is one word longer than "February's usual weather". (54 with
+    "mixing the others equally", two words shorter, until Doug's 2026-11-26
+    wording.) test_digest_variants holds both within 70.
     """
     # Non-breaking spaces hold each icon to its "is" and each "Level 1 = A"
     # and "~ = estimated" together, so a line never starts with "= B)".
@@ -1127,7 +1129,7 @@ def _grade_key(v, mn, flights=True, window=False):
             "\U0001f6e1️&nbsp;is the %s advisory level (Level&nbsp;1&nbsp;=&nbsp;A, "
             "Level&nbsp;2&nbsp;=&nbsp;B) unless another government is named. "
             "\U0001f324️&nbsp;is %s usual weather.%s"
-            % ("the badge is the month’s Overall, mixing the others equally." if window
+            % ("the badge is that month’s Overall, an equal mix of the rest." if window
                else "the badge is the Overall grade, an equal mix of the others.",
                _esc(v.vs_place), _esc(_adv_main(v)),
                "that month’s" if window else "%s’s" % _esc(mn),
@@ -1196,23 +1198,28 @@ def render_digest(data):
     # picks leaves it out of every Overall and no row shows ✈️ (the window's
     # hidden preheader names none of the four grades).
     # The window (Jan 1 2027 on) names its first and last months in the bold
-    # part, window order and no year ("February to April", "November to
-    # January"), and says once that each pick is graded in its best month of
-    # them (the window branch's 📅 box said it, which the redesign folded
-    # into this paragraph). Its last question is the window branch's "Going
-    # a set month?": with picks spread over three months, "another month"
-    # would ask about a month other than one the email names. A one-month
-    # window reads as the single-month issue, word for word.
+    # part, in window order ("February to April"), with no year unless the
+    # window crosses the year end, where it names both ("November 2027 to
+    # January 2028"; the Oct 1 2027 issue is the first), and says once that
+    # each pick is graded in its best month of them (the window branch's 📅
+    # box said it, which the redesign folded into this paragraph). Its last
+    # question is "Have a month in mind?" (Doug, 2026-11-26; the window
+    # branch asked "Going a set month?"): with picks spread over three
+    # months, "another month" would ask about a month other than one the
+    # email names. A one-month window reads as the single-month issue, word
+    # for word ("Going another month?").
     flights = any(s.get("fly") is not None for s in picks + gems)
     n = len(picks)
+    span = ("%s to %s" % (first, last) if years[0] == years[-1]
+            else "%s %d to %s %d" % (first, years[0], last, years[-1]))
     intro = ("<b>%d top pick%s%s</b>, %sgraded A+ to F %son %s.%s %s %s"
              % (n, "" if n == 1 else "s",
-                " for %s" % first if len(win) == 1 else ", %s to %s" % (first, last),
+                " for %s" % first if len(win) == 1 else ", %s" % span,
                 "" if len(win) == 1 else "each ", "" if len(win) == 1 else "in its best month ",
                 "money, safety, weather and flights" if flights else "money, safety and weather",
                 " %s&nbsp;marks where your %s goes further than usual right now." % (v.fx_emoji, _esc(v.noun))
                 if nstrong else "",
-                "Going another month?" if len(win) == 1 else "Going a set month?",
+                "Going another month?" if len(win) == 1 else "Have a month in mind?",
                 _link(pick_link, "Pick your travel month&nbsp;→", style="font-weight:600")))
 
     hero = _hero_card(picks[0], month_of(picks[0]), v) if picks else ""

@@ -544,11 +544,14 @@ def main():
     # The Dec 2026 first screen (Doug, 2026-11-09): one brand line, then one
     # paragraph that counts the picks and names the months, then the top card.
     # The window's paragraph names its first and last months in the bold
-    # part, in window order and with no year ("November to January" across
-    # the year end), says once that each pick is graded in its best month
-    # (the window branch's 📅 sentence, folded in), and asks the window
-    # branch's "Going a set month?" (a one-month window reads as the
-    # single-month issue: 6 below).
+    # part, in window order, with no year unless the window crosses the year
+    # end, where it names both ("November 2026 to January 2027" on the
+    # frozen data; the first real one is the Oct 1 2027 issue, November 2027
+    # to January 2028), says once that each pick is graded in its best month
+    # (the window branch's 📅 sentence, folded in), and asks "Have a month in
+    # mind?" (Doug, 2026-11-26; the window branch's "Going a set month?"
+    # before; a one-month window reads as the single-month issue, "Going
+    # another month?": 6 below).
     # The tagline, the long intro with "{Month}’s standouts", the 📅 box and
     # the "Top picks" heading are gone (the two checks of them went with
     # them); the banknote sentence is there exactly when a pick has the
@@ -556,24 +559,28 @@ def main():
     # paragraph opens "N top picks" (the orchestrator's ruling on the
     # 2026-11-10 review: "N best-value trips" claimed too much, the gems
     # often grade higher).
-    screen, n_plain = [], 0
+    screen, n_plain, n_cross = [], 0, 0
     for c, v in V.items():
         for m in range(1, 13):
             body = snap[c][str(m)][1]
             d = datas[c][m]
-            w = win_of(m)
+            w, ys = win_of(m), d["window_years"]
             nstrong = sum(1 for s_ in d["picks"] if (s_.get("fx") or 0) >= 3)
             n_plain += not nstrong
+            n_cross += ys[0] != ys[-1]
             marks = "%s&nbsp;marks where your %s goes further than usual right now." % (v.fx_emoji, v.noun)
+            span = ("%s to %s" % (picks.MONTHS[w[0] - 1], picks.MONTHS[w[-1] - 1]) if ys[0] == ys[-1]
+                    else "%s %d to %s %d" % (picks.MONTHS[w[0] - 1], ys[0], picks.MONTHS[w[-1] - 1], ys[-1]))
             opens = ('<p style="font-size:16px;line-height:24px;color:#111;margin:0 0 16px"><b>%d top picks, '
-                     '%s to %s</b>, each graded A+ to F in its best month on money, safety, weather and flights.'
-                     % (len(d["picks"]), picks.MONTHS[w[0] - 1], picks.MONTHS[w[-1] - 1]))
+                     '%s</b>, each graded A+ to F in its best month on money, safety, weather and flights.'
+                     % (len(d["picks"]), span))
             panel = body.split("\n", 2)[2].lstrip() if body.count("\n") > 1 else ""
             want = [
                 panel.startswith('<div style="font-size:20px;line-height:26px;font-weight:800;color:#111;'
                                  'text-align:center;margin:0 0 10px">\U0001f30d WanderGrade</div>\n  ' + opens),
                 (" " + marks in body) == bool(nstrong) and ("marks where " in body) == bool(nstrong),
-                " Going a set month? <a href=" in body and body.count("<p") == 1 and "Going another" not in body,
+                " Have a month in mind? <a href=" in body and body.count("<p") == 1
+                and "Going another" not in body and "Going a set" not in body,
                 # ... straight above the top card
                 re.search(r"</a></p>\s*<div style=\"background:#ffffff;border:1px solid #e6e6e6", body) is not None,
                 not any(x in body for x in ("Where Should I Travel Next?", "standouts", "\U0001f4c5", "Top picks",
@@ -583,15 +590,16 @@ def main():
             ]
             if not all(want):
                 screen.append((c, m, want))
-    results.append(ok(not screen and 0 < n_plain < len(cells),
+    results.append(ok(not screen and 0 < n_plain < len(cells) and n_cross == 2 * len(V),
                       "the first screen in all %d renders: the brand line '🌍 WanderGrade' opens the panel, then "
                       "one paragraph '<b>N top picks, {First} to {Last}</b>, each graded A+ to F in its best month "
-                      "on money, safety, weather and flights.' with the real number of picks, '{banknote} marks "
+                      "on money, safety, weather and flights.' with the real number of picks ('{First} {year} to "
+                      "{Last} {year}' in the %d windows across the year end), '{banknote} marks "
                       "where your {noun} goes further than usual right now.' exactly when a pick has the dollar "
-                      "line (%d renders have none), 'Going a set month?' and its link, then the top card; no tagline, old "
-                      "intro, 📅 box, 'Top picks' heading or 'best-value'; the footer's brand line says what "
-                      "WanderGrade is%s"
-                      % (len(cells), n_plain, "" if not screen else " -> %r" % screen[:3])))
+                      "line (%d renders have none), 'Have a month in mind?' and its link, then the top card; no "
+                      "tagline, old intro, 📅 box, 'Top picks' heading or 'best-value'; the footer's brand line "
+                      "says what WanderGrade is%s"
+                      % (len(cells), n_cross, n_plain, "" if not screen else " -> %r" % screen[:3])))
     # Wording samples from the spec.
     eur1 = snap["EUR"]["1"]
     results.append(ok(eur1[0] == "\U0001f9ed Jan-Mar trips: where your euro goes furthest"
@@ -601,10 +609,12 @@ def main():
     results.append(ok(snap["USD"]["2"][0] == "\U0001f9ed Feb-Apr trips: where your dollar goes furthest"
                       and "<b>5 top picks, February to April</b>, each graded" in snap["USD"]["2"][1]
                       and snap["USD"]["11"][0] == "\U0001f9ed Nov-Jan trips: where your dollar goes furthest"
-                      and "<b>5 top picks, November to January</b>, each graded" in snap["USD"]["11"][1]
-                      and datas["USD"][11]["window_years"] == [2026, 2026, 2027],
-                      "USD: the Jan 1 issue is 'Feb-Apr trips', '5 top picks, February to April'; a window across "
-                      "the year end reads 'Nov-Jan trips', 'November to January' (no year)"))
+                      and "<b>5 top picks, November 2026 to January 2027</b>, each graded" in snap["USD"]["11"][1]
+                      and datas["USD"][11]["window_years"] == [2026, 2026, 2027]
+                      and "<b>5 top picks, December 2026 to February 2027</b>, each graded" in snap["USD"]["12"][1],
+                      "USD: the Jan 1 issue is 'Feb-Apr trips', '5 top picks, February to April' (no year); a "
+                      "window across the year end reads 'Nov-Jan trips' and names both years in the intro, "
+                      "'November 2026 to January 2027', 'December 2026 to February 2027'"))
     # The window issues and the one-month ones: since review #21 (the move no
     # longer lifts Affordability) no CAD window pick on the frozen data has
     # the 3% move that brings the 💵 line, where the one-month May, June and
@@ -1158,7 +1168,12 @@ def main():
         ("the intro naming the window's first month alone", "check",
          body.replace("<b>%d top picks, %s to %s</b>" % (n_picks, picks.MONTHS[wd[0] - 1], picks.MONTHS[wd[-1] - 1]),
                       "<b>%d top picks for %s</b>" % (n_picks, picks.MONTHS[wd[0] - 1]), 1)),
-        ("the intro asking 'Going another month?'", "check", body.replace(" Going a set month? ", " Going another month? ", 1)),
+        ("the intro asking 'Going another month?'", "check", body.replace(" Have a month in mind? ", " Going another month? ", 1)),
+        ("the intro back to 'Going a set month?'", "check", body.replace(" Have a month in mind? ", " Going a set month? ", 1)),
+        ("the intro naming the years of a window inside one year", "check",
+         body.replace("<b>%d top picks, %s to %s</b>" % (n_picks, picks.MONTHS[wd[0] - 1], picks.MONTHS[wd[-1] - 1]),
+                      "<b>%d top picks, %s %d to %s %d</b>" % (n_picks, picks.MONTHS[wd[0] - 1], wy[0],
+                                                              picks.MONTHS[wd[-1] - 1], wy[-1]), 1)),
         ("the hidden preheader back to 'of {Month}’s picks'", "check",
          body.replace(" of these picks.&#847;", " of %s’s picks.&#847;" % picks.MONTHS[wd[0] - 1], 1)),
         ("a budget button dropped", "check", body.replace(" " + btn(1), "", 1)),
@@ -1181,8 +1196,11 @@ def main():
         ("the grade key's weather naming the window's first month", "check",
          body.replace("is that month’s usual weather.", "is %s’s usual weather." % picks.MONTHS[wd[0] - 1], 1)),
         ("the grade key's badge clause back to the single month's", "check",
-         body.replace("the badge is the month’s Overall, mixing the others equally.",
+         body.replace("the badge is that month’s Overall, an equal mix of the rest.",
                       "the badge is the Overall grade, an equal mix of the others.", 1)),
+        ("the grade key's badge clause back to 'mixing the others equally'", "check",
+         body.replace("the badge is that month’s Overall, an equal mix of the rest.",
+                      "the badge is the month’s Overall, mixing the others equally.", 1)),
         ("the quote of the window's first month", "check",
          body.replace("“%s”" % _html.escape(quote_mid), "“%s”" % _html.escape(quote_first), 1)),
         # -- the gems
@@ -1278,6 +1296,20 @@ def main():
                       "the window's ('Feb–Apr' with an en dash, 'February', 'February-April', 'Feb-Mar')%s"
                       % (len(faults), "; ".join(f[0] for f in faults),
                          "" if not (missed or bad_subj) else " -> MISSED %r %r" % (missed, bad_subj))))
+    # A window across the year end names both years in the intro (USD "11",
+    # November 2026 to January 2027 on the frozen data): the same intro
+    # without them, or with only the last, is reported.
+    d11, (subj11, body11) = datas["USD"][11], snap["USD"]["11"]
+    y11, w11 = d11["window_years"], d11["window"]
+    span11 = "%s %d to %s %d" % (picks.MONTHS[w11[0] - 1], y11[0], picks.MONTHS[w11[-1] - 1], y11[-1])
+    bare11 = "%s to %s" % (picks.MONTHS[w11[0] - 1], picks.MONTHS[w11[-1] - 1])
+    cross = [(nm, mt) for nm, mt in (
+        ("no years", body11.replace(", %s</b>" % span11, ", %s</b>" % bare11, 1)),
+        ("the last year alone", body11.replace(", %s</b>" % span11, ", %s %d</b>" % (bare11, y11[-1]), 1)))
+        if mt == body11 or not dc.check(newsletter, picks, v, d11, subj11, mt)]
+    results.append(ok(y11[0] != y11[-1] and not cross and not dc.check(newsletter, picks, v, d11, subj11, body11),
+                      "controls across the year end: USD's Nov-Jan intro reads '%s', and with no years or the "
+                      "last year alone it is reported%s" % (span11, "" if not cross else " -> MISSED %r" % cross)))
     # Faults in the payload, rendered by the code under test, so the email
     # says what its payload says and only a rule of the spec can catch them:
     # a cover whose small copy is asked for at the old 220x168.
@@ -1466,7 +1498,7 @@ def main():
     results.append(ok(len(set(picks.WEIGHTS.values())) == 1 and sorted(picks.WEIGHTS) == ["afford", "fly", "safe", "wx"]
                       and not off and "MT" not in climate and nowx.get("wx") is None and comps(nowx)
                       and nowx["value"] == picks.clamp100(sum(comps(nowx)) / float(len(comps(nowx)))),
-                      "'an equal mix of the others' ('mixing the others equally' in a window issue): picks.WEIGHTS "
+                      "'an equal mix of the others' ('an equal mix of the rest' in a window issue): picks.WEIGHTS "
                       "are equal, every one of %d window and %d one-month picks and gems has an Overall that is "
                       "the plain mean of the grades it has (%d with three), and _score averages a place with no "
                       "weather data (Malta) over the rest%s"
@@ -1544,7 +1576,9 @@ def main():
     key = piece(re.search(r"<b>Reading the grades:</b>.*?</div>", snap["USD"]["2"][1]))
     key1 = piece(re.search(r"<b>Reading the grades:</b>.*?</div>", one_snap["USD"]["2"][1]))
     words, words1 = count_words(key), count_words(key1)
-    results.append(ok(40 < words <= 70 and 40 < words1 <= 70 and "the month’s Overall" in key and "that month’s usual weather" in key,
+    results.append(ok(40 < words <= 70 and 40 < words1 <= 70
+                      and "the badge is that month’s Overall, an equal mix of the rest." in key
+                      and "that month’s usual weather" in key and "mixing" not in key,
                       "the grade key is one short paragraph (%d words in the USD window issue, %d with one month)"
                       % (words, words1)))
 
