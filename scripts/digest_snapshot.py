@@ -98,9 +98,16 @@ BASE = "7a1491f"
 # grades and numbers the email shows), and then main up to 39aca9b (round 10,
 # Nov 2026: the site's failed-live-rates lines, Top Picks with no partial
 # ranking, control names, quoted sentences cut at a word, all of which leave
-# every render as it was). Move this with each later merge from main, to the
-# commit that ships.
-REDESIGN = "39aca9b"
+# every render as it was), and then main up to 8243f64 (rounds 11-24, Nov 26
+# to Dec 1 2026: stay buttons, Top Picks postcard, Canada's advisory dates,
+# Mali's reasons, the fare shadow test, guide layout and photos, globes, the
+# UK map, the GetYourGuide button). Of those only a035265 (guide photos batch
+# 1) reaches the email, through public/activities.json: Turkey's first
+# gallery entry is now a pinned file, so its cover follows the guide hero,
+# and the new "p" photo pins ride along unrendered in a pick's highlights.
+# No frozen USD issue features Turkey, so every USD render stays as it was.
+# Move this with each later merge from main, to the commit that ships.
+REDESIGN = "8243f64"
 # The window branch (dec/digest-window), on the old layout: its selection,
 # subject and hidden preheader are what the port keeps.
 WINDOW_REF = "59f69b7"

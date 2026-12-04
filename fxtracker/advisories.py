@@ -72,6 +72,8 @@ ALIASES = {
     "south sudan": "SS", "sudan": "SD",
     "equatorial guinea": "GQ", "guinea bissau": "GW",
     "united kingdom": "GB", "great britain": "GB",
+    # was world.geojson's own name for its Northern Ireland feature (out 2026-11-29)
+    "northern ireland": "GB",
     "united states": "US", "united states of america": "US",
     "laos": "LA", "syria": "SY", "vietnam": "VN", "brunei": "BN",
     "moldova": "MD", "tanzania": "TZ", "venezuela": "VE", "bolivia": "BO",
@@ -146,7 +148,9 @@ def _canadian_advisories():
     ours rung for rung (normal precautions / high degree of caution / avoid
     non-essential travel / avoid all travel), so the mapping is +1 and no
     interpretation is needed. Countries arrive with ISO-2 attached, so unlike the
-    US feed there is no name matching to get wrong."""
+    US feed there is no name matching to get wrong. Each also carries the day
+    its advisory was last published ("date-published"), kept as `updated`
+    like the US and German dates; a row without a readable one has none."""
     raw = rates.fetch_json(CA_FEED)
     data = (raw or {}).get("data") or {}
     items = []
@@ -159,17 +163,53 @@ def _canadian_advisories():
             continue
         eng = v.get("eng") or {}
         slug = eng.get("url-slug")
-        items.append({
+        item = {
             "iso": iso,
             "country": eng.get("name") or v.get("country-eng") or iso,
             "level": int(state) + 1,
             "level_text": eng.get("advisory-text") or LEVEL_TEXT.get(int(state) + 1, ""),
             "link": ("https://travel.gc.ca/destinations/" + slug) if slug else CA_URL,
-        })
+        }
+        day = _ca_date(v.get("date-published"))
+        if day:
+            item["updated"] = day
+        items.append(item)
     items.sort(key=lambda r: (-r["level"], r["country"]))
     return {"items": items, "count": len(items),
             "matched": sum(1 for i in items if i["iso"]),
             "source": "ca", "source_name": SOURCES["ca"], "source_url": CA_URL}
+
+
+def _ca_date(published):
+    """Canada's "date-published" -> 'YYYY-MM-DD', or '' when nothing in it
+    reads as a date. The feed gives it three ways, {"date": "2026-10-13
+    16:30:41", "asp": "2026-10-13T16:30:41.78-04:00", "timestamp":
+    1791923441}; "date" and "asp" are Ottawa's day, the one Canada's own
+    page shows ("October 13, 2026"), so they are read first. The timestamp
+    is the last resort, as a UTC day like Germany's. A day before 2000 is
+    not an advisory date (a zero timestamp is 1970)."""
+    if isinstance(published, dict):
+        texts, stamp = (published.get("date"), published.get("asp")), published.get("timestamp")
+    else:
+        texts, stamp = (published,), None
+    days = []
+    for t in texts:
+        m = re.match(r"\s*(\d{4}-\d\d-\d\d)(?!\d)", t) if isinstance(t, str) else None
+        if m:
+            days.append(m.group(1))
+    if stamp is not None and not isinstance(stamp, bool):
+        try:
+            days.append(time.strftime("%Y-%m-%d", time.gmtime(int(stamp))))
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
+    import datetime
+    for d in days:
+        try:
+            if datetime.date.fromisoformat(d).year >= 2000:
+                return d
+        except ValueError:
+            continue
+    return ""
 
 
 def _from(source):
@@ -250,7 +290,9 @@ def _from_shared(source):
 
 def get_advisories(source="us"):
     """Advisories from the given government source, normalized to a common shape:
-    {items: [{iso, country, level, level_text, link, via?, via_name?}], source, ...}.
+    {items: [{iso, country, level, level_text, link, updated?, via?, via_name?}],
+    source, ...}; `updated` is the feed's own date for the item ('YYYY-MM-DD')
+    where it gives one.
 
     Where the home government publishes nothing, the other government fills in and
     the item is stamped with `via` so the UI can say whose call it is. This is not
@@ -453,6 +495,7 @@ def _us_advisories():
         seen.add(key)
         iso = name_iso.get(key)
         desc = _tag(block, "description")
+        risks, titled = _item_risks(desc, level, iso, name_iso)
         item = {
             "iso": iso,
             "country": country,
@@ -468,18 +511,19 @@ def _us_advisories():
             # place (any_level): it still says what the State Department
             # names as the risks. Quoted as the summary, it would contradict
             # the pill beside it (see _summary).
-            "risks": (_risks(_summary(desc, level, iso, name_iso, full=True, any_level=True), level)
-                      # The lead naming the place may give no reasons when a
-                      # placeless one does: Afghanistan's "Do not travel to
-                      # Afghanistan for any reason" beside "Do not travel due
-                      # to civil unrest, crime…". No ISO names that one first.
-                      or _risks(_summary(desc, level, "", name_iso, full=True), level)),
+            "risks": risks,
             # The bookkeeping sentences _summary discards ("The advisory level
             # was decreased to 1") are exactly the change signal — captured
             # here with the item's publish date so the UI can show what moved.
             "change": _change(desc),
             "updated": _pubdate(_tag(block, "pubDate")),
         }
+        if titled:
+            # Every reason is a section heading (Mali, Liberia): the summary
+            # names none of them, so the chips' tip says where they come from
+            # instead of quoting it. Only on such rows, so every other row
+            # reads as before.
+            item["risks_from"] = "headings"
         if key in UMBRELLA:
             umbrellas.append((key, item))
             continue
@@ -534,13 +578,15 @@ def _names(sentence, iso, name_iso):
     return any(i == iso for _, i in hits), any(i != iso for _, i in hits)
 
 
-def _sentences(desc):
+def _sentences(desc, titles=None):
     """The advisory description as plain-text sentences, in order, before
     _summary picks from them: markup gone, section titles dropped, and a
     block (paragraph, list item, heading, line break, list, <div>) that ends
     without punctuation ending its sentence. One ending in a colon runs on
     into the list it opens ("Do not travel to: …"). The tests read every
-    recorded advisory through it, so no title is glued onto a sentence."""
+    recorded advisory through it, so no title is glued onto a sentence.
+    Given a list as `titles`, each title it drops is added to it as
+    (where its markup starts in the description, the title), for _titles."""
     if not desc:
         return []
     text = re.sub(r"<!\[CDATA\[|\]\]>", "", desc)
@@ -552,6 +598,7 @@ def _sentences(desc):
     #    in a <span>) or run into the text ("<b>Crime<br></b>Violent crime..."),
     #    read as "Crime Violent crime..." once tags were stripped. Dropped.
     text = re.sub(r"<p>\s*<b>\s*<i>(.*?)</i>\s*</b>\s*</p>", " \\1 \x01 ", text, flags=re.I | re.S)
+    marked = text           # where each title's markup sits, for `titles`
     # What a bold line, a styled heading or a heading tag holds:
     #  * "lead": a level lead (a bold "Do not travel to Belarus due to:" is
     #    the lead, not a heading), kept as it is;
@@ -590,13 +637,22 @@ def _sentences(desc):
         if says or (stop and states) or (len(t.split()) > 6 and (stop or states)):
             return "sentence"
         return "title"
+    def dropped(m, t):
+        # Each pattern below only rewrites what it matches, so a title's
+        # markup is still found as it was; one that isn't (a match spanning
+        # an earlier cut) goes last.
+        t = " ".join(html.unescape(t).split()).rstrip(" :.")
+        if titles is not None and t and "\x01" not in t:
+            at = marked.find(m.group(0))
+            titles.append((at if at >= 0 else len(marked), t))
+        return " \x01 "
     def heading(m):
         t = m.group(1).strip()
         if not html.unescape(t).strip():
             return m.group(0)       # a styled span holding only a line break is no title
         k = kind(t)
         if k == "title":
-            return " \x01 "
+            return dropped(m, t)
         if k != "sentence" or re.search(r"[.!?]\s*$", t):
             return m.group(0)
         return " " + t.rstrip(":;, ") + ". "
@@ -636,7 +692,7 @@ def _sentences(desc):
         t = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", inner)).split())
         if "\x01" in inner or kind(t) != "title":
             return " \x01 <p>%s</p> " % inner
-        return " \x01 "
+        return dropped(m, t)
     text = re.sub(r"<(h[1-6])\b[^>]*>(.*?)</\1\s*>", heading_tag, text, flags=re.I | re.S)
     INL = r"</?(?:span|b|i|em|strong|u|a|font)\b[^>]*>"
     # A list's lead-in on its own ("If you decide to travel to Tonga:" over a
@@ -688,6 +744,14 @@ def _sentences(desc):
     parts = [re.sub(r"^[\s:;,.]+", "", p.replace("U\x00S\x00", "U.S."))
              for p in re.split(r"(?<=[.!?])\s+|\s*\x01\s*", text)]
     return [p for p in parts if p.strip()]
+
+
+def _titles(desc):
+    """The section titles ("Crime", "Armed Conflict") _sentences drops from an
+    advisory, in the order the advisory gives them."""
+    found = []
+    _sentences(desc, titles=found)
+    return [t for _, t in sorted(found, key=lambda f: f[0])]
 
 
 def _summary(desc, level=None, iso=None, name_iso=None, full=False, any_level=False):
@@ -850,7 +914,7 @@ RISK_WORDS = [
 ]
 
 
-def _risks(lead, level=None):
+def _risks(lead, level=None, sentences=True):
     """['Crime', 'Terrorism', …] from the lead's "due to" clauses, or [].
 
     Every clause counts (Hong Kong's first one arrived as "a rbitrary"), but
@@ -859,7 +923,8 @@ def _risks(lead, level=None):
     and landmines" is one region's reasons, not the country's. An advisory
     above Level 1 that gives no "due to" still names its dangers in its
     opening lines (Uganda: "Violent crime is a real danger"), so those are
-    read instead — never at Level 1, where general tips would become risks."""
+    read instead — never at Level 1, where general tips would become risks —
+    unless `sentences` is off (see _item_risks)."""
     text = (lead or "").replace("U.S.", "US")
     sents = re.split(r"(?<=[.!?])\s+", text)
     # Reasons come from the advisory's own level sentences ("Exercise…",
@@ -878,6 +943,8 @@ def _risks(lead, level=None):
     clauses = [listed.group(1)] if listed else []
     clauses += re.findall(r"\bdue to(?!:)\s+(.+?)(?:\.(?=\s|$)|$)", text, re.I | re.S)
     fallback = not clauses and (level or 0) >= 2
+    if fallback and not sentences:
+        return []
     if fallback:
         clauses = [full_text]
     clause = " / ".join(clauses)
@@ -886,6 +953,55 @@ def _risks(lead, level=None):
     # Not "Other" in the fallback, which reads whole sentences rather than a
     # list of reasons.
     return label_reasons(clause, other=not fallback)
+
+
+def _title_risks(desc, level=None):
+    """['Crime', 'Terrorism', …] from the advisory's section titles, or [].
+
+    Above Level 1 the feed's template gives each risk a section of its own
+    ("<h5><b>Crime</b></h5>", "Armed Conflict"), and those titles are the
+    reasons when the lead names none: Mali's "Do not travel to Mali for any
+    reason." has no "due to", but its sections are Crime, Terrorism,
+    Kidnapping, Unrest, Armed Conflict and Health. A title is a reason only
+    when the risk vocabulary has a word for it ("Air Travel" and "U.S.
+    government employee travel restrictions" are not), so no "Other". Never
+    at Level 1, whose titles are general tips ("Soufrière Hills volcano",
+    "State of Exception"). A "Health" title is Health, as a bare "health" in
+    a "due to" is (Lesotho's "due to crime and health", over a Health section
+    word for word Liberia's); "Medical" is for a lead naming the care itself
+    ("inadequate health infrastructure": The Gambia, Sierra Leone)."""
+    if (level or 0) < 2:
+        return []
+    return label_reasons(" / ".join(_titles(desc)), other=False)
+
+
+def _item_risks(desc, level, iso, name_iso):
+    """(risks, whether every one is a section title) for a US row, the risks
+    from the first of:
+      * the "due to" of the lead naming the place (any level, see _summary);
+      * the "due to" of a lead naming no place: Afghanistan's "Do not travel
+        to Afghanistan for any reason" beside "Do not travel due to civil
+        unrest, crime…". No ISO names that one first;
+      * the section titles (_title_risks), the advisory's own list of its
+        risks, followed by any risk the sentences read for a lead with no
+        "due to" name that they don't (first the lead naming the place's,
+        then the other's; see _risks). Those sentences named only Crime for
+        Liberia ("Exercise increased caution" and then "Violent crime… are
+        common"), whose sections are Crime, Unrest and Health, and nothing
+        for Mali; added to, not replaced, so a section list that misses a
+        risk the opening names can't drop it."""
+    own = _summary(desc, level, iso, name_iso, full=True, any_level=True)
+    found = _risks(own, level, sentences=False)
+    if found:
+        return found, False
+    placeless = _summary(desc, level, "", name_iso, full=True)
+    found = _risks(placeless, level, sentences=False)
+    if found:
+        return found, False
+    titled = _title_risks(desc, level)
+    said = _risks(own, level) or _risks(placeless, level)
+    extra = [r for r in said if r not in titled]
+    return titled + extra, bool(titled) and not extra
 
 
 def label_reasons(clause, other=True):

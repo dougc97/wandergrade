@@ -114,7 +114,7 @@ results.append(ok(bool(TM) and got == [1, 11, 3, 10, 10],
 # focus was already gone and nothing else redrew it. Renderers stubbed to count.
 SG = js_fn("redrawGuideMonth") + "\n" + js_fn("syncGuideMonth")
 prog = ("%s\nlet TM = 1, ccGuideIso = 'AR', guideMonthDrawn = null, drawn = [];\nconst travelMonth = () => TM;\n"
-        "for (const f of ['renderCountryClimate', 'renderGuideStay', 'renderGuideAI', 'renderActivity', 'renderGuideFares', 'renderGuideGrades'])\n"
+        "for (const f of ['renderCountryClimate', 'renderGuideSeason', 'renderGuideStay', 'renderGuideAI', 'renderActivity', 'renderGuideFares', 'guideFareRedraw', 'renderGuideGrades'])\n"
         "  globalThis[f] = (iso) => { if (f === 'renderCountryClimate') drawn.push(iso + '@' + travelMonth()); };\n"
         "const out = [];\nredrawGuideMonth('AR');\n"
         "TM = 10; syncGuideMonth(); out.push(drawn.slice(), guideMonthDrawn);\n"

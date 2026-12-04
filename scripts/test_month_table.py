@@ -29,6 +29,15 @@ What it holds the code to:
   * no table where scores are flat (Antarctica) or a month's temperature or
     rain is missing; every eligible guide since review #19 (MONTH_TABLE_ALL,
     Nov 2026), only the first 23 (MONTH_TABLE) with it off;
+  * folded away (Doug, 2026-11-27: the guide should be pleasant to scroll
+    for ideas; the bare table is data for those who want it): the block is
+    a closed <details class="monthfold"> whose one visible line is the
+    "📊 Month-by-month data" button, the table, its caption, the hazard
+    lines and the "How we grade" line inside it, so all twelve rows stay in
+    the page's HTML (what Google reads for "best time to visit X"), on
+    every guide with a table; served right after it, a pre-paint script
+    opens it when the address names #when-to-go or a month row (/guide/
+    x#march), and app.js opens it for such a link followed later;
   * the page: the block right after #bestDetail on a guide, once, with the
     committed climate.json for all 186 that have the data; the homepage
     without it; app.js hides it when another country is opened in-app;
@@ -62,6 +71,9 @@ FIX = {"name": "Australia", "at": "Sydney", "curated": True, "best": [3, 4, 9, 1
 CLIM["AU"] = FIX
 
 
+FOLD = '<details id="when-to-go" class="monthfold whentogo"><summary>📊 Month-by-month data</summary>'
+
+
 def rows_of(t):
     return re.findall(r"<tr(?: id=\"([a-z]+)\")?(?: class=\"best\")?>(.*?)</tr>", t)
 
@@ -73,7 +85,7 @@ def cells(row):
 t = rg.month_table("AU", FV, DAY)
 rs = rows_of(t)
 results.append(ok(len(rs) == 13 and rs[0][0] == "" and [r[0] for r in rs[1:]] == rg.MONTH_IDS
-                  and t.count('id="when-to-go"') == 1 and t.startswith('<div id="when-to-go"'),
+                  and t.count('id="when-to-go"') == 1 and t.startswith(FOLD),
                   "13 rows: a header, then <tr id=\"january\"> … <tr id=\"december\"> in calendar order"))
 head = cells(rs[0][1])
 results.append(ok(head == ["Month", "Avg temp", "Rain", "Weather score", "⚠️", "Fare from the US"],
@@ -156,7 +168,7 @@ results.append(ok(rg.MONTH_TABLE_ALL and rg.month_table_on("JP") and rg.month_ta
                   and "rain_mm" not in CLIM["GB-ENG"] and rg.month_table("GB-ENG", FV, DAY) == "",
                   "MONTH_TABLE_ALL (review #19): every guide is on; Antarctica (flat) and England (no rain data) "
                   "still get none"))
-results.append(ok(rg.month_table("JP", FV, DAY).startswith('<div id="when-to-go"'),
+results.append(ok(rg.month_table("JP", FV, DAY).startswith(FOLD),
                   "a guide off the first 23 with the data (Japan) gets it"))
 try:
     rg.MONTH_TABLE_ALL = False
@@ -176,6 +188,21 @@ none = sorted(i for i in GUIDES if not rg.month_table(i, FV, DAY))
 results.append(ok(not miss and none == ["AQ", "GB-ENG", "GB-SCT", "GB-WLS"] and len(GUIDES) - len(none) >= 186,
                   "%d of %d guides have their table from the committed climate.json, the first 23 among them; none "
                   "for %s (flat, or no rain data) %s" % (len(GUIDES) - len(none), len(GUIDES), " ".join(none), miss or "")))
+# Folded on every one: a closed <details> (no open attribute), the button its
+# one visible line, the whole table inside it with all twelve month rows.
+folded = []
+for i in GUIDES:
+    tt = rg.month_table(i, FV, DAY)
+    if not tt:
+        continue
+    inner = tt[len(FOLD):-len("</details>")] if tt.startswith(FOLD) and tt.endswith("</details>") else ""
+    folded.append(bool(inner) and tt.count("<details") == 1 and tt.count("<summary>") == 1
+                  and re.findall(r'<tr id="([a-z]+)"', inner) == rg.MONTH_IDS and "<table>" in inner
+                  and inner.endswith("rain lowers the score.</p>"))
+results.append(ok(folded and all(folded),
+                  "every table (%d) is folded away: a closed details.monthfold#when-to-go, its summary \"📊 "
+                  "Month-by-month data\", the table with all 12 month rows, its caption, hazard lines and how-we-grade "
+                  "line inside" % len(folded)))
 # The caption is HTML: Chad's "N'Djamena" is served as N&#x27;Djamena.
 at = {i: html.unescape(re.search(r"<caption>(?:Measured|Temperatures measured) at (.*?), Open-Meteo",
                                  rg.month_table(i)).group(1))
@@ -231,7 +258,7 @@ try:
 finally:
     server._guide_fv = real_fv
 results.append(ok(au.count('id="when-to-go"') == 1
-                  and re.search(r'<div id="bestDetail"[^>]*>.*?</div></div></div>\n        <div id="when-to-go"', au, re.S)
+                  and re.search(r'<div id="bestDetail"[^>]*>.*?</div></div></div>\n        <details id="when-to-go"', au, re.S)
                   and au.index('id="when-to-go"') < au.index('class="farecol')
                   and "Fare from the US" in au and "Fare from the US" in pt,
                   "a guide: the block once, right after #bestDetail, fares from the default origin"))
@@ -241,6 +268,19 @@ results.append(ok(jp.count('id="when-to-go"') == 1 and "when-to-go" not in home
 tpl = server._index_template()
 results.append(ok(tpl.count("{{GUIDE_MONTHS}}") == 1 and "{{GUIDE_CHART}}</div>{{GUIDE_MONTHS}}\n" in tpl,
                   "index.html's token has no bytes of its own (the other guides stay byte-identical)"))
+# The pre-paint opener, right after the fold (served with it, so the homepage
+# and a guide without a table carry none): ES5 like index.html's other inline
+# scripts; it opens the fold when the address names it or an element inside it
+# (a month row), by id, never a selector built from the address.
+op = re.search(r'</details>(<script>.*?</script>)\n        <div class="gcol">', au, re.S)
+ops = op.group(1) if op else ""
+results.append(ok(op is not None and ops == server._FOLD_OPEN and "<script>" not in home.split('<div class="gcol">')[0][-400:]
+                  and not re.search(r"\b(?:let|const)\b|=>", ops) and "getElementById(h)" in ops
+                  and "f.contains(e)" in ops and "f.open=true" in ops and "querySelector" not in ops,
+                  "a pre-paint script right after the fold opens it for #when-to-go or a month row (ES5, by id)"))
+hc = re.search(r'window\.addEventListener\("hashchange", \(\) => \{.*?\n\}\);', APP, re.S)
+results.append(ok(hc is not None and '$("when-to-go")' in hc.group(0) and ".open = true" in hc.group(0),
+                  "app.js opens it for a link to it or a month row followed after the page loaded (hashchange)"))
 hide = re.search(r'const wtg = \$\("when-to-go"\);\s*if \(wtg\) wtg\.hidden = iso !== window\.__WGGC__;', APP)
 results.append(ok(hide and APP.index(hide.group(0)) > APP.index("function renderGuide(iso)")
                   and APP.index(hide.group(0)) < APP.index("function renderGuideFares("),

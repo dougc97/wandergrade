@@ -49,6 +49,8 @@ class H(BaseHTTPRequestHandler):
                     res = "OK"
             elif op == "GET":
                 res = _alive(cmd[1])
+            elif op == "MGET":
+                res = [_alive(k) for k in cmd[1:]]
             elif op == "GETDEL":
                 res = _alive(cmd[1])
                 DB.pop(cmd[1], None)
@@ -64,6 +66,12 @@ class H(BaseHTTPRequestHandler):
                 res = 1 if DB.pop(cmd[1], None) else 0
             elif op == "INCR":
                 cur = int(_alive(cmd[1]) or 0) + 1
+                old = DB.get(cmd[1])
+                DB[cmd[1]] = (str(cur), old[1] if old else None)
+                res = cur
+            elif op == "INCRBY":
+                # as INCR, by cmd[2]; a key's TTL is kept, a missing key gets none
+                cur = int(_alive(cmd[1]) or 0) + int(cmd[2])
                 old = DB.get(cmd[1])
                 DB[cmd[1]] = (str(cur), old[1] if old else None)
                 res = cur

@@ -689,9 +689,28 @@ wireSort("#flightTable", flightSort, {}, () => { if (flightsData) renderFlights(
 // A ranking tie (the same score shown) is broken on the unrounded score,
 // then the name: a tie used to keep list order, which is no reason at all
 // (Vietnam above Morocco at 86.75 each, by country-list position). The
-// Overall columns sort the same way. Mirrors picks.py build's sort.
+// Overall columns sort the same way. Mirrors picks.py build's sort, and the
+// name in it is compared as Python compares it (pyStrCmp), so an exact tie
+// lands the same way here, in the served Top Picks (home_picks), on
+// /cheapest (render_cheapest) and in the newsletter.
 function rankValue(a, b) {
-  return (b.value - a.value) || ((b.raw ?? b.value) - (a.raw ?? a.value)) || String(a.name).localeCompare(String(b.name));
+  return (b.value - a.value) || ((b.raw ?? b.value) - (a.raw ?? a.value)) || pyStrCmp(a.name, b.name);
+}
+// Python's string order, by Unicode code point: what picks.py, home_picks.py
+// and render_cheapest.py break a score tie on (s["name"] in the sort key).
+// localeCompare is a reader's A-Z and disagreed on exact ties: it put
+// "Côte d'Ivoire" before Croatia, "eSwatini" among the E's and "São Tomé"
+// before Saudi Arabia, where Python puts each after. UTF-16 order is
+// code-point order except for characters past U+FFFF, which codePointAt
+// reads whole. The A-Z lists (pickers, table columns) keep localeCompare.
+function pyStrCmp(a, b) {
+  a = String(a); b = String(b);
+  for (let i = 0, n = Math.min(a.length, b.length); i < n; i++) {
+    const x = a.codePointAt(i), y = b.codePointAt(i);
+    if (x !== y) return x < y ? -1 : 1;
+    if (x > 0xffff) i++;
+  }
+  return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
 }
 const PICK_GET = { dest: (s) => s.name, afford: (s) => s.afford, safety: (s) => s.advLvl,
                    weather: (s) => (s.wx == null ? null : s.wx), flights: (s) => (s.fly == null ? null : s.fly),
@@ -941,6 +960,8 @@ function ratesSettled(retry) {
   if (lastRates) {
     clearTimeout(_ratesRetryT); _ratesRetryT = 0;
     if (_ratesOwed) { _ratesOwed = false; ratesLanded(); }
+    // A map card drawn before the first rates came held its 💰 for them.
+    else if (ccCurrent && ccCurrent.drawn) renderCountryCard();
     return;
   }
   _ratesOwed = true;
@@ -948,7 +969,11 @@ function ratesSettled(retry) {
     const n = _ratesTry;
     _ratesRetryT = setTimeout(() => { _ratesRetryT = 0; _ratesTry = n + 1; loadRates("auto"); }, RATES_RETRY_MS[n]);
   }
-  if (_ratesTry >= RATES_QUIET && !ratesDown) { ratesDown = true; if (loaded.value) renderValue(); }
+  if (_ratesTry >= RATES_QUIET && !ratesDown) {
+    ratesDown = true;
+    if (loaded.value) renderValue();
+    if (ccCurrent) renderCountryCard();   // its 💰 stops waiting for them
+  }
   else if (retry === "manual" && loaded.value) renderValue();   // Try again failed: its button back
 }
 // The notice's Try again. aria-disabled, not disabled, while it runs: a
@@ -976,7 +1001,7 @@ function ratesLanded() {
   if (loaded.flights && flightsData) renderFlights();
   if (loaded.trip) { renderTripBar(); refreshTripPrompt(); }
   if (ccCurrent) renderCountryCard();
-  if (ccGuideIso) { renderGuideCost(ccGuideIso); renderGuideGrades(ccGuideIso); renderGuideFares(ccGuideIso); refreshGuidePrompt(); }
+  if (ccGuideIso) { renderGuideCost(ccGuideIso); renderGuideGrades(ccGuideIso); guideFareRedraw(ccGuideIso); refreshGuidePrompt(); }
 }
 
 // A Data table's "Loading…" row holds two screens of room for the rows on
@@ -1193,9 +1218,11 @@ async function ensureWorld() {
   // One request however many ask at once: a guide landing starts it without
   // waiting (init), and whatever asks next joins it rather than fetching a
   // second copy. A failed fetch clears the slot, so the next caller retries.
-  // ?v= busts the day-long HTTP cache when the geometry changes (bump manually)
+  // ?v= busts the day-long HTTP cache, and sw.js's cache-first copy of any
+  // ?v= URL, when the geometry changes (bump manually). v9: Northern
+  // Ireland's duplicate feature out (2026-11-29).
   if (!_worldReq) {
-    _worldReq = fetch("/world.geojson?v=8").then((r) => r.json()).then((g) => (worldGeo = g))
+    _worldReq = fetch("/world.geojson?v=9").then((r) => r.json()).then((g) => (worldGeo = g))
       .catch((e) => { _worldReq = null; throw e; });
   }
   return _worldReq;
@@ -1749,72 +1776,230 @@ document.addEventListener("fullscreenchange", () => {
   if (!document.fullscreenElement && mapFs && mapFs.real) closeMapFullscreen();
 });
 
+// ---- the postcard: a country at a glance -----------------------------------
+// One look at a country without leaving the page. A Top Picks or Hidden gems
+// row opens it under itself (togglePostcard), and every map's country card is
+// one (renderCountryCard), so a country looks the same wherever it opens: its
+// lead photo, its one line (activities' summary) and three facts the row
+// doesn't show, then Full guide → and 🧳 Add to trip. The facts:
+//   💰 prices in Top Picks' own words against the reader's home (aiPriceWords:
+//      plPhrase vs plAnchor, the US where home can't be priced, and round
+//      10's wording with live rates out: never "no figure for Germany");
+//   🛂 entry for the reader's passport, VISA_META's label;
+//   📅 the best months (the guide's own), or 🧳 how many days a first visit
+//      is worth on a row that already names a month: an "Any time" row's
+//      "Best in" chip or a "🗓️ Best in" tag. Two month facts side by side
+//      read as if they disagreed (seasonalTags' flex rule, for the same reason).
+// A map card adds the fact its map is about (opts.mapFact: mapFactFor), last.
+// A fact whose data is still on its way holds its place (pending, "…") and
+// fills in place; opts.settled: the loads are done, so a fact with nothing to
+// say is left out rather than held.
+function postcardFacts(iso, opts) {
+  opts = opts || {};
+  const home = guidePassport(), plIso = GUIDE_PARENT[iso] || iso, out = [];
+  const add = (k, html, pending) => out.push({ k, html, pending: !!pending });
+  const wait = (k, glyph) => { if (!opts.settled) add(k, glyph + " …", true); };
+  // Live rates out for good (ratesDown) is not "on its way": what can be
+  // priced without them is, the rest is left out.
+  if (!lastRates && !ratesDown) add("price", "💰 …", true);     // the rates are on their way
+  else if (!ppp) wait("price", "💰");
+  else if (plIso === home) add("price", "💰 home prices");
+  else {
+    const words = aiPriceWords(iso, plAnchor(home).name);
+    if (words) add("price", "💰 " + esc(words));
+  }
+  if ((GUIDE_PARENT[iso] || iso) === home) add("visa", "🛂 your home country");
+  else if (!(home === "US" ? visa : visaMatrix)) wait("visa", "🛂");
+  else {
+    const v = visaInfo(iso, home);
+    if (v && v.home) add("visa", "🛂 your home country");
+    else if (v) add("visa", "🛂 " + esc(v.meta.label));
+  }
+  if (opts.rowHasMonth) {
+    const a = activities && activities[iso];
+    if (!activities) wait("days", "🧳");
+    else if (a && a.days) add("days", `🧳 worth ${a.days[0]}–${a.days[1]} days`);
+  } else {
+    const best = climate && climate[iso] && (climate[iso].best || []).filter((m) => m >= 1 && m <= 12);
+    if (!climate) wait("months", "📅");
+    else if (best && best.length) add("months", "📅 " + esc(monthSpan(best)));
+  }
+  if (opts.mapFact) add("map", opts.mapFact);
+  return out;
+}
+// The facts' one ⓘ: what each says and where it comes from.
+function postcardTip(iso, facts) {
+  const home = guidePassport(), has = (k) => facts.some((f) => f.k === k && !f.pending);
+  const t = [];
+  if (has("price")) t.push("💰 What a local basket costs against the same basket "
+    + (plAnchor(home).home ? "at home" : "in the US") + ": a national average, and tourist areas run higher.");
+  if (has("visa") && (GUIDE_PARENT[iso] || iso) !== home) {
+    const when = visaVerified(home);
+    // "your", not "a": "a Indian passport" read wrong for every demonym
+    // that starts with a vowel.
+    t.push("🛂 Entry with your " + passportLabel(home) + (when ? ", as checked in " + when : "") + ". Confirm before you book.");
+  }
+  if (has("months")) t.push(climate && climate[iso] && climate[iso].curated
+    ? "📅 The best months to go, judged on weather and seasonality." : "📅 The months with the best weather.");
+  if (has("days")) t.push("🧳 How many days a first visit is worth.");
+  return t.join("\n");
+}
+// The photo and its credit ⓘ (a link to the file page: tap once for the tip,
+// again to follow, as the grades' ⓘ), or "" with none.
+function pcPhotoHTML(ph) {
+  if (!ph) return "";
+  return `<img class="pcimg" src="${esc(ph.src)}"${ph.srcset ? ` srcset="${esc(ph.srcset)}"` : ""} alt="${esc(ph.alt)}" decoding="async">`
+    + (ph.credit ? `<a class="pccredit tiplink" href="${esc(ph.credit.href)}" target="_blank" rel="noopener" aria-label="Photo credit" data-tip="${esc(ph.credit.text)}" title="">ⓘ</a>` : "");
+}
+// The postcard's markup. o: { rowHasMonth, mapFact, photo: {src, srcset, alt,
+// credit: {text, href}} | null, inTrip, secondary, settled, hold }. hold: the
+// facts this open already showed waiting ("🛂 …"); one the loads then leave
+// out keeps its line, empty (.pchold), so the card never loses a line after
+// it opened (a phone's facts are a line each). secondary: a map
+// card, which names its country (there is no row above it) and keeps the
+// Wander List's ✓ Been / ★ Want to go (a row's postcard has just the two
+// buttons). The photo box has its size before the photo comes (styles.css
+// .pcphoto); without one it shows the flag on a tint. A row's postcard (not a
+// map card's: that one sits under its own map) carries a globe badge, a
+// canvas after the words that pcRender draws (pcBadge); decorative, so
+// aria-hidden. styles.css places it: from 960px right after the words
+// (pcPin keeps them as wide as they need), narrower over the photo's
+// corner. The facts' one ⓘ
+// (its tip covers every fact) ends a row postcard's facts line, right after
+// the last fact (.pcfl holds the facts, cut short with "…" if they run out
+// of room, so the ⓘ never is); a held empty line goes after it, so it stays
+// on the last fact's line. A map card keeps it at the end of its buttons:
+// there the facts wrap as a row and the map's own fact has a line to itself,
+// so after it the ⓘ would add a line.
+// The trip button's two labels (pcPin measures the wider, so a toggle never
+// wraps the buttons).
+const PC_TRIP_LABELS = ["🧳 Add to trip", "✓ On your trip"];
+function postcardHTML(iso, o) {
+  o = o || {};
+  const name = countryName(iso), act = activities && activities[iso];
+  const facts = postcardFacts(iso, o), ph = o.photo;
+  const badge = o.secondary ? "" : '<canvas class="pcglobe" width="224" height="224" aria-hidden="true"></canvas>';
+  const photo = `<div class="pcphoto"><span class="pcflag" aria-hidden="true">${flagEmoji(iso)}</span>${pcPhotoHTML(ph)}</div>`;
+  const vis = o.secondary && isVisited(iso), wish = o.secondary && loadWishlist().has(iso);
+  const tip = postcardTip(iso, facts);
+  // While a fact before it waits ("🛂 …"), a row postcard's ⓘ is held hidden
+  // in its place (pcwait: its slot kept), so it shows once, where it ends up,
+  // rather than moving right as the fact fills in (its tip is short of that
+  // fact meanwhile anyway).
+  const wait = !o.secondary && facts.some((f) => f.pending);
+  const info = tip ? `<span class="muted pcinfo${wait ? " pcwait" : ""}" data-tip="${esc(tip)}" title="">ⓘ</span>` : "";
+  // A place with no guide (Tonga, on the Currency map) gets no Full guide →,
+  // as the old card's "Country guide →", once the data is in to say so.
+  const guide = !(activities && climate) || !!act || !!climate[iso];
+  return `<div class="postcard${o.secondary ? " pcmap" : ""}" data-iso="${esc(iso)}" role="group" aria-label="${esc(name)}: quick look">${photo}
+    <div class="pcbody">
+      ${o.secondary ? `<h3 class="pcname"><span aria-hidden="true">${flagEmoji(iso)}</span> ${esc(name)}${vis ? ' <span class="visited-tag">✓ visited</span>' : ""}</h3>` : ""}
+      <p class="pcline">${act && act.summary ? esc(act.summary) : ""}</p>
+      <p class="pcfacts"><span class="pcfl">${facts.map((f, i) => `<span class="pcfact${f.pending ? " pcpend" : ""}${i === facts.length - 1 ? " pclast" : ""}" data-k="${f.k}">${f.html}</span>`).join('<span class="pcsep" aria-hidden="true"> · </span>')}</span>${
+        o.secondary ? "" : info}${
+        (o.hold || []).filter((k) => !facts.some((f) => f.k === k)).map((k) => `<span class="pchold" data-hold="${esc(k)}" aria-hidden="true">&nbsp;</span>`).join("")}</p>
+      <div class="pcbtns">${guide ? `<a class="pcbtn pcguide" href="${esc(guidePath(iso))}" data-cc="todo" aria-label="${esc("Full guide to " + countryNameInText(iso))}">Full guide →</a>` : ""}<button type="button" class="pcbtn pctrip${o.inTrip ? " on" : ""}" data-cc="trip">${o.inTrip ? PC_TRIP_LABELS[1] : PC_TRIP_LABELS[0]}</button>${o.secondary
+        ? `<button type="button" class="pcbtn2${vis ? " on" : ""}" data-cc="visit" aria-pressed="${vis}">✓ Been</button><button type="button" class="pcbtn2${wish ? " on" : ""}" data-cc="wish" aria-pressed="${wish}">★ Want to go</button>${info}` : ""}</div>
+    </div>${badge}
+    <button type="button" class="pcclose" aria-label="Close the quick look">✕</button></div>`;
+}
+
 // ---- tap-for-detail country card -------------------------------------------
-let ccCurrent = null;   // { iso, host } of the open card
+// Every map (Currency, Cost, Safety, Flights, Top Picks, and each in full
+// screen) opens the postcard under itself, with the one fact that map is
+// about (mapFactFor) and the Wander List's ✓ Been / ★ Want to go: the Wander
+// List is marked from the maps. The Top Picks rows open the same postcard.
+let ccCurrent = null;   // { iso, host, settledFor, drawn } of the open card
+// The card waits for what it says, up to CC_WAIT_MS (inside the half second a
+// click's own layout change is allowed), so it opens at its size instead of
+// growing as each answer lands; all of it is usually in already.
+const CC_WAIT_MS = 400;
+
+// A map's own fact, in the words its card always said: the Currency map's
+// 💱 move against the 1-yr average, the Safety map's advisory. The Cost map's
+// is the postcard's 💰; the Flights and Top Picks maps had none on the card.
+function mapFactFor(hostId, iso) {
+  if (hostId === "map") {
+    const cur = CUR_BY_ISO[iso];
+    if (!cur) return null;
+    // One number, not two — the after-inflation one when a destination figure
+    // was netted out (the one the table's mark uses), otherwise the exchange-
+    // rate move, said plainly for what it is instead of "(nominal)". One
+    // decimal, like the table: the raw figure printed "+10.34%" beside "+7.9%".
+    const fx = fxInfo(iso);
+    const sgn = (p) => (p >= 0 ? "+" : "−") + Math.abs(p).toFixed(1) + "%";
+    return `💱 ${esc(cur)}` + (cur === homeBase ? " (your home currency)"
+      : fx ? `: your ${esc(homeBase)} ${sgn(fx.adj ? fx.real : fx.nom)} vs 1-yr avg`
+        + (fx.adj ? " after inflation" : " (exchange rate only — local inflation not netted out)")
+      : "");
+  }
+  if (hostId === "advMap") {
+    // 🛡️ for Levels 1–2, ⚠️ only where the advice is to reconsider: a warning
+    // sign on "normal precautions" was alarmist. Whose advice it is, as the
+    // table's pill already says.
+    const lvl = advisoryByIso()[iso];
+    return lvl ? `${lvl >= 3 ? "⚠️" : "🛡️"} ${esc(advLevelText(iso, lvl) + advVia(iso))}` : null;
+  }
+  return null;
+}
 
 function showCountryCard(iso, host) {
-  ccCurrent = { iso, host };
-  renderCountryCard();
-  // Pull in whatever context isn't loaded yet, then refresh the open card.
-  Promise.all([ensureClimate().catch(() => {}), ensureAdvisories().catch(() => {}),
-               ensureActivities().catch(() => {})])
-    .then(() => { if (ccCurrent && ccCurrent.iso === iso) renderCountryCard(); });
+  const cc = ccCurrent = { iso, host, settledFor: null, drawn: false };
+  const all = ccLoad(cc);
+  Promise.race([all, new Promise((r) => setTimeout(r, CC_WAIT_MS))])
+    .then(() => { if (ccCurrent === cc && !cc.drawn) renderCountryCard(); });
+  postcardPhoto(iso).then((ph) => {
+    const c = ccCurrent === cc && ccCard();
+    if (ph && c) pcSetPhoto(c, ph);
+  });
+}
+// What the card's facts read (and its map's: the advisories), for the
+// reader's passport as it is now; settled, the card leaves out a fact with
+// nothing to say.
+function ccLoad(cc) {
+  const home = guidePassport();
+  cc.loading = home;
+  return Promise.all([pcNeeds(), ensureAdvisories().catch(() => {})]).then(() => {
+    if (ccCurrent !== cc) return;
+    cc.loading = null;
+    cc.settledFor = home;
+    renderCountryCard();
+  });
+}
+function ccCard() {
+  const c = ccCurrent && ccCurrent.host.nextElementSibling;
+  return c && c.classList.contains("countrycard") ? c : null;
 }
 
 function renderCountryCard() {
   if (!ccCurrent) return;
-  const { iso, host } = ccCurrent;
-  let card = host.nextElementSibling;
-  if (!card || !card.classList.contains("countrycard")) {
+  const cc = ccCurrent, { iso, host } = cc;
+  let card = ccCard();
+  if (!card) {
     document.querySelectorAll(".countrycard").forEach((c) => c.remove());
     card = document.createElement("div");
     card.className = "countrycard";
     host.insertAdjacentElement("afterend", card);
   }
-  const name = countryName(iso);
-  const cur = CUR_BY_ISO[iso];
-  // Same frame as the maps that open this card: FX in the home currency, price
-  // level vs the From country (it used to read USD / US to every visitor).
-  const fx = fxInfo(iso);
-  const pl = priceLevel(iso);
-  const anchor = plAnchor(guidePassport());
-  const advLvl = advisoryByIso()[iso];
-  const cl = climate && climate[iso];
-  const act = activities && activities[iso];
-
-  const facts = [];
-  // One number, not two — the after-inflation one when a destination figure
-  // was netted out (the one the table's mark uses), otherwise the exchange-
-  // rate move, said plainly for what it is instead of "(nominal)". One
-  // decimal, like the table: the raw figure printed "+10.34%" beside "+7.9%".
-  const sgn = (p) => (p >= 0 ? "+" : "−") + Math.abs(p).toFixed(1) + "%";
-  if (cur) facts.push(`💱 ${esc(cur)}` + (cur === homeBase ? " (your home currency)"
-    : fx ? `: your ${esc(homeBase)} ${sgn(fx.adj ? fx.real : fx.nom)} vs 1-yr avg`
-      + (fx.adj ? " after inflation" : " (exchange rate only — local inflation not netted out)")
-    : ""));
-  if (pl != null) facts.push(`💰 ${plPhrase(pl / anchor.pl, esc(anchor.name))}`);
-  // 🛡️ for Levels 1–2, ⚠️ only where the advice is to reconsider: a warning
-  // sign on "normal precautions" was alarmist. Whose advice it is, as the
-  // table's pill already says.
-  if (advLvl) facts.push(`${advLvl >= 3 ? "⚠️" : "🛡️"} ${esc(advLevelText(iso, advLvl) + advVia(iso))}`);
-  if (cl && cl.best && cl.best.length) facts.push(`📅 best months: ${cl.best.map((m) => MON_ABBR[m - 1]).join(", ")}`);
-  if (act && act.days) facts.push(`🧳 worth ${act.days[0]}–${act.days[1]} days`);
-
-  const vis = isVisited(iso);
-  card.innerHTML = `
-    <button class="ccclose" title="close" aria-label="close">✕</button>
-    <h3>${esc(name)} ${vis ? '<span class="visited-tag">✓ visited</span>' : ""}</h3>
-    <div class="ccfacts">${facts.map((f) => `<span>${f}</span>`).join("") || "<span>Loading details…</span>"}</div>
-    ${act ? `<p class="ccsummary">${esc(act.summary)}</p>` : ""}
-    <div class="ccbtns">
-      ${(act || cl) ? '<button data-cc="todo">Country guide →</button>' : ""}
-      <button data-cc="visit">${vis ? "✓ Been (remove)" : "✓ Been"}</button>
-      <button data-cc="wish">${loadWishlist().has(iso) ? "★ On wishlist (remove)" : "★ Want to go"}</button>
-      <button data-cc="trip">${tripHas(iso) ? "🧳 On this trip (remove)" : "🧳 Add to trip"}</button>
-    </div>`;
-  card.querySelector(".ccclose").onclick = () => { card.remove(); ccCurrent = null; };
+  cc.drawn = true;
+  // The From country changed under an open card (its price and visa are the
+  // reader's): what the new passport needs comes in, the card meanwhile
+  // holding those facts' places.
+  const home = guidePassport();
+  if (cc.settledFor !== home && cc.loading !== home) ccLoad(cc);
+  const focusKey = pcFocusKey(card);
+  const shown = pcShownPhoto(card, iso), hold = pcHeld(card, iso);
+  card.innerHTML = postcardHTML(iso, { rowHasMonth: false, mapFact: mapFactFor(host.id, iso), photo: postcardPhotoNow(iso) || null,
+                                       inTrip: tripHas(iso), secondary: true, settled: cc.settledFor === home, hold });
+  if (shown) card.querySelector(".pcphoto").replaceWith(shown);
+  else pcWireImg(card);
+  card.querySelector(".pcclose").onclick = () => { card.remove(); ccCurrent = null; };
+  // Full guide →: a real link (a new tab on cmd/middle-click); the Top Picks
+  // map opens a country on its own best month under "Any time".
   const todo = card.querySelector('[data-cc="todo"]');
-  if (todo) todo.onclick = () => {
+  if (todo) todo.onclick = (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+    e.preventDefault();
     if (host.id === "valueMap" && valueMapMonths) setFlexFocus(valueMapMonths[iso] || null, true);
     openGuideFor(iso, true);
   };
@@ -1829,10 +2014,19 @@ function renderCountryCard() {
   card.querySelector('[data-cc="trip"]').onclick = () => {
     tripToggle(iso);
     renderCountryCard();
-    if (loaded.value && !$("tab-value").hidden) renderValue();
+    // An open row postcard of the same country says the same.
+    if (_pcOpen && _pcOpen.iso === iso && _pcOpen.el.isConnected) pcRender(_pcOpen.el, pcFocusKey(_pcOpen.el));
   };
+  pcRefocus(card, focusKey);
 }
 
+// The list under the currency map, biggest real (after inflation) move
+// first; a tie (realFxPct is 2 decimals, so ties happen) goes by currency
+// code, as /dollar-strength ranks the same figure (render_strength.rank),
+// not by the rates feed's order.
+function rankRealGain(a, b) {
+  return (b.real - a.real) || pyStrCmp(a.r.code, b.r.code);
+}
 function renderMap(rows, base) {
   base = base || "USD";
   const byCode = {};
@@ -1877,7 +2071,7 @@ function renderMap(rows, base) {
       return { r, iso, real: iso ? realFxPct(iso, r.strength_pct) : null };
     })
     .filter((g) => g.real != null && g.real > 0 && fxInflBasis(g.iso).adj)
-    .sort((a, b) => b.real - a.real).slice(0, 8);
+    .sort(rankRealGain).slice(0, 8);
   // "Your dollar's", "Your euro's", "Your money's" — never a bare code.
   if (ratesRiskKnown()) renderDimPicks("map", baseWord(base).replace(/^(the|your) /, "Your ") + "'s biggest gains, after inflation",
     gains.map((g) => (g.r.code in PRIMARY_COUNTRY ? g.r.name : countryName(g.iso)) + " " + sgn(g.real)),
@@ -2736,7 +2930,7 @@ if (servedGuide) {
     if (servedGuideReady() || Date.now() - t0 > SERVED_HOLD_MS) {
       const iso = servedGuide.iso;
       releaseServedGuide();
-      if (ccGuideIso === iso) { renderGuideGrades(iso); renderGuideFares(iso); }
+      if (ccGuideIso === iso) { renderGuideGrades(iso); guideFareRedraw(iso); }
     }
   }, 250);
 }
@@ -2822,8 +3016,17 @@ async function renderGuideGrades(iso) {
   const grey = (txt, tip) => '<span class="gr grx" data-tip="' + esc(tip) + '" title="">' + txt + "</span>";
   if (!s) {
     const lvl = guideAdvLevel(iso);
-    const why = lvl === 4 ? "Level 4, do not travel: not graded"
-      : !lvl ? "No advisory from the governments we follow, so it isn't graded" : "Not enough data to grade it";
+    // Level 4 (by the reader's own source, the level the grades read): the
+    // warning itself, visible, where a grey "—" stood with its words for
+    // screen readers only. "Things to do" sits right under the photos, and
+    // the red advisory block started below the first screen (Doug,
+    // 2026-11-28). guide_lines.L4_BADGE serves the same; read once.
+    if (lvl === 4) {
+      setBlockHTML(host, '<span class="ggl4" data-tip="Not graded" title="">'
+        + '<span aria-hidden="true">⛔ </span>Level 4 · Do not travel</span>' + days);
+      return;
+    }
+    const why = !lvl ? "No advisory from the governments we follow, so it isn't graded" : "Not enough data to grade it";
     setBlockHTML(host, grey("—", why) + '<span class="vh"> ' + esc(why) + "</span>" + days);
     return;
   }
@@ -2837,7 +3040,7 @@ async function renderGuideGrades(iso) {
   const drew = setBlockHTML(host, (pending ? wait("ov", "gr big", "A") + wait("num", "ggnum", s.value)
       : gradePill(s.value, "Overall " + grade(s.value) + " · " + s.value + "/100 for " + MONTHS[month - 1], "big")
         .replace('class="', 'data-gg="ov" class="') + '<span class="ggnum" data-gg="num">' + s.value + "</span>")
-    + f("💰", "Affordability", gradePill(s.afford, affordTitle(s).replace(" · click for cost-of-living detail", "")
+    + f("💰", "Affordability", gradePill(s.afford, affordTitle(s)
       + (s.plOf ? " · " + parentWide(s.plOf) + " figure" : "")))
     + f("🛡️", "Safety", guideSafetyPill(s.advLvl, iso))
     + f("🌤️", "Weather", s.wx == null ? grey("—", "No weather data") : gradePill(s.wx, s.wx + "/100 weather comfort in " + MONTHS[month - 1]))
@@ -2911,31 +3114,33 @@ function fillGuideInsurance(host, iso) {
 // -- Tab: country guide (best time + things to do, one picker) ---------------
 function renderGuide(iso) {
   // Drop the server-rendered crawler block now that we're rendering the real,
-  // interactive guide (prevents duplicate content). Its words go now; what is
-  // left of its room after the activities above it fill (below) stays, blank,
-  // until they have settled — their photos add 17-19px a row, the tours
-  // button its line once the level is known. Removed outright, a guide whose
-  // activities fill shorter than this block ended inside a 1280px screen
-  // scrolled 700px down: the newsletter box rose into view, then the photos
-  // pushed it back out, an 864px move that made Chrome score every 12px move
-  // in that frame at full distance (CLS 0.044 on Iceland).
+  // interactive guide (prevents duplicate content). Its words go now; its
+  // room stays, blank, until the activities have settled, then goes once
+  // (releaseSsrRoom, below). It sits last in the card, under the rule after
+  // the grid; the activities it used to sit under (and give its room up to
+  // as they filled) are right under the photos now, held from the first
+  // paint by their own stand-in, so nothing next to it fills in.
   // Its height is pinned before its words go: emptied, it was 0px tall for
-  // every layout this function forces before the line below sets what is left
-  // of it, and a reader already at the bottom of the page (on a slow phone
-  // the guide is readable seconds before app.js runs) was scrolled up by it,
-  // the newsletter box dropping 288px down the screen at 390 on Puerto Rico,
-  // 338 on Ethiopia — a scroll, so no CLS figure ever showed it.
+  // every layout this function forces, and a reader already at the bottom
+  // of the page (on a slow phone the guide is readable seconds before
+  // app.js runs) was scrolled up by it, the newsletter box dropping 288px
+  // down the screen at 390 on Puerto Rico — a scroll, so no CLS figure ever
+  // showed it.
   // Emptied, it is no scroll anchor (overflow-anchor): pinned, it was the one
-  // Chrome picked for a reader whose screen started inside it, and the
-  // activities filling above then carried that reader down by their whole
-  // height (765px at 390 on Ethiopia) onto blank room and the newsletter box;
-  // left out, the reader stays put and the activities fill in where the
-  // crawler's words were.
+  // Chrome picked for a reader whose screen started inside it.
+  // Kept to the span it filled with its words in (ssrSpan: from the rule over
+  // it to the card's foot), not its height: the margins its first and last
+  // lines lent through its edges (an h2's 18px) went with its words, and the
+  // newsletter box rose 18px.
   const ssr = $("ssrGuide"), ssrH = ssr ? ssr.offsetHeight : 0;
-  const actH0 = ssr ? $("actDetail").offsetHeight : 0;
-  if (ssr) { ssr.style.height = ssrH + "px"; ssr.style.overflowAnchor = "none"; ssr.innerHTML = ""; ssr.id = ""; ssr.setAttribute("aria-hidden", "true"); }
-  // The server's month table (#when-to-go, render_guide.month_table) stays:
-  // it is the page's own guide. Another country opened in-app hides it.
+  const span0 = ssr ? ssrSpan(ssr) : 0;
+  if (ssr) {
+    ssr.style.height = ssrH + "px"; ssr.style.overflowAnchor = "none"; ssr.innerHTML = ""; ssr.id = ""; ssr.setAttribute("aria-hidden", "true");
+    ssr.style.height = Math.max(0, ssrH + span0 - ssrSpan(ssr)) + "px";
+  }
+  // The server's month table (#when-to-go, render_guide.month_table, folded
+  // under its "📊 Month-by-month data" button) stays: it is the page's own
+  // guide. Another country opened in-app hides it.
   const wtg = $("when-to-go");
   if (wtg) wtg.hidden = iso !== window.__WGGC__;
   // The advisory level, for styles.css's first-paint holds (the advisory
@@ -2947,6 +3152,13 @@ function renderGuide(iso) {
     const lvl = advisories ? guideAdvLevel(iso) : 0;
     if (lvl) gtab.setAttribute("data-level", lvl);
     else if (advisories || iso !== window.__WGGC__) gtab.removeAttribute("data-level");
+    // The page's own guide drawn the first time: a strip or FX line its
+    // reader won't get gives up its room here (the FX line's for a reader who
+    // holds the currency: a first visit from Britain on England, 86px from
+    // under a reader at the stays at 390, CLS 0.055, as on main), and keeps
+    // it on screen or above it, as when the column settles (settleFareCol).
+    const fc0 = gtab.querySelector(".farecol");
+    const fr0 = fc0 && iso === window.__WGGC__ && !fc0.dataset.drawn ? fc0.getBoundingClientRect() : null;
     // Whether the fares strip will come, so its room is held only then
     // (data-fm, styles.css): the Flights data says, once it is in for this
     // origin (renderGuideFares draws from 3 months of the same curve); before
@@ -2955,10 +3167,20 @@ function renderGuide(iso) {
     // first visit learns its origin from location only after this runs),
     // and nothing is held for another guide (held and given back, the lines
     // under it jumped 154px). loadFlightValue settles it when the data lands.
+    // Where the server's caches know another origin's strip differs from its
+    // mark, that origin's reader gets theirs (servedFareMark): set before the
+    // first paint for a saved From or a link's, here when the guide is drawn
+    // again later (another guide and back) for one the picker set since. Not
+    // as the page's guide first draws: a From the geo seed brought after the
+    // first paint keeps the served room until the column settles, as before.
+    // Changed in that frame, the strip's room went with the FX line (a pound
+    // reader's, data-fx) in one 296px move on the UK's guide for a first
+    // visit from Britain, which Chrome scored above the two apart (CLS 0.216
+    // against 0.191 at 390, scrolled down).
     const fvC = flightValue && flightValue.origin === originIso() && flightValue.countries
       && flightValue.countries[iso];
     const fm = fvC && !fvC.pending ? (fvC.n_curve || 0) >= 3
-      : iso === window.__WGGC__ ? null : false;
+      : iso === window.__WGGC__ ? (ssr ? null : servedFareMark(gtab, originIso())) : false;
     if (fm) gtab.setAttribute("data-fm", "1");
     else if (fm === false) gtab.removeAttribute("data-fm");
     // The FX line likewise (data-fx): none for a currency the reader holds
@@ -2969,6 +3191,7 @@ function renderGuide(iso) {
     const fxIso = GUIDE_PARENT[iso] || iso, cur = CUR_BY_ISO[fxIso];
     if (!cur || cur === (homeBase || "USD")) gtab.setAttribute("data-fx", cur ? "home" : "0");
     else if (iso !== window.__WGGC__ || gtab.getAttribute("data-fx") === "home") gtab.removeAttribute("data-fx");
+    if (fr0) keepRoomInView(fc0, fr0);
   }
   // The page's one h1. On /guide/<slug> the server already sent this exact
   // markup (render_guide.h1_html), so hydration writes nothing and nothing
@@ -2988,37 +3211,22 @@ function renderGuide(iso) {
   setGuideMeta(iso);
   renderGuideHero(iso);
   renderGuideVisa(iso);
-  renderGuideSafety(iso);
+  const safetyFilled = renderGuideSafety(iso);
   renderGuideAI(iso);
   guideMonthDrawn = travelMonth();   // the month parts (redrawGuideMonth) draw for it here
   renderCountryClimate(iso);
   const acts = renderActivity(iso);
+  renderGuideSeason(iso);
   if (ssr) {
-    // Only what the activities didn't take: held whole, the newsletter box
-    // and the footer would drop by the activities' full height instead. It
-    // goes on giving up what they take as their photos and tours line land
-    // (never taking any back), so a reader already down at the newsletter
-    // box doesn't see it pushed down a row at a time either: in the same
-    // task, from a MutationObserver. A ResizeObserver corrected it only after
-    // Chrome had scored the drop: one frame logged the box 51px down and
-    // 51px back up as two shifts (768, Puerto Rico).
-    const act = $("actDetail");
-    let room = Math.max(0, ssrH - (act.offsetHeight - actH0));
-    ssr.style.height = room + "px";
-    const fit = () => {
-      const h = Math.max(0, ssrH - (act.offsetHeight - actH0));
-      if (h < room) { room = h; ssr.style.height = h + "px"; }
-    };
-    const mo = typeof MutationObserver === "function" ? new MutationObserver(fit) : null;
-    if (mo) mo.observe(act, { childList: true, subtree: true, characterData: true, attributes: true });
-    // Released two frames on, once the frame with the last photos is painted:
-    // in that same frame, the room going (the newsletter box coming up into
-    // view under a reader in the activities) made Chrome score every photo
-    // row's 19px move at the box's 319px (CLS 0.26 at 390 on Ethiopia, 0.03
-    // with the two apart).
-    const release = () => { if (mo) mo.disconnect(); fit(); releaseSsrRoom(ssr); };
-    Promise.race([Promise.allSettled([acts, ensureAdvisories()]), new Promise((r) => setTimeout(r, 8000))])
-      .then(() => requestAnimationFrame(() => requestAnimationFrame(release)));
+    // Released two frames after the activities settle (their photos in or
+    // known missing, the tours button known), once the frame with the last
+    // photos is painted: in that same frame, the room going (the newsletter
+    // box coming up into view under a reader near it) made Chrome score
+    // every other move in the frame at the box's distance (CLS 0.26 at 390
+    // on Ethiopia, 0.03 with the two apart). And on a page served without
+    // the advisory's stand-in, after that block has filled (renderGuideSafety).
+    Promise.race([Promise.allSettled([acts, ensureAdvisories(), safetyFilled]), new Promise((r) => setTimeout(r, 8000))])
+      .then(() => requestAnimationFrame(() => requestAnimationFrame(() => releaseSsrRoom(ssr))));
   }
   renderGuideStay(iso);
   // The fare column (fares by month, FX) fills in two fetches: each block
@@ -3029,32 +3237,139 @@ function renderGuide(iso) {
   renderGuideCost(iso);
   const fc = document.querySelector("#tab-guide .farecol");
   const fcSeq = ++_fareColSeq;
-  if (fc) fc.classList.add("loading");
+  const fcFirst = !!fc && iso === window.__WGGC__ && !fc.dataset.drawn;
+  if (fc) { fc.classList.add("loading"); if (!fcFirst) fc.style.minHeight = ""; }
+  _fareHold = null;   // a redraw's hold of the last guide's column (guideFareRedraw) lets go
   Promise.allSettled([renderGuideFares(iso), renderGuideFx(iso)])
-    .then(() => { if (fc && fcSeq === _fareColSeq) fc.classList.remove("loading"); });
+    .then(() => { if (fc && fcSeq === _fareColSeq) settleFareCol(fc, iso, fcFirst); });
   syncURL();
 }
 let _fareColSeq = 0;
-// The crawler block's leftover room goes once the activities have settled.
-// The newsletter box and the footer under it stay where they are on screen
-// whenever the box is on screen or would come up into view as the room goes.
-// Left to rise by the room's height (338px at 390 on Ethiopia) the box was
-// scored 0.21-0.26 on screen and about 0.1 coming up into view, while what
-// moves instead, the activities above sliding down into the room, is a
-// scroll, which Chrome doesn't score. The scroll that holds it is measured,
-// so it is zero where anchoring or the clamp at the page's foot already did
-// it. Nothing moves for a reader the box wouldn't reach: the room wholly
-// below their screen, or only peeking in at its foot.
-function releaseSsrRoom(ssr) {
-  const r = ssr.getBoundingClientRect(), vh = window.innerHeight;
-  const ref = $("subscribe") || document.querySelector("footer");
-  const top = ref ? ref.getBoundingClientRect().top : 0;
-  const y0 = ref && top - (r.bottom - r.top) < vh ? top : null;
-  ssr.remove();
-  if (y0 === null) return;
-  const d = ref.getBoundingClientRect().top - y0;
-  if (Math.abs(d) >= 1) window.scrollBy(0, d);
+// The fare column drawn again for the guide it already shows, once settled:
+// the reader's From or home currency learned or changed (a first visit's
+// /api/geo answering late), the fares or their month curves landing, the
+// served line let go, the rates back, another travel month. Its strip and
+// FX line hide while they are fetched again, and the column went with them:
+// from 900px What's in season sits under it (Doug, 2026-11-28), and a late
+// German answer took it 282px up and 105px back down under a reader at the
+// stays (Japan at 1000, CLS 0.14 where main, with the column at the foot of
+// the right one, moved nothing). So the column keeps its height until every
+// redraw under way has settled, then takes its own, keeping the room on
+// screen or above it (keepRoomInView), as when it first settles.
+let _fareHold = null;   // {iso, n}: the redraws under way and the column they hold
+function guideFareRedraw(iso, fx) {
+  const jobs = () => (fx ? [renderGuideFares(iso), renderGuideFx(iso)] : [renderGuideFares(iso)]);
+  const fc = document.querySelector("#tab-guide .farecol");
+  if (!fc || fc.classList.contains("loading") || fc.dataset.drawn !== iso || ccGuideIso !== iso) { jobs(); return; }
+  if (!_fareHold || _fareHold.iso !== iso) {
+    const h = fc.getBoundingClientRect().height;
+    _fareHold = { iso, n: 0 };
+    if (h > (parseFloat(fc.style.minHeight) || 0)) fc.style.minHeight = h + "px";
+  }
+  const hold = _fareHold;
+  hold.n++;
+  Promise.allSettled(jobs()).then(() => {
+    if (--hold.n || _fareHold !== hold) return;
+    _fareHold = null;
+    const r0 = fc.getBoundingClientRect();
+    fc.style.minHeight = "";
+    if (ccGuideIso === iso) keepRoomInView(fc, r0);
+  });
 }
+// The fare column has settled: a block that didn't come goes (the holds of
+// .farecol.loading, styles.css). On the page's own guide drawn the first
+// time, the room it was held at stays on screen or above it when the column
+// comes in shorter (keepRoomInView): the strip's room a reader whose origin
+// has no curve yet doesn't get (the first German reader after a restart, or
+// one served before the fares warm-up), the FX line's for a reader who holds
+// the currency (a Briton on England), each went from under a reader at the
+// stays or below them. Egypt at 390 for a returning German reader, the
+// first after a restart, scrolled 2000: CLS 0.0811 against main's 0.0282
+// (there the stays weren't in view); England at 390 for a first visit
+// located in Britain, at the stays: 0.1852 against 0.0580, the strip's room
+// that main doesn't hold for England (d592971) among it.
+function settleFareCol(fc, iso, first) {
+  const r0 = first ? fc.getBoundingClientRect() : null;
+  fc.classList.remove("loading"); fc.dataset.drawn = iso;
+  keepRoomInView(fc, r0);
+}
+// From the element over the crawler block (the rule after the grid) to the
+// foot of the guide's card: the block and the margins its first h2 and last
+// list lend through its edges. renderGuide keeps it what it was with the
+// crawler's words in.
+function ssrSpan(ssr) {
+  const above = ssr.previousElementSibling, card = ssr.parentElement.getBoundingClientRect();
+  return card.bottom - (above ? above.getBoundingClientRect().bottom : card.top);
+}
+// The server's fares-strip mark for its own guide, for a reader flying from o:
+// its caches list the origins whose strip differs from the default origin's
+// (server.py _fare_strip_others) — data-fmy, those that draw it where the
+// mark holds nothing; data-fmn, those that don't where it holds. Any other
+// origin reads the default's. null: no list, so the mark as it stands.
+function servedFareMark(gtab, o) {
+  const y = gtab.getAttribute("data-fmy"), n = gtab.getAttribute("data-fmn");
+  if (y) return y.includes("," + o + ",");
+  if (n) return !n.includes("," + o + ",");
+  return null;
+}
+// The crawler block's leftover room goes once the activities have settled,
+// and nothing on the reader's screen moves for it, nor does their place in
+// the guide. What lies off their screen goes at once: the part below it
+// (the newsletter box under it stays below the screen, its shadow too: box-
+// shadow 0 1px 3px draws 2px above its border, INK), and the part above it,
+// with a scroll of just that much so what is on screen stays put (measured,
+// so zero where anchoring already did it). The part on their screen stays,
+// blank, until it has left the screen (IntersectionObserver), then goes the
+// same way (dropSsrRoom). Removed whole, with a scroll of its whole height
+// to hold the box, it took the reader 600-1,400px from what they were
+// reading: the room sits right under the grid now, where the activities
+// used to fill most of it first (Japan at 390, a reader at the stays:
+// scrollY 2706 to 1288; /guide/japan#october at 1280x900: the opened row
+// from the top of the screen to 763px). Left to rise by its height (338px at
+// 390 on Ethiopia), the box was scored 0.21-0.26 on screen.
+function releaseSsrRoom(ssr) {
+  const vh = window.innerHeight, INK = 4;
+  const r = ssr.getBoundingClientRect(), h = r.bottom - r.top;
+  const above = Math.max(0, Math.min(h, -r.top));
+  const below = Math.max(0, Math.min(h - above, r.bottom - vh - INK));
+  const keep = h - above - below;
+  if (keep < 1 || typeof IntersectionObserver !== "function") { dropSsrRoom(ssr); return; }
+  ssr.style.height = keep + "px";
+  const dy = ssr.getBoundingClientRect().top - (r.top + above);
+  if (Math.abs(dy) >= 1) window.scrollBy(0, dy);
+  const io = new IntersectionObserver(() => {
+    const q = ssr.getBoundingClientRect();
+    if (q.bottom > 0 && q.top < window.innerHeight + INK) return;   // still on screen
+    io.disconnect();
+    dropSsrRoom(ssr);
+  }, { rootMargin: "0px 0px " + INK + "px 0px" });
+  io.observe(ssr);
+}
+// The room, off the reader's screen, goes: wholly below it, as it is; above
+// it, the newsletter box (or the footer) held where it was by a measured
+// scroll, so what is on screen stays put.
+function dropSsrRoom(ssr) {
+  const below = ssr.getBoundingClientRect().top >= window.innerHeight;
+  const ref = $("subscribe") || document.querySelector("footer");
+  const y0 = ref ? ref.getBoundingClientRect().top : 0;
+  ssr.remove();
+  if (!ref || below) return;
+  const y1 = ref.getBoundingClientRect().top;
+  if (Math.abs(y1 - y0) >= 1) window.scrollBy(0, y1 - y0);
+}
+
+// A link to the folded month table or a month row in it (#when-to-go,
+// #march) followed after the page loaded opens the fold first, so the row
+// is there to scroll to; server.py's pre-paint script (_FOLD_OPEN) does it
+// for a page that opens on such a link.
+window.addEventListener("hashchange", () => {
+  const f = $("when-to-go");
+  let e = null;
+  try { e = document.getElementById(decodeURIComponent(location.hash.slice(1))); } catch (x) { /* a malformed hash */ }
+  if (!f || !e || f.hidden || (e !== f && !f.contains(e)) || f.open) return;
+  f.open = true;
+  e.scrollIntoView();
+});
 
 // ---- Fare-by-month strip ----------------------------------------------------
 // The flights answer to "when should I go": /api/flight-months serves the
@@ -3161,12 +3476,21 @@ async function renderGuideFares(iso) {
   // poll's redraw): hidden and shown again, the reader's focus inside fell
   // to <body>. Another guide's or origin's strip hides meanwhile.
   const curveKey = originIso() + ":" + iso;
-  const keep = (servedFaresOnScreen && iso === window.__WGGC__) || (!host.hidden && host._wgCurve === curveKey);
+  // A first visit's served strip (the default origin's, named in its own
+  // heading) also stays when the reader's From, learned after the paint,
+  // has no curve here, and through later polls for that same From: hidden
+  // as the column settled, all under it fell ~200px for a reader already
+  // scrolled down (Portugal for a German first visit, CLS 0.207 against
+  // main's 0.050, where main kept it by accident). Their own curve, once
+  // it comes, is drawn over it.
+  const served = (servedFaresOnScreen && iso === window.__WGGC__) || (!host.hidden && host._wgServedKept === curveKey);
+  const keep = served || (!host.hidden && host._wgCurve === curveKey);
   servedFaresOnScreen = false;
   if (!keep) host.hidden = true;
   const fm = await ensureFareMonths(iso);
   if (ccGuideIso !== iso) return;
-  if (!fm || !fm.months) { host.hidden = true; return; }
+  const none = () => { if (served && !host.hidden) host._wgServedKept = curveKey; else host.hidden = true; };
+  if (!fm || !fm.months) { none(); return; }
   const now2 = new Date();
   const prices = [];
   for (let m = 1; m <= 12; m++) {
@@ -3177,8 +3501,9 @@ async function renderGuideFares(iso) {
   const known = prices.filter((p) => p != null);
   // Under three months there is no curve to read (the Trip strip's floor,
   // fareStripHTML minMonths): two bars would claim a season.
-  if (known.length < 3) { host.hidden = true; return; }
+  if (known.length < 3) { none(); return; }
   host.hidden = false;
+  host._wgServedKept = undefined;
   // Origin name from the strip's own payload — flightsData may be null on a
   // direct guide load (that null is what hid the first production version).
   const originName = countryName(fm.origin || travelOrigin() || "US");
@@ -3652,6 +3977,32 @@ function ensureStayCoords() {
   if (_stayCoords) return Promise.resolve(_stayCoords);
   return getJSON("/stay-coords.json").then((c) => (_stayCoords = c));
 }
+// Each stay spot's Hostelworld city page where it has one, from Hostelworld's
+// sitemap (scripts/build_hw_cities.py): {ISO: {spot name: "asia/japan/kyoto"}}.
+// Unreadable, no spot has one: the button opens the country page, as before.
+// A failed fetch is kept for the session (_hwFailed), so a chip tap can't
+// fetch it again and change the button's width under the reader.
+let _hwCities = null, _hwFailed = false;
+function ensureHwCities() {
+  if (_hwCities) return Promise.resolve(_hwCities);
+  return getJSON("/hw-cities.json").then((c) => {
+    if (!c || typeof c !== "object") throw new Error("hw-cities.json");
+    return (_hwCities = c);
+  }).catch(() => { _hwFailed = true; return (_hwCities = {}); });
+}
+// The countries where any spot has a city page: hw-cities.json's own keys,
+// known before the file lands (test_hostelworld_link and build_hw_cities.py
+// --check keep the two in step; the script prints this list when they
+// differ). The empty block's hold uses it (renderGuideStay's data-hw), and
+// so does the button if the file can't be read: unnamed, but as wide as the
+// served stand-in drew it.
+const HW_ANY = (() => {
+  return new Set(("AE AL AM AO AR AT AU AW AZ BA BD BE BG BN BO BR BS BT BZ CA CH CL CN CO CR CU CV CY CZ DE " +
+    "DK DO EC EE EG ES FI FJ FR GB GB-ENG GB-SCT GB-WLS GE GH GR GT GW HK HN HR HU ID IE IL IN " +
+    "IR IT JM JO JP KH KR KZ LA LB LK LT LU LV MA MD ME MG MK MM MN MW MX MY MZ NA NI NL NO NP " +
+    "NZ OM PA PE PH PK PL PR PS PT PY RO RS RW SA SE SG SI SK SN SR SV TH TJ TL TN TR TW TZ UA " +
+    "UG US UY UZ VN VU XK ZA ZM ZW").split(" "));
+})();
 // Concrete check-in window from the selected travel month: the 15th of that
 // month (this year if still ahead, else next year) for a 3-night stay.
 function stayDates() {
@@ -3671,8 +4022,9 @@ function stayDates() {
   return { checkin: f(ci), checkout: f(co) };
 }
 // Hostelworld country listings, /hostels/<continent>/<slug>/. Their search route
-// (/search?search_keywords=) 404s for every query, and the stay spots are
-// landmarks ("Mount Fuji"), not Hostelworld cities, so link the country. Slugs
+// (/search?search_keywords=) 404s for every query, and many stay spots are
+// landmarks or regions ("Hokkaido"), not Hostelworld cities, so a spot opens
+// its city page only where hw-cities.json gives it one, else the country. Slugs
 // from Hostelworld's sitemap, sample-checked 200 in 2026-09 (England stands in
 // for the UK; DR Congo, Congo, Falklands and South Sudan have no page). The
 // newer guides' slugs were each checked 200 with a desktop UA: England,
@@ -3726,9 +4078,12 @@ const HW_COUNTRY = (() => {
 // pubref, then the page URL-encoded, last. Hostelworld's terms credit app
 // bookings only through correctly formatted Partnerize links. pubref
 // "guide-<ISO>" (letters, digits, hyphens) names the guide in its reports.
-function hostelworldURL(iso) {
-  const page = HW_COUNTRY[iso] ? "https://www.hostelworld.com/hostels/" + HW_COUNTRY[iso] + "/"
-                               : "https://www.hostelworld.com/";
+// city: the chosen spot's Hostelworld city page (hw-cities.json,
+// "<continent>/<country>/<city>"), in place of the country's.
+function hostelworldURL(iso, city) {
+  const page = city && /^[a-z0-9-]+(?:\/[a-z0-9-]+){2}$/.test(city) ? "https://www.hostelworld.com/hostels/" + city + "/"
+    : HW_COUNTRY[iso] ? "https://www.hostelworld.com/hostels/" + HW_COUNTRY[iso] + "/"
+    : "https://www.hostelworld.com/";
   return "https://hostelworld.prf.hn/click/camref:" + HW_CAMREF
     + "/pubref:guide-" + String(iso).toUpperCase().replace(/[^A-Z0-9-]/g, "")
     + "/destination:" + encodeURIComponent(page);
@@ -3750,9 +4105,9 @@ function hostelworldURL(iso) {
 // the Philippines (homes on Boracay, Palawan and Siargao) and Sri Lanka
 // (about 850 villas). Elsewhere in Asia, Africa and the Middle East Vrbo is
 // thinner: Japan's home-sharing law (registered hosts, 180 nights a year)
-// left it mostly hotels. A third button wraps the row onto two lines on a
-// phone (Portugal 154 -> 199px at 390), which the stand-in draws too:
-// guide_sizers.vrbo() is the same rule, so change them together.
+// left it mostly hotels. A third button takes the row onto two lines at
+// 1280 (Booking.com and Vrbo, then Hostelworld), which the stand-in draws
+// too: guide_sizers.vrbo() is the same rule, so change them together.
 const VRBO_REGIONS = new Set(["AMER", "EUR", "OCEANIA"]);
 const VRBO_ALSO = new Set(["TH", "ID", "ZA", "MA", "AE", "MU", "PH", "LK"]);
 const VRBO_NOT = new Set(["RU", "PG", "SB", "GL", "FK", "CU"]);
@@ -3761,7 +4116,8 @@ function vrboOK(iso) {
 }
 let _staySpotIdx = 0, _staySpotIso = null;   // chip selection, reset per country
 let _ssrNoStay = null;                        // the server's data-nostay on its own guide, as served
-function renderGuideStay(iso) {
+// refocus: a chip tap whose chip had the focus (renderGuideStay's chips).
+function renderGuideStay(iso, refocus) {
   const host = $("guideStay");
   if (!host) return;
   // The country's usable stay spots in stay-coords.json (guide_sizers.stay
@@ -3772,11 +4128,25 @@ function renderGuideStay(iso) {
     if (!Array.isArray(s)) s = [{ n: s.near, ll: s.ll }];
     return s.filter((x) => x && x.ll && x.n);
   };
+  // The globe's box under the heading, unless this replaces the country's
+  // own block drawn without one (stayGlobeWanted): asked before holdSizer
+  // takes the stand-in's height.
+  const sg = stayGlobeWanted(host, iso);
+  host.dataset.sg = sg ? "1" : "0";
   // Emptied, not hidden, until the spots load (the visa line's rule): empty
   // it keeps its held height (styles.css). Hidden, the stays column beside
   // the advisory collapsed to the insurance line and the weather chart under
   // both rode up 135px and back down when the stays came (1280).
   holdSizer(host, iso);
+  // Opened in-app before the stays' files have landed (no stand-in, so the
+  // block sits on its CSS :empty hold): Hostelworld's fixed-width button
+  // adds a row where Vrbo has one, on a phone and from 561 to 651px, and
+  // where it hasn't from 435 to 523px and 900 to 922px, so those countries'
+  // hold is taller (styles.css #guideStay[data-hw]). HW_ANY knows them
+  // without the file.
+  if (HW_ANY.has(iso)) host.dataset.hw = vrboOK(iso) ? "vrbo" : "solo";
+  else delete host.dataset.hw;
+  stayGlobeKeep(host, iso);
   host.innerHTML = ""; host.hidden = false;
   // The server's data-nostay (no room held for stays that never come) is
   // its own guide's; another guide's stays are held as usual, but for a
@@ -3796,7 +4166,7 @@ function renderGuideStay(iso) {
     else gtab.removeAttribute("data-nostay");
   }
   const none = () => { if (ccGuideIso === iso) { host.hidden = true; host.style.minHeight = ""; } };
-  Promise.all([ensureStayCoords(), ensureBookingsKnown()]).then(([cc]) => {
+  Promise.all([ensureStayCoords(), ensureBookingsKnown(), ensureHwCities()]).then(([cc, , hc]) => {
     if (ccGuideIso !== iso) return;                    // user switched country
     // No bookings where any government says "do not travel", and none while
     // that can't be known (guideNoBookings).
@@ -3813,33 +4183,309 @@ function renderGuideStay(iso) {
     // Allez deep links land users in Booking's (and Vrbo's, vrboOK) own UI at
     // the chosen spot with the traveler's month — earning through
     // aid=wandergrade. Hostelworld goes through Partnerize (hostelworldURL,
-    // HW_CAMREF) to its country page. All three are sponsored links; the
-    // section's affnote and the footer disclose them.
+    // HW_CAMREF) to the spot's city page where it has one (hw-cities.json),
+    // else to the country's. All three are sponsored links; the section's
+    // affnote and the footer disclose them.
     const q = "aid=" + STAY22_AID + "&lat=" + sp.ll[0] + "&lng=" + sp.ll[1] +
               "&checkin=" + checkin + "&checkout=" + checkout;
-    const hw = hostelworldURL(iso);
+    const hwIn = (hc && hc[iso]) || {};
+    const hwCity = Object.prototype.hasOwnProperty.call(hwIn, sp.n) ? hwIn[sp.n] : null;
+    const hw = hostelworldURL(iso, hwCity);
     const btn = (href, label) =>
       '<a class="staybtn" target="_blank" rel="sponsored nofollow noopener" href="' + href + '">' + label +
       ' <span class="ext">↗</span></a>';
+    // Booking.com and Vrbo search around the chosen spot, so their buttons
+    // name it ("🏨 Booking.com · Osaka ↗") and change with the chips: the
+    // heading's grey "near Osaka" was the only sign a chip did anything.
+    // Hostelworld names it too where the spot has a Hostelworld city page
+    // ("🎒 Hostelworld · Kyoto ↗"); elsewhere it opens the country page,
+    // unnamed. The place is its own span, cut with an ellipsis where the row is too narrow
+    // (styles.css .stayto); the link's name for screen readers carries it in
+    // full ("Booking.com hotels near Osaka (opens in a new tab)"), its title
+    // shows it on hover, and the active chip above reads it whole.
+    // guide_sizers.stay draws the same spans, so the stand-in wraps alike.
+    // (The hidden words sit inside the visible spans: each span is a flex
+    // item, and Chrome puts a space around flex items and absolute boxes in a
+    // link's name, so the last words go in brackets, not after a comma.)
+    const at = (href, cls, emoji, name, words) =>
+      '<a class="staybtn ' + cls + '" target="_blank" rel="sponsored nofollow noopener" href="' + href + '">' +
+      '<span><span aria-hidden="true">' + emoji + " </span>" + name + '<span class="vh"> ' + words + " </span></span>" +
+      '<span class="staysep" aria-hidden="true">·</span><span class="stayat" title="' + esc(sp.n) + '">' + esc(sp.n) +
+      '<span class="vh"> (opens in a new tab)</span></span><span class="ext" aria-hidden="true">↗</span></a>';
+    // A country where any spot has a city page gives Hostelworld's button a
+    // fixed width to start from (styles.css .stayhw), named or not, so the
+    // rows break on fixed widths and a chip tap never moves one; it is
+    // .stayto's spans, less the place, for a spot without one. A country
+    // where none has one draws the plain button it always had. With the
+    // file unreadable, HW_ANY keeps the width the stand-in held. "Near", as
+    // Booking.com's and Vrbo's: a chip can be a landmark in the city (Pena
+    // Palace opens Sintra's page), so "hostels in Pena Palace" was wrong.
+    const hwAny = _hwFailed ? HW_ANY.has(iso) : spots.some((s) => Object.prototype.hasOwnProperty.call(hwIn, s.n));
+    const hwBtn = hwCity ? at(hw, "stayto stayhw", "🎒", "Hostelworld", "hostels near")
+      : !hwAny ? btn(hw, "🎒 Hostelworld")
+      : '<a class="staybtn stayto stayhw" target="_blank" rel="sponsored nofollow noopener" href="' + hw + '">' +
+        '<span><span aria-hidden="true">🎒 </span>Hostelworld<span class="vh"> (opens in a new tab)</span></span>' +
+        '<span class="ext" aria-hidden="true">↗</span></a>';
     const chips = spots.length > 1
       ? '<div class="staychips">' + spots.map((s, i) =>
           '<button type="button" class="staychip' + (i === _staySpotIdx ? " active" : "") +
           '" aria-pressed="' + (i === _staySpotIdx) + '" data-si="' + i + '">📍 ' + esc(s.n) + "</button>").join("") + "</div>"
       : "";
     host.innerHTML =
-      '<h3 class="staytitle">🏨 Where to stay <span class="staynear">near ' + esc(sp.n) + "</span></h3>" +
+      '<h3 class="staytitle">🏨 Where to stay</h3>' +
+      (sg ? '<div class="stayglobe" aria-hidden="true"></div>' : "") +
       chips +
       '<div class="staybtns">' +
-        btn("https://www.stay22.com/allez/booking?" + q, "🏨 Booking.com") +
-        (vrboOK(iso) ? btn("https://www.stay22.com/allez/vrbo?" + q, "🏡 Vrbo") : "") +
-        btn(hw, "🎒 Hostelworld") +
+        at("https://www.stay22.com/allez/booking?" + q, "stayto", "🏨", "Booking.com", "hotels near") +
+        (vrboOK(iso) ? at("https://www.stay22.com/allez/vrbo?" + q, "stayto stayvr", "🏡", "Vrbo", "homes near") : "") +
+        hwBtn +
       "</div>";
     host.querySelectorAll(".staychip").forEach((b) => b.addEventListener("click", () => {
       _staySpotIdx = parseInt(b.dataset.si, 10) || 0;
-      renderGuideStay(iso);
+      // Drawing again replaces the chips: a keyboard user's focus went with
+      // the old one, to <body>. The new chip with the same index takes it.
+      renderGuideStay(iso, document.activeElement === b);
     }));
     host.hidden = false; host.style.minHeight = "";
+    // The globe is a picture: whatever fails drawing it leaves the block.
+    try { stayGlobeMount(host, iso, spots, _staySpotIdx); } catch (e) {}
+    if (refocus) {
+      const c = host.querySelector('.staychip[data-si="' + _staySpotIdx + '"]');
+      if (c) c.focus({ preventScroll: true });
+    }
   }).catch(() => { if (!host.firstChild) none(); });
+}
+// ---- Where to stay: the globe (round 17) --------------------------------------
+// The country (the site green) and its stay spots (stay-coords.json: the
+// chips' places) on a still globe, in a fixed box under the heading
+// (styles.css .stayglobe), so drawing it moves nothing. The view centres on
+// the spots' minimax centre (the point whose farthest spot is nearest, not
+// the country's centroid: Chile's sits off the coast so Easter Island
+// shows) and zooms so the farthest spot is 0.35 of the box's short side out,
+// never closer than R 260 (world.geojson's 1024x512 mask, about 3 device px
+// a mask pixel at 2x: its coastlines still look clean) nor wider than the
+// whole Earth (0.43 of the short side). The globe is drawn once per country
+// and size into a kept base; the pins go over it: the other spots small and
+// white, the chosen one (the spot the buttons name) larger, green in a white
+// ring, drawn last. Spots a few km apart are one point at R 260 (Singapore's
+// four, Lisbon and Pena Palace, all five of the Netherlands'): their pins
+// are fanned out round it, each on a fine line back to its spot
+// (stayGlobePins), so every pin shows and every chip tap moves the green
+// one. Zoomed in past the whole Earth, the globe has no gloss and a thin rim
+// (globeDraw's gloss, rimMax). A chip tap or a month draws the block again
+// around the same box (stayGlobeKeep, stayGlobeMount: as the postcard keeps
+// its photo) and only the pins move. Before world.geojson is in: a plain sea
+// disc (data-drawn "disc"), the globe when it lands ("globe"). No drag (a
+// phone's swipe stays the page's), no animation.
+const SG_R_MAX = 260;
+// iso: the country drawn; box: its .stayglobe (data-iso); keep: the box the
+// block was emptied around (this country's; let go once back in the page);
+// spots, idx: the spots and the chosen one; view (viewKey): the fitted view;
+// base (baseKey): the globe without the pins, baseView the view it was drawn
+// in and baseFor its country, density and map; rt: the redraw after a resize;
+// ro: the box's ResizeObserver; pins: as last drawn (the checks read them).
+const _sg = { iso: null, box: null, keep: null, spots: [], idx: 0, view: null, viewKey: "", base: null, baseKey: "",
+              baseView: null, baseFor: "", rt: 0, ro: null, pins: [] };
+// The view for spots ({ll: [lat, lon], n}) in a w x h box: {lon, lat, r, cx, cy, w, h}.
+// The centre starts at tgFit's (a 3-degree grid, latitude within 60) and is
+// then searched for: a step of 3 degrees to the eight neighbours, moving to
+// the one whose farthest spot is nearest, else half the step, to under 0.05.
+// Needs no world.geojson.
+function stayGlobeView(spots, w, h) {
+  const pts = spots.map((s) => [s.ll[1], s.ll[0]]), P = pts.map(tgVec);
+  const near = (lon, lat) => {           // the cosine of the angle to the farthest spot (larger: nearer)
+    const c = tgVec([lon, lat]);
+    let mn = 1;
+    for (const q of P) { const d = c[0] * q[0] + c[1] * q[1] + c[2] * q[2]; if (d < mn) mn = d; }
+    return mn;
+  };
+  const f = tgFit(pts);
+  let lon = f.lon, lat = f.lat, best = near(lon, lat);
+  for (let step = 3; step >= 0.05;) {
+    let bl = lon, bp = lat, bv = best;
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        if (!i && !j) continue;
+        const lo = tgWrap(lon + i * step), la = Math.max(-80, Math.min(80, lat + j * step)), v = near(lo, la);
+        if (v > bv) { bv = v; bl = lo; bp = la; }
+      }
+    }
+    if (bv > best) { lon = bl; lat = bp; best = bv; } else step /= 2;
+  }
+  const s = best <= 0 ? 1 : Math.sqrt(1 - best * best), m = Math.min(w, h);   // the farthest spot's distance on the disc
+  const r = Math.max(0.43 * m, Math.min(SG_R_MAX, 0.7 * m / 2 / Math.max(s, 1e-6)));
+  return { lon, lat, r, cx: w / 2, cy: h / 2, w, h };
+}
+// Whether the stays block draws its globe box (a fixed 240px on a phone, 300
+// from 561px: styles.css .stayglobe). Not where it replaces this country's
+// own block without one: the server's stand-in while a government's list was
+// still on its way (guide_sizers.stay(globe=False)), whose block may yet drop
+// (none()) and then drops no more than before the globe, or a block drawn
+// from it (a chip tap, a month, a new From), so it keeps that block's height.
+// An emptied block not yet refilled (drawn again before the files land: a
+// month clicked while a list is pending) keeps the answer it was emptied with
+// (data-sg). Another country's block has the box (the CSS hold counts it),
+// except while a list is still on its way (this page went out without the
+// box, _sgPend, or the advisories say so) and nothing yet says its stays
+// will show: it may drop too, and then drops no more than before the globe,
+// as the server's stand-in (its hold is base's: styles.css data-sg="0").
+// The page's own stays stand-in went out without the globe's box, read once
+// from it: a government's list was on its way (server.py _guide_sizers).
+let _sgPend = null;
+function stayGlobeWanted(host, iso) {
+  const sz = host.querySelector(".gsizer");
+  if (_sgPend === null && sz && sz.dataset.for === window.__WGGC__) _sgPend = !sz.querySelector(".stayglobe");
+  if (sz ? sz.dataset.for !== iso : host.dataset.for !== iso) {
+    return guideNoBookings(iso) === false || !(_sgPend || (advisories && !dntSettled(advisories)));
+  }
+  if (sz) return !!sz.querySelector(".stayglobe");
+  return host.firstChild ? !!host.querySelector(".stayglobe") : host.dataset.sg !== "0";
+}
+// The drawn box, kept as renderGuideStay empties the block around it for
+// the same country (still alive, detached): stayGlobeMount puts it back. An
+// empty block (drawn again before the files land) keeps the last one kept.
+// Another country's box is let go (its canvas is 2.6MB at 2x).
+function stayGlobeKeep(host, iso) {
+  const b = host.querySelector(".stayglobe");
+  if (b && b.dataset.iso) _sg.keep = b;
+  if (_sg.keep && _sg.keep.dataset.iso !== iso) _sg.keep = null;
+}
+// The block just drawn for iso: its box gets the globe. The kept box (its
+// canvas and pixels) goes back in for the same country; another country's
+// is a new box with a new canvas, observed for its size (the old one's
+// observer goes). Painted on the next frame, and again when world.geojson
+// lands, each only while this box is in the page and still this country's.
+function stayGlobeMount(host, iso, spots, idx) {
+  let box = host.querySelector(".stayglobe");
+  const k = _sg.keep;
+  _sg.keep = null;
+  if (!box) return;
+  if (k && k !== box && !k.isConnected && k.dataset.iso === iso && k.querySelector("canvas")) { box.replaceWith(k); box = k; }
+  if (box !== _sg.box) {
+    if (_sg.ro) { _sg.ro.disconnect(); _sg.ro = null; }
+    _sg.box = box;
+    if (!box.querySelector("canvas")) {
+      const cv = document.createElement("canvas");
+      cv.setAttribute("aria-hidden", "true");
+      box.appendChild(cv);
+    }
+    // A new width (a rotated phone, a resized window, the tab shown again
+    // after it was drawn hidden at 0): drawn again at it.
+    if (window.ResizeObserver) { _sg.ro = new ResizeObserver(() => { if (_sg.box === box) stayGlobePaint(); }); _sg.ro.observe(box); }
+  }
+  box.dataset.iso = iso;
+  _sg.iso = iso; _sg.spots = spots; _sg.idx = idx;
+  const live = () => _sg.box === box && box.isConnected && _sg.iso === iso;
+  requestAnimationFrame(() => { if (live()) stayGlobePaint(); });
+  if (!globeMask()) ensureWorld().then(() => { if (live()) stayGlobePaint(); }, () => {});
+}
+// The pins for spots in a view (a w x h box): {x, y} where each is drawn,
+// {ax, ay} its spot, on (the chosen one, idx), n. Pins nearer each other
+// than SG_PIN_GAP (the chosen one's 8px radius and a small one's 4) are
+// fanned out on a circle round their spots' mean, in the order they lie
+// round it, kept 10px inside the box; a fan that comes near another pin
+// takes it in and fans again. Which one is chosen changes none of it, so a
+// chip tap moves only the green.
+const SG_PIN_GAP = 13;
+function stayGlobePins(spots, view, idx, w, h) {
+  w = w || view.w; h = h || view.h;
+  const pins = [];
+  spots.forEach((s, i) => {
+    const q = globeProject(s.ll[1], s.ll[0], view);
+    if (q[2]) pins.push({ x: q[0], y: q[1], ax: q[0], ay: q[1], on: i === idx, n: s.n });
+  });
+  const n = pins.length, up = pins.map((_, i) => i);
+  const top = (i) => (up[i] === i ? i : (up[i] = top(up[i])));
+  for (let pass = 0; pass <= n; pass++) {
+    let joined = false;
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        if (top(i) !== top(j) && Math.hypot(pins[i].x - pins[j].x, pins[i].y - pins[j].y) < SG_PIN_GAP) { up[top(i)] = top(j); joined = true; }
+      }
+    }
+    if (!joined) break;
+    const groups = new Map();
+    pins.forEach((p, i) => { const k = top(i); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); });
+    for (const g of groups.values()) {
+      if (g.length < 2) continue;
+      let mx = 0, my = 0;
+      for (const p of g) { mx += p.ax; my += p.ay; }
+      mx /= g.length; my /= g.length;
+      const a = (p) => Math.atan2(p.ay - my, p.ax - mx);
+      g.sort((p, q) => a(p) - a(q));
+      const a0 = a(g[0]), rr = Math.max(12, (SG_PIN_GAP + 1) / 2 / Math.sin(Math.PI / g.length));
+      const cx = Math.min(w - 10 - rr, Math.max(10 + rr, mx)), cy = Math.min(h - 10 - rr, Math.max(10 + rr, my));
+      g.forEach((p, t) => { const b = a0 + 2 * Math.PI * t / g.length; p.x = cx + rr * Math.cos(b); p.y = cy + rr * Math.sin(b); });
+    }
+  }
+  return pins;
+}
+// One frame: the base (drawn again only for a new country, size, density or
+// world.geojson's arrival), then the pins. Nothing while the box has no
+// width (a hidden tab, a block none() hid): its observer draws it when it shows.
+// A new size alone (a window dragged wider, a phone turned) puts the globe
+// drawn for the old one in centred as it is (never stretched), its pins with
+// it, and draws the new one once the size has held for 150ms (now: draw it),
+// not once per step of a drag.
+function stayGlobePaint(now) {
+  const box = _sg.box, cv = box && box.isConnected && box.querySelector("canvas");
+  if (!cv) return;
+  const w = box.clientWidth, h = box.clientHeight;
+  if (!w || !h) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2), dw = Math.round(w * dpr), dh = Math.round(h * dpr);
+  if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; }
+  const vk = [_sg.iso, w, h, _sg.spots.map((s) => s.ll.join(",")).join(";")].join("|");
+  if (_sg.viewKey !== vk || !_sg.view) { _sg.view = stayGlobeView(_sg.spots, w, h); _sg.viewKey = vk; }
+  const mask = globeMask() ? 1 : 0, key = [_sg.iso, w, h, dpr, _sg.view.lon, _sg.view.lat, _sg.view.r, mask].join("|");
+  const bfor = [_sg.iso, dpr, mask].join("|");
+  let view = _sg.view, ox = 0, oy = 0;
+  if (_sg.baseKey !== key || !_sg.base) {
+    const b = _sg.base, bv = _sg.baseView;
+    if (!now && b && bv && _sg.baseFor === bfor) {
+      ox = Math.round((dw - b.width) / 2); oy = Math.round((dh - b.height) / 2);
+      view = Object.assign({}, bv, { cx: bv.cx + ox / dpr, cy: bv.cy + oy / dpr, w, h });
+      clearTimeout(_sg.rt);
+      _sg.rt = setTimeout(() => { _sg.rt = 0; if (_sg.box === box && box.isConnected) stayGlobePaint(true); }, 150);
+    } else {
+      clearTimeout(_sg.rt); _sg.rt = 0;
+      const c = b || (_sg.base = document.createElement("canvas"));
+      c.width = dw; c.height = dh;
+      // Zoomed in past the whole Earth (R 260 in a 300px box): no gloss (it
+      // lay over Greenland or Mongolia) and a 4px rim, not R/26 = 10. Not
+      // kept in the small globes' geometry cache (globeGeo): the base is this
+      // globe's own copy, and its entry (9.5MB at 2x) only pushed the Trip
+      // globe's and the badge's out.
+      const o = view.r > Math.min(w, h) / 2 ? { highlight: new Set([_sg.iso]), gloss: false, rimMax: 4 } : { highlight: new Set([_sg.iso]) };
+      const g0 = _gGeo.slice();
+      try { globeDraw(c, view, o); } finally { _gGeo = g0; }
+      _sg.baseKey = key; _sg.baseView = view; _sg.baseFor = bfor;
+    }
+  }
+  const x = cv.getContext("2d");
+  if (!x) return;
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  x.clearRect(0, 0, dw, dh);
+  x.drawImage(_sg.base, ox, oy);
+  x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const TAU = Math.PI * 2, pins = stayGlobePins(_sg.spots, view, _sg.idx, w, h);
+  // a fanned pin: a fine line back to its spot, and a dot on the spot
+  const fanned = pins.filter((p) => p.x !== p.ax || p.y !== p.ay);
+  x.lineWidth = 1; x.strokeStyle = "rgba(6,26,52,.6)";
+  for (const p of fanned) { x.beginPath(); x.moveTo(p.ax, p.ay); x.lineTo(p.x, p.y); x.stroke(); }
+  x.fillStyle = "rgba(6,26,52,.85)";
+  for (const p of fanned) { x.beginPath(); x.arc(p.ax, p.ay, 1.5, 0, TAU); x.fill(); }
+  pins.sort((a, b) => a.on - b.on);      // the chosen one last
+  for (const p of pins) {
+    x.beginPath(); x.arc(p.x, p.y, p.on ? 6 : 3.5, 0, TAU);
+    if (!p.on) { x.fillStyle = "#fff"; x.fill(); x.lineWidth = 1.5; x.strokeStyle = "rgba(6,26,52,.75)"; x.stroke(); continue; }
+    x.fillStyle = "rgb(10,125,40)"; x.fill();
+    x.lineWidth = 2; x.strokeStyle = "#fff"; x.stroke();
+    x.beginPath(); x.arc(p.x, p.y, 7.5, 0, TAU);
+    x.lineWidth = 1; x.strokeStyle = "rgba(6,26,52,.75)"; x.stroke();
+  }
+  _sg.pins = pins;
+  const was = mask ? "globe" : "disc";
+  if (box.dataset.drawn !== was) box.dataset.drawn = was;
 }
 
 // Passport used for visa info = the traveller's home ("From") country.
@@ -3877,25 +4523,59 @@ function renderGuideVisa(iso) {
     // Empty, not hidden, while it loads: empty it keeps the height styles.css
     // holds for it (or the served stand-in's, holdSizer), where hiding it
     // collapsed the line and the guide under it jumped twice. Hidden only if
-    // the matrix never comes.
+    // the matrix never comes. The stand-in held is this passport's own where
+    // the server sent one (visaStandIn): the US line it is served with is a
+    // line shorter than a German passport's at 390.
+    // A From set after the first paint (the geo seed before the guide drew,
+    // a pick) keeps the line on screen where it is above a scrolled reader's
+    // screen: the matrix's line settles it, as before. Swapped for its
+    // stand-in in the frame the guide draws in, where the fares strip's room
+    // can go too (data-fm), Chrome's scroll anchoring took up the line's
+    // 19px, then scored it on top of the strip's 200px (CLS 0.183 against
+    // 0.166 at 390 on Sweden for a first visit from Britain); on its own a
+    // change up there is taken up unscored. A line in view takes it at once,
+    // but never shorter than this guide's line on screen (keepVisaRoom).
+    const alt = visaStandIn(iso, passport), prev = host.style.minHeight;
+    const sz0 = host.querySelector(".gsizer");
+    const r0 = sz0 && sz0.dataset.for === iso && !host.hidden ? host.getBoundingClientRect() : null;
+    if (host.dataset.keep !== iso) delete host.dataset.keep;
     holdSizer(host, iso);
+    const was = host.style.minHeight;
+    if (alt && !(was && host.getBoundingClientRect().bottom <= 0)) {
+      host.style.minHeight = prev;
+      host.innerHTML = ""; host.appendChild(alt);
+      holdSizer(host, iso);
+      keepVisaRoom(host, iso, r0);
+    }
     host.innerHTML = ""; host.hidden = false;
     ensureVisaMatrix().then(() => { if (ccGuideIso === iso) renderGuideVisa(iso); })
       .catch(() => { if (ccGuideIso === iso && !host.firstChild) { host.hidden = true; host.style.minHeight = ""; } });
     return;
   }
+  const held = host.dataset.for === iso ? host.style.minHeight : "";
+  // This guide's line as it was on screen, for a passport whose line came
+  // in shorter (keepVisaRoom): the room stays for the line drawn now too.
+  const kept = host.dataset.keep === iso ? held : "";
+  if (!kept) delete host.dataset.keep;
+  // The room this guide's line was held at while the matrix loaded (the
+  // served line kept above a scrolled reader's screen): a shorter line keeps
+  // it there too (keepVisaRoom).
+  const r0 = held && !kept && !host.hidden ? host.getBoundingClientRect() : null;
   host.style.minHeight = "";
   const info = visaInfo(iso, passport);
   if (info && info.home) {
     host.hidden = false;
     host.innerHTML = `<span class="visa vfree">🛂 Home</span>
       <span class="guidevisa-txt">Your home country — no visa needed.</span>`;
+    host.style.minHeight = kept;
+    if (!kept) keepVisaRoom(host, iso, r0);
     return;
   }
   if (!info) { host.hidden = true; return; }
   host.hidden = false;
   const detail = info.meta.long + (info.note ? " · " + info.note : "");
   let href = /^https:\/\/travel\.state\.gov\//.test(info.link) ? info.link : "";
+  let linkWait = false;
   if (!href && (passport === "DE" || passport === "CA")) {
     const src = passport.toLowerCase();
     const viso = GUIDE_PARENT[iso] || ADV_PARENT[iso] || iso;
@@ -3903,9 +4583,12 @@ function renderGuideVisa(iso) {
     if (it && /^https:\/\/(www\.)?(auswaertiges-amt\.de|travel\.gc\.ca)\//.test(it.link || "")) href = it.link;
     // Not loaded yet (the safety row fetches the CHOSEN source, which need not
     // be this passport's): fetch it once and redraw, like the matrix above.
-    else if (!_advBySource[src]) fetchAdv(src).then(() => {
-      if (ccGuideIso === iso) renderGuideVisa(iso);
-    }).catch(() => {});
+    else if (!_advBySource[src]) {
+      linkWait = true;
+      fetchAdv(src).then(() => {
+        if (ccGuideIso === iso) renderGuideVisa(iso);
+      }).catch(() => { if (ccGuideIso === iso) host.style.minHeight = kept; });
+    }
   }
   const link = href ? ` <a href="${esc(href)}" target="_blank" rel="noopener">official details ↗</a>` : "";
   const checked = visaVerified(passport);
@@ -3917,6 +4600,54 @@ function renderGuideVisa(iso) {
   host.innerHTML = `<span class="visa ${info.meta.cls}">🛂 ${esc(info.meta.label)}</span>
     <span class="guidevisa-txt"><b>Visa · ${esc(passportLabel(passport))}:</b> ${esc(detail)}.${link}
     ${asOf}</span>`;
+  // The link's list still loading: the room held for the line (its stand-in
+  // has the link) stays until the redraw, or the line, a line shorter without
+  // the link for a moment, took the advisory and all under it up and back.
+  if (linkWait && held) host.style.minHeight = held;
+  else if (kept) host.style.minHeight = kept;
+  else keepVisaRoom(host, iso, r0);
+}
+// The visa line of the guide the page was served for, while its server
+// stand-in (the US passport's line) is on screen, in view (r0, its box then),
+// for a reader whose passport's line is shorter (a From the geo seed brought
+// after the first paint: a Briton on England, "Home", 22px under the US line's
+// 40 at 1280): the room on screen stays, here and for the line drawn when the
+// matrix lands (data-keep, renderGuideVisa), so nothing under the line moves.
+// Taken at once, it took its column up 18px under a reader at the stays: from
+// 900px the left column moves on its own (index.html .guidegrid), and the
+// whole of it from the advisory down was in view (CLS 0.005 against main's
+// 0.003, where the trip and AI buttons beside the line took up half). The
+// served line kept above a scrolled reader's screen keeps its room too when
+// the matrix's line comes in shorter (keepRoomInView). Below the screen the
+// line takes its own height.
+function keepVisaRoom(host, iso, r0) {
+  if (keepRoomInView(host, r0)) host.dataset.keep = iso;
+}
+// A block that was on screen or above it (r0, its box as painted) and comes
+// in shorter keeps that room, so nothing under it moves under the reader;
+// true when it does. Above the screen Chrome's scroll anchoring was to take
+// it up, but from 900px the anchor can sit in the other column, and a script
+// scroll in the same frame (releaseSsrRoom) cancels it: a Briton's visa line
+// on England (60px to 22 at 900) took the left column 38px up under a reader
+// at the page's foot, scored with the newsletter box (CLS 0.49 in 1 load of
+// 2; 768: 0.0089 against main's 0.0046). Below the screen, or no shorter,
+// it takes its own height.
+function keepRoomInView(host, r0) {
+  if (!r0 || r0.bottom - r0.top <= 0 || r0.top >= window.innerHeight) return false;
+  const h = r0.bottom - r0.top;
+  if (h <= Math.max(parseFloat(host.style.minHeight) || 0, host.offsetHeight || 0) + 0.5) return false;
+  host.style.minHeight = h + "px";
+  return true;
+}
+// This guide's visa line as another passport reads it, unseen: the server's
+// stand-in (guide_sizers.visa_passports, a <template> after #guideVisa, one
+// per From the picker offers), or null for any other guide or passport. The
+// index.html script puts a saved From's in place before the first paint; this
+// is for a From set after it (the geo seed, a pick) before the matrix is in.
+function visaStandIn(iso, passport) {
+  const t = $("guideVisaAlt");
+  const n = t && t.content && /^[A-Z]{2}$/.test(passport || "") && t.content.querySelector(`[data-pp="${passport}"]`);
+  return n && n.dataset.for === iso ? n.cloneNode(true) : null;
 }
 
 // Safety advisory for this country, from the traveler's home-country source
@@ -4075,9 +4806,33 @@ function renderGuideSafety(iso) {
   // fetch — so .filling keeps that height until the last has landed: the
   // first step alone is ~70px, and the guide under it rode up 100px and back
   // down a frame later (768 and phones).
+  // The page's own guide served without its stand-in (Canada's notes not
+  // cached when it was rendered: the first render after a restart, which the
+  // edge then serves for 5 minutes; a country Canada doesn't write about)
+  // is held at its level's usual height, and a block that comes in shorter
+  // keeps that room on screen or above it (keepRoomInView): from 900px the
+  // advisory heads the left column, which moves on its own, and the chart,
+  // the month fold and What's in season went up under a reader at the stays
+  // (Canada at 1000: 78px, CLS 0.029, where main's shared row with the stays
+  // moved nothing).
+  const bare = iso === window.__WGGC__ && !host.dataset.drawn && !host.querySelector(".gsizer");
   holdSizer(host, iso);
   host.innerHTML = ""; host.hidden = false; host.classList.add("filling");
-  const done = () => { if (ccGuideIso === iso) { host.classList.remove("filling"); host.style.minHeight = ""; } };
+  // Without its stand-in the block can grow as it fills (its level's usual
+  // height is a floor): renderGuide waits for that before it lets the
+  // crawler block's room go (releaseSsrRoom scrolls the guide's foot back
+  // into view, and a block growing over it then moved what was on screen:
+  // Ethiopia at 1000, the first render after a restart, scrolled 2000, CLS
+  // 0.102 against main's 0.003). With its stand-in it is its own height.
+  let filled = () => {};
+  const settled = bare ? new Promise((r) => { filled = r; }) : Promise.resolve();
+  const done = () => {
+    filled();
+    if (ccGuideIso !== iso) return;
+    const r0 = bare && !host.hidden ? host.getBoundingClientRect() : null;
+    host.classList.remove("filling"); host.style.minHeight = ""; host.dataset.drawn = iso;
+    keepRoomInView(host, r0);
+  };
   ensureAdvisories().then(() => {
     if (ccGuideIso !== iso) return;
     const meta = advisoryMetaByIso();
@@ -4114,7 +4869,7 @@ function renderGuideSafety(iso) {
     const badgeCls = deCall && lvl === 1 ? "nowarn" : "advlvl" + lvl;
     // When the government issued it and when this site last read the list,
     // in the badge's tip, not a visible line (the list pages show the date:
-    // Thailand's is 7 Jul 2026). Canada's feed carries no date of its own.
+    // Thailand's is 7 Jul 2026). All three feeds date their advisories.
     const dated = [it.updated ? "Advisory dated " + fmtDay(String(it.updated).slice(0, 10)) : "",
       advisories.fetched ? (it.updated ? "fetched " : "Fetched ") + fmtDay(String(advisories.fetched).slice(0, 10)) : ""]
       .filter(Boolean).join(" · ");
@@ -4136,6 +4891,7 @@ function renderGuideSafety(iso) {
     Promise.resolve(renderWatchouts(iso)).then(() => renderGuideHealth(iso)).catch(() => {}).then(done);
   }, () => renderGuideSafetySnapshot(iso).then(() => { if (ccGuideIso === iso && !host.firstChild) host.hidden = true; done(); }))
     .catch(() => { if (ccGuideIso === iso && !host.firstChild) host.hidden = true; done(); });
+  return settled;
 }
 // Advisories didn't load: the dated badge the snippet and SSR state (the US
 // State Dept's level, or whoever filled its gap), attributed and dated, so
@@ -4371,7 +5127,7 @@ async function wikiIconic(subject, minW, minH) {
     const page = j.query && j.query.pages && Object.values(j.query.pages)[0];
     const t = page && page.thumbnail;
     const thumb = t && t.source;
-    if (!thumb || PHOTO_BAD.test(thumb)) return null;
+    if (!thumb || PHOTO_BAD.test(photoPath(thumb))) return null;
     // A lead image Wikipedia's editors chose can be a soft phone snapshot or a
     // hazy aerial (Sri Lanka's Galle Fort and Adam's Peak were). The October
     // 2026 sweep looked at every gallery photo and listed the rejects by file
@@ -4384,12 +5140,15 @@ async function wikiIconic(subject, minW, minH) {
     if ((t.width || 0) < minW && (t.height || 0) < minH) return null;
     const orig = page.original && page.original.source;
     // file = the File: page name, for the author/licence credit.
-    const p = { thumb, full: (orig && !PHOTO_BAD.test(orig)) ? orig : thumb, file: page.pageimage || "" };
+    const p = { thumb, full: (orig && !PHOTO_BAD.test(photoPath(orig))) ? orig : thumb, file: page.pageimage || "" };
     // Its shape, so a box can ask for the width it really fills (photoAt).
     if (t.width > 0 && t.height > 0) p.ar = t.width / t.height;
     // A file no wider than the 1600px asked comes back as itself, no /NNNpx-
     // to resize: w, its width, lets wmThumbAt ask for a real thumb instead.
     if (!/\/thumb\//.test(thumb)) p.w = (page.original && page.original.width) || t.width || 0;
+    // ow, the original's width whatever came back: photoAt asks a box's size
+    // up to it (the 1920px thumb is no ceiling for a 5650px file).
+    if (page.original && page.original.width > 0) p.ow = page.original.width;
     return p;
   } catch (e) { return null; }
 }
@@ -4435,9 +5194,10 @@ async function commonsPhoto(name, minW, minH) {
     // The credit came with the photo: loadPhotoCredits finds it known and
     // asks nothing more.
     _photoCredit[file] = credit;
-    const p = { thumb, full: (ii.url && !PHOTO_BAD.test(ii.url)) ? ii.url : thumb, file };
+    const p = { thumb, full: (ii.url && !PHOTO_BAD.test(photoPath(ii.url))) ? ii.url : thumb, file };
     if (ii.width > 0 && ii.height > 0) p.ar = ii.width / ii.height;
     if (!/\/thumb\//.test(thumb)) p.w = ii.width || 0;   // unscaled: as wikiIconic's
+    if (ii.width > 0) p.ow = ii.width;                    // the original's width, as wikiIconic's
     return p;
   } catch (e) { return null; }
 }
@@ -4536,11 +5296,61 @@ async function iconicPhotos(iso) {
   const settled = await Promise.all(photoSubjects(iso).map((s) =>
     wikiIconic(s).then((p) => (p ? { ...p, place: photoPlace(s) } : p))));
   const out = [], seen = new Set();
-  // An unscaled original shows as a thumb (heroThumb); the viewer links the
-  // original ("full size").
-  for (const p of settled) if (p && !seen.has(fileKey(p.full))) { seen.add(fileKey(p.full)); out.push(p.w ? { ...p, thumb: heroThumb(p.thumb, p.w) } : p); }
+  // Each keeps the API's URL and the original's width: photoAt picks the
+  // step a box needs (an unscaled original included, never sent as itself
+  // where a step serves), and the viewer links the original ("full size").
+  for (const p of settled) if (p && !seen.has(fileKey(p.full))) { seen.add(fileKey(p.full)); out.push(p); }
   if (out.length) _heroCache[iso] = out;
   return out;
+}
+// The postcard's photo (postcardHTML): the guide hero's first, through the
+// hero's own lookup (iconicPhotos, which honours photo-skip.json and keeps
+// the place each photo shows, for the alt), drawn 330px wide and 500px on a
+// 2x screen (wmThumbAt: Wikimedia's own thumbnail steps only, an unscaled
+// original too). One lookup per country a session: the same promise for
+// every caller, and the guide opened after it finds the list cached. Nothing
+// asks before a postcard is opened or about to be (a row's hover or focus).
+// A lookup that finds nothing (a failed call reads the same) resolves null,
+// and the next open asks again, up to PC_PHOTO_TRIES in all.
+const PC_PHOTO_TRIES = 3;
+const _pcPhotoP = {}, _pcPhotoDone = {}, _pcPhotoMiss = {};
+function postcardPhoto(iso) {
+  if (_pcPhotoP[iso]) return _pcPhotoP[iso];
+  const p = _pcPhotoP[iso] = Promise.resolve().then(() => iconicPhotos(iso)).then((list) => {
+    const f = list && list[0];
+    if (!f || !f.thumb) throw new Error("no photo");
+    const u1 = wmThumbAt(f.thumb, 330, f.w), u2 = wmThumbAt(f.thumb, 500, f.w);
+    const out = _pcPhotoDone[iso] = { src: u1, srcset: u1 + " 1x" + (u2 !== u1 ? ", " + u2 + " 2x" : ""),
+                                      alt: photoWhere(f, iso), file: f.file || "", credit: pcCredit(f) };
+    // The author and licence come in their own call; the ⓘ links the file
+    // page until then.
+    if (f.file) loadPhotoCredits([f]).then(() => { out.credit = pcCredit(f); pcCreditLanded(iso, out); }).catch(() => {});
+    return out;
+  }).catch(() => {
+    _pcPhotoMiss[iso] = (_pcPhotoMiss[iso] || 0) + 1;
+    if (_pcPhotoMiss[iso] < PC_PHOTO_TRIES) delete _pcPhotoP[iso];
+    return null;
+  });
+  return p;
+}
+// The photo already landed, or undefined: a redraw puts it straight back.
+function postcardPhotoNow(iso) { return _pcPhotoDone[iso]; }
+// The ⓘ on the photo: author and licence (CC BY / BY-SA ask for both, and
+// the source), the file page its link.
+function pcCredit(p) {
+  if (!p || !p.file) return null;
+  const c = _photoCredit[p.file] || {};
+  const page = /^https?:\/\//i.test(c.page || "") ? c.page
+    : "https://en.wikipedia.org/wiki/File:" + encodeURIComponent(p.file.replace(/ /g, "_"));
+  return { text: "📷 " + (c.artist || "Photo") + (c.lic ? " · " + c.lic : "") + ", via Wikimedia Commons", href: page };
+}
+// A credit that landed after its postcard opened: the open ⓘ takes it.
+function pcCreditLanded(iso, ph) {
+  document.querySelectorAll('.postcard[data-iso="' + iso + '"] .pccredit').forEach((a) => {
+    if (!ph.credit) return;
+    a.setAttribute("data-tip", ph.credit.text);
+    a.setAttribute("href", ph.credit.href);
+  });
 }
 // Every activity is a {t: title, d: description} object — the bare-string form is
 // legacy tolerance, nothing in activities.json uses it. Anything that prints one
@@ -4620,28 +5430,235 @@ function heroStep(d) {
 // Slide i at the width the hero box needs: object-fit: cover fills its
 // width, or its height times the photo's shape where that is wider (a 3:2
 // photo in a 400x300 box is drawn 450px wide). A 358px phone box used to get
-// the API's 1920px thumb.
-function heroSrc(i) {
-  const host = $("guideHero"), img = host && host.querySelector(".heroimg"), p = heroUrls[i];
-  const w = (host && host.clientWidth) || window.innerWidth;
-  return photoAt(p, Math.max(w, ((img && img.clientHeight) || 300) * (p.ar || 0)));
+// the API's 1920px thumb. mode "first": the size the page has always asked
+// first (photoAt), which the first paint keeps; otherwise the carousel's
+// sharp size ("hero").
+const heroBoxW = () => { const host = $("guideHero"); return (host && host.clientWidth) || window.innerWidth; };
+function heroDrawW(p) {
+  const host = $("guideHero"), img = host && host.querySelector(".heroimg");
+  return Math.max(heroBoxW(), ((img && img.clientHeight) || 300) * (p.ar || 0));
+}
+function heroSrc(i, mode) {
+  const p = heroUrls[i];
+  return photoAt(p, heroDrawW(p), mode || "hero", heroBoxW());
+}
+// The phone path: a screen past 2 device px per CSS px (a 3x phone) with no
+// data-saver. Its carousel used to draw 960px into 1080 device px (1.125x
+// soft, a panorama up to 1.45x); now the slide on show is drawn at its box's
+// device pixels or all of its original (photoAt "hero" at 3x): twice the
+// photo bytes or a little more (six guides at 390@3: +102% to +152% by
+// settle, the next slide warmed at its sharp size included; held sideways
+// a box past 640px stops at 1920, photoAt), the first paint and its bytes
+// as before (Doug, 2026-11-30: "Sharpen phones too first").
+const heroPhone = () => (window.devicePixelRatio || 1) > 2 && !dataLean();
+// f once the page is idle (Safari has no requestIdleCallback: 800ms).
+const whenIdle = (f) => (typeof requestIdleCallback === "function" ? requestIdleCallback(f, { timeout: 2000 }) : setTimeout(f, 800));
+// f once img's copy is decoded, ready to draw (at once without decode()).
+const imgDecoded = (img, f) => (typeof img.decode === "function" ? img.decode().then(f, f) : f());
+// f once the slide on show's copy is decoded and the page idle, if p is still on show.
+function heroIdle(img, p, f) {
+  imgDecoded(img, () => whenIdle(() => { if (img._photo === p) f(); }));
+}
+// The slide's name (alt), counter and credit go with its photo: set once
+// that is drawn (loaded and decoded, or failed for good: showHero), never
+// before. A tap onto a slide still loading used to move them at once, over
+// the slide before's photo (1.3s on a 1.6 Mbps link).
+function heroText(img, p) {
+  const host = $("guideHero");
+  if (!host || img._photo !== p || host.querySelector(".heroimg") !== img) return;
+  img._drawn = p;
+  img.alt = photoWhere(p, ccGuideIso) + " — open the photo viewer";
+  const c = host.querySelector(".herocount");
+  if (c) c.textContent = (heroIdx + 1) + " / " + heroUrls.length;
+  const cr = host.querySelector(".herocredit");
+  if (cr) cr.innerHTML = photoCreditHTML(p);
+}
+// The slide on show's sharper copy, after its first copy is in. On a
+// desktop, once it has been on screen 800ms and the next slide is warmed
+// (showHero), and only where the first copy is drawn past 1.15x at up to 2
+// device px per CSS px (a Retina desktop's 1920px in 2316 device px). On the
+// phone path, once it has decoded and the page is idle, wherever the sharp
+// size holds more of the photo, but only once the next slide, the likeliest
+// tap, is in (heroWarmNext): a tap in the first seconds on a slow link used
+// to wait 0.3-1.4s for slide 2 (main: under 10ms) while this slide's sharp
+// copy downloaded. A size that failed is never asked again (showHero);
+// failing, it tries the API's own URL, else leaves what is shown. Never
+// behind the open viewer (closeLightbox asks again), never on a lean
+// connection. A slide change cancels it (heroCancel): clicking through used
+// to pile up 3840px loads ahead of the next slide.
+// A copy swapped in (or every one failed) leaves the slide open to the next
+// ask, a bigger box's (heroRepick) or the viewer closing: only a load still
+// on its way (img._swap.im) holds it.
+function heroSharpen() {
+  const host = $("guideHero"), img = host && host.querySelector(".heroimg"), p = heroUrls[heroIdx];
+  if (!img || !p || img._photo !== p || !img._ready || (img._swap && img._swap.im) || dataLean()) return;
+  const lb = $("lightbox");
+  if (lb && !lb.hidden) return;
+  const phone = heroPhone(), bad = img._bad = img._bad || [];
+  if (phone && !heroWarmNext(img, p)) return;            // it asks again once the next slide is in
+  if (phone || heroDrawW(p) * Math.min(window.devicePixelRatio || 1, 2) > photoDetail(p, img.src) * 1.15) {
+    img._swap = photoSwap(img, p, [heroSrc(heroIdx), photoHeld(p)].filter((u) => bad.indexOf(u) < 0), img.src,
+                          () => img._photo === p, { bad });
+  }
+}
+// The phone path's next slide, the likeliest tap, warmed at the size it
+// will be shown at (its sharp size), once per slide, as soon as the slide on
+// show's first copy has loaded (showHero), not after it has decoded and the
+// page gone idle: Safari has no requestIdleCallback, so that was 800ms more
+// before a tap could be served from cache. Once it is in, or has failed (on
+// the list, img._bad: showHero never asks it again), the slide on show may
+// sharpen (heroSharpen, the page idle). Never behind the open viewer, which
+// warms its own neighbours; closing it asks again (heroSharpen). True once
+// the next slide is in (or there is none).
+function heroWarmNext(img, p) {
+  const lb = $("lightbox");
+  if (!img._warm && img._photo === p && !(lb && !lb.hidden)) {
+    const n = heroUrls.length, bad = img._bad = img._bad || [], u = n > 1 ? heroSrc((heroIdx + 1) % n) : "";
+    if (!u || bad.indexOf(u) >= 0) img._warm = "in";
+    else {
+      img._warm = "busy";
+      img._pre = { p: heroUrls[(heroIdx + 1) % n], u };    // the tap onto it shows this copy (showHero)
+      const im = new Image(), done = () => {
+        if (img._photo !== p || img._warm !== "busy") return;
+        img._warm = "in";
+        if (img._ready) whenIdle(() => heroSharpen());
+      };
+      im.onload = done;
+      im.onerror = () => { bad.push(u); done(); };
+      im.src = u;
+    }
+  }
+  return img._warm === "in";
+}
+function heroCancel(img) {
+  if (img && img._swap) { img._swap.cancel(); img._swap = null; }
+}
+// A box grown wider after its photo's copies were picked (a phone turned
+// sideways: 390@3's 360px box becomes 802px, 2406 device px, where its copy
+// holds 1280; a window loaded narrow then widened: 1280 in 1964 device px)
+// asks again, by the rules that picked them, once its width has held still
+// for REPICK_MS (a turn resizes it several times). Only a width wider than
+// when it last settled counts: a narrower one never trades a copy in for a
+// smaller one, a height change is none (iOS's URL bar on scroll), and the
+// observer's first call only notes the width. Hidden (display: none, width
+// 0), the width it comes back at is compared afresh: a turn hidden within
+// the wait still counts once shown. el._ww holds the watch, one per element.
+const REPICK_MS = 300;
+function watchWidth(el, grew) {
+  if (!el || el._ww || !window.ResizeObserver) return;
+  const s = el._ww = { w: 0, last: 0, t: 0 };
+  new ResizeObserver(() => {
+    const w = el.clientWidth;
+    if (!w) { s.last = 0; return; }            // hidden (display: none)
+    if (w === s.last) return;                  // only its height changed
+    s.last = w;
+    if (!s.w) { s.w = w; return; }             // its first width: nothing to compare with
+    clearTimeout(s.t);
+    s.t = setTimeout(() => {
+      s.t = 0;
+      const now = el.clientWidth;
+      if (!now) return;
+      const up = now > s.w;
+      s.w = now;
+      if (up) grew();
+    }, REPICK_MS);
+  }).observe(el);
+}
+// The carousel's box grown wider: the slide on show asks its size again
+// (heroSharpen: the desktop's past-1.15x rule at up to 2x; the phone path's
+// own, held at 1920 sideways, a PNG within 15%, 1920 past 12 MP, 5% short
+// allowed), swapped in when decoded (photoSwap: same <img>, same box, no
+// shift). Nothing before its first copy is in (heroSharpen waits for it),
+// on a lean connection or behind the open viewer (closing it asks). A
+// sharper copy already on its way that holds what the box now needs is left
+// to land; a smaller one is dropped for the bigger ask. Later slides ask
+// their own size when shown; the next slide's copy warmed at the old size
+// is shown on a tap, then sharpened if the box needs more (showHero).
+function heroRepick() {
+  const host = $("guideHero"), img = host && host.querySelector(".heroimg"), p = heroUrls[heroIdx], lb = $("lightbox");
+  if (!img || !p || img._photo !== p || dataLean() || (lb && !lb.hidden)) return;
+  const sw = img._swap;
+  if (sw && sw.im) {
+    if (photoDetail(p, sw.u) >= photoDetail(p, heroSrc(heroIdx))) return;
+    heroCancel(img);
+  }
+  heroSharpen();
 }
 function showHero() {
   const host = $("guideHero");
   const img = host && host.querySelector(".heroimg");
   if (!img) return;
+  watchWidth(host, heroRepick);
   const p = heroUrls[heroIdx];
-  // A size Wikimedia won't serve falls back to the API's own thumb, once.
-  img.onerror = () => { img.onerror = null; img.src = p.thumb; };
-  img.src = heroSrc(heroIdx);
-  // The next slide only, the likeliest tap: every one used to load at once.
-  if (heroUrls.length > 1) { const im = new Image(); im.src = heroSrc((heroIdx + 1) % heroUrls.length); }
-  // Named for the place on this slide, as the activity photos are.
-  img.alt = photoWhere(heroUrls[heroIdx], ccGuideIso) + " — open the photo viewer";
-  const c = host.querySelector(".herocount");
-  if (c) c.textContent = (heroIdx + 1) + " / " + heroUrls.length;
-  const cr = host.querySelector(".herocredit");
-  if (cr) cr.innerHTML = photoCreditHTML(heroUrls[heroIdx]);
+  // A redraw of the slide on show (its credit landing) reloads nothing.
+  if (img._photo !== p) {
+    img._photo = p;
+    heroCancel(img);
+    img._ready = false; img._warm = null;
+    // The phone path's first slide asks its first size, as the first paint
+    // always has; every later slide asks its sharp size at once (one load,
+    // the copy heroWarmNext warmed), never its first size and then another.
+    // Behind the open viewer (an arrow there) it asks the copy the viewer
+    // shows (lbQuick), one load for both: it used to fetch its own sharp
+    // copy nobody saw (Bulgaria's two 3840 panoramas, 2.8 MB, behind the
+    // viewer's 1280s); closing the viewer sharpens it (heroSharpen).
+    // A slide warmed before its box changed (a phone turned, a window
+    // widened: img._pre) shows that copy, in already or on its way: one
+    // load, never a second copy of it; a bigger box's size follows by the
+    // usual rules (heroSharpen), a smaller one's is never asked.
+    const phone = heroPhone(), lb = $("lightbox"), pre = img._pre && img._pre.p === p ? img._pre.u : "";
+    const want = phone && lb && !lb.hidden && !lbSingle ? lbQuick(heroIdx)
+      : img._shown && pre && (img._bad || []).indexOf(pre) < 0 ? pre : heroSrc(heroIdx, phone && img._shown ? "hero" : "first");
+    img._shown = true;
+    // A size Wikimedia won't serve falls back to the API's own thumb (an
+    // unscaled original's held step: never a raw file past 960px), then the
+    // first size; a size that failed here, in heroSharpen or in a warm load
+    // (img._bad) is never asked again.
+    const bad = img._bad = img._bad || [];
+    const alt = [want, photoHeld(p), heroSrc(heroIdx, "first")].filter((u, k, a) => u && a.indexOf(u) === k && bad.indexOf(u) < 0);
+    const src = alt.shift() || photoHeld(p);
+    const drawn = () => heroText(img, p);
+    img.onerror = () => {
+      bad.push(img.getAttribute("src"));       // the URL as asked, as the lists hold it (img.src is serialised)
+      const u = alt.shift();
+      if (u) img.src = u; else { img.onerror = null; drawn(); }
+    };
+    if (phone) {
+      // Once this one has loaded, the next slide (heroWarmNext); once this
+      // one has decoded, the page is idle and the next slide is in, its
+      // sharp copy (heroSharpen), decoded itself before it is swapped in.
+      // Nothing loads beside the first paint.
+      img.onload = () => {
+        img.onload = null;
+        imgDecoded(img, drawn);
+        heroWarmNext(img, p);
+        heroIdle(img, p, () => { img._ready = true; heroSharpen(); });
+      };
+      img.src = src;
+    } else {
+      // The first paint loads what it always has (1920px at most, the box's
+      // width at up to 2x); a Retina screen's box then gets the size it
+      // needs, up to the original's width (3840px for a 1158px box at 2x),
+      // swapped in when loaded (heroSharpen). The frame is a fixed 300px
+      // (220px) object-fit: cover box, so nothing moves.
+      let wait = 3;      // the first copy in, 800ms on screen, the next slide warmed
+      const go = () => { if (--wait === 0 && img._photo === p) { img._ready = true; heroSharpen(); } };
+      img.onload = () => { img.onload = null; imgDecoded(img, drawn); go(); setTimeout(go, 800); };
+      img.src = src;
+      // The next slide only, the likeliest tap, at its first size: every one
+      // used to load at once.
+      if (heroUrls.length > 1) {
+        const n = heroUrls.length, u = heroSrc((heroIdx + 1) % n, "first"), im = new Image();
+        im.onload = im.onerror = go;
+        img._pre = { p: heroUrls[(heroIdx + 1) % n], u };     // the tap onto it shows this copy
+        im.src = u;
+      } else go();
+    }
+  }
+  // Named for the place on this slide, as the activity photos are, with its
+  // counter and credit: now if its copy is drawn (a redraw, its credit
+  // landing) or already in (a warmed slide), else once it is (heroText).
+  if (img._drawn === p || (img.complete && img.naturalWidth > 0)) heroText(img, p);
 }
 
 // ---- lightbox: click a guide photo to view it full-screen ------------------
@@ -4688,14 +5705,19 @@ function lbTakeFocus(lb) {
 function syncLightboxCredit() {
   const lb = $("lightbox");
   const cr = lb && !lb.hidden && lb.querySelector(".lbcredit");
-  const p = lbSingle || heroUrls[heroIdx];
+  const p = lbSingle || (lb && lb._drawn);          // the carousel's: the photo drawn (syncLightbox)
   if (cr) cr.innerHTML = photoCreditHTML(p) + (p && p.full && /^https:\/\//.test(p.full)
     ? ' · <a href="' + esc(p.full) + '" target="_blank" rel="noopener">full size ↗</a>' : "");
 }
 function openLightbox() {
   if (!heroUrls.length) return;
+  // The carousel behind the viewer stops sharpening (its cover crop can need
+  // more than the viewer does); closeLightbox picks it up again.
+  const host = $("guideHero");
+  heroCancel(host && host.querySelector(".heroimg"));
   const lb = ensureLightbox();
   lb.hidden = false;
+  watchWidth(lb.querySelector(".lbimg"), lbRepick);
   document.body.style.overflow = "hidden";
   document.addEventListener("keydown", lbKey);
   lbTakeFocus(lb);
@@ -4704,23 +5726,31 @@ function openLightbox() {
 // One-off viewer for a single photo (activity thumbnails) — same lightbox,
 // no carousel nav; lbSingle guards the arrow keys from stepping the hero.
 let lbSingle = null;
-function openLightboxSingle(photo) {
+function openLightboxSingle(photo, have) {
   lbSingle = photo;
+  const host = $("guideHero");
+  heroCancel(host && host.querySelector(".heroimg"));     // as openLightbox: nothing loads behind the viewer
   const lb = ensureLightbox();
   lb.hidden = false;
+  watchWidth(lb.querySelector(".lbimg"), lbRepick);
   document.body.style.overflow = "hidden";
   document.addEventListener("keydown", lbKey);
   const img = lb.querySelector(".lbimg");
-  // The row's own small thumb at once (already loaded), then the screen's
-  // size: never the original.
-  const small = wmThumbAt(photo.thumb, 330, photo.w), want = viewerSrc(photo);
+  // The row's own small thumb at once (have: already loaded), then the
+  // screen's size, up to the original's width; if that fails to load, the
+  // API's own URL (its 1920px thumb, or a small original) rather than the
+  // thumb left on screen. A 5-10 MB original only ever by its link. lbFit
+  // sizes the box for the sharp copy, so the thumb fills it and nothing
+  // jumps when that lands.
+  const small = have || wmThumbAt(photo.thumb, 330, photo.w);
   img.alt = photo.place ? photoWhere(photo, ccGuideIso) : "";
+  lbFit(img, photo);
+  lbFallback(img, photo);
+  img.onload = null;
   img.src = small;
-  if (want !== small) {
-    const hi = new Image();
-    hi.onload = () => { if (!lb.hidden && lbSingle === photo) img.src = want; };
-    hi.src = want;
-  }
+  if (lb._swap) lb._swap.cancel();
+  lb._sbad = [];                                           // its sizes that failed, this open (lbRepick skips them)
+  lb._swap = photoSwap(img, photo, [viewerSrc(photo), photoHeld(photo)], small, () => !lb.hidden && lbSingle === photo, { bad: lb._sbad });
   lb.querySelector(".lbcount").textContent = "";
   lb.querySelectorAll(".lbnav").forEach((b) => { b.style.display = "none"; });
   lbTakeFocus(lb);
@@ -4738,30 +5768,101 @@ function closeLightbox() {
   if (lb && lb._inerted) { lb._inerted.forEach((el) => { el.inert = false; }); lb._inerted = null; }
   if (wasOpen && lbOpener && lbOpener.isConnected) lbOpener.focus();
   lbOpener = null;
+  if (lb && lb._swap) { lb._swap.cancel(); lb._swap = null; }
+  if (lb) { const im = lb.querySelector(".lbimg"); im.onerror = im.onload = null; }
+  heroSharpen();
+}
+// The viewer's own copy, if it fails to load (an arrow's warmed copy that
+// never came), shows the API's own URL instead (photoHeld, always served),
+// once: never a broken image. A sharper copy that fails has its own
+// fallbacks (photoSwap) and otherwise leaves what is shown.
+function lbFallback(img, p, drawn) {
+  const held = photoHeld(p), fail = () => { img.onerror = null; if (drawn) drawn(); };
+  img.onerror = () => { if (held && img.src !== held) { img.onerror = fail; img.src = held; } else fail(); };
+}
+// The viewer's quick copy of slide i, what an arrow shows at once: the size
+// the carousel shows it at (its first size; on the phone path its sharp
+// one), or the viewer's own size where that is smaller. A portrait's cover
+// crop wants 1920px across where the viewer needs 960 (Cologne Cathedral:
+// 1.9 MB against 0.5 MB): an arrow onto it used to wait a second for the
+// bigger file on a 10 Mbps link.
+function lbQuick(i) {
+  const p = heroUrls[i], a = heroSrc(i, heroPhone() ? "hero" : "first"), b = viewerSrc(p);
+  return photoDetail(p, b) < photoDetail(p, a) ? b : a;
 }
 function syncLightbox() {
   const lb = $("lightbox");
   if (!lb || lb.hidden) return;
   const img = lb.querySelector(".lbimg");
   const idx = heroIdx, ph = heroUrls[idx];
-  // The carousel's copy first (loaded, or loading), then the screen's size —
-  // the original went with it, and so did preloading all six originals.
-  const have = heroSrc(idx), want = viewerSrc(ph);
-  img.alt = photoWhere(ph, ccGuideIso);
+  // The carousel's copy first if it is in (its sharp one once swapped in) or
+  // on its way and no bigger, else the copy an arrow warmed (lbQuick), then
+  // the screen's size up to the original's width, the API's own URL if that
+  // fails — the original went with it, and so did preloading all six
+  // originals.
+  const host = $("guideHero"), hero = host && host.querySelector(".heroimg");
+  const cur = hero && hero._photo === ph && hero.src, quick = lbQuick(idx);
+  // A size that failed (the carousel's list, img._bad) is never asked again.
+  const bad = hero ? (hero._bad = hero._bad || []) : [];
+  let have = cur && ((hero.complete && hero.naturalWidth > 0) || photoDetail(ph, cur) <= photoDetail(ph, quick)) ? cur : quick;
+  if (bad.indexOf(have) >= 0) have = photoHeld(ph);
+  // Its name, counter and credit once its copy is drawn (now if already in),
+  // as the carousel's (heroText): an arrow onto a copy still loading used to
+  // move them over the photo before.
+  const drawn = () => {
+    if (lb.hidden || lbSingle || heroIdx !== idx) return;
+    lb._drawn = ph;
+    img.alt = photoWhere(ph, ccGuideIso);
+    lb.querySelector(".lbcount").textContent = (idx + 1) + " / " + heroUrls.length;
+    syncLightboxCredit();
+  };
+  lbFit(img, ph);
+  lbFallback(img, ph, drawn);
+  img.onload = () => { img.onload = null; imgDecoded(img, drawn); };
   img.src = have;
-  if (want !== have) {
-    const hi = new Image();
-    hi.onload = () => { if (!lb.hidden && heroIdx === idx) img.src = want; };
-    hi.src = want;
-  }
-  // Its two neighbours, the photos one arrow away.
+  if (img.complete && img.naturalWidth > 0) drawn();
+  if (lb._swap) lb._swap.cancel();
+  lb._swap = photoSwap(img, ph, [viewerSrc(ph), photoHeld(ph)].filter((u) => bad.indexOf(u) < 0), have,
+                       () => !lb.hidden && !lbSingle && heroIdx === idx, { bad });
+  // Its two neighbours, the photos one arrow away, at the copy an arrow shows
+  // at once (lbQuick), not the viewer's full size: a 3840px pair for every
+  // slide opened would be 4-6 MB nobody might look at.
   if (heroUrls.length > 1) for (const d of [1, -1]) {
-    const im = new Image(); im.src = viewerSrc(heroUrls[(idx + d + heroUrls.length) % heroUrls.length]);
+    const u = lbQuick((idx + d + heroUrls.length) % heroUrls.length);
+    if (bad.indexOf(u) >= 0) continue;
+    const im = new Image(); im.onerror = () => bad.push(u); im.src = u;
   }
-  lb.querySelector(".lbcount").textContent = (idx + 1) + " / " + heroUrls.length;
   const multi = heroUrls.length > 1;
   lb.querySelectorAll(".lbnav").forEach((b) => { b.style.display = multi ? "" : "none"; });
-  syncLightboxCredit();
+}
+// The open viewer's photo drawn wider (watchWidth on .lbimg, the box lbFit
+// gives it: min(94vw, 90vh x its shape, its original)): a phone turned
+// either way, a window widened, or made taller for a photo its height
+// holds (a portrait turned upright: Elizabeth Tower from 196 CSS px to 367,
+// its 960 to 1280; watching #lightbox, the screen, saw only a wider
+// screen). The photo on show asks the screen's size again, up to the
+// original's width, swapped in when decoded, only where it holds more of the
+// photo than the copy shown (photoSwap). Never on a lean connection; a size
+// that failed is never asked again (the carousel's list, or a single
+// photo's for this open); a copy on its way that holds as much is left to
+// land. The carousel behind it waits for the viewer to close (heroSharpen).
+function lbRepick() {
+  const lb = $("lightbox");
+  if (!lb || lb.hidden || dataLean()) return;
+  const img = lb.querySelector(".lbimg"), have = img.getAttribute("src"), one = lbSingle, idx = heroIdx;
+  const ph = one || heroUrls[idx];
+  if (!ph || !have) return;
+  const host = $("guideHero"), hero = host && host.querySelector(".heroimg");
+  const bad = one ? (lb._sbad = lb._sbad || []) : hero ? (hero._bad = hero._bad || []) : [];
+  const urls = [viewerSrc(ph), photoHeld(ph)].filter((u) => bad.indexOf(u) < 0);
+  if (!urls.length) return;
+  const sw = lb._swap;
+  if (sw && sw.im) {
+    if (photoDetail(ph, sw.u) >= photoDetail(ph, urls[0])) return;
+    sw.cancel();
+  }
+  lb._swap = photoSwap(img, ph, urls, have, one ? () => !lb.hidden && lbSingle === one
+                                                 : () => !lb.hidden && !lbSingle && heroIdx === idx, { bad });
 }
 function lbKey(e) {
   if (e.key === "Escape") closeLightbox();
@@ -4787,33 +5888,175 @@ const fileKey = (u) => {
 // so an 84px slot hotlinked a 1920px original — gets its /thumb/ form, but
 // only narrower than the original (origW, the API's; unknown: kept as it is),
 // and only for a raster file whose thumb keeps its name (an .svg's is a .png;
-// a name past 160 bytes becomes "thumbnail.jpg").
-function wmThumbAt(url, w, origW) {
-  const t = /^(.*\/thumb\/.+\/)(\d+)(px-[^/?]+(?:\?.*)?)$/.exec(url || "");
-  if (t) return w < +t[2] ? t[1] + w + t[3] : url;
-  const o = /^(https:\/\/(?:upload|thumb)\.wikimedia\.org\/wikipedia\/[^/]+\/)([0-9a-f]\/[0-9a-f]{2}\/)([^/?]+\.(?:jpe?g|png|gif|webp))(\?.*)?$/i.exec(url || "");
-  if (!o || !(w > 0 && origW > w)) return url;
+// a name past 160 bytes becomes "thumbnail.jpg"). grow (photoAt's, which
+// knows the original's width): a thumb may get a wider step too, and an
+// original a step at or above its own width — Wikimedia serves a step past a
+// file's width scaled up (a 2000px file at 3840px, an 800px one at 960px:
+// 200s, 2026-11-29), all of the file's detail at a bounded JPEG size. A
+// TIFF's thumbs are named lossy-page1-<w>px-…: the prefix stays. A thumb
+// keeps its host and its utm_* tail; an original's /thumb/ form goes on
+// thumb.wikimedia.org, where MediaWiki has served every thumb since
+// September 2026 (T427465), tail kept: upload.wikimedia.org's thumbs lost
+// their rate-limit exception on 2026-11-23 ("nearly all hotlinks") and come
+// from a colder cache there (the same 960px Juba bridge: a miss on upload,
+// a hit on thumb, the same bytes). An original itself stays on upload (the
+// thumb host answers one with a 301 to Commons' front page).
+function wmThumbAt(url, w, origW, grow) {
+  const t = /^(.*\/thumb\/.+\/(?:lossy-|lossless-)?(?:page\d+-)?)(\d+)(px-[^/?]+(?:\?.*)?)$/.exec(url || "");
+  if (t) return (grow ? w > 0 && w !== +t[2] : w < +t[2]) ? t[1] + w + t[3] : url;
+  const o = /^https:\/\/(?:upload|thumb)\.wikimedia\.org(\/wikipedia\/[^/]+\/)([0-9a-f]\/[0-9a-f]{2}\/)([^/?]+\.(?:jpe?g|png|gif|webp))(\?.*)?$/i.exec(url || "");
+  if (!o || !(w > 0 && (grow ? origW > 0 : origW > w))) return url;
   try { if (new TextEncoder().encode(decodeURIComponent(o[3])).length > 160) return url; } catch (e) { return url; }
-  return o[1] + "thumb/" + o[2] + o[3] + "/" + w + "px-" + o[3] + (o[4] || "");
+  return "https://thumb.wikimedia.org" + o[1] + "thumb/" + o[2] + o[3] + "/" + w + "px-" + o[3] + (o[4] || "");
 }
-// A photo ({thumb, w?, ar?}) at the width a box draws it, cssW CSS pixels, at
-// up to 2 device pixels per CSS pixel, rounded up to a thumbnail step
-// (wmThumbAt keeps the thumb it has when that is narrower already). 2x, not a
-// 3x phone's 3: 1920px for a 358px box is what this replaced.
-const PHOTO_STEPS = [500, 960, 1280, 1920];
-function photoAt(p, cssW) {
-  const need = (cssW || 0) * Math.min(window.devicePixelRatio || 1, 2);
-  return wmThumbAt(p.thumb, PHOTO_STEPS.find((s) => s >= need) || 1920, p.w);
+// The original file's width: ow (wikiIconic, commonsPhoto), or w for one the
+// API handed back unscaled; 0 when unknown.
+const photoOW = (p) => (p && (p.ow || p.w)) || 0;
+// The API's own URL, always served: its 1920px thumb, or for a file it handed
+// back unscaled, that file's widest step below its width down to 960 (what
+// the carousel's thumb was held at; a file of 960px or less as itself). The
+// carousel's first paint starts from it and every failed load falls back to
+// it, so a raw original past 960px (Madagascar's 1916px lemur is 6.8 MB) is
+// never loaded where a step serves.
+const photoHeld = (p) => (p.w ? wmThumbAt(p.thumb, [1280, 960].find((s) => s < p.w) || 0, p.w) : p.thumb);
+// A PNG or GIF: Wikimedia keeps its thumbs lossless, so a 3840px step is
+// 7-18 MB (Helsinki Cathedral's 11.8 MB; a 2480px canal scene's 18 MB, 1.9x
+// its own file). photoAt holds these at 1920 and never scales one up.
+const photoLossless = (p) => /\.(?:png|gif)$/i.test(String((p && (p.file || p.full || p.thumb)) || "").split("?")[0]);
+// The carousel's sharp copy stops at 1920 past this many pixels: a portrait
+// or square at 3840 is 15-30 MP (Elizabeth Tower 3840x6835, ~100 MB decoded)
+// for a 300px strip that crops away 85% of it. The viewer is not capped.
+const PHOTO_HERO_MP = 12e6;
+// A photo ({thumb, ow?, w?, ar?}) at the width a box draws it, cssW CSS
+// pixels: its device pixels (up to 3 per CSS pixel; 4 for the carousel's
+// sharp copy past 2x) up to the original's width, rounded up to a
+// thumbnail step. A step past the original carries
+// all of it (wmThumbAt grow). 1920 rather than 3840 when 1920 is sharp for
+// the box anyway (within 10% of its need, whatever the file's width: a
+// Canada panorama on a 3x phone needs 1966) or holds all but 5% of a smaller
+// file: 4x the bytes for next to nothing (a 2000px file stops at 1920, a
+// 2112px one in a 2316px box gets 3840). A PNG or GIF stops at 1920 and is
+// never scaled up (photoLossless). With no known original it never goes past
+// the thumb the API gave. The photo viewer, a Retina laptop's 1158px carousel
+// (2316 device px) and a 3x phone's (1080) all used to stop at 1920px and 2x,
+// and a 961-1920px original at 960 or 1280px.
+// mode "first": the size the page has always asked first, for the carousel's
+// first paint and the slides it warms: the box at up to 2x, 1920px at most,
+// an unscaled original held at its widest step below, down to 960
+// (photoHeld); a Retina box's sharper copy follows (heroSharpen), so the
+// first paint loads no more than it did. "hero": that sharper copy, held at
+// 1920 past PHOTO_HERO_MP. Past 2x (a phone's carousel) it holds the box's
+// device pixels or all of the file, give or take 5%: Peyto Lake on a 3x
+// phone (1966 device px) stays at 1920, 97.7% of it, where 3840 was +1.1 MB
+// on every load of Canada's guide (3840 at 3.5x: 2293). A PNG or GIF there
+// takes the first step within 15% of the box (a step of one costs 5-10x a
+// JPEG's): Helsinki Cathedral's 960 in 1080 device px, where its 1280 was
+// +1.4 MB; a 2.05 panorama (1356) 1280, not a 1920 of several MB. A box
+// (boxW, the carousel's CSS px across) wider than PHOTO_WIDE_BOX there, a
+// phone held sideways (844@3: 802px, 2406 device px), stops at 1920: its
+// 3840s were 3.6-3.8x main's photo bytes, where Doug approved about
+// +80-96%, measured on phones held upright (2026-11-30).
+const PHOTO_STEPS = [500, 960, 1280, 1920, 3840], PHOTO_WIDE_BOX = 640;
+function photoAt(p, cssW, mode, boxW) {
+  const dpr = window.devicePixelRatio || 1, ow = photoOW(p);
+  if (mode === "first") {
+    const need2 = (cssW || 0) * Math.min(dpr, 2);
+    return wmThumbAt(photoHeld(p), PHOTO_STEPS.find((s) => s >= need2 && s <= 1920) || 1920, p.w);
+  }
+  // Past 2x the carousel's sharp copy counts every device pixel (a 3.5x
+  // phone's 412px box is 1442, not 3x's 1236), up to 4 per CSS pixel.
+  const need = (cssW || 0) * (mode === "hero" && dpr > 2 ? Math.min(dpr, 4) : Math.min(dpr, 3));
+  if (!ow) return wmThumbAt(p.thumb, PHOTO_STEPS.find((s) => s >= need) || 1920, 0);
+  const target = Math.min(need, ow), phone = mode === "hero" && dpr > 2;
+  let step = PHOTO_STEPS.find((s) => s >= (phone && photoLossless(p) ? target / 1.15 : target)) || 3840;
+  if (step === 3840 && (phone ? 1920 * 1.05 >= target : (1920 * 1.1 >= need || (ow < 3840 && 1920 * 1.05 >= target)))) step = 1920;
+  if (step === 3840 && mode === "hero" && 3840 * 3840 / (p.ar || 1.5) > PHOTO_HERO_MP) step = 1920;
+  if (step === 3840 && phone && boxW > PHOTO_WIDE_BOX) step = 1920;
+  if (photoLossless(p)) return wmThumbAt(p.thumb, Math.min(step, 1920), ow);
+  return wmThumbAt(p.thumb, step, ow, true);
 }
 // The viewer's size for a photo: .lbimg is contained in 94vw x 90vh.
 function viewerSrc(p) {
   const W = window.innerWidth * 0.94, H = window.innerHeight * 0.9;
   return photoAt(p, p.ar ? Math.min(W, H * p.ar) : W);
 }
-// The hero's size for an original under the 1600px asked: the widest step
-// below it, down to 960 (smaller ones stay as they are, at most 960px).
-const heroThumb = (url, origW) => wmThumbAt(url, [1280, 960].find((s) => s < origW) || 0, origW);
+// How many of the original's pixels across a photo URL holds: its step, or
+// the original's width when the step is past it (or it is the original).
+function photoDetail(p, u) {
+  const m = /\/(?:lossy-|lossless-)?(?:page\d+-)?(\d+)px-[^/?]*(?:\?.*)?$/.exec(u || ""), ow = photoOW(p);
+  return m ? (ow ? Math.min(+m[1], ow) : +m[1]) : (ow || Infinity);
+}
+// img on screen (have) swaps to urls[0] once it has loaded and decoded (so
+// the swap never flashes), while still() holds; the rest are fallbacks,
+// asked only if it fails, and if every one fails what is shown stays. When
+// urls[0] holds no more of the photo than have, nothing at all is asked: a
+// box already sharp loads nothing, and a fallback (an unscaled original,
+// say) is never the upgrade. A URL that fails is pushed to opt.bad.
+// Returns a handle whose cancel() drops the load in flight (null if none);
+// im is that load (null once it has landed, failed for good or been
+// cancelled) and u the URL it asks.
+function photoSwap(img, p, urls, have, still, opt) {
+  const bad = opt && opt.bad;
+  const base = photoDetail(p, have), want = urls[0];
+  if (!want || want === have || photoDetail(p, want) <= base) return null;
+  const todo = [want].concat(urls.slice(1).filter((u, i, a) =>
+    u && u !== have && u !== want && a.indexOf(u) === i && photoDetail(p, u) > base));
+  const ctl = { im: null, u: "", cancel() {
+    const im = ctl.im; ctl.im = null;
+    if (im) { im.onload = im.onerror = null; im.src = ""; }
+  } };
+  const next = (i) => {
+    if (i >= todo.length) { ctl.im = null; return; }
+    const im = ctl.im = new Image();
+    ctl.u = todo[i];
+    // Never over a copy that holds more: the viewer's fallback (lbFallback)
+    // can draw the API's 1920 while a 960 started from the row's 330 is on
+    // its way (that 330 failed: 330, 1920, then 960 on screen).
+    const show = () => {
+      if (ctl.im !== im) return;
+      ctl.im = null;
+      if (still() && photoDetail(p, todo[i]) > photoDetail(p, img.getAttribute("src"))) img.src = todo[i];
+    };
+    im.onload = () => { if (typeof im.decode === "function") im.decode().then(show, show); else show(); };
+    im.onerror = () => { if (ctl.im !== im) return; if (bad) bad.push(todo[i]); next(i + 1); };
+    im.src = todo[i];
+  };
+  next(0);
+  return ctl;
+}
+// The viewer's box, set before anything is drawn in it: the photo's shape,
+// contained in 94vw x 90vh and never wider than its original (a small file's
+// step past its width, wmThumbAt grow, shows at the file's own size). The
+// row's 330px thumb or the carousel's copy fills the box the sharp copy will,
+// so nothing jumps when that lands (it used to grow from 330x220, a layout
+// shift once it landed past the click's 500ms).
+function lbFit(img, p) {
+  const ow = photoOW(p), ar = p.ar || 0;
+  img.style.maxWidth = ow ? "min(94vw, " + ow + "px)" : "";
+  img.style.width = ar ? "min(94vw, " + (90 * ar).toFixed(3) + "vh" + (ow ? ", " + ow + "px" : "") + ")" : "";
+  img.style.aspectRatio = ar ? String(ar) : "";
+}
+// The reader would rather spend less data: Save-Data on, or a connection the
+// browser rates slow-2g, 2g or 3g. No sharper carousel copy after the first,
+// and a phone's carousel stays as it was (heroPhone). A browser with no
+// navigator.connection (Safari) is never lean.
+const dataLean = () => {
+  const c = navigator.connection;
+  return !!(c && (c.saveData || /^(?:slow-2g|2g|3g)$/.test(c.effectiveType || "")));
+};
+// A things-to-do row's thumb: 330px covers its 84x58 slot (68x50 on a phone)
+// at 3x for most shapes; a panorama, which object-fit: cover draws wider than
+// the slot, gets 500 where it needs more than 330 device px.
+function actThumbSrc(p) {
+  const phone = (window.innerWidth || 0) <= 560, sw = phone ? 68 : 84, sh = phone ? 50 : 58;
+  const need = Math.max(sw, sh * (p.ar || 0)) * Math.min(window.devicePixelRatio || 1, 3);
+  return wmThumbAt(p.thumb, need > 330 ? 500 : 330, p.w);
+}
 // Reject non-scenic files (flags, coats of arms, maps, diagrams) by filename.
+// Tested on the URL without its query (photoPath): the APIs tag every image
+// URL utm_source=<the wiki asked>&utm_campaign=…&utm_content=…, and a tail
+// naming www.wikidata.org or a new campaign would match it.
+const photoPath = (u) => String(u || "").split("?")[0];
 const PHOTO_BAD = /map|flag|locator|coat|orthographic|projection|seal|logo|icon|diagram|\.svg|location|adm[_ ]|administrative|emblem|wikidata|collage|montage/i;
 // The licences a pinned Commons file (commonsPhoto) may carry: CC BY and
 // CC BY-SA in any version or port, which the credit line's author + licence +
@@ -5347,7 +6590,8 @@ function renderAdvisories() {
   const rkLabel = $("riskLabel");
   if (rkLabel) { rkLabel.textContent = usMine || caOwn ? "Risks" : "Risks · US"; nameSortBtn(rkLabel.closest(".sortbtn")); }
   const riskInfo = $("riskInfo");
-  const usWhy = "the reasons the U.S. State Department gives for its level — its own “due to crime, terrorism…” line — "
+  const usWhy = "the reasons the U.S. State Department gives for its level — its own “due to crime, terrorism…” line, "
+    + "or its section headings where it gives none — "
     + "as short labels; “Other” is a reason no label fits (the tip quotes the sentence).";
   if (riskInfo) riskInfo.dataset.tip = usMine ? "T" + usWhy.slice(1)
     : caOwn ? "The reasons Global Affairs Canada gives for its level — its own lead sentence on each country's page — "
@@ -5418,7 +6662,9 @@ function renderAdvisories() {
     // reasons, one quiet phrase: "normal precautions" at Level 1 (the
     // advisory's full phrase repeated the pill down 83 rows), the level's own
     // words above it, or "no US advisory" where the US rates none. Beside
-    // another government's pill, each says it's the US's.
+    // another government's pill, each says it's the US's. Reasons that are
+    // all section headings (Mali: risks_from) name where they come from
+    // instead: the summary names none of them.
     const u = usItem(it);
     const usPre = usMine ? "" : "US: ";
     const uTip = u && u.summary ? "Per the U.S. State Department: “" + u.summary + "”"
@@ -5429,7 +6675,8 @@ function renderAdvisories() {
       : caMine && !health && !healthFailed ? '<span class="muted">…</span>'
       : it._rk
       ? `<span class="rkwrap" data-tip="${esc(it._rk.join(" · ") + " — per the U.S. State Department"
-          + (u && u.summary ? ": “" + u.summary + "”" : ""))}" title="">${usMine ? "" : '<span class="rkus">US</span>'}${chipsHTML(it._rk, null, true)}</span>`
+          + (u && u.risks_from === "headings" ? ": the section headings of its advisory"
+            : u && u.summary ? ": “" + u.summary + "”" : ""))}" title="">${usMine ? "" : '<span class="rkus">US</span>'}${chipsHTML(it._rk, null, true)}</span>`
       : !usLoaded && _advWait.usFailed ? `<span class="sftext" data-tip="The U.S. reasons couldn't be loaded — try again later." title="">—</span>`
       : !usLoaded ? '<span class="muted">…</span>'
       : !u ? `<span class="sftext">${usMine ? "no US advisory" : "US: no advisory"}</span>`
@@ -6495,7 +7742,7 @@ function setHomeCur(code, manual, viewOnly) {
   // an open guide must not keep showing the previous one (the fare chart's
   // display currency falls back to homeBase when unpinned; its fetch is
   // cached, so this only re-runs the conversion).
-  if (changed && ccGuideIso) { renderGuideFx(ccGuideIso); renderGuideFares(ccGuideIso); }
+  if (changed && ccGuideIso) guideFareRedraw(ccGuideIso, true);
   syncSubCur();   // newsletter currency pickers the reader hasn't touched follow it
 }
 
@@ -6598,7 +7845,11 @@ function valueScores(iso, month, advMap, fares, anchorPl) {
   // raw: the score before rounding, for ties only (rankValue). Two countries
   // shown at 91 fell back to list order: Argentina (91.00) sat above Morocco
   // (91.25) in Any time. picks.py _score keeps it too.
-  return { iso, name: (cl && cl.name) || (ppp[iso] && ppp[iso].name) || iso, raw: den ? num / den : 0,
+  // name: picks.py _score's, NAME_FIX first. A tie breaks on it, and Top
+  // Picks named its rows from the map data ("Dominican Rep.", "Congo") where
+  // the served table, the newsletter and every guide say Dominican Republic
+  // and Republic of the Congo, so the Republic of the Congo tied among the C's.
+  return { iso, name: NAME_FIX[iso] || (cl && cl.name) || (ppp[iso] && ppp[iso].name) || iso, raw: den ? num / den : 0,
            afford: comps.afford, safe: comps.safe, wx: wxKnown ? comps.wx : null,
            fly: comps.fly, fare, fareEst, fareMin, fareBase, dealRatio, flyBasis, advLvl, value,
            // Which dimensions this score is actually built on. A country with
@@ -6652,8 +7903,9 @@ function countryCentroids() {
     return inn;
   };
   for (const f of worldGeo.features) {
-    // The Northern Ireland subdivision carries iso "GB" (clicking it toggles
-    // the whole-UK mark) — don't let it overwrite the real UK centroid.
+    // A subdivision carrying its country's iso (Northern Ireland's, iso "GB",
+    // was the last; out since 2026-11-29) must not overwrite the country's
+    // centroid.
     if (f.properties.sub && f.properties.iso === f.properties.sub) continue;
     // Area centroid of the LARGEST ring (the mainland). A plain vertex
     // average gets dragged toward vertex-dense coastlines — the US pin used
@@ -6733,6 +7985,535 @@ function distKm(a, b) {
     Math.cos(a[1] * toR) * Math.cos(b[1] * toR) * Math.sin(dLon / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(s));
 }
+
+// ---- small globes (round 16) -------------------------------------------------
+// The site's own little Earths: the Top Picks postcard's badge and the Trip
+// route. The Wander List spin globe's look (land rgb(96,212,138), ocean
+// rgb(38,122,202), lit from the upper left, halo, limb, gloss, rim), but its
+// own code on world.geojson's countries, so it can centre on any longitude
+// and latitude, at any size, and colour a country. It shares nothing with
+// the spin globe (drawGlobe/sphereCache/landMask): those land rings put 58 of
+// 226 centroids in the sea, and that cache has one slot and a fixed tilt.
+// Per pixel: inverse orthographic onto an equirectangular country-id mask.
+const GM_W = 1024, GM_H = 512;            // GM_W stays a power of two (wrap via &)
+const G_RAD = Math.PI / 180;
+const G_LAND = [96, 212, 138], G_OCEAN = [38, 122, 202], G_HL = [10, 125, 40];   // G_HL: the site green
+let _gMask = null;
+// The country under each pixel centre of a 1024x512 lon/lat grid: feature
+// index + 1 (0 = sea), isoAt[id] its iso (the UK's feature covers Northern
+// Ireland). Built once, by an even-odd scanline fill per polygon (holes stay
+// sea; a later feature, a microstate, wins over an earlier one). Null until
+// world.geojson is in.
+function globeMask() {
+  if (_gMask || !worldGeo) return _gMask;
+  const W = GM_W, H = GM_H, ids = new Uint8Array(W * H), isoAt = [""];
+  worldGeo.features.forEach((f, fi) => {
+    const id = fi + 1;
+    isoAt.push(String(f.properties.iso || ""));
+    if (id > 255 || !f.geometry) return;
+    const polys = f.geometry.type === "MultiPolygon" ? f.geometry.coordinates : [f.geometry.coordinates];
+    for (const poly of polys) {
+      const rings = poly.map((ring) => ring.map((p) => [(p[0] + 180) / 360 * W, (90 - p[1]) / 180 * H]));
+      let ymin = Infinity, ymax = -Infinity;
+      for (const ring of rings) for (const p of ring) { if (p[1] < ymin) ymin = p[1]; if (p[1] > ymax) ymax = p[1]; }
+      // rows whose centre (r + 0.5) lies in [ymin, ymax)
+      const rA = Math.max(0, Math.ceil(ymin - 0.5)), rB = Math.min(H - 1, Math.ceil(ymax - 0.5) - 1);
+      if (rB < rA) continue;
+      const rows = [];
+      for (let r = rA; r <= rB; r++) rows.push([]);
+      for (const ring of rings) {
+        for (let i = 0, n = ring.length; i < n; i++) {
+          const a = ring[i], b = ring[(i + 1) % n];
+          if (a[1] === b[1]) continue;
+          const lo = a[1] < b[1] ? a : b, hi = a[1] < b[1] ? b : a, k = (hi[0] - lo[0]) / (hi[1] - lo[1]);
+          const s = Math.max(rA, Math.ceil(lo[1] - 0.5)), e = Math.min(rB, Math.ceil(hi[1] - 0.5) - 1);
+          for (let r = s; r <= e; r++) rows[r - rA].push(lo[0] + (r + 0.5 - lo[1]) * k);
+        }
+      }
+      for (let r = rA; r <= rB; r++) {
+        const xs = rows[r - rA];
+        if (xs.length < 2) continue;
+        xs.sort((p, q) => p - q);
+        for (let k = 0; k + 1 < xs.length; k += 2) {
+          const xa = Math.max(0, Math.ceil(xs[k] - 0.5)), xb = Math.min(W - 1, Math.ceil(xs[k + 1] - 0.5) - 1);
+          for (let x = xa, o = r * W + xa; x <= xb; x++, o++) ids[o] = id;
+        }
+      }
+    }
+  });
+  _gMask = { w: W, h: H, ids, isoAt };
+  return _gMask;
+}
+
+// Orthographic projection, centred on view {lon, lat}, radius r (CSS px)
+// around (cx, cy): [x, y, visible] (visible: on the hemisphere facing us).
+function globeProject(lon, lat, view) {
+  const l = (lon - view.lon) * G_RAD, p = lat * G_RAD, p0 = view.lat * G_RAD;
+  const cp = Math.cos(p), sp = Math.sin(p), c0 = Math.cos(p0), s0 = Math.sin(p0), cl = Math.cos(l);
+  const x = cp * Math.sin(l), y = c0 * sp - s0 * cp * cl, z = s0 * sp + c0 * cp * cl;
+  return [view.cx + x * view.r, view.cy - y * view.r, z > 0];
+}
+// The inverse: [lon, lat] under a screen point, or null off the disc.
+function globeInverse(X, Y, view) {
+  const x = (X - view.cx) / view.r, y = (view.cy - Y) / view.r, r2 = x * x + y * y;
+  if (r2 > 1) return null;
+  const z = Math.sqrt(1 - r2), p0 = view.lat * G_RAD, c0 = Math.cos(p0), s0 = Math.sin(p0);
+  const lat = Math.asin(Math.max(-1, Math.min(1, z * s0 + y * c0))) / G_RAD;
+  const lon = view.lon + Math.atan2(x, z * c0 - y * s0) / G_RAD;
+  return [((lon + 540) % 360) - 180, lat];
+}
+// n points (ends included) along the great circle from a to b ([lon, lat]).
+function gcPoints(a, b, n) {
+  n = Math.max(2, n | 0);
+  const v = (p) => { const l = p[0] * G_RAD, f = p[1] * G_RAD; return [Math.cos(f) * Math.cos(l), Math.cos(f) * Math.sin(l), Math.sin(f)]; };
+  const A = v(a), B = v(b);
+  const d = Math.acos(Math.max(-1, Math.min(1, A[0] * B[0] + A[1] * B[1] + A[2] * B[2]))), sd = Math.sin(d);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const t = i / (n - 1);
+    if (i === 0 || d < 1e-9) { out.push([a[0], a[1]]); continue; }
+    if (i === n - 1) { out.push([b[0], b[1]]); continue; }
+    if (sd < 1e-9) {                              // antipodes: any great circle; go by lon/lat
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      continue;
+    }
+    const wa = Math.sin((1 - t) * d) / sd, wb = Math.sin(t * d) / sd;
+    const x = wa * A[0] + wb * B[0], y = wa * A[1] + wb * B[1], z = wa * A[2] + wb * B[2];
+    out.push([Math.atan2(y, x) / G_RAD, Math.atan2(z, Math.hypot(x, y)) / G_RAD]);
+  }
+  return out;
+}
+// A whole-Earth view of size x size CSS px centred on a place (its parent's
+// centroid for a guide-only place: Scotland on the UK).
+function globeViewFor(iso, size) {
+  const c = countryCentroids()[GUIDE_PARENT[iso] || iso];
+  return { lon: c ? c[0] : 0, lat: c ? c[1] : 16, r: size * 0.4, cx: size / 2, cy: size / 2, w: size, h: size };
+}
+
+// Everything that depends only on the size and the centre's latitude, per
+// device pixel on the disc: where it lands in the mask (a column offset from
+// the centre's longitude, and a row) and its light. A longitude change is
+// then one add per pixel (the Trip globe's drag); the three most recent kept
+// (the Trip globe sharp and at 1x for its drag, a badge): 16 bytes a disc
+// pixel, 3-5 MB for a 2x Trip globe, and six kept grew to 15-19 MB after a
+// few tilts. globeRaster's per-pixel country ids share one buffer (_gIdb),
+// grown to the largest canvas, rather than one per entry.
+// moving (a frame drawn while a globe is turned by hand or spins): its
+// tables go in a list of their own (_gGeoM, the G_GEO_MOVING most recent),
+// never among the three kept at rest: a drag that tilts needs a new one most
+// frames, and as rest entries that was 2-5 MB of fresh arrays a frame,
+// pushing the frames at rest out. Once the list is full, the oldest one's
+// arrays are rebuilt in place (while big enough). Three, not one: a drag's
+// latitude is drawn in steps (WLG_DRAG_LAT_Q), and a hand wavering up and
+// down over a step comes back to a table just made. Each list keeps to its
+// bytes too (G_GEO_REST_B, G_GEO_MOVING_B; the newest always kept): three
+// rest tables of a 1368x960 Wander List globe were 33 MB. Same values
+// either way: a moving frame draws exactly what the rest path would for
+// that view.
+let _gGeo = [], _gGeoM = [], _gIdb = null;
+const G_GEO_KEEP = 3, G_GEO_MOVING = G_GEO_KEEP, G_GEO_REST_B = 24e6, G_GEO_MOVING_B = 20e6;
+const globeGeoBytes = (list) => list.reduce((s, g) => s + g.pix.length * 16, 0);
+function globeGeo(view, devW, devH, moving) {
+  const dpr = devW / (view.w || view.cx * 2);
+  const key = [devW, devH, dpr, view.cx, view.cy, view.r, view.lat].map((v) => (+v).toFixed(4)).join("|");
+  const hit = _gGeo.find((g) => g.key === key);
+  if (hit) return hit;
+  const mi = _gGeoM.findIndex((g) => g.key === key);
+  if (mi >= 0) {
+    const g = _gGeoM[mi];
+    if (mi) { _gGeoM.splice(mi, 1); _gGeoM.unshift(g); }
+    return g;
+  }
+  const cxd = view.cx * dpr, cyd = view.cy * dpr, rd = view.r * dpr;
+  const p0 = view.lat * G_RAD, c0 = Math.cos(p0), s0 = Math.sin(p0);
+  let lx = -0.42, ly = 0.55, lz = 0.72;            // the spin globe's light: upper left, front
+  const lm = Math.hypot(lx, ly, lz);
+  lx /= lm; ly /= lm; lz /= lm;
+  const x0 = Math.max(0, Math.floor(cxd - rd)), x1 = Math.min(devW - 1, Math.ceil(cxd + rd));
+  const y0 = Math.max(0, Math.floor(cyd - rd)), y1 = Math.min(devH - 1, Math.ceil(cyd + rd));
+  const cap = Math.max(0, (x1 - x0 + 1) * (y1 - y0 + 1));
+  let t = null;
+  if (moving && _gGeoM.length && (_gGeoM.length >= G_GEO_MOVING || globeGeoBytes(_gGeoM) + cap * 16 > G_GEO_MOVING_B)) {
+    t = _gGeoM.pop();
+    if (t.pix.length < cap) t = null;
+  }
+  const pix = t ? t.pix : new Uint32Array(cap), colf = t ? t.colf : new Float32Array(cap);
+  const row = t ? t.row : new Uint32Array(cap), lum = t ? t.lum : new Float32Array(cap);
+  let n = 0;
+  for (let py = y0; py <= y1; py++) {
+    for (let px = x0; px <= x1; px++) {
+      const x = (px + 0.5 - cxd) / rd, y = (cyd - py - 0.5) / rd, r2 = x * x + y * y;
+      if (r2 > 1) continue;
+      const z = Math.sqrt(1 - r2);
+      const phi = Math.asin(Math.max(-1, Math.min(1, z * s0 + y * c0)));
+      pix[n] = py * devW + px;
+      colf[n] = Math.atan2(x, z * c0 - y * s0) / (2 * Math.PI) * GM_W + GM_W;   // kept positive for the | 0
+      row[n] = Math.min(GM_H - 1, Math.max(0, Math.floor((0.5 - phi / Math.PI) * GM_H))) * GM_W;
+      lum[n] = 0.62 + 0.42 * Math.max(0, lx * x + ly * y + lz * z);
+      n++;
+    }
+  }
+  const g = { key, n, pix, colf, row, lum, dpr }, list = moving ? _gGeoM : _gGeo, most = moving ? G_GEO_MOVING_B : G_GEO_REST_B;
+  list.unshift(g);
+  for (let i = 1, b = pix.length * 16; i < list.length; i++) {
+    b += list[i].pix.length * 16;
+    if (i >= G_GEO_KEEP || b > most) { list.length = i; break; }
+  }
+  return g;
+}
+
+// opts.colors as drawn: iso -> [r, g, b], a guide-only place as its parent
+// (an entry under the parent's own iso wins over a child's; among children,
+// the first), a -99 feature never.
+function globeColorsOf(opts) {
+  const out = new Map();
+  for (const [iso0, c] of (opts && opts.colors) || []) {
+    const iso = GUIDE_PARENT[iso0] || iso0;
+    if (!c || iso === "-99" || (iso0 !== iso && out.has(iso))) continue;
+    out.set(iso, c);
+  }
+  return out;
+}
+// The disc's pixels (RGBA, devW x devH device px, into `out` when given):
+// land, sea, the coloured countries (opts.colors, filled in their colour)
+// and the highlighted countries (opts.highlight, which wins over a colour;
+// guide-only places as their parent; a -99 feature never), shaded; a white
+// outline round the highlight with a soft glow outside it, and a faint line
+// between countries (a coloured one too: it gets no outline or glow). Pure
+// (no canvas), so jsc can test it. opts.moving: a frame of a globe being
+// turned (globeGeo's moving tables; the same pixels).
+function globeRaster(view, devW, devH, opts, out) {
+  const d = out || new Uint8ClampedArray(devW * devH * 4);
+  if (out) d.fill(0);
+  const m = globeMask();
+  if (!m) return d;
+  const g = globeGeo(view, devW, devH, !!(opts && opts.moving));
+  const want = new Set([...((opts && opts.highlight) || [])].map((i) => GUIDE_PARENT[i] || i));
+  const hl = new Uint8Array(m.isoAt.length);
+  let anyHl = 0;
+  m.isoAt.forEach((iso, id) => { if (id && iso !== "-99" && want.has(iso)) { hl[id] = 1; anyHl = 1; } });
+  // pal[id]: a 1-based index into cols, one entry per distinct colour (0 = none)
+  const byIso = globeColorsOf(opts), pal = new Uint8Array(m.isoAt.length), cols = [null];
+  if (byIso.size) {
+    const ix = new Map();
+    m.isoAt.forEach((iso, id) => {
+      const c = id && byIso.get(iso);
+      if (!c) return;
+      const k = c[0] + "," + c[1] + "," + c[2];
+      let j = ix.get(k);
+      if (!j) { j = cols.length; cols.push([c[0], c[1], c[2]]); ix.set(k, j); }
+      pal[id] = j;
+    });
+  }
+  if (!_gIdb || _gIdb.length < devW * devH) _gIdb = new Int16Array(devW * devH);
+  const shift = (view.lon + 180) / 360 * GM_W, idb = _gIdb.subarray(0, devW * devH), ids = m.ids, WM = GM_W - 1;
+  idb.fill(-1);
+  for (let k = 0; k < g.n; k++) idb[g.pix[k]] = ids[g.row[k] + (((g.colf[k] + shift) | 0) & WM)];
+  // Round the highlight, outside it so a thin country stays green: a white
+  // line a CSS pixel wide (two device pixels at 2x), then as wide a glow.
+  // With nothing highlighted only the next pixel (the country line) matters.
+  const ow = Math.max(1, Math.round(g.dpr)), N = idb.length, sMax = anyHl ? 2 * ow : 1;
+  let id = 0, best = 0, border = 0;
+  const look = (q, s) => {               // the neighbour s pixels away (an index into idb, or -1)
+    const o = q < 0 || q >= N ? -1 : idb[q];
+    if (o < 0) return;
+    if (hl[o]) { if (!best || s < best) best = s; }
+    else if (s === 1 && id && o && o !== id && m.isoAt[o] !== m.isoAt[id]) border = 1;
+  };
+  for (let k = 0; k < g.n; k++) {
+    const p = g.pix[k], L = g.lum[k], px = p % devW;
+    id = idb[p]; best = 0; border = 0;
+    const on = hl[id];
+    if (!on) {
+      for (let s = 1; s <= sMax && !best; s++) {
+        look(px >= s ? p - s : -1, s); look(px + s < devW ? p + s : -1, s); look(p - s * devW, s); look(p + s * devW, s);
+      }
+    }
+    const c = on ? G_HL : pal[id] ? cols[pal[id]] : id ? G_LAND : G_OCEAN, o4 = p * 4;
+    let r = c[0] * L, gg = c[1] * L, b = c[2] * L;
+    if (best && best <= ow) { r = gg = b = 255; }
+    else if (best) { r += (255 - r) * 0.45; gg += (255 - gg) * 0.45; b += (255 - b) * 0.45; }
+    else if (border) { r *= 0.9; gg *= 0.9; b *= 0.9; }
+    d[o4] = r; d[o4 + 1] = gg; d[o4 + 2] = b; d[o4 + 3] = 255;
+  }
+  return d;
+}
+
+// One globe on a canvas whose CSS size is view.w x view.h (its width/height
+// attributes in device pixels, DPR capped at 2 by the caller). opts:
+// {highlight: Set<iso>, colors: Map<iso, [r, g, b]> (0-255: a country
+// filled in its colour, no outline; a place too small to see gets a dot in
+// it; highlight wins for the same place; no colors or an empty Map draws as
+// before), dots: ([lon, lat] | {ll, label})[], arcs: {a, b, dashed,
+// label}[], home: [lon, lat], gloss: false (no gloss highlight; default
+// true), rimMax: the rim's widest in CSS px (default none: R/26), moving:
+// a frame of a globe being turned (globeRaster's; the same pixels)}. Before
+// world.geojson is in: a plain sea disc in the same place. Static: the
+// caller decides when to redraw.
+let _gScratch = null, _gImg = null;
+function globeDraw(canvas, view, opts) {
+  opts = opts || {};
+  const ctx = canvas && canvas.getContext && canvas.getContext("2d");
+  if (!ctx) return;
+  const W = view.w || view.cx * 2, H = view.h || view.cy * 2, dw = canvas.width, dh = canvas.height, dpr = dw / W;
+  const cx = view.cx, cy = view.cy, R = view.r, TAU = Math.PI * 2;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, dw, dh);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  let g = ctx.createRadialGradient(cx, cy, R * 0.9, cx, cy, R * 1.2);   // atmosphere halo
+  g.addColorStop(0, "rgba(120,190,255,.33)");
+  g.addColorStop(1, "rgba(120,190,255,0)");
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(cx, cy, R * 1.2, 0, TAU); ctx.fill();
+  if (!globeMask()) {
+    ctx.fillStyle = "rgb(38,122,202)";
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fill();
+  } else {
+    if (!_gScratch) _gScratch = document.createElement("canvas");
+    const s = _gScratch, sc = s.getContext("2d");
+    if (s.width !== dw || s.height !== dh) { s.width = dw; s.height = dh; _gImg = null; }
+    if (!_gImg) _gImg = sc.createImageData(dw, dh);
+    globeRaster(view, dw, dh, opts, _gImg.data);
+    sc.putImageData(_gImg, 0, 0);
+    ctx.drawImage(s, 0, 0, W, H);
+  }
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.clip();
+  // graticule (30 degrees), the near side only
+  ctx.strokeStyle = "rgba(255,255,255,.14)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  const line = (pts) => {
+    let pen = false;
+    for (const p of pts) {
+      const q = globeProject(p[0], p[1], view);
+      if (!q[2]) { pen = false; continue; }
+      pen ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]);
+      pen = true;
+    }
+  };
+  for (let lo = -180; lo < 180; lo += 30) { const pts = []; for (let la = -85; la <= 85; la += 5) pts.push([lo, la]); line(pts); }
+  for (let la = -60; la <= 60; la += 30) { const pts = []; for (let lo = -180; lo <= 180; lo += 5) pts.push([lo, la]); line(pts); }
+  ctx.stroke();
+  g = ctx.createRadialGradient(cx, cy, R * 0.55, cx, cy, R);            // limb darkening
+  g.addColorStop(0, "rgba(2,16,38,0)");
+  g.addColorStop(0.8, "rgba(2,16,38,.06)");
+  g.addColorStop(1, "rgba(2,16,38,.5)");
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fill();
+  ctx.restore();
+  if (opts.gloss !== false) {                                           // gloss + rim light
+    ctx.beginPath();
+    ctx.ellipse(cx - R * 0.38, cy - R * 0.48, R * 0.42, R * 0.2, -0.5, 0, TAU);
+    ctx.fillStyle = "rgba(255,255,255,.15)";
+    ctx.fill();
+  }
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU);
+  ctx.strokeStyle = "rgba(195,228,255,.7)";
+  ctx.lineWidth = Math.min(opts.rimMax || Infinity, Math.max(1, R / 26));
+  ctx.stroke();
+  const ring = (x, y, rad) => {
+    ctx.beginPath(); ctx.arc(x, y, rad, 0, TAU);
+    ctx.lineWidth = 3.4; ctx.strokeStyle = "rgba(6,26,52,.4)"; ctx.stroke();
+    ctx.lineWidth = 1.8; ctx.strokeStyle = "#fff"; ctx.stroke();
+  };
+  // a highlighted place too small to see at world scale (the flat maps' rule):
+  // a ring round it, a quarter of the radius on the 72px badge (7.5px) but
+  // never over 9px: on the Trip globe's 120-190px radius it drew an 80px
+  // white circle over Monaco's neighbours and the route.
+  if (globeMask()) {
+    const spans = placeSpans(), C = countryCentroids();
+    for (const iso0 of opts.highlight || []) {
+      const iso = GUIDE_PARENT[iso0] || iso0, c = C[iso];
+      if (iso === "-99" || !c || (spans[iso] != null && spans[iso] >= 1.5)) continue;
+      const q = globeProject(c[0], c[1], view);
+      if (!q[2]) continue;
+      ring(q[0], q[1], Math.min(9, Math.max(5, R * 0.26)));
+      ctx.beginPath(); ctx.arc(q[0], q[1], 1.8, 0, TAU); ctx.fillStyle = "rgb(10,125,40)"; ctx.fill();
+    }
+    // a coloured place too small to see: a dot in its colour, no ring
+    // (a Wander List of Caribbean islands would be a field of 9px circles)
+    const cols = globeColorsOf(opts);
+    if (cols.size) {
+      const hlP = new Set([...(opts.highlight || [])].map((i) => GUIDE_PARENT[i] || i)), rad = Math.min(4, Math.max(2.5, R * 0.04));
+      for (const [iso, c] of cols) {
+        const p = C[iso];
+        if (hlP.has(iso) || !p || (spans[iso] != null && spans[iso] >= 1.5)) continue;
+        const q = globeProject(p[0], p[1], view);
+        if (!q[2]) continue;
+        ctx.beginPath(); ctx.arc(q[0], q[1], rad, 0, TAU);
+        ctx.fillStyle = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")"; ctx.fill();
+        ctx.lineWidth = 1.2; ctx.strokeStyle = "#fff"; ctx.stroke();
+      }
+    }
+  }
+  // route arcs: great circles, the near side only, dashed when estimated
+  for (const a of opts.arcs || []) {
+    const ang = distKm(a.a, a.b) / 111.2;
+    const pts = gcPoints(a.a, a.b, Math.max(8, Math.ceil(ang / 2)));
+    ctx.save();
+    ctx.lineCap = "round"; ctx.lineJoin = "round";
+    ctx.setLineDash(a.dashed ? [3, 4] : []);
+    ctx.beginPath(); line(pts);
+    ctx.lineWidth = 3.6; ctx.strokeStyle = "rgba(6,26,52,.35)"; ctx.stroke();
+    ctx.lineWidth = 1.8; ctx.strokeStyle = "#fff"; ctx.stroke();
+    ctx.restore();
+  }
+  const label = (x, y, t) => {
+    ctx.font = "800 10px system-ui, sans-serif";
+    ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillStyle = "#fff";
+    ctx.fillText(String(t), x, y + 0.5);
+  };
+  if (opts.home) {
+    const q = globeProject(opts.home[0], opts.home[1], view);
+    if (q[2]) {
+      ctx.beginPath(); ctx.arc(q[0], q[1], 4.5, 0, TAU);
+      ctx.fillStyle = "#fff"; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = "rgba(6,26,52,.75)"; ctx.stroke();
+    }
+  }
+  for (const dt of opts.dots || []) {
+    const ll = Array.isArray(dt) ? dt : dt.ll, t = Array.isArray(dt) ? null : dt.label;
+    if (!ll) continue;
+    const q = globeProject(ll[0], ll[1], view);
+    if (!q[2]) continue;
+    ctx.beginPath(); ctx.arc(q[0], q[1], t != null ? 7 : 4, 0, TAU);
+    ctx.fillStyle = "rgb(10,125,40)"; ctx.fill();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = "#fff"; ctx.stroke();
+    if (t != null) label(q[0], q[1], t);
+  }
+}
+// A still globe of a place, size x size CSS px (72 if not said: the
+// postcard's phone badge), drawn once per place, screen density (DPR capped
+// at 2) and size, and kept (the 24 most recent): the postcard copies it in.
+// Null until world.geojson is in.
+const _gBadges = new Map();
+function globeBadge(iso, size) {
+  if (!globeMask()) return null;
+  size = Math.round(size) || 72;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2), key = iso + "|" + dpr + "|" + size;
+  let cv = _gBadges.get(key);
+  if (cv) { _gBadges.delete(key); _gBadges.set(key, cv); return cv; }
+  cv = document.createElement("canvas");
+  cv.width = cv.height = Math.round(size * dpr);
+  globeDraw(cv, globeViewFor(iso, size), { highlight: new Set([iso]) });
+  _gBadges.set(key, cv);
+  if (_gBadges.size > 24) _gBadges.delete(_gBadges.keys().next().value);
+  return cv;
+}
+// Turning a globe by hand (the Trip route's and the Wander List's, round
+// 23): both ways at once, live, the place grabbed following the pointer.
+// Before, sideways moved the longitude by dx / r at once but up/down was
+// only applied when the drag ended, so a diagonal drag went sideways and the
+// globe then jumped (Doug, 2026-12-01: "the globe doesnt let me drag
+// properly in the direction i want it to go").
+// The tilt (the centre's latitude) stays within ±G_TILT_MAX: past 60° the
+// globe shows little but the pole's empty ice, and at 90° turning it
+// sideways would only spin it about the middle.
+const G_TILT_MAX = 60;
+// A move's step that keeps the place grabbed under the pointer may turn the
+// globe up to G_HOLD times the rate a drag always turned at (the pointer's
+// movement / r); from there to G_LET_GO times it eases over to that rate,
+// and past it (the place near a pole, or near the rim) it turns at that rate
+// and takes the place then under the pointer. Easing, not a switch: a hard
+// switch at 4x made the globe spin 3-4x faster for a few dozen px and snap
+// back (review A, round 23). And never more than G_FLICK (radians) in one
+// move: a fast flick that takes hold near a pole swung it 70° in one frame.
+const G_HOLD = 2, G_LET_GO = 4, G_FLICK = 15 * G_RAD;
+// While the pointer moves up or down, the place's leftover height off it (a
+// sideways move draws a circle of latitude as a curve, and a sideways move
+// never tilts) is taken back at up to this share of that movement, so the
+// tilt always goes the pointer's way.
+const G_CATCH_UP = 0.5;
+// One pointer move of a globe turned by hand. st: the drag (P: the place in
+// hand, [lon, lat], or null; px, py: the pointer's last box position, CSS
+// px); (X, Y): the pointer now; view: the globe as drawn. Returns the new
+// centre {lon, lat}; never turns the globe against the pointer.
+// Each axis follows its own movement only, so a sideways move only spins it
+// (the tilt stays: north-up holding of the place made every sideways sweep
+// tilt it, up to the 60° stop, review B) and an up/down move only tilts it:
+//  - sideways: the place's x (cos φP·sin d, d its longitude less the
+//    centre's: the same at any tilt) moves with the pointer's;
+//  - up/down: then its y moves with the pointer's (the centre's latitude
+//    solving cos φ0·sin φP − sin φ0·cos φP·cos d = that, the root nearer
+//    the view's own), less G_CATCH_UP of any leftover.
+// Each eased (G_HOLD, G_LET_GO) and taken only if it turns the pointer's
+// way; otherwise (the place past the pole, behind, out of reach) the old
+// step, dx / r sideways and dy / r up/down. A move not held exactly (eased,
+// the old step, or the tilt at its stop) takes the place now under the
+// pointer instead: off the disc, or pressed beside it, it turns at the old
+// rate until the pointer is back on it. (Taking hold only well inside, 0.8 of
+// the radius, made the rate jump between 2x and 1x there; near the rim the
+// easing already turns it at about the old rate.) Drag right, the surface
+// goes right; drag down, north comes into view.
+function globeTurn(st, X, Y, view) {
+  if (!(view.r > 0)) return { lon: view.lon, lat: view.lat };            // a box with no size (out of the page): stay
+  const mx = X - st.px, my = Y - st.py;                                   // (under a millionth of a px: none, not a rounding)
+  const ox = Math.abs(mx) < 1e-6 ? 0 : mx / view.r, oy = Math.abs(my) < 1e-6 ? 0 : my / view.r;   // the old steps (radians): d grows by ox, φ0 by oy
+  const x = (X - view.cx) / view.r, yp = (view.cy - Y) / view.r, r2 = x * x + yp * yp;
+  const turn = (a) => Math.atan2(Math.sin(a), Math.cos(a));               // radians into -π..π
+  // [the step, held exactly]: g (holds the place) up to G_HOLD x o, then eased to o by G_LET_GO x; o if g goes the other way
+  const ease = (g, o) => {
+    const f = g / o;
+    if (!(f >= 0) || f >= G_LET_GO || Math.abs(g) > G_FLICK) return [o, false];
+    if (f <= G_HOLD) return [g, true];
+    const w = (f - G_HOLD) / (G_LET_GO - G_HOLD);
+    return [(1 - w) * g + w * o, false];
+  };
+  let dd = ox, dp = oy, held = false;
+  const P = st.P;
+  if (P && r2 <= 1) {
+    const sp = Math.sin(P[1] * G_RAD), cp = Math.cos(P[1] * G_RAD), p0 = view.lat * G_RAD, s0 = Math.sin(p0), c0 = Math.cos(p0);
+    const d = turn((P[0] - view.lon) * G_RAD);
+    if (s0 * sp + c0 * cp * Math.cos(d) > 0) {                             // the place in front
+      let hx = true, hy = true;
+      if (ox) {
+        const xt = cp * Math.sin(d) + ox;                                   // where its x goes; past the pole (cos d < 0) it'd go backwards
+        if (Math.cos(d) > 0 && Math.abs(xt) < cp) [dd, hx] = ease(Math.asin(xt / cp) - d, ox);
+        else hx = false;
+      }
+      if (oy) {
+        const k = cp * Math.cos(d + dd), yNow = c0 * sp - s0 * k;           // its y after the sideways step, the tilt as it was
+        const lim = G_CATCH_UP * Math.abs(oy), yt = yNow - oy + Math.max(-lim, Math.min(lim, yp - (yNow - oy)));
+        const R = Math.hypot(sp, k), b = Math.atan2(k, sp);                  // y(φ0) = R·cos(φ0 + b)
+        if (Math.abs(yt) < R) {
+          const a = Math.acos(yt / R), u = turn(a - b - p0), v = turn(-a - b - p0);
+          [dp, hy] = ease(Math.abs(u) <= Math.abs(v) ? u : v, oy);
+        } else hy = false;
+      }
+      held = hx && hy;
+    }
+  }
+  let lat = view.lat + dp / G_RAD;
+  if (Math.abs(lat) > G_TILT_MAX) { lat = Math.sign(lat) * G_TILT_MAX; held = false; }
+  const lon = view.lon - dd / G_RAD, c = { lon: (((lon % 360) + 540) % 360) - 180, lat };
+  if (!held) st.P = globeInverse(X, Y, Object.assign({}, view, c));     // null off the disc
+  st.px = X; st.py = Y;
+  return c;
+}
+// A hand-turned globe let go: only the newest moving geometry table is kept
+// (globeGeo's _gGeoM: the spin's, or arrays for the next drag's first frame);
+// the drag's others were 12 MB more at 1280@2 until the next drag.
+function globeSettle() { if (_gGeoM.length > 1) _gGeoM.length = 1; }
+// A hand-turned globe's box: its place on the page and its size.
+function globeAt(el) {
+  const b = el.getBoundingClientRect();
+  return [b.left, b.top, el.clientWidth, el.clientHeight].join(",");
+}
+// Before each globeTurn of a drag st over box el (ev: the pointer move): the
+// pointer's last position in the box as it is now (from its client px, lx/ly),
+// so a move turns by the pointer's own movement. If the box moved or changed
+// size under the pointer since (the page scrolled by wheel with the button
+// held, ⛶, a resize), the place in hand is let go: the next move takes the
+// one then under the pointer. Before, a 200px scroll then a 1px move tilted it
+// 12° (review B). Returns the box's rect.
+function globeRebase(st, el, ev) {
+  const b = el.getBoundingClientRect(), at = [b.left, b.top, el.clientWidth, el.clientHeight].join(",");
+  if (at !== st.at) { st.at = at; st.P = null; }
+  st.px = st.lx - b.left; st.py = st.ly - b.top; st.lx = ev.clientX; st.ly = ev.clientY;
+  return b;
+}
+// ---- end of small globes ------------------------------------------------------
 
 // Returns { prices, dealPrices, mins, est:Set, min, max, expected } — known
 // fares plus distance-based estimates for every mappable country, or null when
@@ -6828,7 +8609,7 @@ function askValueFlightValue(origin, seq, attempt) {
     refreshGuidePrompt();
     // A guide on screen grades and colours its fares by these ranges: it
     // waited for them (renderGuideGrades) and is drawn with them now.
-    if (seq === _vfSeq && ccGuideIso) { renderGuideGrades(ccGuideIso); renderGuideFares(ccGuideIso); }
+    if (seq === _vfSeq && ccGuideIso) { renderGuideGrades(ccGuideIso); guideFareRedraw(ccGuideIso); }
   });
 }
 document.addEventListener("visibilitychange", () => {
@@ -6871,7 +8652,7 @@ async function loadValueFlights(silent) {
       if (!(flightValue && flightValue.origin === origin) || flightValue.filling) askValueFlightValue(origin, seq, 0);
       // A guide opened before fares arrived rendered its fare strip against
       // nothing and stayed hidden — give it its data now, its AI panel too.
-      if (ccGuideIso) { renderGuideFares(ccGuideIso); renderGuideGrades(ccGuideIso); refreshGuidePrompt(); }
+      if (ccGuideIso) { guideFareRedraw(ccGuideIso); renderGuideGrades(ccGuideIso); refreshGuidePrompt(); }
     }
   } catch (e) {
     if (seq !== _vfSeq) return;
@@ -7134,19 +8915,243 @@ let lastGems = [];   // current hidden-gems list, for the 💎 surprise button
 // (setFlexFocus). Null in month mode.
 let valueMapMonths = null;
 
+// ---- Trip route: legs and the recommended order (round 16) ------------------
+// A trip is a round trip by air: home (the reader's From) -> every trip
+// country once -> home. The leg model is a matrix over home + the stops
+// (index 0 = home), directed, one fare kind everywhere: the trip month's
+// cheapest cached round trip where known, else the yearly average, HALVED
+// for one way (USD). Real where our fare data has the leg (/api/trip-legs
+// for legs between trip countries, the reader's own fares for the home
+// legs), estimated from the distance between countryCentroids() otherwise:
+// fare from the server's regional fit (a + b * km, never under USD 50 a
+// round trip, buildFareContext's floor — the recorded fit starts at -10,
+// which priced a 100 km hop at a dollar), minutes = km / 800 * 60 + 120.
+// Estimated parts are flagged (real / realMin) and shown with "≈".
+const TRIP_EXACT_MAX = 10;    // Held-Karp up to this many stops; nearest neighbour + 2-opt above
+const TRIP_LEGS_MAX = 12;     // /api/trip-legs answers at most this many countries
+const TRIP_RT_FLOOR = 50;     // an estimated round trip never under USD 50
+function tripEstMinutes(km) { return km / 800 * 60 + 120; }
+// A usable fare-by-distance fit {a, b}, or null: a slope that isn't positive
+// would price far legs under near ones.
+function tripFit(f) {
+  return f && Number.isFinite(f.a) && Number.isFinite(f.b) && f.b > 0 ? { a: f.a, b: f.b } : null;
+}
+// The reader's own long-haul fit (buildFareContext's: every cached country,
+// yearly averages, 8 or more), for when /api/trip-legs sent none or failed.
+function tripFallbackFit() {
+  if (!(flightsData && flightsData.configured && flightsData.countries)) return null;
+  const C = countryCentroids(), o = C[flightsData.origin];
+  if (!o) return null;
+  const pts = flightsData.countries.filter((r) => C[r.iso] && Number(r.avg) > 0)
+    .map((r) => [distKm(o, C[r.iso]), Number(r.avg)]);
+  if (pts.length < 8) return null;
+  const n = pts.length, mx = pts.reduce((s, p) => s + p[0], 0) / n, my = pts.reduce((s, p) => s + p[1], 0) / n;
+  let num = 0, den = 0;
+  for (const [x, y] of pts) { num += (x - mx) * (y - my); den += (x - mx) ** 2; }
+  return den ? tripFit({ a: my - (num / den) * mx, b: num / den }) : null;
+}
+// The legs request: at most TRIP_LEGS_MAX countries, chosen by code, not by
+// the order on screen (a reorder must not ask for a different twelve).
+function tripLegsURL(origin, isos, monthKey) {
+  const ask = [...new Set(isos)].sort().slice(0, TRIP_LEGS_MAX);
+  return "/api/trip-legs?origin=" + encodeURIComponent(origin) + "&isos=" + ask.map(encodeURIComponent).join(",")
+    + (monthKey ? "&month=" + encodeURIComponent(monthKey) : "");
+}
+// isos: the trip in its current order; home: the reader's From; legsJson:
+// /api/trip-legs' answer ({legs: {from: {to: {fare (round trip), dur}}},
+// fit: {a, b}}; {} when it failed); homeFares: {iso: {to, back (one-way
+// USD), basis, dur}} from the reader's own fares. Returns {n (home + stops),
+// isos, fare, min, real, realMin, fareOk}: fare null where nothing prices a
+// leg (no fit at all — then fareOk is false and every order is by time).
+// England and the UK (GUIDE_PARENT), or home on its own trip, are no flight.
+function tripLegMatrix(isos, home, legsJson, homeFares) {
+  const nodes = [home].concat(isos), n = nodes.length;
+  const C = countryCentroids();
+  const par = (iso) => GUIDE_PARENT[iso] || iso;
+  const pos = nodes.map((iso) => C[iso] || C[par(iso)] || null);
+  const L = (legsJson && legsJson.legs) || {}, hf = homeFares || {};
+  const fit = tripFit(legsJson && legsJson.fit);
+  // A place with no shape on the map: the trip's middle distance, so its
+  // legs are finite and neither favoured nor punished.
+  const known = [];
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (pos[i] && pos[j]) known.push(distKm(pos[i], pos[j]));
+  known.sort((x, y) => x - y);
+  const midKm = known.length ? known[Math.floor(known.length / 2)] : 2000;
+  const grid = (v) => nodes.map(() => nodes.map(() => v));
+  const fare = grid(0), min = grid(0), real = grid(true), realMin = grid(true);
+  let fareOk = true;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    if (i === j || par(nodes[i]) === par(nodes[j])) continue;
+    let f = null, d = null;
+    if (i === 0 || j === 0) {
+      const iso = nodes[i === 0 ? j : i], h = hf[iso] || hf[par(iso)];
+      const v = h ? Number(i === 0 ? h.to : h.back) : 0;
+      if (v > 0) f = v;
+      if (h && Number(h.dur) > 0) d = Number(h.dur);
+    } else {
+      const r = L[nodes[i]] && L[nodes[i]][nodes[j]];
+      if (r && Number(r.fare) > 0) f = Number(r.fare) / 2;
+      if (r && Number(r.dur) > 0) d = Number(r.dur);
+    }
+    const km = pos[i] && pos[j] ? distKm(pos[i], pos[j]) : midKm;
+    real[i][j] = f != null;
+    realMin[i][j] = d != null;
+    if (f == null) f = fit ? Math.max(TRIP_RT_FLOOR, fit.a + fit.b * km) / 2 : null;
+    if (f == null) fareOk = false;
+    fare[i][j] = f;
+    min[i][j] = d != null ? d : tripEstMinutes(km);
+  }
+  return { n, isos: nodes, fare, min, real, realMin, fareOk };
+}
+// Totals along home -> order -> home (order: indices into the stops):
+// {fare (null when a leg has none), minutes, estimated (any part of it)}.
+function tripTotals(m, order) {
+  const path = [0].concat(order.map((i) => i + 1), [0]);
+  let fare = 0, minutes = 0, estimated = false;
+  for (let k = 1; k < path.length; k++) {
+    const a = path[k - 1], b = path[k];
+    if (a === b) continue;
+    const f = m.fare[a][b];
+    fare = fare == null || f == null ? null : fare + f;
+    minutes += m.min[a][b];
+    if (!m.real[a][b] || !m.realMin[a][b]) estimated = true;
+  }
+  return { fare, minutes, estimated };
+}
+// The order of the stops (indices into them, home excluded) that minimises
+// the round trip's cost C (a (k+1)x(k+1) matrix, 0 = home). Exact (Held-Karp,
+// read forward so the earliest stop wins every tie) up to TRIP_EXACT_MAX
+// stops; above, nearest neighbour then 2-opt. Either way the input order
+// (0..k-1) is kept whenever nothing beats it, so a recomputed order never
+// churns between equals.
+function tripSolve(C, k) {
+  if (k <= 1) return k ? [0] : [];
+  const tour = (o) => {
+    let s = C[0][o[0] + 1];
+    for (let i = 1; i < o.length; i++) s += C[o[i - 1] + 1][o[i] + 1];
+    return s + C[o[o.length - 1] + 1][0];
+  };
+  const tol = (v) => 1e-9 * Math.max(1, Math.abs(v));
+  const input = [...Array(k).keys()];
+  let best;
+  if (k <= TRIP_EXACT_MAX) {
+    // g[mask * k + j]: the cheapest way from stop j through every stop in
+    // mask (j not in it) and home.
+    const full = (1 << k) - 1, g = new Float64Array((full + 1) * k);
+    for (let j = 0; j < k; j++) g[j] = C[j + 1][0];
+    for (let mask = 1; mask <= full; mask++) for (let j = 0; j < k; j++) {
+      if (mask & (1 << j)) continue;
+      let v = Infinity;
+      for (let i = 0; i < k; i++) if (mask & (1 << i)) {
+        const c = C[j + 1][i + 1] + g[(mask ^ (1 << i)) * k + i];
+        if (c < v) v = c;
+      }
+      g[mask * k + j] = v;
+    }
+    let target = Infinity;
+    for (let j = 0; j < k; j++) target = Math.min(target, C[0][j + 1] + g[(full ^ (1 << j)) * k + j]);
+    best = [];
+    let cur = 0, rem = full;
+    while (rem) {
+      for (let j = 0; j < k; j++) {
+        if (!(rem & (1 << j))) continue;
+        const v = C[cur][j + 1] + g[(rem ^ (1 << j)) * k + j];
+        if (v <= target + tol(target)) { best.push(j); target = g[(rem ^ (1 << j)) * k + j]; cur = j + 1; rem ^= 1 << j; break; }
+      }
+    }
+  } else {
+    // Nearest neighbour from each of the 12 cheapest first stops, each then
+    // improved by 2-opt and by moving one stop elsewhere; the cheapest wins,
+    // the earlier start on a tie. One start and 2-opt alone ended 2.1% above
+    // the exact order on average at 12 stops of distance-like fares, and 19%
+    // on random ones; this, 0.3% and 6%. Each candidate is priced by what it
+    // changes, not whole: a reversed run turns its own legs round on a
+    // directed tour, which the running sums of the tour's inner legs, each
+    // way (F, Bk), price at once. Priced whole, a 40-stop trip took 75 ms
+    // and 60 stops 0.2 s (the wishlist seed can add dozens).
+    const firsts = input.slice().sort((x, y) => C[0][x + 1] - C[0][y + 1] || x - y).slice(0, 12);
+    const F = new Float64Array(k), Bk = new Float64Array(k);
+    let bestCost = Infinity;
+    best = null;
+    for (const s0 of firsts) {
+      let o = [s0], cur = s0 + 1;
+      const left = new Set(input);
+      left.delete(s0);
+      while (left.size) {
+        let bj = -1;
+        for (const j of left) if (bj < 0 || C[cur][j + 1] < C[cur][bj + 1]) bj = j;
+        o.push(bj); left.delete(bj); cur = bj + 1;
+      }
+      let cost = 0;
+      const take = (cand) => {
+        o = cand; cost = tour(o);
+        for (let t = 0; t + 1 < k; t++) {
+          const a = o[t] + 1, b = o[t + 1] + 1;
+          F[t + 1] = F[t] + C[a][b]; Bk[t + 1] = Bk[t] + C[b][a];
+        }
+      };
+      take(o);
+      const at = (t) => (t < 0 || t >= k ? 0 : o[t] + 1);   // the matrix index at tour place t (home past either end)
+      for (let pass = 0, better = true; better && pass < 50; pass++) {
+        better = false;
+        // 2-opt: o[i..j] reversed
+        for (let i = 0; i < k - 1; i++) for (let j = i + 1; j < k; j++) {
+          const p = at(i - 1), a = o[i] + 1, z = o[j] + 1, nx = at(j + 1);
+          const d = C[p][z] + C[a][nx] - C[p][a] - C[z][nx] + (Bk[j] - Bk[i]) - (F[j] - F[i]);
+          if (d < -tol(cost)) { take(o.slice(0, i).concat(o.slice(i, j + 1).reverse(), o.slice(j + 1))); better = true; }
+        }
+        // o[i] taken out and put back at place j of what is left
+        for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) {
+          if (i === j) continue;
+          const x = o[i] + 1, p = at(i - 1), nx = at(i + 1);
+          const a = j - 1 < 0 ? 0 : o[j - 1 < i ? j - 1 : j] + 1, b = j >= k - 1 ? 0 : o[j < i ? j : j + 1] + 1;
+          const d = C[p][nx] - C[p][x] - C[x][nx] + C[a][x] + C[x][b] - C[a][b];
+          if (d < -tol(cost)) {
+            const rest = o.slice(0, i).concat(o.slice(i + 1));
+            take(rest.slice(0, j).concat([o[i]], rest.slice(j)));
+            better = true;
+          }
+        }
+      }
+      if (!best || cost < bestCost - tol(bestCost)) { best = o; bestCost = cost; }
+    }
+  }
+  return tour(input) <= tour(best) + tol(tour(best)) ? input : best;
+}
+// mode: "cheap" (total fare), "quick" (total minutes) or "best" (fare /
+// bestFare + minutes / bestMinutes, each over its own best possible total).
+// No fare for some leg (fareOk false): every mode orders by time.
+function tripBestOrder(m, mode) {
+  const k = m.n - 1;
+  if (k <= 1) return k === 1 ? [0] : [];
+  if (!m.fareOk || mode === "quick") return tripSolve(m.min, k);
+  if (mode === "cheap") return tripSolve(m.fare, k);
+  const bf = tripTotals(m, tripSolve(m.fare, k)).fare || 1;
+  const bm = tripTotals(m, tripSolve(m.min, k)).minutes || 1;
+  return tripSolve(m.fare.map((r, i) => r.map((f, j) => f / bf + m.min[i][j] / bm)), k);
+}
+
 // ---- Trip builder -----------------------------------------------------------
 // A working set for ONE trip, deliberately separate from the ★ wishlist. The
 // wishlist is a lifetime list and can run to dozens of countries; feeding that
 // into "plan my two weeks" produces mush. This is the three-to-eight you are
 // actually choosing between. Persisted, because planning happens over weeks.
 //
-// Grouping is left to the AI on purpose. Which countries make one trip is not a
-// geometry problem — it turns on flight connections, land borders, visas and
-// season — and a distance-based clustering would produce tidy, travel-naive
-// answers (splitting the Baltics from Poland on centroids, routing a Balkans
-// loop through an awkward crossing). We hand over coordinates and let it judge.
+// The order is the site's since round 16 (it used to be left to the AI): one
+// round trip by air, home -> every country -> home, in the order with the
+// lowest fares, the least flying, or the best of both (tripBestOrder over
+// real fares where we have them, distance estimates marked ≈ elsewhere), or
+// the reader's own after a drag. Flights only: land borders, visas and
+// season still decide whether that order makes a good trip (the ⓘ says so).
+// The globe draws it and "Plan this trip with AI" hands it on (aiTripRoute):
+// the AI keeps it unless ground travel, borders or the seasons argue for
+// another, so the site and the AI no longer give two different routes.
 let _trip = null;
 let sharedTripView = null;   // {td, tm} while viewing a shared trip link
+// A shared trip's order mode while it is on screen and not yet the reader's
+// own (the link's tp= opens as "Your order"): a mode picked on it reorders
+// the screen only. Saving the trip (an edit) makes it, and this, theirs.
+let _tripSharedSort = null;
 function loadTrip() {
   if (!_trip) {
     try { _trip = new Set(JSON.parse(localStorage.getItem("fx_trip") || "[]")); }
@@ -7154,7 +9159,14 @@ function loadTrip() {
   }
   return _trip;
 }
+// fx_trip holds the trip in the order shown (the recommended order, or the
+// reader's own after a drag): a reload paints it as it was, and the share
+// link and the AI prompt read it in that order.
 function saveTrip() {
+  if (_tripSharedSort) { const s = _tripSharedSort; _tripSharedSort = null; setTripSort(s); }
+  // An emptied trip (Clear, the last ×) starts the next one recommended:
+  // "Your order" was the order of the countries just removed.
+  if (!loadTrip().size && tripSortMode() === "mine") setTripSort(tripSortLast());
   try { localStorage.setItem("fx_trip", JSON.stringify([...loadTrip()])); } catch (e) {}
 }
 function tripHas(iso) { return loadTrip().has(iso); }
@@ -7251,6 +9263,10 @@ function renderTripBar() {
     // Clear moved to the list's header row (renderTripBook), and the chips
     // went: every country was listed twice, and the chips were the only way
     // to remove one. Each row now carries its own ×.
+    // The route's globe (round 16) is carried across this redraw (a tab
+    // switch, a country added), drawn as it was: never index.html's
+    // stand-in box, which has no canvas.
+    const keepG = host.querySelector(".tripglobe canvas") ? host.querySelector(".tripglobe") : null;
     host.innerHTML = '<div class="triphead">'
       + '<label class="tripdays">for <input id="tripDays" type="number" min="1" max="180" aria-label="Trip length in days" '
       // One trip length: a budget's "for N days" on Top Picks seeds this until
@@ -7263,7 +9279,9 @@ function renderTripBar() {
         + ((flexM ? false : (parseInt(savedM, 10) || picksMonth()) === i + 1)
           ? " selected" : "") + ">" + m + "</option>").join("")
       + "</select></label></div>"
-      + '<div class="tripbook" id="tripBook"></div>';
+      + '<div class="triproute"><div class="tripglobe" role="img" aria-label="Your route on a globe">'
+      + '<canvas aria-hidden="true"></canvas></div><div class="tripbook" id="tripBook"></div></div>';
+    if (keepG) host.querySelector(".tripglobe").replaceWith(keepG);
     renderTripBook([...t]);
     // An open plan panel follows the trip: a country's × left Cambodia in
     // "Help me plan a trip to Thailand, Vietnam and Cambodia". No-op closed.
@@ -7354,6 +9372,9 @@ function renderTripBook(isos) {
     return '<span class="gr ' + gradeCls(grade(sc)) + '" role="img" aria-label="' + esc(MONTHS[m - 1] + " weather " + grade(sc))
       + '" data-tip="' + esc(tip) + '" title="">' + grade(sc) + "</span>";
   };
+  // The route's parts (round 16): the order switch, a drag handle per row,
+  // a leg line before, between and after the rows, the totals line.
+  const rp = tripRouteParts(isos, host);
   const hdr = '<div class="tbrow tbhdr">'
     + '<span class="tbn">' + isos.length + " " + (isos.length === 1 ? "country" : "countries") + "</span>"
     + '<span class="tbwx">' + (m ? '<span aria-hidden="true">🌤️</span><span class="vh">' + MONTHS[m - 1] + " weather</span>" : "") + "</span>"
@@ -7364,7 +9385,14 @@ function renderTripBook(isos) {
     + '<span class="tbacts">' + (seedable ? '<button type="button" class="tripseed" id="tripSeed">+ my ★ wishlist</button>' : "")
     + '<button type="button" class="tripseed" id="tripClear">Clear</button></span></div>';
   let unknown = false;   // a row whose stays and things to do wait on the marks
-  const rows = isos.map((iso) => {
+  // The fare note's room, held (invisible) until the month fares land with
+  // it, as the note will read: the fare column grew 98 to 201px (279 with a
+  // trip month) a frame after the list drew, sliding the header's ✈️ and
+  // the whole-trip row's link 100px. A typical fare, in the reader's money.
+  const oh = fareStripOpts(m), feh = fareMoney(600, oh.cur, oh.conv);
+  const noteHold = '<span class="tbfarenote tbph" aria-hidden="true">' + (m ? "<b>" + MON_ABBR[m - 1] + "</b> " + feh : "")
+    + '<span class="tblow">' + (m ? " · " : "") + "low Aug " + feh + "</span></span>";
+  const rows = isos.map((iso, k) => {
     const name = countryName(iso);
     const fr = flightsData && flightsData.countries
       ? flightsData.countries.find((r) => r.iso === iso) : null;
@@ -7388,23 +9416,32 @@ function renderTripBook(isos) {
       links.push('<span class="tbstay" data-iso="' + iso + '"></span>');
       links.push(A(viatorURL(name), "🎟️", "Things to do", name));
     }
+    // Nothing yet, and more to come (the fares, or the marks that say
+    // whether it gets stays, unless their fetch failed): an invisible pill
+    // holds the links line, which the stand-in drew; empty, the row shrank
+    // 80 to 53px and grew back.
+    const coming = (nb == null && (!advisories || !dntSettled(advisories))) || (!flightsData && !valueFlightsSettled);
+    if (!links.length && lvl < 4 && coming)
+      links.push('<span class="triplink tbph" aria-hidden="true">🏨 Stays ↗</span>');
     // Level 3-4: the table's ⚠️ exception mark.
     const warn = lvl >= 3 ? ' <span class="hzmark" data-tip="' + esc(advLevelText(iso, lvl) + advVia(iso)) + '" title="">⚠️</span>' : "";
     return '<div class="tbrow" data-iso="' + iso + '">'
-      + '<span class="tbn"><a class="tbdest" href="' + esc(guidePath(iso)) + '"><span aria-hidden="true">' + flagEmoji(iso)
+      + '<span class="tbn">' + rp.handle(iso, name, k) + '<a class="tbdest" href="' + esc(guidePath(iso)) + '"><span aria-hidden="true">' + flagEmoji(iso)
       + "</span> " + esc(name) + "</a>" + warn + "</span>"
       + '<span class="tbwx">' + wxPill(iso) + "</span>"
-      + '<span class="tbfare" data-iso="' + iso + '"><span class="farestrip empty" aria-hidden="true"></span></span>'
+      + '<span class="tbfare" data-iso="' + iso + '"><span class="farestrip empty" aria-hidden="true"></span>' + noteHold + "</span>"
       + '<span class="tblinks">' + links.join("") + "</span>"
       + '<button type="button" class="tbx" data-iso="' + iso + '" aria-label="' + esc("Remove " + name + " from the trip")
       + '" title="' + esc("Remove " + name) + '">×</button></div>';
-  }).join("");
+  });
   // 🧳, not 🛡️: 🛡️ means Safety everywhere else on the site.
-  host.innerHTML = hdr + rows
+  host.innerHTML = rp.sort + hdr + rp.leg("", isos[0] || "")
+    + rows.map((r, k) => r + rp.leg(isos[k], isos[k + 1] || "")).join("") + rp.total
     + '<div class="tbrow tbins"><span class="tbn">🧳 The whole trip</span>'
     + '<span class="tblinks">' + A(insuranceHref(isos[0] || "US"), "", "Travel insurance (EKTA)", "whole trip") + "</span></div>"
     + '<p class="affnote">These earn us a commission at no extra cost to you — it’s what keeps the site free.</p>';
   bindTripActions();
+  tripBookAfter(host, rp);
   // A list the server is still fetching (dnt_pending, seconds after a
   // deploy): those rows get their links once it is in, as the guide does.
   if (unknown && advisories && !dntSettled(advisories)) {
@@ -7462,6 +9499,687 @@ function renderTripBook(isos) {
         + "&checkin=" + checkin + "&checkout=" + checkout, "🏨", "Stays", countryName(el.dataset.iso));
     });
   }).catch(() => {});
+}
+
+// ---- Trip route: the switch, the legs, the drag (round 16) -------------------
+// The order modes: "best" (Best overall, the default), "cheap", "quick", and
+// "mine" once the reader drags. fx_tripsort holds the mode, fx_tripsortlast
+// the last recommended one (for ↺ Recommended); a shared trip's on screen is
+// _tripSharedSort until it becomes the reader's own.
+const TRIP_SORTS = { best: "Best overall", cheap: "Cheapest", quick: "Quickest" };
+const TRIP_HOLD_MS = 2000;   // a trip's first order waits this long for its data
+function tripSortMode() {
+  if (_tripSharedSort) return _tripSharedSort;
+  let s = null;
+  try { s = localStorage.getItem("fx_tripsort"); } catch (e) {}
+  return s === "mine" || TRIP_SORTS[s] ? s : "best";
+}
+function tripSortLast() {
+  let s = null;
+  try { s = localStorage.getItem("fx_tripsortlast"); } catch (e) {}
+  return TRIP_SORTS[s] ? s : "best";
+}
+function setTripSort(mode) {
+  if (_tripSharedSort) { _tripSharedSort = mode; return; }
+  try {
+    localStorage.setItem("fx_tripsort", mode);
+    if (TRIP_SORTS[mode]) localStorage.setItem("fx_tripsortlast", mode);
+  } catch (e) {}
+}
+const TRIP_SORT_TIP = "Best overall weighs total fare and flying time equally; Cheapest and Quickest each go for one. "
+  + "Flights only: from your From country through every stop and home. Real fares and flight times come from cached "
+  + "searches (Aviasales) where a trip country has its own airport hub in our fare data; the rest (≈, dashed on the "
+  + "globe) are estimated from distance. A fare converted from USD carries ≈ too, so there the ≈ on a leg's time marks "
+  + "the estimate. A leg's fare is half a cached round trip, in the trip month where known; with no fares, every order "
+  + "goes by flying time. Ground travel, borders and visas aren't considered. Drag a row's handle to set your own order, and the globe "
+  + "sideways to turn it.";
+// The markup renderTripBook weaves in, and where focus was (a redraw puts it
+// back: the legs landing must not drop a keyboard reader to <body>).
+function tripRouteParts(isos, host) {
+  const n = isos.length, multi = n > 1, mode = tripSortMode();
+  let keep = null;
+  const a = document.activeElement;
+  if (a && a !== host && host.contains(a)) {
+    const row = a.closest(".tbrow[data-iso]");
+    // ↺ Recommended goes when it is pressed: focus the mode it picked.
+    if (a.dataset.ts) keep = { sel: '.tripsort [data-ts="' + (a.dataset.ts === "rec" ? mode : a.dataset.ts) + '"]' };
+    else if (row && a.classList.length) {
+      const sel = '.tbrow[data-iso="' + row.dataset.iso + '"] .' + a.classList[0];
+      keep = { sel, i: [...row.querySelectorAll("." + a.classList[0])].indexOf(a) };
+    }
+  }
+  const sort = !multi ? "" : '<div class="tripsort"><div class="windowtoggle" role="group" aria-label="Order the trip by">'
+    + Object.keys(TRIP_SORTS).map((k) => '<button type="button" data-ts="' + k + '"' + (mode === k ? ' class="active"' : "")
+      + ' aria-pressed="' + (mode === k) + '">' + TRIP_SORTS[k] + "</button>").join("") + "</div>"
+    + (mode === "mine" ? '<span class="tsmine">Your order</span><button type="button" class="tsrec" data-ts="rec">↺ Recommended</button>' : "")
+    + '<span class="muted" data-tip="' + esc(TRIP_SORT_TIP) + '" title="">ⓘ</span></div>';
+  return {
+    keep, sort,
+    // The handle, then the stop's number as the globe marks it (the handle
+    // already says it to screen readers).
+    handle: (iso, name, k) => !multi ? "" : '<button type="button" class="tbdrag" data-iso="' + esc(iso) + '" aria-label="'
+      + esc(name + ", stop " + (k + 1) + " of " + n + ". Drag, or use the up and down arrow keys, to move it")
+      + '" title="Drag to reorder"></button><span class="tbno" aria-hidden="true">' + (k + 1) + "</span>",
+    leg: (from, to) => !n ? "" : '<div class="tbleg" data-from="' + esc(from) + '" data-to="' + esc(to) + '"><span aria-hidden="true">✈️ …</span></div>',
+    total: n ? '<div class="tbtotal"><span aria-hidden="true">…</span></div>' : "",
+  };
+}
+function tripBookAfter(host, rp) {
+  tripFillLegs(host);
+  host.querySelectorAll(".tripsort [data-ts]").forEach((b) => b.addEventListener("click", () => tripSortClick(b.dataset.ts)));
+  host.querySelectorAll(".tbdrag").forEach((h) => {
+    h.addEventListener("keydown", tripDragKey);
+    h.addEventListener("pointerdown", tripDragStart);
+  });
+  if (rp && rp.keep) {
+    const els = host.querySelectorAll(rp.keep.sel), el = els[rp.keep.i > 0 ? rp.keep.i : 0];
+    if (el) el.focus({ preventScroll: true });
+  }
+  tripRouteSoon();
+}
+
+// What the route depends on: the trip, the reader's From and the trip month.
+function tripRouteCtx() {
+  const isos = [...loadTrip()], origin = originIso(), tm = tripMonth();
+  const key = tm.flexible || !tm.month ? null : nextMonthKey(tm.month);
+  return { isos, origin, key, sig: origin + "|" + (key || "") + "|" + isos.slice().sort().join(",") };
+}
+// /api/trip-legs per (origin, the twelve asked for, month). A failed answer,
+// or one with countries still pending (their hub fares not cached yet), is
+// asked again after 30 s on a later draw.
+const _tripLegsReq = {};
+let _tripLegsV = 0;   // a serial per answer landed (tripRouteUpdate's memo)
+function tripLegsNow(origin, isos, key) {
+  const url = tripLegsURL(origin, isos, key);
+  let r = _tripLegsReq[url];
+  if (r && r.state !== "wait" && Date.now() - r.at > 30000 && (r.state === "fail" || (r.json.pending || []).length)) r = null;
+  if (!r) {
+    r = _tripLegsReq[url] = { at: Date.now(), state: "wait", json: null, v: 0 };
+    getJSON(url).then((j) => {
+      r.state = j && j.legs ? "done" : "fail";
+      r.json = j && j.legs ? j : null;
+    }).catch(() => { r.state = "fail"; }).then(() => { r.at = Date.now(); r.v = ++_tripLegsV; tripRouteSoon(); });
+  }
+  return r;
+}
+// The home legs, from the reader's own fares: the trip month's price where
+// the row's month strip has it (what the row says, "Oct USD 608"), else the
+// yearly average, halved; the most direct cached trip's flight time.
+// waiting: a month strip still on its way.
+const _tripFM = {};
+function tripHomeFares(origin, isos, key) {
+  const fares = {};
+  let waiting = false;
+  const rows = flightsData && flightsData.origin === origin && flightsData.countries || [];
+  for (const iso of isos) {
+    const r = rows.find((x) => x.iso === iso) || rows.find((x) => x.iso === GUIDE_PARENT[iso]);
+    let rt = null, basis = null;
+    if (key) {
+      const k = origin + ":" + iso;
+      if (!(k in _tripFM)) {
+        waiting = true;
+        if (!_tripFM["?" + k]) {
+          _tripFM["?" + k] = true;
+          ensureFareMonths(iso).then((v) => { if (originIso() === origin) _tripFM[k] = v; delete _tripFM["?" + k]; tripRouteSoon(); });
+        }
+      }
+      const rec = _tripFM[k] && _tripFM[k].months && _tripFM[k].months[key];
+      if (rec && Number(rec.price) > 0) { rt = Number(rec.price); basis = "month"; }
+    }
+    if (rt == null && r && Number(r.avg) > 0) { rt = Number(r.avg); basis = "avg"; }
+    fares[iso] = { to: rt != null ? rt / 2 : null, back: rt != null ? rt / 2 : null, basis,
+                   dur: r && Number(r.dur) > 0 ? Number(r.dur) : null };
+  }
+  return { fares, waiting };
+}
+
+// The route in hand: {sig, nodes (home + the stops, in the order the matrix
+// was built), m}. Built only while the Trip tab is on screen.
+let _tripM = null, _tripHold = null, _tripDragging = false, _tripRouteT = 0;
+// The last order worked out {key, from, to}: key is everything it depends on
+// (the trip, From, month, mode, the legs answer, the fit, the home fares), so
+// the redraws in between (every month strip landing calls back here, and the
+// reorder's own redraw) don't solve again, and an order the site gave is
+// kept as it is when nothing it depends on has changed.
+let _tripOrd = null;
+function tripRouteSoon() {
+  if (_tripRouteT) return;
+  _tripRouteT = setTimeout(() => { _tripRouteT = 0; tripRouteUpdate(false); }, 0);
+}
+// Builds the leg matrix from what has landed and, in a recommended mode,
+// puts the trip in its order (saved, so a reload paints it so). A trip's
+// first order waits up to TRIP_HOLD_MS for its legs, month fares and the
+// reader's fares, so it doesn't reorder twice on a cold load; later
+// arrivals reorder at once. Never while a row is being dragged, never in
+// "Your order". force: a click on the switch, now, with what there is.
+// Returns true when it redrew the list.
+function tripRouteUpdate(force) {
+  const host = $("tripBook");
+  if (!host || _tripDragging || document.documentElement.getAttribute("data-tab") !== "trip") return false;
+  const ctx = tripRouteCtx();
+  if (!ctx.isos.length) return false;
+  const have = _tripM && _tripM.sig === ctx.sig;
+  if (!have && (!_tripHold || _tripHold.sig !== ctx.sig)) {
+    _tripHold = { sig: ctx.sig, until: Date.now() + TRIP_HOLD_MS };
+    setTimeout(tripRouteSoon, TRIP_HOLD_MS + 20);
+  }
+  if (!worldGeo) { ensureWorld().then(tripRouteSoon, () => {}); return false; }
+  const L = tripLegsNow(ctx.origin, ctx.isos, ctx.key);
+  const hf = tripHomeFares(ctx.origin, ctx.isos, ctx.key);
+  const fares = flightsData && flightsData.origin === ctx.origin;
+  const waiting = L.state === "wait" || hf.waiting || (!fares && !valueFlightsSettled);
+  if (waiting && !have && !force && Date.now() < _tripHold.until) return false;
+  let lj = L.json || {};
+  if (!tripFit(lj.fit)) lj = Object.assign({}, lj, { fit: tripFallbackFit() });
+  _tripM = { sig: ctx.sig, nodes: [ctx.origin].concat(ctx.isos), m: tripLegMatrix(ctx.isos, ctx.origin, lj, hf.fares) };
+  const mode = tripSortMode();
+  if (mode !== "mine" && ctx.isos.length > 1) {
+    const key = [mode, ctx.sig, L.state, L.v || 0, JSON.stringify(lj.fit || null)]
+      .concat(ctx.isos.slice().sort().map((i) => i + JSON.stringify(hf.fares[i]))).join("|");
+    const cur = ctx.isos.join();
+    let order;
+    if (_tripOrd && _tripOrd.key === key && (_tripOrd.from === cur || _tripOrd.to === cur)) order = _tripOrd.to.split(",");
+    else {
+      order = tripBestOrder(_tripM.m, mode).map((i) => ctx.isos[i]);
+      _tripOrd = { key, from: cur, to: order.join() };
+    }
+    if (order.join() !== cur) {
+      _trip = new Set(order);
+      if (!_tripSharedSort) saveTrip();
+      renderTripBook(order);
+      refreshTripPrompt();
+      return true;
+    }
+  }
+  tripFillLegs(host);
+  return false;
+}
+function tripSortClick(mode) {
+  setTripSort(mode === "rec" ? tripSortLast() : mode);
+  if (!tripRouteUpdate(true)) renderTripBook([...loadTrip()]);
+}
+
+// "✈️ USD 95 · 1h 40m": ≈ before what is estimated (a converted fare already
+// carries fareMoney's ≈); the home legs carry the home flag, leaving and
+// coming back. sr: the same leg in words for screen readers.
+function tripDurText(min) { return fmtDuration(Math.round(min)).trim(); }
+function tripLegWords(m, i, j, o, names) {
+  const home = flagEmoji(names[0].iso);
+  if (m.fare[i][j] === 0 && m.min[i][j] === 0)
+    return { vis: "✈️ —", sr: "No flight from " + names[i].name + " to " + names[j].name + ": the same country" };
+  const f = m.fare[i][j];
+  let money = "";
+  if (f != null) {
+    money = fareMoney(f, o.cur, o.conv);
+    if (!m.real[i][j] && money[0] !== "≈") money = "≈" + money;
+  }
+  const time = (m.realMin[i][j] ? "" : "≈") + tripDurText(m.min[i][j]);
+  const body = "✈️ " + (money ? money + " · " : "") + time;
+  const est = !m.real[i][j] || !m.realMin[i][j];
+  return { vis: (i === 0 ? home + " " : "") + body + (j === 0 ? " " + home : ""),
+           sr: "Flight from " + names[i].name + " to " + names[j].name + ": " + (money ? money.replace(/^≈/, "about ") + ", " : "")
+             + tripDurText(m.min[i][j]) + (est ? " (estimated)" : "") };
+}
+// The totals line: "≈ USD 1,417 · 60h 58m flying". One "≈ " for an
+// estimate or a converted fare alike (fareMoney's own ≈ has no space).
+function tripTotalWords(t, o) {
+  const money = t.fare != null ? fareMoney(t.fare, o.cur, o.conv).replace(/^≈/, "") : "";
+  const pre = t.estimated || (money && o.cur !== "USD") ? "≈ " : "";
+  return pre + (money ? money + " · " : "") + tripDurText(t.minutes) + " flying";
+}
+// The total fare as the leg lines add up: each leg rounded in the shown
+// currency as its line shows it, then summed (rounding the sum once was a
+// dollar off the legs: 512 + 512 shown, "USD 1,023" in the totals). In
+// display units (conv applied); null when a leg has no fare.
+function tripShownFare(m, order, conv) {
+  const path = [0].concat(order.map((i) => i + 1), [0]);
+  let sum = 0;
+  for (let k = 1; k < path.length; k++) {
+    const a = path[k - 1], b = path[k];
+    if (a === b) continue;
+    const f = m.fare[a][b];
+    if (f == null) return null;
+    sum += Math.round(f * (conv || 1));
+  }
+  return sum;
+}
+// Fills the leg lines and the totals from the route in hand, for the rows
+// as drawn; placeholders stay while it is still coming.
+function tripFillLegs(host) {
+  const ctx = tripRouteCtx();
+  tripGlobeUpdate();   // the globe follows the rows as drawn, the route once it is in
+  if (!host || !_tripM || _tripM.sig !== ctx.sig) return;
+  const { m, nodes } = _tripM, o = fareStripOpts(null);
+  const ix = (iso) => (iso ? nodes.indexOf(iso, 1) : 0);
+  const names = nodes.map((iso, k) => ({ iso, name: k === 0 ? (iso === "US" ? "the US" : countryName(iso)) : countryName(iso) }));
+  host.querySelectorAll(".tbleg").forEach((el) => {
+    const i = ix(el.dataset.from), j = ix(el.dataset.to);
+    if (i < 0 || j < 0 || i === j) return;
+    const w = tripLegWords(m, i, j, o, names);
+    el.innerHTML = '<span aria-hidden="true">' + esc(w.vis) + '</span><span class="vh">' + esc(w.sr) + "</span>";
+  });
+  const tot = host.querySelector(".tbtotal");
+  const order = [...host.querySelectorAll(".tbrow[data-iso]")].map((r) => ix(r.dataset.iso) - 1);
+  if (tot && order.length && order.every((i) => i >= 0)) {
+    const t0 = tripTotals(m, order), shown = tripShownFare(m, order, o.conv);
+    const t = Object.assign({}, t0, { fare: t0.fare == null || shown == null ? null : shown }), o1 = { cur: o.cur, conv: 1 };
+    tot.innerHTML = '<span aria-hidden="true">' + esc(tripTotalWords(t, o1)) + '</span><span class="vh">'
+      + esc("Whole trip: " + tripTotalWords(t, o1).replace(/≈\s?/g, "about ")) + "</span>";
+  }
+}
+
+// Reordering by hand: a row moves to index j of the trip and the trip is the
+// reader's own order from then on (saved, as an edit is).
+function tripMoveTo(iso, j) {
+  const isos = [...loadTrip()].filter((x) => x !== iso);
+  isos.splice(Math.max(0, Math.min(j, isos.length)), 0, iso);
+  _trip = new Set(isos);
+  _tripSharedSort = null;
+  setTripSort("mine");
+  saveTrip();
+  renderTripBook(isos);
+  refreshTripPrompt();
+}
+// Keyboard: Up/Down on a focused handle moves its row one place.
+function tripDragKey(e) {
+  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+  e.preventDefault();
+  const iso = e.currentTarget.dataset.iso, isos = [...loadTrip()], i = isos.indexOf(iso);
+  const j = i + (e.key === "ArrowUp" ? -1 : 1);
+  if (i < 0 || j < 0 || j >= isos.length) return;
+  tripMoveTo(iso, j);
+}
+// Pointer: the row follows the pointer (a transform, so nothing below it
+// moves), a line marks where it will land, and the drop moves it there. The
+// handle alone starts a drag (touch-action: none on it), so a swipe anywhere
+// else on the list still scrolls the page.
+function tripDragStart(e) {
+  if (e.button !== 0 || _tripDragging) return;
+  const h = e.currentTarget, host = $("tripBook"), row = h.closest(".tbrow");
+  if (!host || !row) return;
+  e.preventDefault();
+  const rows = [...host.querySelectorAll(".tbrow[data-iso]")], from = rows.indexOf(row);
+  const others = rows.filter((r) => r !== row);
+  const mids = others.map((r) => { const b = r.getBoundingClientRect(); return b.top + b.height / 2; });
+  const b0 = row.getBoundingClientRect(), mid0 = b0.top + b0.height / 2, y0 = e.clientY;
+  let to = from, moved = false;
+  _tripDragging = true;
+  try { h.setPointerCapture(e.pointerId); } catch (x) {}
+  row.classList.add("tbdragging");
+  const mark = () => others.forEach((r, k) => {
+    r.classList.toggle("tbdropb", moved && k === to && to !== from);
+    r.classList.toggle("tbdropa", moved && to === others.length && k === others.length - 1 && to !== from);
+  });
+  const pid = e.pointerId;
+  const move = (ev) => {
+    if (ev.pointerId !== pid) return;
+    const dy = ev.clientY - y0;
+    if (!moved && Math.abs(dy) < 4) return;
+    moved = true;
+    row.style.transform = "translateY(" + Math.round(dy) + "px)";
+    to = mids.filter((y) => y < mid0 + dy).length;
+    mark();
+  };
+  const end = (ev) => {
+    if (ev.pointerId !== pid) return;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", end);
+    window.removeEventListener("pointercancel", end);
+    h.removeEventListener("lostpointercapture", end);
+    if (!_tripDragging) return;
+    _tripDragging = false;
+    row.classList.remove("tbdragging");
+    row.style.transform = "";
+    moved = moved && ev.type === "pointerup";
+    mark();
+    if (moved && to !== from) tripMoveTo(row.dataset.iso, to);
+    else tripRouteSoon();   // what landed during the drag
+  };
+  // On window (a captured pointer's events still bubble there), so a lost
+  // capture can't leave a drag running.
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", end);
+  window.addEventListener("pointercancel", end);
+  h.addEventListener("lostpointercapture", end);
+}
+
+// ---- Trip route: the globe (round 16) ----------------------------------------
+// The route as the list has it: home (a house), the numbered stops (the
+// rows carry the same numbers), an arc per flight in the list's order,
+// lifted off the surface with an arrowhead for the way it goes, dashed where
+// the leg is estimated (≈); the trip's countries in the site green. Its box
+// is fixed from first paint (index.html's stand-in has it): above the list,
+// beside it from 901px, so drawing it moves nothing. The view centres on
+// home and the stops (the point whose farthest place is nearest), once per
+// set of countries: a reorder or the legs landing never move it. A drag
+// turns it, the place grabbed following the pointer both ways (globeTurn;
+// touch-action: pan-y leaves a vertical swipe to the page, so a touch drag
+// starts only sideways, and then its up/down tilts it too), drawn at 1x
+// while it moves. The arcs draw in once, the first time a
+// route is shown, never under reducedMotion(); the animation stops while
+// the box is offscreen (another tab), the page hidden or the box gone, and
+// resumes where it was. The list (its leg lines) is the text equivalent;
+// the box names the route for screen readers.
+const TG_DRAWIN_MS = 1400;
+// el: the box drawn into; ctr: the view's centre and zoom {lon, lat, z};
+// fitSig: the places it was fitted to; hl: the trip's countries; home:
+// [lon, lat]; route: {legs: [{a, b, dashed}], stops: [{ll, label}]} once the
+// legs are in; base: the globe without the route (cached by baseKey); t: the
+// draw-in, 0..1; drawn: done (once a page); frames: draw-in frames and
+// marks: the markers as last placed (tests).
+const _tg = { el: null, ro: null, io: null, vis: false, ctr: null, fitSig: "", hl: [], home: null, route: null,
+              base: null, baseKey: "", t: 0, drawn: false, raf: 0, drag: null, dragRaf: 0, frames: 0, marks: [] };
+const tgWrap = (lon) => (((lon % 360) + 540) % 360) - 180;
+const tgVec = (p) => { const l = p[0] * G_RAD, f = p[1] * G_RAD; return [Math.cos(f) * Math.cos(l), Math.cos(f) * Math.sin(l), Math.sin(f)]; };
+// The view's centre: the 3-degree grid point whose farthest place is the
+// nearest (ties: the first), and a zoom that fills the disc with them —
+// the whole Earth for a long haul, up to 1.45x for a trip near home.
+function tgFit(pts) {
+  const P = pts.map(tgVec);
+  if (!P.length) return { lon: 0, lat: 20, z: 1 };
+  let best = null;
+  for (let la = -60; la <= 60; la += 3) {
+    for (let lo = -180; lo < 180; lo += 3) {
+      const c = tgVec([lo, la]);
+      let mn = 1;
+      for (const q of P) {
+        const d = c[0] * q[0] + c[1] * q[1] + c[2] * q[2];
+        if (d < mn) { mn = d; if (best && mn <= best.cos) break; }
+      }
+      if (!best || mn > best.cos) best = { lon: lo, lat: la, cos: mn };
+    }
+  }
+  const s = best.cos <= 0 ? 1 : Math.sqrt(1 - best.cos * best.cos);   // the farthest place's distance on the disc
+  return { lon: best.lon, lat: best.lat, z: Math.max(1, Math.min(1.45, 0.8 / Math.max(s, 1e-6))) };
+}
+function tgView(w, h) {
+  const c = _tg.ctr || { lon: 0, lat: 20, z: 1 };
+  return { lon: c.lon, lat: c.lat, r: Math.min(w, h) / 2 * 0.86 * c.z, cx: w / 2, cy: h / 2, w, h };
+}
+// globeProject for a point h radii above the surface: visible when on the
+// near side, or out past the disc's edge (an arc's top seen over the limb).
+function tgProj(lon, lat, h, view) {
+  const l = (lon - view.lon) * G_RAD, p = lat * G_RAD, p0 = view.lat * G_RAD;
+  const cp = Math.cos(p), sp = Math.sin(p), c0 = Math.cos(p0), s0 = Math.sin(p0), cl = Math.cos(l), k = 1 + h;
+  const x = cp * Math.sin(l), y = c0 * sp - s0 * cp * cl, z = s0 * sp + c0 * cp * cl;
+  return [view.cx + x * k * view.r, view.cy - y * k * view.r, z > 0 || Math.hypot(x, y) * k >= 1];
+}
+// The great circle a -> b: its angle d (radians) and the point t of the way.
+function tgArc(a, b) {
+  const A = tgVec(a), B = tgVec(b);
+  const d = Math.acos(Math.max(-1, Math.min(1, A[0] * B[0] + A[1] * B[1] + A[2] * B[2]))), sd = Math.sin(d);
+  return { d, at: (t) => {
+    if (sd < 1e-9) return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    const wa = Math.sin((1 - t) * d) / sd, wb = Math.sin(t * d) / sd;
+    const x = wa * A[0] + wb * B[0], y = wa * A[1] + wb * B[1], z = wa * A[2] + wb * B[2];
+    return [Math.atan2(y, x) / G_RAD, Math.atan2(z, Math.hypot(x, y)) / G_RAD];
+  } };
+}
+
+// After every redraw of the list (tripFillLegs): the countries, the order
+// as drawn, the route once the legs are in for this trip.
+function tripGlobeUpdate() {
+  const el = document.querySelector("#tripBar .tripglobe");
+  if (!el || !el.querySelector || !el.querySelector("canvas")) return;
+  tgBind(el);
+  const ctx = tripRouteCtx();
+  const rows = [...document.querySelectorAll("#tripBook .tbrow[data-iso]")].map((r) => r.dataset.iso);
+  const isos = rows.length ? rows : ctx.isos;
+  const C = worldGeo ? countryCentroids() : null;
+  const at = (iso) => (C && (C[iso] || C[GUIDE_PARENT[iso]])) || null;
+  const home = at(ctx.origin);
+  const fitSig = ctx.origin + "|" + isos.slice().sort().join(",") + "|" + (C ? 1 : 0);
+  if (fitSig !== _tg.fitSig) {
+    _tg.fitSig = fitSig;
+    _tg.ctr = tgFit([home].concat(isos.map(at)).filter(Boolean));
+  }
+  _tg.hl = isos.slice().sort();
+  _tg.home = home;
+  // An arc per flight: none inside one country (England -> the UK, no
+  // flight) or to a place with no shape on the map; one marker per place
+  // (England and the UK on one trip: "2,3").
+  let route = null;
+  if (C && _tripM && _tripM.sig === ctx.sig) {
+    const { m, nodes } = _tripM, ix = (iso) => (iso ? nodes.indexOf(iso, 1) : 0);
+    const seq = [""].concat(isos, [""]), legs = [], stops = [];
+    for (let k = 0; k + 1 < seq.length; k++) {
+      const i = ix(seq[k]), j = ix(seq[k + 1]);
+      const a = seq[k] ? at(seq[k]) : home, b = seq[k + 1] ? at(seq[k + 1]) : home;
+      if (i < 0 || j < 0 || !a || !b || (a[0] === b[0] && a[1] === b[1]) || (m.fare[i][j] === 0 && m.min[i][j] === 0)) continue;
+      legs.push({ a, b, dashed: !m.real[i][j] || !m.realMin[i][j] });
+    }
+    isos.forEach((iso, k) => {
+      const p = at(iso);
+      if (!p) return;
+      const s = stops.find((x) => x.ll[0] === p[0] && x.ll[1] === p[1]);
+      if (s) s.label += "," + (k + 1);
+      else stops.push({ ll: p, label: isos.length > 1 ? String(k + 1) : "" });
+    });
+    route = { legs, stops };
+  }
+  _tg.route = route;
+  el.setAttribute("aria-label", "Your route on a globe: from " + (ctx.origin === "US" ? "the US" : countryName(ctx.origin))
+    + " to " + isos.map(countryName).join(", ") + " and back");
+  if (route && !_tg.drawn) tgDrawIn();
+  else tgPaint(!!_tg.drag);
+}
+// Observers and the drag, once per box (renderTripBar carries the box over).
+function tgBind(el) {
+  if (_tg.el === el) return;
+  if (_tg.ro) _tg.ro.disconnect();
+  if (_tg.io) _tg.io.disconnect();
+  _tg.el = el; _tg.ro = _tg.io = null; _tg.baseKey = "";
+  _tg.vis = !window.IntersectionObserver;
+  if (window.ResizeObserver) { _tg.ro = new ResizeObserver(() => tgPaint(!!_tg.drag)); _tg.ro.observe(el); }
+  if (window.IntersectionObserver) {
+    _tg.io = new IntersectionObserver((es) => {
+      _tg.vis = es[es.length - 1].isIntersecting;
+      if (_tg.vis && _tg.route && !_tg.drawn) tgDrawIn();
+      else if (!_tg.vis && _tg.raf) { cancelAnimationFrame(_tg.raf); _tg.raf = 0; }
+    });
+    _tg.io.observe(el);
+  }
+  el.addEventListener("pointerdown", tgDragStart);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { if (_tg.raf) { cancelAnimationFrame(_tg.raf); _tg.raf = 0; } }
+  else if (_tg.vis && _tg.route && !_tg.drawn) tgDrawIn();
+});
+// The arcs drawing in, home first, each leg in proportion to its length.
+function tgDrawIn() {
+  if (_tg.drawn || reducedMotion()) { _tg.drawn = true; tgPaint(!!_tg.drag); return; }
+  tgPaint(!!_tg.drag);
+  if (_tg.raf || !_tg.vis || document.hidden) return;   // it starts (or resumes) once on screen
+  const t0 = performance.now() - _tg.t * TG_DRAWIN_MS;
+  const step = (now) => {
+    _tg.raf = 0;
+    if (!_tg.el || !_tg.el.isConnected || !_tg.vis || document.hidden || !_tg.route) return;   // paused where it is
+    _tg.frames++;
+    _tg.t = Math.min(1, Math.max(0, (now - t0) / TG_DRAWIN_MS));
+    if (_tg.t >= 1) _tg.drawn = true;
+    tgPaint(!!_tg.drag);
+    if (!_tg.drawn) _tg.raf = requestAnimationFrame(step);
+  };
+  _tg.raf = requestAnimationFrame(step);
+}
+// One frame: the globe (redrawn only when its view, size or countries
+// change; at 1x while dragged), then the route over it.
+function tgPaint(fast) {
+  const el = _tg.el, cv = el && el.isConnected && el.querySelector("canvas");
+  if (!cv) return;
+  const w = el.clientWidth, h = el.clientHeight;
+  if (!w || !h) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2), dw = Math.round(w * dpr), dh = Math.round(h * dpr);
+  if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; }
+  const view = tgView(w, h), bd = fast ? 1 : dpr;
+  const key = [w, h, bd, view.lon, view.lat, view.r, _tg.hl.join(","), globeMask() ? 1 : 0].join("|");
+  if (_tg.baseKey !== key || !_tg.base) {
+    const b = _tg.base || (_tg.base = document.createElement("canvas"));
+    b.width = Math.round(w * bd); b.height = Math.round(h * bd);
+    globeDraw(b, view, fast ? { highlight: new Set(_tg.hl), moving: true } : { highlight: new Set(_tg.hl) });
+    _tg.baseKey = key;
+  }
+  const x = cv.getContext("2d");
+  if (!x) return;
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  x.clearRect(0, 0, dw, dh);
+  x.drawImage(_tg.base, 0, 0, dw, dh);
+  x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  tgOverlay(x, view, _tg.drawn ? 1 : _tg.t);
+  const was = _tg.route ? "route" : globeMask() ? "globe" : "disc";
+  if (el.getAttribute("data-drawn") !== was) el.setAttribute("data-drawn", was);
+}
+function tgOverlay(x, view, prog) {
+  const TAU = Math.PI * 2, r = _tg.route, legs = r ? r.legs : [];
+  const lens = legs.map((L) => Math.max(1e-6, distKm(L.a, L.b))), tot = lens.reduce((s, v) => s + v, 0);
+  x.lineCap = "round"; x.lineJoin = "round";
+  let acc = 0;
+  const us = legs.map((L, k) => { const u = Math.max(0, Math.min(1, (prog * tot - acc) / lens[k])); acc += lens[k]; return u; });
+  // The solid legs first, the dashed (estimated) ones over them: a way home
+  // on nearly the path of a real way out hid its dashes completely.
+  const seq = legs.map((L, k) => k).sort((a, b) => (legs[a].dashed ? 1 : 0) - (legs[b].dashed ? 1 : 0) || a - b);
+  seq.forEach((k) => {
+    const L = legs[k], u = us[k];
+    if (u <= 0) return;
+    const arc = tgArc(L.a, L.b), H = 0.03 + 0.2 * arc.d / Math.PI, lift = (t) => H * Math.sin(Math.PI * t);
+    const n = Math.max(18, Math.round(arc.d / G_RAD / 1.5));
+    x.beginPath();
+    let pen = false;
+    for (let s = 0; s <= n; s++) {
+      const t = Math.min(s / n, u), p = arc.at(t), q = tgProj(p[0], p[1], lift(t), view);
+      if (q[2]) { pen ? x.lineTo(q[0], q[1]) : x.moveTo(q[0], q[1]); pen = true; } else pen = false;
+      if (s / n >= u) break;
+    }
+    x.setLineDash(L.dashed ? [4, 4] : []);
+    x.lineWidth = 4; x.strokeStyle = "rgba(6,26,52,.4)"; x.stroke();
+    x.lineWidth = 2; x.strokeStyle = "#fff"; x.stroke();
+    x.setLineDash([]);
+    // The way it goes: an arrowhead 42% along, so a round trip's two legs
+    // over one path show two.
+    if (u >= 0.45) {
+      const p = arc.at(0.42), p0 = arc.at(0.4), q = tgProj(p[0], p[1], lift(0.42), view), q0 = tgProj(p0[0], p0[1], lift(0.4), view);
+      if (q[2]) {
+        x.save();
+        x.translate(q[0], q[1]);
+        x.rotate(Math.atan2(q[1] - q0[1], q[0] - q0[0]));
+        x.beginPath(); x.moveTo(5.5, 0); x.lineTo(-4, -4.5); x.lineTo(-1.8, 0); x.lineTo(-4, 4.5); x.closePath();
+        x.fillStyle = "#fff"; x.fill();
+        x.lineWidth = 1; x.strokeStyle = "rgba(6,26,52,.6)"; x.stroke();
+        x.restore();
+      }
+    }
+  });
+  // The markers: home where it is; the stops pushed apart where they would
+  // overlap (Thailand, Vietnam and Cambodia on a whole Earth are 10px
+  // apart), each tied to its place by a short line.
+  x.font = "800 10.5px system-ui, -apple-system, 'Segoe UI', sans-serif";
+  x.textAlign = "center"; x.textBaseline = "middle";
+  const mk = [];
+  if (_tg.home) {
+    const q = globeProject(_tg.home[0], _tg.home[1], view);
+    if (q[2]) mk.push({ x: q[0], y: q[1], x0: q[0], y0: q[1], rad: 8, half: 0, home: true });
+  }
+  for (const s of (r ? r.stops : [])) {
+    const q = globeProject(s.ll[0], s.ll[1], view);
+    if (!q[2]) continue;
+    const half = s.label ? Math.max(0, x.measureText(s.label).width / 2 + 4.5 - 7.5) : 0;
+    mk.push({ x: q[0], y: q[1], x0: q[0], y0: q[1], rad: s.label ? 7.5 : 5.5, half, label: s.label });
+  }
+  tgSpread(mk, view.w || view.cx * 2, view.h || view.cy * 2);
+  _tg.marks = mk;
+  for (const p of mk) {
+    if (Math.hypot(p.x - p.x0, p.y - p.y0) < 1) continue;
+    x.beginPath(); x.moveTo(p.x0, p.y0); x.lineTo(p.x, p.y);
+    x.lineWidth = 3; x.strokeStyle = "rgba(6,26,52,.45)"; x.stroke();
+    x.lineWidth = 1.4; x.strokeStyle = "#fff"; x.stroke();
+    x.beginPath(); x.arc(p.x0, p.y0, 2.6, 0, TAU);
+    x.fillStyle = "rgb(10,125,40)"; x.fill();
+    x.lineWidth = 1.2; x.strokeStyle = "#fff"; x.stroke();
+  }
+  for (const p of mk) {
+    x.beginPath();
+    x.arc(p.x - p.half, p.y, p.rad, Math.PI / 2, Math.PI * 1.5);
+    x.arc(p.x + p.half, p.y, p.rad, -Math.PI / 2, Math.PI / 2);
+    x.closePath();
+    x.fillStyle = "rgb(10,125,40)"; x.fill();
+    x.lineWidth = 2; x.strokeStyle = "#fff"; x.stroke();
+    x.fillStyle = "#fff";
+    if (p.home) {
+      const hx = p.x, hy = p.y;
+      x.beginPath();
+      x.moveTo(hx - 4, hy - 0.5); x.lineTo(hx, hy - 4.5); x.lineTo(hx + 4, hy - 0.5); x.lineTo(hx + 2.8, hy - 0.5);
+      x.lineTo(hx + 2.8, hy + 3.6); x.lineTo(hx - 2.8, hy + 3.6); x.lineTo(hx - 2.8, hy - 0.5); x.closePath();
+      x.fill();
+    } else if (p.label) x.fillText(p.label, p.x, p.y + 0.5);
+  }
+}
+// Markers {x, y, rad, half (a pill's extra half-width), home} moved apart
+// until none overlap (home stays put), kept inside the w x h box. A few
+// rounds of pushing each overlapping pair apart along the line between
+// them; two at one point part along a fixed angle per marker.
+function tgSpread(mk, w, h) {
+  const gap = 2;
+  for (let round = 0; round < 60; round++) {
+    let hit = false;
+    for (let i = 0; i < mk.length; i++) {
+      for (let j = i + 1; j < mk.length; j++) {
+        const a = mk[i], b = mk[j];
+        let dx = b.x - a.x, dy = b.y - a.y;
+        const d = Math.hypot(dx, dy);
+        const need = a.rad + b.rad + (Math.abs(dx) > Math.abs(dy) ? a.half + b.half : 0) + gap;
+        if (d >= need) continue;
+        hit = true;
+        if (d < 1e-6) { const g = 2.4 * (j + 1); dx = Math.cos(g); dy = Math.sin(g); } else { dx /= d; dy /= d; }
+        const push = need - d + 0.01;
+        const sa = a.home ? 0 : b.home ? 1 : 0.5, sb = 1 - sa;
+        a.x -= dx * push * sa; a.y -= dy * push * sa;
+        b.x += dx * push * sb; b.y += dy * push * sb;
+      }
+    }
+    for (const p of mk) {
+      if (p.home) continue;
+      p.x = Math.max(p.rad + p.half + 1, Math.min(w - p.rad - p.half - 1, p.x));
+      p.y = Math.max(p.rad + 1, Math.min(h - p.rad - 1, p.y));
+    }
+    if (!hit) break;
+  }
+}
+// Turning it (globeTurn): the place pressed on follows the pointer, sideways
+// and up/down, move by move, so letting go changes nothing but the
+// sharpness. A touch's drag starts only sideways (past 3px): its vertical
+// swipe is the page's (touch-action: pan-y), the browser cancels it, and
+// nothing turns; once sideways, its up/down tilts it too.
+function tgDragStart(e) {
+  if (e.button !== 0 || _tg.drag || !_tg.ctr || !_tg.el) return;
+  const el = _tg.el, b = el.getBoundingClientRect(), X = e.clientX - b.left, Y = e.clientY - b.top;
+  const st = { id: e.pointerId, x: e.clientX, y: e.clientY, mouse: e.pointerType === "mouse", moved: false,
+               P: globeInverse(X, Y, tgView(el.clientWidth, el.clientHeight)), px: X, py: Y, lx: e.clientX, ly: e.clientY, at: globeAt(el) };
+  _tg.drag = st;
+  try { el.setPointerCapture(e.pointerId); } catch (x) {}
+  const move = (ev) => {
+    if (ev.pointerId !== st.id) return;
+    const dx = ev.clientX - st.x, dy = ev.clientY - st.y;
+    if (!st.moved && Math.abs(dx) < 3 && (!st.mouse || Math.abs(dy) < 3)) return;
+    if (!st.moved) { st.moved = true; el.classList.add("tgdragging"); }
+    const r = globeRebase(st, el, ev), c = globeTurn(st, ev.clientX - r.left, ev.clientY - r.top, tgView(el.clientWidth, el.clientHeight));
+    _tg.ctr.lon = c.lon; _tg.ctr.lat = c.lat;
+    if (!_tg.dragRaf) _tg.dragRaf = requestAnimationFrame(() => { _tg.dragRaf = 0; if (_tg.drag) tgPaint(true); });
+  };
+  const end = (ev) => {
+    if (ev.pointerId !== st.id || _tg.drag !== st) return;
+    _tg.drag = null;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", end);
+    window.removeEventListener("pointercancel", end);
+    el.removeEventListener("lostpointercapture", end);
+    el.classList.remove("tgdragging");
+    if (_tg.dragRaf) { cancelAnimationFrame(_tg.dragRaf); _tg.dragRaf = 0; }
+    if (st.moved) { tgPaint(false); globeSettle(); }
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", end);
+  window.addEventListener("pointercancel", end);
+  el.addEventListener("lostpointercapture", end);
 }
 
 // ---- AI prompts: shared pieces ----------------------------------------------
@@ -7854,12 +10572,37 @@ function closeTripPanel() {
   if (p) { p.hidden = true; p.innerHTML = ""; }
 }
 
+// The trip's route as the prompt gives it (round 16): the countries in the
+// order the Trip tab shows, and what put them there, so the model plans the
+// route the reader is looking at (the globe, the leg lines) instead of
+// grouping the shortlist afresh. names: in that order; mode: tripSortMode();
+// computed: the site's order is in hand for this trip (tripRouteUpdate ran;
+// before that the list is only in the order it was saved, and isn't called
+// a suggestion); byTime: no fares to order by (tripBestOrder's fareOk
+// false), so Cheapest and Best overall went by flying time and say so. Null
+// for one country: there is no order to keep. line: the fact; ask: the
+// PLEASE item. Short, because the path repeats every name: the line and its
+// ask together stay within the two asks they replaced ("Group these into
+// realistic trips", "Name each trip") up to ten countries or so.
+const AI_ROUTE_WHY = { best: "best overall", cheap: "cheapest", quick: "quickest" };
+function aiTripRoute(names, mode, computed, byTime) {
+  if (names.length < 2) return null;
+  const path = "home -> " + names.join(" -> ") + " -> home";
+  const site = AI_ROUTE_WHY[mode] && computed, timed = byTime && mode !== "quick";
+  return {
+    line: "ROUTE (" + (mode === "mine" ? "my own order" : site ? "WanderGrade's " + AI_ROUTE_WHY[timed ? "quick" : mode]
+      + " on flights alone" + (timed ? ", no fares known" : "") : "the order on my list") + "): " + path + ".",
+    ask: "- Keep " + (mode === "mine" ? "my" : "this") + " order unless ground travel, borders or the seasons make another clearly better, and say why if you change it.",
+  };
+}
 // The trip prompt. Everything the model cannot look up goes in: the season
 // fit for the chosen month, the local price level, each route's month fares,
 // the visa position for this passport, and the advisories that bite. The
 // task comes first, so a link a site cuts short still says what's wanted;
 // the facts next; the asks last. Coordinates and the site's region labels
 // went: the model knows where Portugal is, and "Turkey — Europe" was ours.
+// The countries come in the order the Trip tab shows (fx_trip holds it),
+// with the route line (aiTripRoute) saying whose order it is.
 function buildTripAIPrompt() {
   const t = [...loadTrip()];
   if (!t.length) return "";
@@ -7878,6 +10621,8 @@ function buildTripAIPrompt() {
   const inWin = (ms) => !win || (ms || []).some((m) => win.includes(m));
   const names = t.map(countryNameInText);   // "the Philippines, the Netherlands"
   const avoid = [], flights = [];
+  const ctx = tripRouteCtx();
+  const route = aiTripRoute(t.map(countryName), tripSortMode(), !!_tripM && _tripM.sig === ctx.sig, !!_tripM && _tripM.m && !_tripM.m.fareOk);
 
   const lines = [];
   lines.push("Help me plan a trip to " + (names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1]
@@ -7892,6 +10637,7 @@ function buildTripAIPrompt() {
   if (bud.entered) lines.push("BUDGET: " + bud.cur + " " + Math.round(bud.entered).toLocaleString() + " all-in"
     + (bud.days === days ? " for the " + days + " days" : " for " + bud.days + " days (scale it to my " + days + ")")
     + ", flights included.");
+  if (route) lines.push(route.line);
   lines.push("");
   lines.push("SHORTLIST:");
   t.forEach((iso) => {
@@ -7985,9 +10731,9 @@ function buildTripAIPrompt() {
     + [...beenOwn].map(countryName).join(", "));
   lines.push("");
   lines.push("PLEASE:");
-  lines.push("- Group these into realistic trips: countries that genuinely combine into one route, not just ones that are near each other. Consider flight connections, land borders and border crossings, and whether the visas work together."
-    + (avoid.length ? " Keep every route out of the avoid-travel areas above." : ""));
-  lines.push("- Name each trip the way a traveller would (\"Balkans loop\", \"Benelux + Rhine\", \"Northern Vietnam & Laos\").");
+  // The route as shown (it used to be "group these into realistic trips"
+  // from scratch, and the AI's route and the globe's could differ).
+  if (route || avoid.length) lines.push((route ? route.ask : "-") + (avoid.length ? " Keep every route out of the avoid-travel areas above." : ""));
   // The honest-failure instruction. Without it the model will cheerfully cram
   // every country in and hand back an itinerary that reads fine and would be
   // miserable to actually travel.
@@ -8039,7 +10785,7 @@ function renderAIPanel(host, prompt, refresh) {
         : ' data-tip="' + esc("Too long for " + s.name + "'s link: this copies it and opens a new chat to paste into") + '" title="">Copy &amp; open ')
       + esc(s.name) + " ↗</a>";
   }).join("");
-  host.hidden = false;
+  host.hidden = false; host.removeAttribute("data-wait");
   host.innerHTML =
     '<div class="airow">'
     + '<button type="button" class="aiact" data-act="copy">📋 Copy prompt</button>' + links
@@ -8327,7 +11073,8 @@ function renderGuideAI(iso) {
     + '\'s season, visa rules and local prices already filled in.'
     + ' Copy it, or open it in ChatGPT, Claude, Grok or Perplexity.">'
     + '✨ Plan ' + esc(name) + ' with AI →</button>'
-    + '<div id="guideAIPanel" class="aipanel" hidden></div>';
+    + (_aiOpenFor === iso ? '<div id="guideAIPanel" class="aipanel" data-wait>' + aiPanelShape(iso) + "</div>"
+      : '<div id="guideAIPanel" class="aipanel" hidden></div>');
   $("guideAIBtn").onclick = () => openGuideAI(iso);
   $("guideTripBtn").onclick = () => {
     const had = document.activeElement === $("guideTripBtn");
@@ -8381,9 +11128,27 @@ function tripToastLink() {
 async function openGuideAI(iso) {
   const all = Promise.allSettled([aiGather([iso], true), faresLanded(3000)]);
   await capWait(all, 3000);
+  // The link's wait is over: a guide drawn from now on holds no room for it
+  // (one switched away from and back to would have kept an unseen panel).
+  if (_aiOpenFor === iso) _aiOpenFor = null;
   if (ccGuideIso !== iso) return;
   renderAIPanel($("guideAIPanel"), buildCountryAIPrompt(iso));
   all.then(refreshGuidePrompt);
+}
+// A "Plan with AI" link (?tab=guide&gc=XX&ai=1) opens the panel once its
+// prompt is gathered (openGuideAI waits up to 3 s). Until then the guide it
+// opens holds the panel's room, unseen ([data-wait], styles.css): the panel
+// as renderAIPanel draws it, its links and its nine-row box, without the
+// prompt. From 900px it opens under the "Things to do in X" line, and
+// arriving 0.6 s after the guide it took the whole list under it down 309px
+// (CLS 0.07 at 1280, a load).
+function aiPanelShape(iso) {
+  const prompt = buildCountryAIPrompt(iso);
+  return '<div class="airow"><button type="button" class="aiact" tabindex="-1">📋 Copy prompt</button>'
+    + AI_SITES.map((s) => '<a class="aiact">' + (aiLink(s, prompt).fits ? "Open in " : "Copy &amp; open ")
+      + esc(s.name) + " ↗</a>").join("")
+    + '</div><textarea class="aitext" readonly rows="9" tabindex="-1"></textarea>'
+    + '<p class="hint">Paste it into any AI, or open one above. <span class="muted">ⓘ</span></p>';
 }
 // An open guide panel drawn again from what has landed since (refresh: no
 // change, no redraw). loadValueFlights calls it as the fares and their
@@ -9175,6 +11940,10 @@ function fillSeenRowFares() {
     if (_rowFareMonth[id] != null) fillRowFareStrips("#" + id, _rowFareMonth[id]);
 }
 if ($("gemsBox")) $("gemsBox").addEventListener("toggle", () => { if ($("gemsBox").open) fillSeenRowFares(); });
+// Unfolded: an open Hidden gems postcard measured while folded takes its
+// width (pcPinOwed) before the fold paints: the open attribute's own
+// mutation, in the reader's click; the toggle event comes a frame late.
+if ($("gemsBox")) new MutationObserver(() => { if ($("gemsBox").open) pcPinOwed(); }).observe($("gemsBox"), { attributes: true, attributeFilter: ["open"] });
 if (window.matchMedia) {
   const _rowFareMq = matchMedia("(max-width: 640px)");
   const onMq = () => { if (!_rowFareMq.matches) fillSeenRowFares(); };
@@ -9235,7 +12004,15 @@ function renderGradeTable(host, list, month, gem, sortable, state = pickSort) {
   // Over served rows (holdServedPicks), the numbers are already on screen.
   const served = host.id === "topCards" && servedOnScreen;
   if (host.id === "topCards") { servedOnScreen = false; releaseServedPicks(); }
-  if (!list.length) { host.innerHTML = "<p class='hint'>No destinations match these filters.</p>"; return; }
+  // An open postcard in this table comes back under its country after the
+  // redraw (pcReattach), with the focus it had; one something else already
+  // took off (the rates-down notice) stays closed.
+  let pc = _pcOpen && _pcOpen.hostId === host.id ? _pcOpen : null;
+  if (pc && !host.contains(pc.el)) { _pcOpen = null; pc = null; }
+  const pcFocus = !pc ? "" : pc.el.contains(document.activeElement) ? pcFocusKey(pc.el)
+    : document.activeElement && pc.el.previousElementSibling && pc.el.previousElementSibling.contains(document.activeElement)
+      && document.activeElement.matches("a.destlink") ? "name" : "";
+  if (!list.length) { if (pc) _pcOpen = null; host.innerHTML = "<p class='hint'>No destinations match these filters.</p>"; return; }
   // Sortable tables reorder the same set by the chosen column; rank (#i+1)
   // renumbers to match. Each table gets its own sort state (picks vs gems).
   if (sortable) list = sortRows(list, state, PICK_GET);
@@ -9257,11 +12034,12 @@ function renderGradeTable(host, list, month, gem, sortable, state = pickSort) {
     // Eritrea were flagged in the Cost table for old World Bank data but bare
     // here, on the same price level.
     const priceNotes = pppNotes(s.iso);
-    // The name is a real link to the guide: rows open it on a click, but
-    // nothing in the row could take keyboard focus, so a keyboard user could
-    // sort the table and never open a country. The delegate below keeps a
-    // plain click in the app; cmd/middle-click opens a new tab. No title on
-    // the link, so the row's why-line still shows on hover.
+    // The name is a real link to the guide: nothing else in the row could
+    // take keyboard focus, so a keyboard user could sort the table and never
+    // open a country. A plain click (or Enter) on it opens the row's
+    // postcard (the delegate below), which it announces (aria-expanded);
+    // cmd/middle-click opens the guide in a new tab. No title on the link,
+    // so the row's why-line still shows on hover.
     const seen = been.has(s.iso);
     // Rows must not grow in "Any time": its chip takes the place of a
     // seasonal tag, so one tag follows it (two do in month mode), and on a
@@ -9271,18 +12049,18 @@ function renderGradeTable(host, list, month, gem, sortable, state = pickSort) {
     // (setFlexFocus), only on an "Any time" row.
     return `<tr data-iso="${iso}"${s.month ? ` data-m="${s.month}"` : ""}${cls ? ` class="${cls}"` : ""} title="${esc(whyLine(s, rm))}" style="--i:${i}">
       <td class="rank">#${i + 1}</td>
-      <td class="dest"><a class="destlink" href="${esc(guidePath(s.iso))}"><span aria-hidden="true">${flagEmoji(s.iso)}</span> ${esc(s.name)}</a>${seen ? ' <span class="visited-tag">✓<span class="vtword"> visited</span></span>' : ""}${s.month ? flexChips(s) + seasonalTags(s.iso, rm, 1, true) : seasonalTags(s.iso, month)}${budLine(s)}</td>
+      <td class="dest"><a class="destlink" href="${esc(guidePath(s.iso))}" aria-expanded="false"><span aria-hidden="true">${flagEmoji(s.iso)}</span> ${esc(s.name)}</a>${seen ? ' <span class="visited-tag">✓<span class="vtword"> visited</span></span>' : ""}${s.month ? flexChips(s) + seasonalTags(s.iso, rm, 1, true) : seasonalTags(s.iso, month)}${budLine(s)}</td>
       <td class="scell" data-go="afford" data-iso="${iso}"><span class="pillwrap">${gradePill(s.afford, affordTitle(s))}${priceNotes ? `<span class="hzmark" data-tip="${esc(priceNotes)}" title="">⚠️</span>` : ""}${fxMark(s.iso)}</span></td>
       <td class="scell" data-go="advisory" data-iso="${iso}"><span class="pillwrap">${safetyPill(s.advLvl, iso)}${advMovedMark(s.iso)}</span></td>
-      <td class="scell" data-go="weather" data-iso="${iso}"><span class="pillwrap">${s.wx == null ? `<span class="gr grx" data-tip="${esc(wxTitle)}" title="">—</span>` : gradePill(s.wx, wxTitle + " · click for the month-by-month guide")}${hz.length ? `<span class="hzmark" data-tip="${esc(hz.map((h) => "⚠️ " + monthSpan(h.months) + ": " + h.note).join("\n"))}" title="">⚠️</span>` : ""}</span>${seasonStrip(s.iso, rm)}</td>
+      <td class="scell" data-go="weather" data-iso="${iso}"><span class="pillwrap">${s.wx == null ? `<span class="gr grx" data-tip="${esc(wxTitle)}" title="">—</span>` : gradePill(s.wx, wxTitle)}${hz.length ? `<span class="hzmark" data-tip="${esc(hz.map((h) => "⚠️ " + monthSpan(h.months) + ": " + h.note).join("\n"))}" title="">⚠️</span>` : ""}</span>${seasonStrip(s.iso, rm)}</td>
       <td class="scell" data-go="flights" data-iso="${iso}"><span class="pillwrap">${s.fare == null ? '<span class="gr grx" data-tip="No fare data" title="">—</span>'
             // An estimate is a grey pill with its letter (it always scores
             // 70, a B): the same test and the same grey as the Full ranking's
             // "~70", where a bare "~" and a title touch never shows used to be.
-            : (s.flyBasis !== "month" && s.fareEst) ? `<span class="gr grx" role="img" aria-label="estimated ${grade(s.fly)}" data-tip="Estimated — no cached fare yet, so flights count as a typical fare for the distance, averaged in with the rest. Click for the Flights tab." title="">~${grade(s.fly)}</span>`
+            : (s.flyBasis !== "month" && s.fareEst) ? `<span class="gr grx" role="img" aria-label="estimated ${grade(s.fly)}" data-tip="Estimated — no cached fare yet, so flights count as a typical fare for the distance, averaged in with the rest." title="">~${grade(s.fly)}</span>`
             : gradePill(s.fly, (s.flyBasis === "month"
-                ? MONTHS[rm - 1] + "'s fare vs this route's usual · click for exact prices"
-                : "Year-round fare vs the typical fare for this distance (too few cached months for a month grade) · click for exact prices"))}</span><span class="rowfares" data-iso="${iso}"${s.month ? ` data-m="${s.month}"` : ""}></span></td>
+                ? MONTHS[rm - 1] + "'s fare vs this route's usual"
+                : "Year-round fare vs the typical fare for this distance (too few cached months for a month grade)"))}</span><span class="rowfares" data-iso="${iso}"${s.month ? ` data-m="${s.month}"` : ""}></span></td>
       <td class="overall">${gradePill(s.value, `Overall value score ${s.value}/100`, "big")}<span class="ovnums"><span class="grnum" title="value score out of 100">${s.value}</span>${coverageMark(s)}</span></td>
     </tr>`;
   }).join("");
@@ -9299,11 +12077,14 @@ function renderGradeTable(host, list, month, gem, sortable, state = pickSort) {
   if (sortable) markSort("#" + host.id, state);   // sort buttons + aria-sort
   if (!reducedMotion() && !served) host.querySelectorAll(".grnum").forEach(countUp);
   fillRowFareStrips("#" + host.id, month);
+  if (pc) pcReattach(host, pc, pcFocus);
 }
 // Tooltip for the Affordability cell: the price level against the traveller's
 // home, the one thing the grade measures since review #21 (Nov 2026). The
 // currency's move vs its 1-yr average had a clause here while it was 30% of
-// the grade; it is the row's own chip now (fxMark), with its own tip.
+// the grade; it is the row's own chip now (fxMark), with its own tip. No
+// "click for …" in it or the other badges' tips: a click opens the row's
+// postcard now, not the factor's Data table.
 function affordTitle(s) {
   const parts = [];
   const home = plHomeWord();
@@ -9317,34 +12098,472 @@ function affordTitle(s) {
   // few neighbourhoods foreigners actually stay in. Say so where the number is
   // read rather than burying it in a methodology note.
   return (parts.join(" · ") || "affordability")
-    + " · national average — tourist areas and foreigner rents run higher"
-    + " · click for cost-of-living detail";
+    + " · national average — tourist areas and foreigner rents run higher";
 }
 
-// One delegated click for the grade table:
-//  - a factor cell jumps to that factor's detail for the country
-//  - the rest of the row opens the country's travel guide
-// An "Any time" row opens its own month (data-m, setFlexFocus): the guide and
-// the Flights tab show the month its "Best in" chip names.
+// One delegated click for the grade tables (Top Picks, Hidden gems): a click
+// anywhere on a row (its name, a grade badge, the space between) opens that
+// row's postcard right under it (togglePostcard); the same row, ✕ or Esc
+// closes it. Going deeper is the postcard's Full guide →, a second click the
+// reader chooses: one click used to leave the tab (the guide, or a grade's
+// Data table) and the way back was the Back button. The name stays a real
+// /guide/ link, so cmd/ctrl/shift/middle-click is the browser's (a new tab or
+// window) and crawlers follow it. Elsewhere (the Trip tab's list, the Data
+// tab's tables) a name still opens its guide.
+// An "Any time" row opens the guide on its own month (data-m, setFlexFocus):
+// the guide and the Flights tab show the month its "Best in" chip names.
 const rowFocus = (el, guideDrawn) => {
   const tr = el.closest(".gradetable tr[data-iso]");
   if (tr) setFlexFocus(+tr.dataset.m || null, guideDrawn);
 };
+// What a click in a grade table does, from what it hit: row (a country's row
+// in Top Picks or Hidden gems), link (its name), mods (cmd, ctrl, shift or a
+// button other than the main one). "browser": a new tab or window, left
+// alone; "toggle": the row's postcard; "": not ours.
+function pcRowClick(hit) {
+  if (!hit.row) return "";
+  if (hit.link && hit.mods) return "browser";
+  return "toggle";
+}
 document.addEventListener("click", (e) => {
+  const pcr = e.target.closest("tr.pcrow");
+  if (pcr) { postcardClick(e, pcr); return; }
   const dl = e.target.closest(".gradetable a.destlink, #tripBook a.tbdest, #tab-data a.destlink");
+  const gtr = e.target.closest(".gradetable tr[data-iso]");
+  const mods = !!(e.metaKey || e.ctrlKey || e.shiftKey || e.button);
+  const act = pcRowClick({ row: !!(gtr && pcHost(gtr)), link: !!dl && !!gtr, mods });
+  if (act === "browser") return;
+  if (act === "toggle") {
+    if (dl) e.preventDefault();
+    else if (e.target.closest("a")) return;          // any other link in the row is its own
+    togglePostcard(gtr);
+    return;
+  }
   if (dl) {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;   // new tab/window: the browser's
+    if (mods) return;   // new tab/window: the browser's
     e.preventDefault();
     rowFocus(dl, true);
     openGuideFor(dl.closest("[data-iso]").dataset.iso, true);
     return;
   }
   if (e.target.closest("a")) return;
-  const cell = e.target.closest(".gradetable td.scell[data-go]");
-  if (cell && cell.dataset.iso) { rowFocus(cell, cell.dataset.go === "weather"); goToDetail(cell.dataset.go, cell.dataset.iso); return; }
-  const t = e.target.closest(".pickcard, .gradetable tr[data-iso]");
+  const t = e.target.closest(".pickcard");
   if (t && t.dataset.iso) { rowFocus(t, true); openGuideFor(t.dataset.iso, true); }
 });
+
+// ---- the row postcard ------------------------------------------------------
+// One open at a time, in a <tr class="pcrow"> right under its row (one cell
+// across the table: styles.css keeps it from widening any column). Opening
+// one is no navigation: no history entry, no URL change. A redraw of the
+// table (a sort, a filter, the month, a budget, the served rows giving way)
+// puts it back under the same country if the country is still listed, else
+// it is closed (renderGradeTable -> pcReattach). The name link says whether
+// it is open (aria-expanded) and what it opens (aria-controls); the focus
+// stays on it, the postcard following it in the Tab order, and Esc or ✕ hand
+// it back.
+let _pcOpen = null;   // { hostId, iso, el: its tr.pcrow, settledFor, loading }
+const pcHost = (tr) => (tr && tr.closest ? tr.closest("#topCards, #gemRows") : null);
+// A row that already names a month: an "Any time" row (its "Best in" chip),
+// or a "🗓️ Best in" tag (seasonalTags, the nothing-in-season fallback).
+function pcRowHasMonth(tr) {
+  return !!tr.dataset.m || [...tr.querySelectorAll("td.dest .seastag")].some((t) => t.textContent.includes("🗓️"));
+}
+function togglePostcard(tr) {
+  const host = pcHost(tr);
+  if (!host || !tr.dataset.iso) return;
+  // A tap on a badge also shows its tip (no hover on a phone), which then
+  // sat over the postcard it opened: the postcard is the answer.
+  if (_tipFor && tr.contains(_tipFor)) _hideTip();
+  const same = !!_pcOpen && _pcOpen.el.isConnected && _pcOpen.el.previousElementSibling === tr;
+  closePostcard(false);
+  if (!same) openPostcard(tr, host);
+}
+function openPostcard(tr, host) {
+  const iso = tr.dataset.iso, el = document.createElement("tr");
+  el.className = "pcrow pcnew";
+  el.id = "pc-" + host.id;
+  el.setAttribute("data-pc-iso", iso);
+  el.innerHTML = `<td colspan="${tr.children.length}"></td>`;
+  tr.after(el);
+  // The open animation (styles.css .pcnew) plays once: a redraw of the card
+  // (Add to trip, a late visa table) must not fade it in again. Without
+  // motion there is no animationend, hence the timer.
+  const settle = () => el.classList.remove("pcnew");
+  el.addEventListener("animationend", settle, { once: true });
+  setTimeout(settle, 400);
+  _pcOpen = { hostId: host.id, iso, el, settledFor: null, loading: guidePassport() };   // pcLoad below
+  pcRender(el);
+  pcLink(tr, true);
+  pcLoad(iso);
+}
+function closePostcard(returnFocus) {
+  const o = _pcOpen;
+  _pcOpen = null;
+  if (!o) return;
+  const host = $(o.hostId);
+  const tr = (o.el.isConnected && o.el.previousElementSibling) || (host && host.querySelector('tr[data-iso="' + o.iso + '"]'));
+  o.el.remove();
+  if (tr) pcLink(tr, false);
+  const a = tr && tr.querySelector("a.destlink");
+  if (returnFocus && a) a.focus({ preventScroll: true });
+}
+function pcLink(tr, open) {
+  const a = tr.querySelector("a.destlink");
+  if (!a) return;
+  a.setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) a.setAttribute("aria-controls", "pc-" + pcHost(tr).id); else a.removeAttribute("aria-controls");
+}
+// The postcard's contents for its row as it is now (an "Any time" row's month
+// rides on it for Full guide →). A photo already shown stays as it is, so a
+// redraw never flashes it; focus key: the control inside to hand the focus
+// back to (the old one is gone with the old markup).
+function pcRender(el, focusKey) {
+  const tr = el.previousElementSibling, iso = el.getAttribute("data-pc-iso"), td = el.firstElementChild;
+  if (!tr || !td) return;
+  const m = +tr.dataset.m || 0;
+  if (m) el.setAttribute("data-pcm", String(m)); else el.removeAttribute("data-pcm");
+  const shown = pcShownPhoto(td, iso), hold = pcHeld(td, iso);
+  const o = _pcOpen && _pcOpen.el === el ? _pcOpen : null, home = guidePassport();
+  // The From country changed under it (a redraw): the new passport's data.
+  if (o && o.settledFor !== home && o.loading !== home) pcLoad(iso);
+  td.innerHTML = postcardHTML(iso, { rowHasMonth: pcRowHasMonth(tr), mapFact: null, photo: postcardPhotoNow(iso) || null,
+                                     inTrip: tripHas(iso), secondary: false, settled: !!o && o.settledFor === home, hold });
+  if (shown) td.querySelector(".pcphoto").replaceWith(shown);
+  else pcWireImg(td);
+  pcPin(el);
+  pcBadge(td, iso);
+  pcRefocus(td, focusKey);
+}
+// From 960px the words are only as wide as they need and the globe sits a
+// short gap after them (styles.css: .pcbody's flex-basis var(--pcw)). That
+// width is taken here when the card opens, before it paints, and kept on
+// its row for as long as it stays open (a redraw, a re-sort that moves it),
+// so nothing that lands later slides the globe sideways: a non-US reader's
+// visa table (the waiting fact's hidden ⓘ holds room for the widest label
+// until then), a fact the loads leave out, the trip button's other label
+// (both labels are measured, the wider kept, so a toggle never wraps the
+// buttons either). The width they need, not what the screen leaves them: a
+// narrower screen shrinks them, a wider one gives it back; rounded up, so
+// the one line never wraps for a fraction of a pixel; plus PC_PIN_PAD, the
+// rest of the gap (the card's 14px gap is the other part), inside the width
+// rather than a margin on the globe. PAD 4, set by what the eye sees: the
+// drawn sphere's edge sits ~9-10px inside the 104px canvas (its glow from
+// ~6px in dark mode), so the gap from the end of the words' ink to the
+// sphere is ~28-30px, ~25-27px to the glow (by pixels:
+// scripts/dev/postcard_check.mjs, gap).
+// Too little room for that (the one line wraps): the words are laid out
+// first in exactly the room they had before round 24 (--pcw more than there
+// is: the body shrinks to it), so every line break, cut and button row is
+// where it always was; then they are kept only as wide as their widest line
+// as wrapped there (pcLineEnd), or their facts or buttons row if wider
+// (pcRowEnd), + PAD, so the globe sits right after the words there too (a
+// line that fit stays within that width, a word that didn't still doesn't:
+// the same breaks). That width depends on the room, so the reader's window
+// changing size takes it again (pcResized).
+// Kept per From country and fact set (📅 months on a plain row, 🧳 days on
+// one that names a month: data-pcw-for "US|m"), and taken again for a new
+// one only inside the reader's own input that came after the width was
+// taken (their month or From pick: renderValue redraws the card within the
+// pick, so the globe moves in the same frame, CLS-exempt). With no such
+// input (a redraw as data lands) the key moves on and the width stays, all
+// the room included: the facts may be cut short ("…") until the next open,
+// but the globe never moves on its own. The From the page seeds itself
+// (seedGeoDefaults, a first visit's late /api/geo answer) is never the
+// reader's input, however recently they tapped: it clears the stamp and
+// moves the open card's key on at once (pcFromSeeded), so no redraw still
+// to come (the app's rows replacing served ones, its fares) takes it for
+// their change. Opened before the app's data (a served row: the one line
+// still empty, a fact other than the visa one waiting), it keeps all the
+// room instead, as before; so does a machine-translated page (pcTranslated:
+// the words there are not the ones measured, and arrive after the card
+// paints), re-pinned when the reader turns translation on or off
+// (pcXlateCheck). Off screen (a hidden tab; a folded Hidden gems where the
+// browser lays nothing out inside it) there is nothing to measure: the
+// width is owed, the key moves on, and it is taken when the reader shows
+// the card, before it paints (pcPinOwed: their tab click, their unfold).
+// Below 960px (the globe a badge on the photo) the words take all the room
+// anyway, so nothing is taken; a screen that crosses 960px with a card open
+// takes it then. force (the reader's window, translation, an owed width):
+// taken again whatever it was kept for.
+let _pcInputAt = -1e9;
+const PC_INPUT_MS = 400;
+const PC_PIN_PAD = 4;
+// The reader's own input: when they last pressed, tapped, typed or picked
+// (the capture phase, so it is stamped before the control acts on it), or
+// went Back or Forward. A script's own click or change is not trusted and
+// stamps nothing.
+function pcInputStamp(e) { if (e.isTrusted) _pcInputAt = performance.now(); }
+for (const t of ["pointerdown", "keydown", "click", "change"]) document.addEventListener(t, pcInputStamp, true);
+window.addEventListener("popstate", pcInputStamp, true);
+// A machine-translated page: Chrome's own translate marks <html> with class
+// translated-ltr (or -rtl) and sets its lang; other browsers' set the lang.
+function pcTranslated() {
+  const h = document.documentElement;
+  return h.classList.contains("translated-ltr") || h.classList.contains("translated-rtl") || !/^en\b/i.test(h.lang || "en");
+}
+// Where a row of the words that never wraps (the facts, the buttons) ends:
+// its last item's edge, the margin after it included (a waiting ⓘ's room
+// for the visa label).
+function pcRowEnd(row) {
+  let e = 0;
+  if (row) for (const c of row.children) e = Math.max(e, c.getBoundingClientRect().right + (parseFloat(getComputedStyle(c).marginRight) || 0));
+  return e;
+}
+// Where the one line's widest line ends as it is laid out now: its text's
+// boxes, line by line.
+function pcLineEnd(b) {
+  const l = b.querySelector(".pcline"), rg = document.createRange();
+  if (!l) return 0;
+  rg.selectNodeContents(l);
+  let e = 0;
+  for (const q of rg.getClientRects()) e = Math.max(e, q.right);
+  return e;
+}
+function pcPin(el, force) {
+  if (!PC_BADGE_MQ || !PC_BADGE_MQ.matches) return;
+  const tr = el.previousElementSibling, b = el.querySelector(".pcbody");
+  if (!tr || !b) return;
+  const key = guidePassport() + "|" + (pcRowHasMonth(tr) ? "d" : "m"), was = el.getAttribute("data-pcw-for");
+  const now = performance.now(), input = _pcInputAt > el._pcAt && now - _pcInputAt <= PC_INPUT_MS;
+  if (was === key && !force && !(el._pcOwed && input)) return;
+  el.setAttribute("data-pcw-for", key);
+  if (was !== null && !force && !input) { if (!b.getBoundingClientRect().width) el._pcOwed = true; return; }
+  el._pcAt = now;
+  el._pcOwed = false;
+  if (pcTranslated() || !activities || b.querySelector('.pcpend:not([data-k="visa"])')) { el.style.setProperty("--pcw", "100%"); return; }
+  const t = b.querySelector(".pctrip"), lbl = t && t.textContent;
+  let w = 0, rows = 0;
+  const take = () => { const r = b.getBoundingClientRect(); w = Math.max(w, r.width); rows = Math.max(rows, pcRowEnd(b.querySelector(".pcfacts")) - r.left, pcRowEnd(b.querySelector(".pcbtns")) - r.left); };
+  b.style.flex = "none";
+  take();
+  if (t) { t.textContent = PC_TRIP_LABELS[lbl === PC_TRIP_LABELS[0] ? 1 : 0]; take(); t.textContent = lbl; }
+  b.style.flex = "";
+  w = Math.ceil(w);
+  if (!w) { el._pcOwed = true; return; }   // not on screen: the width it has stays until the reader shows it (pcPinOwed)
+  el.style.setProperty("--pcw", (w + PC_PIN_PAD) + "px");
+  const r = b.getBoundingClientRect();
+  if (r.width < w + PC_PIN_PAD - 0.5) {     // too little room: laid out in the room it had before, wrapped there
+    const pin = Math.ceil(Math.max(rows, pcLineEnd(b) - r.left)) + PC_PIN_PAD;
+    if (pin < r.width) el.style.setProperty("--pcw", pin + "px");
+  }
+}
+// The reader shows a card measured off screen (activateTab, the Hidden gems
+// fold opening): its width taken now, before it paints.
+function pcPinOwed() { if (_pcOpen && _pcOpen.el.isConnected && _pcOpen.el._pcOwed) pcPin(_pcOpen.el, true); }
+// The From country the page set, not the reader (seedGeoDefaults): the open
+// card's key moves on to it now and its width stays (owed if it is off
+// screen, so the reader's tab click back takes it).
+function pcFromSeeded() {
+  const el = _pcOpen && _pcOpen.el, was = el && el.getAttribute("data-pcw-for");
+  if (!was) return;
+  const key = guidePassport() + was.slice(was.indexOf("|")), b = el.querySelector(".pcbody");
+  el.setAttribute("data-pcw-for", key);
+  if (key !== was && b && !b.getBoundingClientRect().width) el._pcOwed = true;
+}
+// The reader's window changing width (or zoom) with a card open: taken again
+// in the resize steps, before the frame paints, for the room there is now.
+// Its height alone (a tablet's toolbar) changes nothing the words depend on.
+let _pcVW = window.innerWidth;
+function pcResized() {
+  if (window.innerWidth === _pcVW) return;
+  _pcVW = window.innerWidth;
+  if (_pcOpen && _pcOpen.el.isConnected) pcPin(_pcOpen.el, true);
+}
+window.addEventListener("resize", pcResized);
+// The reader turning machine translation on or off with a card open: taken
+// again (all the room, or back to the words' width). Nothing for a change on
+// <html> that leaves it as it was.
+let _pcXl = pcTranslated();
+function pcXlateCheck() {
+  const x = pcTranslated();
+  if (x === _pcXl) return;
+  _pcXl = x;
+  if (_pcOpen && _pcOpen.el.isConnected) pcPin(_pcOpen.el, true);
+}
+new MutationObserver(pcXlateCheck).observe(document.documentElement, { attributes: true, attributeFilter: ["class", "lang"] });
+// The postcard's globe badge: the whole Earth centred on the country, the
+// country in the site green (a ring round a tiny one). Still: drawn once per
+// country, screen density and size (globeBadge's cache), then copied in, so
+// a redraw of the card costs nothing. At the size styles.css shows it
+// (.pcglobe: 104px beside the words from 960px, a 72px badge on the photo
+// below); a screen that crosses 960px with a card open redraws it at the
+// other size (the listener below). Before world.geojson is in (Top Picks
+// waits for it, so rarely) it appears when it lands; the canvas holds its
+// place either way.
+const PC_BADGE_MQ = window.matchMedia ? window.matchMedia("(min-width: 960px)") : null;
+const pcBadgePx = () => (PC_BADGE_MQ && PC_BADGE_MQ.matches ? 104 : 72);
+function pcBadge(root, iso) {
+  const c = root.querySelector("canvas.pcglobe"), px = pcBadgePx();
+  if (!c || c.getAttribute("data-drawn") === iso + "|" + px) return;
+  const b = globeBadge(iso, px);
+  if (!b) {
+    ensureWorld().then(() => { if (c.isConnected && globeMask()) pcBadge(root, iso); }).catch(() => {});
+    return;
+  }
+  if (c.width !== b.width || c.height !== b.height) { c.width = b.width; c.height = b.height; }
+  const x = c.getContext("2d");
+  if (!x) return;
+  x.clearRect(0, 0, c.width, c.height);
+  x.drawImage(b, 0, 0);
+  c.setAttribute("data-drawn", iso + "|" + px);
+}
+if (PC_BADGE_MQ) {
+  const redraw = () => { if (_pcOpen && _pcOpen.el.isConnected) { pcPin(_pcOpen.el, true); pcBadge(_pcOpen.el, _pcOpen.iso); } };
+  if (PC_BADGE_MQ.addEventListener) PC_BADGE_MQ.addEventListener("change", redraw); else if (PC_BADGE_MQ.addListener) PC_BADGE_MQ.addListener(redraw);
+}
+// The photo box already showing this country's photo, to keep through a
+// redraw; never another country's (a map card is reused for the next one).
+function pcShownPhoto(root, iso) {
+  const pc = root.querySelector(".postcard");
+  return pc && pc.getAttribute("data-iso") === iso && root.querySelector(".pcphoto img.pcimg.in") ? root.querySelector(".pcphoto") : null;
+}
+// The facts this open showed waiting, or holds the empty line of
+// (postcardHTML's hold), to keep through a redraw; none from another country
+// (a map card is reused for the next one).
+function pcHeld(root, iso) {
+  const pc = root.querySelector(".postcard");
+  if (!pc || pc.getAttribute("data-iso") !== iso) return [];
+  return [...pc.querySelectorAll(".pcfact.pcpend[data-k], .pchold[data-hold]")]
+    .map((f) => f.getAttribute("data-k") || f.getAttribute("data-hold"));
+}
+// The control inside a postcard the focus is on, by what it is (the markup
+// is redrawn under it): the ✕, the photo's ⓘ, the facts' ⓘ, or a button.
+function pcFocusKey(el) {
+  const a = document.activeElement;
+  if (!a || !el.contains(a)) return "";
+  if (a.classList.contains("pcclose")) return "close";
+  if (a.classList.contains("pccredit")) return "credit";
+  if (a.classList.contains("pcinfo")) return "info";
+  return (a.dataset && a.dataset.cc) || "";
+}
+// After a redraw, the focus back on that control (the ✕ if it is gone),
+// never on <body>. A freshly drawn ⓘ is a Tab stop only once _tipMarks has
+// seen it, which its observer does 120 ms later: now, so focus() takes.
+function pcRefocus(root, key) {
+  if (!key) return;
+  if (key === "info") _tipMarks();
+  const f = root.querySelector({ close: ".pcclose", credit: ".pccredit", info: ".pcinfo:not(.pcwait)" }[key] || '[data-cc="' + key + '"]')
+    || root.querySelector(".pcclose");
+  if (f) f.focus({ preventScroll: true });
+}
+// The photo fades in over the flag once it has loaded; one that fails leaves
+// the flag (and takes its credit with it). The box never changes size.
+function pcWireImg(root) {
+  const img = root.querySelector("img.pcimg");
+  if (!img) return;
+  const done = () => img.classList.add("in");
+  const fail = () => { const c = img.parentElement && img.parentElement.querySelector(".pccredit"); if (c) c.remove(); img.remove(); };
+  if (img.complete && img.naturalWidth) done();
+  else { img.addEventListener("load", done, { once: true }); img.addEventListener("error", fail, { once: true }); }
+}
+function pcSetPhoto(root, ph) {
+  const box = root.querySelector(".pcphoto");
+  if (!box || box.querySelector("img")) return;
+  box.insertAdjacentHTML("beforeend", pcPhotoHTML(ph));
+  pcWireImg(box);
+}
+// The data a postcard's facts read, for the reader's passport as it is now
+// (on Top Picks all of it is in already, except a non-US reader's visa
+// table, /visa-passport.json, asked for on the first open or hover). A
+// failed load answers too: the fact is then left out.
+function pcNeeds() {
+  return Promise.all([ensureActivities(), ensureClimate(), ensurePPP(), guidePassport() === "US" ? ensureVisa() : ensureVisaMatrix()]
+    .map((p) => Promise.resolve(p).catch(() => {})));
+}
+// What an open postcard waits for: the photo and its facts' data. Once that
+// has answered for the reader's passport (settledFor), a fact with nothing to
+// say is left out rather than held.
+function pcLoad(iso) {
+  const o = _pcOpen, home = guidePassport();
+  if (o) o.loading = home;
+  pcNeeds().then(() => {
+    if (!o || _pcOpen !== o || !o.el.isConnected) return;
+    o.loading = null;
+    o.settledFor = home;
+    pcRender(o.el, pcFocusKey(o.el));
+  });
+  postcardPhoto(iso).then((ph) => {
+    const o = _pcOpen;
+    if (ph && o && o.iso === iso && o.el.isConnected) pcSetPhoto(o.el, ph);
+  });
+}
+function postcardClick(e, el) {
+  const iso = el.getAttribute("data-pc-iso");
+  if (e.target.closest(".pcclose")) { closePostcard(true); return; }
+  if (e.target.closest("a.pcguide")) {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;   // a new tab: the browser's
+    e.preventDefault();
+    setFlexFocus(+el.getAttribute("data-pcm") || null, true);
+    openGuideFor(iso, true);
+    return;
+  }
+  if (e.target.closest(".pctrip")) {
+    tripToggle(iso);
+    pcRender(el, "trip");                          // relabelled in place, the focus on it
+    if (ccCurrent && ccCurrent.iso === iso) renderCountryCard();
+  }
+}
+// After a redraw of its table (renderGradeTable): back under the same
+// country, or closed if the country left the list.
+function pcReattach(host, o, focus) {
+  const tr = host.querySelector('tr[data-iso="' + o.iso + '"]');
+  if (!tr) { if (_pcOpen === o) _pcOpen = null; return; }
+  o.el.classList.remove("pcnew");
+  o.el.firstElementChild.colSpan = tr.children.length;
+  tr.after(o.el);
+  pcLink(tr, true);
+  pcRender(o.el, focus === "name" ? "" : focus);
+  if (focus === "name") { const a = tr.querySelector("a.destlink"); if (a) a.focus({ preventScroll: true }); }
+}
+// Esc closes it where the reader is with it: in the postcard, on its own
+// row, or nowhere in particular, with Top Picks on screen; never under a
+// dialog, the photo viewer or a full-screen map, nor from anywhere else (a
+// ⚠️ on another row, a sort button, a combobox's own Esc). A tip on screen
+// takes the Esc first (WCAG 1.4.13: its own listener hides it); the next
+// one closes the postcard.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !_pcOpen || e.defaultPrevented) return;
+  if (!_pcOpen.el.isConnected) { _pcOpen = null; return; }
+  if (!_tipEl.hidden) return;
+  if (mapFs || document.querySelector(".submodal") || ($("lightbox") && !$("lightbox").hidden) || $("tab-value").hidden) return;
+  const a = document.activeElement, el = _pcOpen.el, row = el.previousElementSibling;
+  if (a && a !== document.body && !el.contains(a) && !(row && row.contains(a))) return;
+  closePostcard(true);
+});
+// About to open: a row the pointer rests on (PC_WARM_MS) or the keyboard
+// reaches starts its photo lookup, and a non-US reader's visa table, so the
+// postcard more often opens with both. Nothing before that.
+const PC_WARM_MS = 150;
+let _pcWarmT = 0, _pcWarmIso = null;
+function pcWarmSoon(e) {
+  const tr = e.target && e.target.closest ? e.target.closest(".gradetable tr[data-iso]") : null;
+  const iso = tr && pcHost(tr) ? tr.dataset.iso : null;
+  if (iso === _pcWarmIso) return;
+  clearTimeout(_pcWarmT);
+  _pcWarmIso = iso;
+  if (iso) _pcWarmT = setTimeout(() => {
+    postcardPhoto(iso);
+    if (guidePassport() !== "US") ensureVisaMatrix().catch(() => {});
+  }, PC_WARM_MS);
+}
+document.addEventListener("pointerover", pcWarmSoon);
+document.addEventListener("focusin", pcWarmSoon);
+// A fact cut short at the end of its line ("…": a long home name, a run of
+// single months) reads in full in a tip, set as the pointer comes to it
+// (whether it is cut depends on the width then): the fact itself where each
+// has its own line (a phone), else the whole line (a row postcard's .pcfl,
+// the facts before their ⓘ). Capture phase, so it is set before the tips'
+// own mouseover and click handlers look for data-tip.
+function pcCutTip(e) {
+  const p = e.target && e.target.closest ? e.target.closest(".postcard .pcfacts") : null;
+  if (!p || (e.target.closest && e.target.closest(".pcinfo"))) return;
+  const cut = (x) => !!x && x.scrollWidth > x.clientWidth + 1, f = e.target.closest(".pcfact"), line = p.querySelector(".pcfl");
+  [p, line, ...p.querySelectorAll(".pcfact")].forEach((x) => x && x.removeAttribute("data-tip"));
+  const t = f && cut(f) ? f : cut(line) ? line : cut(p) ? p : null;
+  if (t) t.setAttribute("data-tip", t.textContent.replace(/\s+/g, " ").trim());
+}
+document.addEventListener("mouseover", pcCutTip, true);
+document.addEventListener("pointerdown", pcCutTip, true);
 
 // Data-tab tables (currency, cost of living, safety, flights): a row click opens
 // that country's Travel Guide, so a traveler can go straight from "this looks
@@ -9962,7 +13181,7 @@ function renderValue() {
     return `<tr${seen ? ' class="visited"' : ""}>
       <td class="rank">#${i + 1}</td>
       <td class="dest" title="${esc(s.month ? s.name + " — scored on " + MONTHS[s.month - 1] + (valueMapMode === "weather" ? ", its best month for weather" : ", its best month") + (s.budgetMoved ? " within your budget" : "") : s.name)}"><span aria-hidden="true">${flagEmoji(s.iso)}</span> ${esc(s.name)}${mon}${vis}</td>
-      ${td("afford", chip(s.afford, grade(s.afford), affordTitle(s).replace(" · click for cost-of-living detail", "")))}
+      ${td("afford", chip(s.afford, grade(s.afford), affordTitle(s)))}
       ${td("safety", safe)}${td("weather", wx)}${td("flight", fly)}
       <td class="num ovcell${hot === "value" ? " sorted" : ""}"><span class="gr ${gradeCls(grade(s.value))}" title="${esc(`Overall ${grade(s.value)} · ${s.value}/100`)}">${s.value}</span></td></tr>`;
   }).join("") || '<tr><td colspan="7">No data for this region.</td></tr>';
@@ -11134,6 +14353,80 @@ function viatorURL(q) {
   return "https://www.viator.com/searchResults/all?text=" + encodeURIComponent(q) +
          "&pid=" + VIATOR_PID + "&mcid=" + VIATOR_MCID + "&medium=link";
 }
+// GetYourGuide affiliate (tours & activities), beside Viator under each
+// guide's "Top things to do" (Doug, 2026-12-01): Doug's direct partner
+// account (8% commission, 31-day cookie). The country's own GetYourGuide
+// page in exactly the form Doug's Partner Portal link builder writes for
+// this account (2026-12-01, given /japan-l169034/ and the campaign
+// guide-jp: ?partner_id=DXJ07XU&utm_medium=online_publisher&cmp=guide-jp,
+// in that order, nothing else): cmp names the guide ("guide-jp",
+// "guide-gb-eng") so GetYourGuide's Campaigns report splits clicks and
+// bookings per guide.
+// Never its search (/s/?q=): GetYourGuide's edge cache answers that with one
+// stored page whatever the q (2026-12-01: "Explore Sydney" for Japan, Côte
+// d'Ivoire and Bosnia and Herzegovina alike). Only renderActivity calls it:
+// the Trip and Top Picks rows keep their one Viator pill.
+// scripts/test_gyg_link.py.
+const GYG_PID = "DXJ07XU";
+// Each guide's GetYourGuide country page, /<page>/: GetYourGuide's own list
+// of them, its country sitemap (scripts/gyg-country-pages.txt, the copy of
+// 2026-05-01). The guide's slug where GetYourGuide's is the same, else its
+// own name for that country: Türkiye, the Kyrgyz Republic and the Democratic
+// Republic of the Congo. GetYourGuide's sitemap keeps only countries with
+// tours to book; a guide whose country isn't in it (Bangladesh, Cuba,
+// Gabon, Guam ...) has no GetYourGuide button, never a guessed page. The
+// served stand-in knows the same countries (guide_sizers.GYG_ANY, kept in
+// step by scripts/test_gyg_link.py, which prints this list when they differ).
+const GYG_LOC = (() => {
+  const m = {};
+  ("AE:united-arab-emirates-l169038 AL:albania-l169053 AM:armenia-l169060 AO:angola-l169057 " +
+    "AR:argentina-l168992 AT:austria-l169004 AU:australia-l168949 AW:aruba-l169061 AZ:azerbaijan-l169062 " +
+    "BA:bosnia-and-herzegovina-l169073 BB:barbados-l169066 BE:belgium-l169005 BG:bulgaria-l169077 " +
+    "BH:bahrain-l169064 BI:burundi-l169078 BJ:benin-l169069 BN:brunei-l169076 BO:bolivia-l169072 " +
+    "BR:brazil-l169000 BS:bahamas-l169063 BT:bhutan-l169071 BW:botswana-l169074 BZ:belize-l169068 " +
+    "CA:canada-l168991 CD:democratic-republic-of-the-congo-l169085 CG:republic-of-the-congo-l169209 " +
+    "CH:switzerland-l169023 CI:cote-d-ivoire-l169087 CL:chile-l168993 CM:cameroon-l169080 CN:china-l169032 " +
+    "CO:colombia-l168994 CR:costa-rica-l168995 CV:cape-verde-l169081 CW:curacao-l169198 CY:cyprus-l169006 " +
+    "CZ:czechia-l169019 DE:germany-l169009 DJ:djibouti-l169210 DK:denmark-l169020 " +
+    "DO:dominican-republic-l169091 DZ:algeria-l169054 EC:ecuador-l169092 EE:estonia-l169026 EG:egypt-l169049 " +
+    "ER:eritrea-l169094 ES:spain-l169003 ET:ethiopia-l169095 FI:finland-l169007 FJ:fiji-l169098 " +
+    "FK:falkland-islands-l169097 FO:faroe-islands-l169096 FR:france-l169008 GB:united-kingdom-l169017 " +
+    "GB-ENG:england-l159651 GB-SCT:scotland-l618 GB-WLS:wales-l624 GE:georgia-l169103 GG:guernsey-l169111 " +
+    "GH:ghana-l169104 GL:greenland-l169106 GM:gambia-l169102 GR:greece-l169010 GT:guatemala-l169110 " +
+    "GW:guinea-bissau-l169214 GY:guyana-l169112 HK:hong-kong-l169041 HN:honduras-l169114 HR:croatia-l169088 " +
+    "HU:hungary-l169024 ID:indonesia-l169044 IE:ireland-l169016 IL:israel-l169033 IM:isle-of-man-l169117 " +
+    "IN:india-l169037 IQ:iraq-l169116 IS:iceland-l169030 IT:italy-l169011 JM:jamaica-l169118 " +
+    "JO:jordan-l169120 JP:japan-l169034 KE:kenya-l169122 KG:kyrgyz-republic-l169125 KH:cambodia-l169079 " +
+    "KP:north-korea-l169123 KR:south-korea-l169035 KW:kuwait-l169124 KZ:kazakhstan-l169121 LA:laos-l169126 " +
+    "LB:lebanon-l169127 LK:sri-lanka-l169048 LR:liberia-l169217 LS:lesotho-l169128 LT:lithuania-l169028 " +
+    "LU:luxembourg-l169012 LV:latvia-l169027 LY:libya-l169129 MA:morocco-l169143 MD:moldova-l169139 " +
+    "ME:montenegro-l169142 MG:madagascar-l169133 MK:north-macedonia-l169132 ML:mali-l169218 " +
+    "MM:myanmar-l169145 MN:mongolia-l169141 MR:mauritania-l169220 MU:mauritius-l169137 MW:malawi-l169134 " +
+    "MX:mexico-l169001 MY:malaysia-l169045 MZ:mozambique-l169144 NA:namibia-l169146 NC:new-caledonia-l169148 " +
+    "NG:nigeria-l169151 NI:nicaragua-l169149 NL:netherlands-l169014 NO:norway-l169022 NP:nepal-l169147 " +
+    "NZ:new-zealand-l168989 OM:oman-l169153 PA:panama-l169156 PE:peru-l168997 PG:papua-new-guinea-l169157 " +
+    "PH:philippines-l169047 PK:pakistan-l169046 PL:poland-l169018 PR:puerto-rico-l169159 PS:palestine-l169155 " +
+    "PT:portugal-l169015 PY:paraguay-l168996 QA:qatar-l169160 RO:romania-l169162 RS:serbia-l169172 " +
+    "RU:russia-l169029 RW:rwanda-l169163 SA:saudi-arabia-l169036 SB:solomon-islands-l169174 SD:sudan-l169176 " +
+    "SE:sweden-l169025 SG:singapore-l169042 SI:slovenia-l169002 SK:slovakia-l169021 SL:sierra-leone-l169229 " +
+    "SN:senegal-l169171 SO:somalia-l169175 SR:suriname-l169177 SS:south-sudan-l169235 SV:el-salvador-l169093 " +
+    "SZ:eswatini-l169179 TD:chad-l169083 TG:togo-l169183 TH:thailand-l169040 TJ:tajikistan-l169181 " +
+    "TL:timor-leste-l169182 TM:turkmenistan-l169187 TN:tunisia-l169186 TR:turkiye-l169039 " +
+    "TT:trinidad-and-tobago-l169185 TW:taiwan-l169043 TZ:tanzania-l169051 UG:uganda-l169189 " +
+    "US:united-states-l168990 UY:uruguay-l168998 UZ:uzbekistan-l169191 VE:venezuela-l168999 " +
+    "VN:vietnam-l169193 VU:vanuatu-l169192 XK:kosovo-l169200 YE:yemen-l169234 ZA:south-africa-l169050 " +
+    "ZM:zambia-l169195 ZW:zimbabwe-l169196").split(" ").forEach((p) => {
+    const [iso, page] = p.split(":");
+    m[iso] = page;
+  });
+  return m;
+})();
+// The guide's GetYourGuide link, or null where GetYourGuide has no page for it.
+function gygURL(iso) {
+  const page = GYG_LOC[iso];
+  return page ? "https://www.getyourguide.com/" + page + "/?partner_id=" + GYG_PID +
+    "&utm_medium=online_publisher&cmp=guide-" + String(iso).toLowerCase() : null;
+}
 
 // ---- Canada's words beside a place inside one of its avoid-all zones -----------
 // An ⓘ after the label of a "Top things to do" or "What's in season" item whose
@@ -11188,20 +14481,26 @@ let zoneDrawnIso = null;
 function syncZoneMarks(iso) {
   if (zoneDrawnIso !== iso || ccGuideIso !== iso) return;
   const w = _watchoutCache[iso];
-  for (const el of document.querySelectorAll("#actDetail .zonemark[data-zm]")) {
-    if (zoneTipFor(iso, +el.dataset.zm, w) !== (el.dataset.tip || "")) el.outerHTML = zoneSpan(iso, +el.dataset.zm, w);
+  // The things to do's markers, and What's in season's under the chart.
+  for (const host of ["#actDetail", "#guideSeason"]) {
+    for (const el of document.querySelectorAll(host + " .zonemark[data-zm]")) {
+      if (zoneTipFor(iso, +el.dataset.zm, w) !== (el.dataset.tip || "")) el.outerHTML = zoneSpan(iso, +el.dataset.zm, w);
+    }
   }
 }
 
 function renderActivity(iso) {
+  const host = $("actDetail");
   const a = activities[iso];
   const name = countryName(iso), nameT = countryNameInText(iso);   // nameT: "in the Bahamas"
   zoneDrawnIso = iso;   // its markers, drawn below, are the ones syncZoneMarks may touch
-  if (!a) { $("actDetail").innerHTML = `<div class="besthead"><h2>Things to do in ${esc(nameT)}</h2></div><p class="hint">No curated activity profile yet.</p>`; return; }
-  // The travel month the rest of the page plans for (?vmn=, a month-bar
-  // click), not the calendar month: stays and the AI prompt already followed
-  // it, and this list was the one block still saying "now".
-  const m = travelMonth();
+  // Right under the photos (index.html), so it is drawn to the height the
+  // server's stand-in (guide_sizers.acts: the same markup) held from the
+  // first paint: each row's photo slot is the photo's size (styles.css), and
+  // the tours button keeps its room while it waits (below).
+  // The heading alone, the rest in .actbody: from 900px the heading shares
+  // its line with the trip and AI buttons (index.html .actwrap, styles.css).
+  if (!a) { host.innerHTML = `<div class="besthead"><h2>Things to do in ${esc(nameT)}</h2></div><div class="actbody"><p class="hint">No curated activity profile yet.</p></div>`; return; }
   const tags = a.profile.map((p) =>
     `<span class="chip2">${PROFILE_EMOJI[p] ? PROFILE_EMOJI[p] + " " : ""}${esc(p)}</span>`).join("");
   // Canada's notes, if in hand: a marker never quotes a block they show changed.
@@ -11212,14 +14511,84 @@ function renderActivity(iso) {
     const desc = (typeof x === "object" && x.d) ? x.d : "";
     // Photo subject via activitySubject() — the hero carousel de-dupes against
     // the same derivation, so each image appears exactly once on the page.
-    // Thumb loads async; rows without a clean photo just stay text-only.
-    const subj = activitySubject(x);
-    return `<li><span class="actemoji">${activityEmoji(label)}</span><span class="actmain">`
+    // Thumb loads async into its slot, which has the photo's size already:
+    // a row whose subject has no clean photo shows its own emoji, faint, in
+    // the slot's soft tint (data-emo, styles.css .actthumbslot.none).
+    const subj = activitySubject(x), emo = activityEmoji(label);
+    return `<li><span class="actemoji">${emo}</span><span class="actmain">`
       + `<span class="actlabel">${esc(label)}${zoneMarkHTML(iso, "activity", label, zw)}</span>`
       + (desc ? `<span class="actdesc">${esc(desc)}</span>` : "")
-      + `</span><span class="actthumbslot" data-subj="${esc(subj)}" data-place="${esc(label)}"></span></li>`;
+      + `</span><span class="actthumbslot" data-subj="${esc(subj)}" data-place="${esc(label)}" data-emo="${esc(emo)}"></span></li>`;
   }).join("");
-  const seas = (a.seasonal || []).map((s) => {
+  const vis = isVisited(iso) ? '<span class="visited-tag">✓ visited</span>' : "";
+  // The one-line summary is BACK (it was dropped as restating the bullets):
+  // the SSR body and the meta description are built from it, and hydration
+  // deleting it meant the rendered DOM Google indexes no longer contained the
+  // sentence the snippet promises. One muted line is the honest price.
+  const summary = (a.summary || "").trim();
+  // The tours button waits like the stays do: none where any government
+  // says "do not travel" (guideNoBookings). Until that is known it keeps its
+  // room, unseen (data-wait), where this guide's stand-in has it (the server
+  // knew of no "do not travel") or where there is no stand-in (a guide
+  // opened in the app: most countries get it); hidden, taking none, where
+  // the stand-in has none. Hidden while waiting as it was, the button came
+  // a line later and took the whole guide under it down.
+  // One lead-in, then a button per site, Viator first, then GetYourGuide
+  // where it has a page for the country (Doug, 2026-12-01; gygURL): the row
+  // wraps (styles.css .tourrow), so on a phone the lead-in has its own line
+  // and the buttons sit side by side under it wherever they fit. Each
+  // button's accessible name says the country, the site and the new tab.
+  // No whitespace between the row's parts: the stand-in (guide_sizers.acts)
+  // is this markup, less the links' targets, titles and names.
+  const nb = guideNoBookings(iso);
+  const sz = nb == null ? host.querySelector(".gsizer") : null;
+  const wait = nb == null && !(sz && sz.dataset.for === iso && !sz.querySelector(".guidetours"));
+  const tourBtn = (href, site) => `<a class="tourbtn" href="${href}" target="_blank" rel="sponsored nofollow noopener" `
+    + `title="Browse bookable tours & experiences in ${esc(nameT)} on ${site}" aria-label="Book tours &amp; activities in ${esc(nameT)} on ${site} (new tab)">`
+    + `${site} <span class="ext">↗</span></a>`;
+  const gyg = gygURL(iso);
+  const tours = nb === true ? "" : `<div class="guidetours"${nb === false ? "" : wait ? " data-wait" : " hidden"}>
+    <div class="tourrow"><span class="tourlead">🎟️ Book tours &amp; activities in ${esc(nameT)}</span><span class="tourbtns">`
+    + tourBtn(viatorURL(name), "Viator") + (gyg ? tourBtn(gyg, "GetYourGuide") : "") + `</span></div>
+    <p class="affnote">Affiliate link${gyg ? "s" : ""} — we may earn a commission, at no extra cost to you.</p></div>`;
+  // h3 under the h2 (an h4 skipped a level); .acth3 keeps the h4's size.
+  // What's in season left this block: it is about timing, and sits under the
+  // weather chart.
+  // No "· Asia" on this heading: the weather heading already says it.
+  host.innerHTML = `
+    <div class="besthead"><h2>Things to do in ${esc(nameT)} ${vis}</h2></div><div class="actbody">
+    ${summary ? `<p class="actsummary muted">${esc(summary)}</p>` : ""}
+    <div class="chips">${tags}</div>
+    <h3 class="acth3">🎒 Top things to do</h3>
+    <ul class="actlist">${acts}</ul>${tours}</div>`;
+  if (nb == null) {
+    const settle = () => {
+      const t = host.querySelector(".guidetours");
+      if (!t || ccGuideIso !== iso) return;
+      if (guideNoBookings(iso) !== false) t.remove(); else { t.hidden = false; t.removeAttribute("data-wait"); }
+    };
+    ensureBookingsKnown().then(settle, settle);
+  }
+  return loadActivityThumbs(iso);   // settles once every row's photo is in or known missing
+}
+
+// "What's in season" under the weather chart and the month table
+// (index.html #guideSeason): what nature and the calendar are doing, row by
+// row, for the travel month the rest of the page plans for (?vmn=, a
+// month-bar click), not the calendar month. It was the second half of
+// "Things to do in X" and left it (round 15): it is about timing, and that
+// block now sits right under the photos. The server writes this block for
+// the month a first visit plans for (guide_sizers.season: the same markup,
+// unseen); another month changes only the tags' words, which keep one
+// width (styles.css), so it is as tall for any month. No seasonal list,
+// nothing: the block takes no room (styles.css).
+function renderGuideSeason(iso) {
+  const host = $("guideSeason");
+  if (!host) return;
+  const a = activities[iso], m = travelMonth();
+  // Canada's notes, if in hand: a marker never quotes a block they show changed.
+  const zw = _watchoutCache[iso];
+  const seas = ((a && a.seasonal) || []).map((s) => {
     const on = s.months.includes(m);
     // A marked row's words and ⓘ are one flex item, as an activity's label is.
     const zm = zoneMarkHTML(iso, "seasonal", s.what, zw);
@@ -11233,48 +14602,17 @@ function renderActivity(iso) {
       ${s.d ? `<span class="seasdesc">${esc(s.d)}</span>` : ""}
     </div>`;
   }).join("");
-  const vis = isVisited(iso) ? '<span class="visited-tag">✓ visited</span>' : "";
-  // The one-line summary is BACK (it was dropped as restating the bullets):
-  // the SSR body and the meta description are built from it, and hydration
-  // deleting it meant the rendered DOM Google indexes no longer contained the
-  // sentence the snippet promises. One muted line is the honest price.
-  const summary = (a.summary || "").trim();
-  // The tours button waits like the stays do: none where any government
-  // says "do not travel" (guideNoBookings), hidden until that is known.
-  const nb = guideNoBookings(iso);
-  const tours = nb === true ? "" : `<div class="guidetours"${nb === false ? "" : " hidden"}>
-    <a class="viatorbtn" href="${viatorURL(name)}" target="_blank" rel="sponsored nofollow noopener"
-       title="Browse bookable tours & experiences in ${esc(nameT)} on Viator">🎟️ Book tours &amp; activities in ${esc(nameT)} <span class="muted">on Viator</span> <span class="ext">↗</span></a>
-    <p class="affnote">Affiliate link — we may earn a commission, at no extra cost to you.</p></div>`;
-  // h3 under the h2 (an h4 skipped a level); 1em keeps the h4's size.
-  const todo = `<h3 style="font-size:1em;margin:.6em 0 .2em">🎒 Top things to do</h3>
-    <ul class="actlist">${acts}</ul>${tours}`;
-  // Things to do beside what's in season on a desktop (.actgrid, styles.css);
-  // the season rows were each a card-wide line with the months a thousand
-  // pixels from their label. Phones stack them as before.
-  const seasHead = m === curMonth() ? "🗓️ What's in season now" : `🗓️ What's in season in ${MONTHS[m - 1]}`;
-  // No "· Asia" on this heading: the weather heading just above already says it.
-  $("actDetail").innerHTML = `
-    <div class="besthead"><h2>Things to do in ${esc(nameT)} ${vis}</h2></div>
-    ${summary ? `<p class="actsummary muted">${esc(summary)}</p>` : ""}
-    <div class="chips">${tags}</div>
-    ${seas ? `<div class="actgrid"><div>${todo}</div><div><h3 style="font-size:1em;margin:.6em 0 .2em">${seasHead}</h3>${seas}</div></div>` : todo}`;
-  if (nb == null) {
-    const settle = () => {
-      const t = $("actDetail").querySelector(".guidetours");
-      if (!t || ccGuideIso !== iso) return;
-      if (guideNoBookings(iso) !== false) t.remove(); else t.hidden = false;
-    };
-    ensureBookingsKnown().then(settle, settle);
-  }
-  return loadActivityThumbs(iso);   // settles once every row's photo is in or known missing
+  const head = m === curMonth() ? "🗓️ What's in season now" : `🗓️ What's in season in ${MONTHS[m - 1]}`;
+  host.innerHTML = seas ? `<h3 class="acth3">${head}</h3>${seas}` : "";
 }
 
 // ---- per-activity photo thumbnails ------------------------------------------
 // Each "top things to do" row gets a small photo of its place (same Wikipedia
 // pageimages source as the hero carousel), clickable to a full-screen view —
-// visualize on-page instead of clicking out. Rows whose subject doesn't
-// resolve to a clean photo silently stay text-only.
+// visualize on-page instead of clicking out. Each photo fills a slot that
+// already has its size (styles.css .actthumbslot), so a row is as tall from
+// the first paint as with its photo; a row whose subject doesn't resolve to
+// a clean photo keeps the slot's soft tint.
 const _actPhotoCache = {};
 async function actPhoto(subject, country) {
   const key = subject + "|" + country;
@@ -11295,19 +14633,25 @@ function loadActivityThumbs(iso) {
   const country = countryName(iso);
   const used = new Set();   // two rows resolving to the same image: first one wins
   const shown = [];         // [img, photo] — credited in one batch once all land
+  // A row left without a photo (none found, or the same picture as a row
+  // above) shows its emoji in the slot instead: a plain tinted box read as a
+  // photo that failed to load, on 233 of 760 rows (136 guides).
+  const none = (slot) => { slot.classList.add("none"); slot.setAttribute("aria-hidden", "true"); };
   const rows = Promise.all([...document.querySelectorAll("#actDetail .actthumbslot[data-subj]")].map(async (slot) => {
     const p = await actPhoto(slot.dataset.subj, country);
-    if (!p || ccGuideIso !== iso || slot.childElementCount) return;
+    if (ccGuideIso !== iso || slot.childElementCount) return;
+    if (!p) { none(slot); return; }
     const k = fileKey(p.full);
-    if (used.has(k)) return;
+    if (used.has(k)) { none(slot); return; }
     used.add(k);
     // Derive a lightweight thumb from the API's URL (standard MediaWiki
     // size-in-path); fall back to the big one if that variant doesn't exist.
     // The width must be one of Wikimedia's thumbnail steps (20, 40, 60, 120,
     // 250, 330, 500, 960, 1280, 1920, 3840: https://w.wiki/GHai): any other is
     // a 400 for a hotlink, and 320 was, so every thumb fell back to 1920px.
-    // 330 covers the 84px slot at 3x; an original gets its /thumb/ form.
-    const small = wmThumbAt(p.thumb, 330, p.w);
+    // 330 covers the 84px slot at 3x (500 for a wide panorama: actThumbSrc);
+    // an original gets its /thumb/ form.
+    const small = actThumbSrc(p);
     const img = document.createElement("img");
     // An interactive control, so it is neither alt="" (invisible to SRs) nor
     // mouse-only: named, focusable, Enter/Space opens the same viewer.
@@ -11320,9 +14664,17 @@ function loadActivityThumbs(iso) {
     img.alt = (place || "Photo") + " — open the photo viewer";
     img.title = "view photo";
     img.tabIndex = 0; img.setAttribute("role", "button");
-    img.onerror = () => { img.onerror = null; img.src = p.thumb; };
+    // A thumb that fails tries the API's own URL (photoHeld: its 1920 thumb,
+    // or an unscaled original's 1280/960 step), the raw file only where it
+    // is 960px or less (Madagascar's 1916px lemur is 6.8 MB, for an 84px
+    // slot), else the slot shows its emoji.
+    const back = [photoHeld(p), p.w > 960 ? "" : p.thumb].filter((u, k, a) => u && u !== small && a.indexOf(u) === k);
+    img.onerror = () => { const u = back.shift(); if (u) img.src = u; else { img.onerror = null; img.remove(); none(slot); } };
+    // It fades in over the slot's tint once it has loaded (styles.css).
+    img.onload = () => img.classList.add("in");
     img.src = small;
-    const open = () => openLightboxSingle({ ...p, place });
+    // The viewer starts on this thumb as drawn (loaded already).
+    const open = () => openLightboxSingle({ ...p, place }, img.currentSrc || img.src || small);
     img.addEventListener("click", open);
     img.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); }
@@ -11382,7 +14734,7 @@ function isVisited(iso) { return loadVisited().has(iso); }
 // Toggle a country in the active list only. Been and Want-to-go can overlap —
 // "I've been to Japan AND want to go back" is a real state (traveler
 // feedback: exclusivity silently stripped been-marks when pasting a bucket
-// list). Overlap paints green with a blue ring.
+// list). Overlap paints green with a warm ring.
 function toggleMark(iso) {
   loadVisited(); loadWishlist();
   const on = visitMode === "visited" ? visited : wishlist;
@@ -11649,11 +15001,23 @@ function buildVisited() {
       // it stays put while the line opens above it. Over the map (561px up)
       // and in full screen the map doesn't move, so this scrolls nothing.
       const map = $("visitedMap"), y0 = map.getBoundingClientRect().top;
-      toggleMark(iso); renderVisited();
+      toggleMapMark(iso); renderVisited();
       const dy = map.getBoundingClientRect().top - y0;
       if (dy) window.scrollBy(0, dy);
     }
   });
+  // The Map | 🌍 Globe switch, made before the first render puts it in the map,
+  // and the capture-phase listeners that keep it and the globe out of
+  // attachMapZoom's reach (wlgPress, wlgRelease; ⌂, wheel and Safari's pinch
+  // in Globe view). Once: #visitedMap itself is never replaced.
+  wlgUI();
+  $("visitedMap").addEventListener("pointerdown", wlgPress, true);
+  $("visitedMap").addEventListener("pointerup", wlgRelease, true);
+  $("visitedMap").addEventListener("pointercancel", wlgRelease, true);
+  $("visitedMap").addEventListener("click", wlgHome, true);
+  $("visitedMap").addEventListener("wheel", wlgStopInGlobe, { capture: true, passive: true });
+  $("visitedMap").addEventListener("gesturestart", wlgStopInGlobe, true);
+  $("visitedMap").addEventListener("gesturechange", wlgStopInGlobe, true);
   $("visitedChips").addEventListener("click", (e) => {
     const chip = e.target.closest(".rm");
     if (chip) {   // remove from whichever list it's in
@@ -11727,7 +15091,531 @@ function clearActiveList() {
   }, CLEAR_UNDO_MS);
 }
 
-const VISITED_COLOR = "#0a7d28", WISH_COLOR = "#2b6cb0";
+// Want to go is warm everywhere (round 20): the flat map's light fill here and
+// in styles.css (#fb923c on dark), the globe's WISH_GLOBE_RGB in both themes.
+// The old blue was almost the small globe's ocean. scripts/test_want_colour.py.
+const VISITED_COLOR = "#0a7d28", WISH_COLOR = "#d9480f";
+const WISH_GLOBE_RGB = [249, 115, 22];   // #f97316
+// Does `set` mark this map feature? Its own code; a subdivision feature's
+// (sub) parent code; and for the UK's feature England, Scotland or Wales
+// too: they're markable (search, Bulk add, a pasted list) but have no shape
+// on the map, so a mark on one paints the UK (Doug, 2026-11-29). The live
+// map and the share image both colour by it.
+function markedIn(set, iso, par) {
+  if (set.has(iso) || (par && set.has(par))) return true;
+  return iso === "GB" && !par && (set.has("GB-ENG") || set.has("GB-SCT") || set.has("GB-WLS"));
+}
+// A tap on the Wander List map. The UK shows marked for England, Scotland
+// or Wales too (markedIn), so while it shows marked in the active list a tap
+// takes every one of those marks off, as its "click to remove" title says,
+// instead of adding a whole-UK mark under them that leaves it painted.
+function toggleMapMark(iso) {
+  const on = visitMode === "visited" ? loadVisited() : loadWishlist();
+  if (iso !== "GB" || !markedIn(on, "GB")) { toggleMark(iso); return; }
+  for (const k of ["GB", "GB-ENG", "GB-SCT", "GB-WLS"]) on.delete(k);
+  if (on === visited) saveVisited(); else saveWishlist();
+}
+
+// ---- Wander List: Map | 🌍 Globe (round 20) ---------------------------------
+// html[data-wlv="globe"] is the one source of truth for the view: index.html's
+// head script sets it before first paint from localStorage wg_wlview (only the
+// exact "globe"; Map is the default), and the switch sets it after. CSS keys
+// the taller box, the hidden flat svg and the hidden ＋/－ off it. drawMap,
+// startGlobe and drawGlobe are never touched: drawMap rewrites #visitedMap's
+// contents on every render, so the switch and the globe are put back after
+// each one (wlgAttach).
+//
+// The globe (wlgShow): your marks on round 16's small globe (globeDraw with
+// per-country colours, wlgMarks), in a box over the hidden flat map. Its own
+// state, the Trip globe's lifecycle copied, never shared with it. A drag turns
+// it, the place grabbed following the pointer sideways and up/down as it
+// moves (globeTurn, round 23; on touch the drag starts only sideways, then
+// its up/down tilts it too, so far-south or far-north marks can be reached on
+// a phone), and a vertical swipe scrolls the page (the host is touch-action:
+// pan-y pinch-zoom in Globe view, which beats attachMapZoom's inline none;
+// styles.css). It's drawn at WLG_MOVE_SCALE while it moves (a step lower
+// while tilting frames run slow: WLG_DRAG_MS) and sharp after (WLG_SHARP_PX at
+// most: a full-screen globe on a big 2x screen). Untouched, it spins slowly
+// (a turn a minute) until the first drag; never under reducedMotion(), and it
+// pauses offscreen, in a hidden tab and in Map view. ⌂ re-centres it on your
+// Been countries; ⛶ takes the whole map (the globe re-sizes with it). Its
+// presses, wheels and pinches never reach the flat map's zoom; no tap marks a
+// country and nothing has a hover title.
+// Move scale and spin, Task 0's rules on the colours path the globe draws
+// (globe_perf.mjs GP_MODE=colors, 4x CPU, 2026-11-30): a 726x480 frame takes
+// p90 51.8 ms at 2x and 26.5 at 1.5x (the largest scale under 33 ms); a
+// 360x360 one 29.5 ms at 2x, over the 29 ms that is half the time between two
+// spin steps. So 1.5x while it moves, the spin too, sharpened whenever it
+// pauses or stops.
+const WLG_MOVE_SCALE = 1.5, WLG_SPIN_SHARP = false;
+const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;   // one repaint per mask column turned
+// A frame at rest: the screen's density (capped at 2), but at most this many
+// device px (the 726x480 box at 2x, Task 0's measured frame): full screen at
+// 1280, 1248x832 at 2x, was 4.2M, one 271 ms paint at 4x CPU on opening it
+// and on each ⌂ and drag release there. Never under 1 (a bigger box is on a
+// desktop screen).
+const WLG_SHARP_PX = 1.4e6;
+// A drag that tilts the globe rebuilds its per-pixel geometry (globeGeo: an
+// asin and an atan2 a disc pixel; a sideways turn is only a column shift).
+// Measured 2026-12-01 (headless Chrome on Apple silicon, software
+// compositing, 34 marks, a whole moving paint, its visible canvas the
+// drawing's own size): a tilting frame takes 6 ms in the 360px phone box and
+// 11 in the 684x480 desktop one and in full screen up to 1888x1012 at 2x on
+// a normal CPU (main's turn-only frames, copied onto a box x dpr canvas: 5, 9,
+// 13 and 21), so a drag runs at 60 frames a second at every size; at 4x CPU
+// 24, 43 and 46 ms. So the move scale stands, and a slower device steps
+// itself down: two tilting frames in a row whose drawing takes over
+// WLG_DRAG_MS (one 60 Hz frame) take the next factor of WLG_DRAG_K (each about
+// 0.7x the pixels; never under half), eight in a row under 0.45x it take the
+// one before. At 4x CPU that repaints the desktop box 52 times a second and
+// full screen at 1920x1080@2 51 (main, turning only: 26 and 11); a phone
+// repaints as often as touch moves come (28 a second, as on main). The step
+// is kept for the next drag in a box of that size. The spin and frames at
+// rest never use it.
+const WLG_DRAG_MS = 16, WLG_DRAG_K = [1, 0.84, 0.71, 0.59, 0.5];
+// A drag's frames draw its tilt in steps of this many degrees (at most 0.95px
+// off the exact one at the full-screen r of 435, 0.45px at 206; the frame at
+// rest after it is exact): a hand going sideways wavers up and down a pixel
+// or two, and every new tilt rebuilds the geometry (globeGeo, whose three
+// moving tables then cover a step either side). The first round 23 build
+// ran a near-sideways drag in full screen at 1920x1080@2 at 41 frames a
+// second (main 48); with these steps and the drag's smaller visible canvas, 60.
+const WLG_DRAG_LAT_Q = 0.25;
+// ui/btns: the switch and its two buttons; uiPtr: a press stopped before
+// attachMapZoom (the switch's, or one over nothing in Globe view), whose
+// release is stopped too. box/cv: the globe's box and canvas; ro/io/vis: its
+// observers and whether it's on screen. ctr: the view's centre {lon, lat};
+// startCtr: where it first opened (kept: marks added later never move it).
+// marks/marksSig: wlgMarks() as drawn; scale: device px per CSS px of the last
+// paint, sharp: a frame at rest's in that box (wlgSharp); base/baseKey: that
+// globe, kept. raf/spinT: the spin's next frame and
+// its clock; spin: false for good after the first drag; lastLon: the
+// longitude last painted. drag/dragRaf: a drag in progress. opened: the globe
+// has been drawn on screen this page view (its one globe_open count sent).
+// dragK: the WLG_DRAG_K step a drag draws at, learnt in a box of size dragKFor;
+// slow/fast: tilting frames in a row over / well under WLG_DRAG_MS; baseLat/
+// baseSc: the latitude and scale the kept base was drawn at.
+const _wlg = { ui: null, btns: null, uiPtr: null, box: null, cv: null, ro: null, io: null, vis: false, ctr: null,
+               startCtr: null, marks: null, marksSig: null, scale: 0, sharp: 0, base: null, baseKey: "", raf: 0, spinT: null,
+               spin: true, lastLon: null, drag: null, dragRaf: 0, opened: false,
+               dragK: 0, dragKFor: "", slow: 0, fast: 0, baseLat: null, baseSc: 0 };
+function wlView() { return document.documentElement.getAttribute("data-wlv") === "globe" ? "globe" : "map"; }
+const wlgDpr = () => Math.min(window.devicePixelRatio || 1, 2);
+function wlgSharp(w, h) { return Math.min(wlgDpr(), Math.max(1, Math.sqrt(WLG_SHARP_PX / (w * h)))); }
+// One anonymous daily count (server.py POST /api/count, fxtracker/usecount.py):
+// "globe_open" (the first time this page view shows the globe) or
+// "globe_image" (each globe share image made). The event's name and nothing
+// else: no cookie (credentials omit), no page address (no referrer), no ID.
+// Never awaited, and a failure is ignored.
+function wlCount(ev) {
+  try {
+    fetch("/api/count", { method: "POST", body: ev, keepalive: true, credentials: "omit", referrerPolicy: "no-referrer",
+                          headers: { "Content-Type": "text/plain" } }).catch(() => {});
+  } catch (e) {}
+}
+// Your marks as globe colours: Been (with Want or not) in the site green,
+// Want only in the warm colour. England, Scotland and Wales are the UK's
+// (the globe's only shape for them), a Been on any of them over a Want:
+// markedIn, as the flat map colours it. Want first, Been last: a tiny
+// place's dot is drawn in this order, so a Been dot sits over a neighbour's
+// Want dot (Grenada under St Vincent's, otherwise).
+function wlgMarks() {
+  const out = new Map(), V = visited || new Set();
+  for (const iso0 of [...V, ...(wishlist || [])]) {
+    const iso = GUIDE_PARENT[iso0] || iso0;
+    if (iso === "-99" || out.has(iso)) continue;
+    out.set(iso, markedIn(V, iso) ? G_HL : WISH_GLOBE_RGB);
+  }
+  return new Map([...out].sort((a, b) => (a[1] === G_HL) - (b[1] === G_HL)));
+}
+// Marked places the globe would leave with no mark at all: an archipelago
+// spread over 1.5° or more (so globeDraw gives it no dot) whose islands
+// barely reach its 1024x512 mask (fewer than 6 cells: Tonga, Palau, Kiribati,
+// the Marshalls, Micronesia and Cayman none; Cape Verde 2). Counted once.
+let _wlgSpecks = null;
+function wlgSpecks() {
+  if (_wlgSpecks) return _wlgSpecks;
+  const m = globeMask();
+  if (!m) return null;
+  const perId = new Uint32Array(m.isoAt.length + 1), px = {}, spans = placeSpans();
+  for (let i = 0; i < m.ids.length; i++) perId[m.ids[i]]++;
+  m.isoAt.forEach((iso, id) => { if (id && iso) px[iso] = (px[iso] || 0) + perId[id]; });
+  _wlgSpecks = new Set(Object.keys(spans).filter((iso) => spans[iso] >= 1.5 && (px[iso] || 0) < 6));
+  return _wlgSpecks;
+}
+// ... a dot for each of them in its mark's colour, in globeDraw's own dot
+// style (radius 4 at most, a white 1.2px edge), over a canvas just drawn with
+// this view (CSS px; the canvas's density from its width).
+function wlgDots(canvas, view, marks) {
+  const sp = wlgSpecks(), ctx = canvas && canvas.getContext && canvas.getContext("2d");
+  if (!sp || !ctx || !marks || !marks.size) return;
+  const C = countryCentroids(), d = canvas.width / (view.w || view.cx * 2), rad = Math.min(4, Math.max(2.5, view.r * 0.04));
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+  for (const [iso, c] of marks) {
+    const p = sp.has(iso) && C[iso];
+    if (!p) continue;
+    const q = globeProject(p[0], p[1], view);
+    if (!q[2]) continue;
+    ctx.beginPath(); ctx.arc(q[0], q[1], rad, 0, Math.PI * 2);
+    ctx.fillStyle = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")"; ctx.fill();
+    ctx.lineWidth = 1.2; ctx.strokeStyle = "#fff"; ctx.stroke();
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+}
+// Where the globe faces: the middle of these places (the normalised mean of
+// their centroids' unit vectors; places spread evenly round the Earth have
+// none, so then the point nearest the farthest of them, tgFit); with none,
+// the From country; with neither, lon 0 lat 20. The latitude is held within
+// ±45°, so a Nordic or polar list still shows the globe's face, not its pole.
+function wlgCentre(isos, from) {
+  const C = countryCentroids(), pts = [];
+  for (const iso of new Set((isos || []).map((i) => GUIDE_PARENT[i] || i))) if (C[iso]) pts.push(C[iso]);
+  const held = (lon, lat) => ({ lon: tgWrap(lon), lat: Math.max(-45, Math.min(45, lat)) });
+  if (pts.length) {
+    let x = 0, y = 0, z = 0;
+    for (const p of pts) { const v = tgVec(p); x += v[0]; y += v[1]; z += v[2]; }
+    if (Math.hypot(x, y, z) / pts.length < 1e-6) { const f = tgFit(pts); return held(f.lon, f.lat); }
+    return held(Math.atan2(y, x) / G_RAD, Math.atan2(z, Math.hypot(x, y)) / G_RAD);
+  }
+  const o = C[GUIDE_PARENT[from] || from];
+  return o ? held(o[0], o[1]) : { lon: 0, lat: 20 };
+}
+function wlgView(w, h) {
+  const c = _wlg.ctr || { lon: 0, lat: 20 };
+  return { lon: c.lon, lat: c.lat, r: 0.43 * Math.min(w, h), cx: w / 2, cy: h / 2, w, h };
+}
+// One frame: the globe at this density (moving: WLG_MOVE_SCALE, less in a
+// box over 480px, never over a frame at rest's, and during a drag times its
+// WLG_DRAG_K step; at rest wlgSharp: the screen's, capped at 2, and
+// WLG_SHARP_PX device px at most), the archipelago dots over it (wlgDots),
+// redrawn only when its size, density, view or marks change, then copied
+// onto the visible canvas at full size (box x dpr; during a drag the visible
+// canvas is the drawing's own size and the tilt drawn in WLG_DRAG_LAT_Q
+// steps). Nothing while the box has no width (Map view, a hidden tab) or is
+// out of the page.
+function wlgPaint(moving) {
+  const box = _wlg.box, cv = _wlg.cv;
+  if (!box || !cv || !box.isConnected) return;
+  const w = box.clientWidth, h = box.clientHeight;
+  if (!w || !h) return;
+  const view = wlgView(w, h), sharp = wlgSharp(w, h), drag = moving && !!_wlg.drag;
+  if (drag) view.lat = Math.round(view.lat / WLG_DRAG_LAT_Q) * WLG_DRAG_LAT_Q;
+  if (drag && _wlg.dragKFor !== w + "x" + h) { _wlg.dragKFor = w + "x" + h; _wlg.dragK = 0; _wlg.slow = _wlg.fast = 0; }
+  const sc = moving ? Math.min(WLG_MOVE_SCALE, WLG_MOVE_SCALE * 480 / Math.min(w, h), sharp) * (drag ? WLG_DRAG_K[_wlg.dragK] : 1) : sharp;
+  const bw = Math.round(w * sc), bh = Math.round(h * sc);
+  // the visible canvas: box x dpr, but during a drag only the drawing's own size (CSS stretches it to the box):
+  // copying each frame onto a 3776x2024 one (full screen at 1920x1080@2) took 17 of its 24 ms
+  const dpr = wlgDpr(), dw = drag ? bw : Math.round(w * dpr), dh = drag ? bh : Math.round(h * dpr);
+  if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; }
+  const key = [w, h, sc, view.lon, view.lat, view.r, _wlg.marksSig, globeMask() ? 1 : 0].join("|");
+  if (_wlg.baseKey !== key || !_wlg.base) {
+    const b = _wlg.base || (_wlg.base = document.createElement("canvas"));
+    if (b.width !== bw || b.height !== bh) { b.width = bw; b.height = bh; }
+    // a drag's frame whose geometry is rebuilt (a new tilt or scale) is timed for wlgPace
+    const tilt = drag && (view.lat !== _wlg.baseLat || sc !== _wlg.baseSc), t0 = tilt ? performance.now() : 0;
+    globeDraw(b, view, moving ? { colors: _wlg.marks || new Map(), moving: true } : { colors: _wlg.marks || new Map() });
+    wlgDots(b, view, _wlg.marks);
+    if (tilt) wlgPace(performance.now() - t0);
+    _wlg.baseKey = key; _wlg.baseLat = view.lat; _wlg.baseSc = sc;
+  }
+  const x = cv.getContext("2d");
+  if (!x) return;
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  x.clearRect(0, 0, dw, dh);
+  x.drawImage(_wlg.base, 0, 0, dw, dh);
+  _wlg.scale = sc; _wlg.sharp = sharp;
+  _wlg.lastLon = view.lon;
+  const was = globeMask() ? "globe" : "disc";
+  if (box.getAttribute("data-drawn") !== was) box.setAttribute("data-drawn", was);
+  // the first globe on screen this page view (by the switch or the remembered
+  // choice; a build behind another tab has no width and waits for its paint)
+  if (!_wlg.opened) { _wlg.opened = true; wlCount("globe_open"); }
+}
+// A drag's tilting frame took ms to draw (WLG_DRAG_MS, WLG_DRAG_K): two in a
+// row over the budget step the drawing scale down, eight in a row under 0.45x
+// it (the step up costs about 1.4x: still within it) step it back up.
+function wlgPace(ms) {
+  if (ms > WLG_DRAG_MS) {
+    _wlg.fast = 0;
+    if (++_wlg.slow >= 2) { _wlg.slow = 0; _wlg.dragK = Math.min(WLG_DRAG_K.length - 1, _wlg.dragK + 1); }
+    return;
+  }
+  _wlg.slow = 0;
+  if (ms >= WLG_DRAG_MS * 0.45) _wlg.fast = 0;
+  else if (++_wlg.fast >= 8) { _wlg.fast = 0; _wlg.dragK = Math.max(0, _wlg.dragK - 1); }
+}
+// Globe view on (the switch, or a remembered choice after each drawMap):
+// the box made once and put first in the map, the start centre fixed the
+// first time, a sharp repaint when the marks changed (from anywhere: a map
+// card's ✓/★, an account merge, Bulk add, Clear all + Undo, a shared link),
+// the rotation kept, and the spin going. Idempotent.
+function wlgShow() {
+  const host = $("visitedMap");
+  if (!host || wlView() !== "globe") return;
+  if (!_wlg.box) {
+    const box = document.createElement("div"), cv = document.createElement("canvas");
+    box.className = "wlglobe";
+    box.setAttribute("role", "img");
+    cv.setAttribute("aria-hidden", "true");
+    box.appendChild(cv);
+    _wlg.box = box; _wlg.cv = cv;
+    _wlg.vis = !window.IntersectionObserver;
+    if (window.ResizeObserver) {
+      _wlg.ro = new ResizeObserver(() => wlgPaint(!!_wlg.drag || (!!_wlg.raf && !WLG_SPIN_SHARP)));
+      _wlg.ro.observe(box);
+    }
+    if (window.IntersectionObserver) {
+      _wlg.io = new IntersectionObserver((es) => { _wlg.vis = es[es.length - 1].isIntersecting; wlgSpinGo(); });
+      _wlg.io.observe(box);
+    }
+    document.addEventListener("visibilitychange", wlgSpinGo);
+  }
+  if (_wlg.box.parentNode !== host) host.insertBefore(_wlg.box, host.firstChild);
+  wlgName();
+  if (!_wlg.startCtr && worldGeo) {
+    _wlg.startCtr = wlgCentre([...(visited || [])], travelOrigin());
+    if (!_wlg.ctr) _wlg.ctr = { lon: _wlg.startCtr.lon, lat: _wlg.startCtr.lat };
+  }
+  const m = wlgMarks(), sig = [...m].map(([k, c]) => k + (c === G_HL ? "+" : "*")).sort().join(",");
+  const changed = sig !== _wlg.marksSig;
+  _wlg.marks = m; _wlg.marksSig = sig;
+  if (changed || !_wlg.baseKey) wlgPaint(!!_wlg.drag);
+  wlgSpinGo();
+  wlgShareSoon();
+}
+// The globe's name for a screen reader (its box is role img): your marks in
+// words. The chips under the map stay the list itself.
+function wlgLabel(nBeen, nWant) {
+  const head = "Your travel map on a globe";
+  if (!nBeen && !nWant) return head + ": nothing marked yet";
+  return `${head}: ${nBeen} ${nBeen === 1 ? "country" : "countries"} been, ${nWant} want to go`;
+}
+function wlgName() {
+  if (_wlg.box) _wlg.box.setAttribute("aria-label", wlgLabel((visited || new Set()).size, (wishlist || new Set()).size));
+}
+// The idle spin may run: Globe view, on screen, the page shown, painted
+// once, no drag and no reduced motion, and never dragged yet.
+function wlgSpinOK() {
+  return _wlg.spin && !_wlg.drag && _wlg.vis && _wlg.lastLon != null && !!_wlg.ctr && !document.hidden
+    && wlView() === "globe" && !!_wlg.box && _wlg.box.isConnected && !reducedMotion();
+}
+// Start (or resume) the spin when it may run; else stop its frames, and a
+// frame left at the move scale is sharpened (not offscreen or in a hidden
+// tab: nothing shows there; back in view the spin goes on, or this sharpens
+// it then).
+function wlgSpinGo() {
+  if (wlgSpinOK()) {
+    if (!_wlg.raf) { _wlg.spinT = null; _wlg.raf = requestAnimationFrame(wlgSpin); }
+    return;
+  }
+  if (_wlg.raf) { cancelAnimationFrame(_wlg.raf); _wlg.raf = 0; }
+  _wlg.spinT = null;
+  if (!_wlg.drag && _wlg.scale && _wlg.scale !== _wlg.sharp && _wlg.vis && !document.hidden) wlgPaint(false);
+}
+// The spin's frame: westward at WLG_SPIN_DEG_PER_S (a gap over 0.1 s counts
+// as 0.1 s, so a slow frame never jumps it), repainted only once it has
+// turned a mask column since the last paint.
+function wlgSpin(now) {
+  _wlg.raf = 0;
+  if (!wlgSpinOK()) { wlgSpinGo(); return; }
+  if (_wlg.spinT != null) {
+    _wlg.ctr.lon = tgWrap(_wlg.ctr.lon - WLG_SPIN_DEG_PER_S * Math.min(100, now - _wlg.spinT) / 1000);
+    if (Math.abs(tgWrap(_wlg.ctr.lon - _wlg.lastLon)) >= WLG_SPIN_STEP) wlgPaint(!WLG_SPIN_SHARP);
+  }
+  _wlg.spinT = now;
+  _wlg.raf = requestAnimationFrame(wlgSpin);
+}
+// A press on the globe (wlgPress): the drag, the Trip globe's pattern. The
+// box holds the pointer, and its own move/up/cancel handlers stop each event
+// there, so attachMapZoom's handlers on the host never see a globe gesture.
+// A second finger can't take over; a drag left without its pointer (the box
+// re-inserted mid-drag) gives way to the next press.
+function wlgDragStart(e) {
+  const box = _wlg.box;
+  if (!box || e.button !== 0) return;
+  if (_wlg.drag) {
+    let held = false;
+    try { held = box.hasPointerCapture(_wlg.drag.id); } catch (x) {}
+    if (held && _wlg.drag.id !== e.pointerId) return;
+    wlgDragEnd(null);
+  }
+  if (!_wlg.ctr) _wlg.ctr = { lon: 0, lat: 20 };
+  // the spin repaints once a mask column has turned (WLG_SPIN_STEP): back to the
+  // longitude on screen, so the place taken is the one under the pointer
+  if (_wlg.spin && _wlg.lastLon != null) _wlg.ctr.lon = _wlg.lastLon;
+  // the place pressed on (null beside the disc) and the pointer in box px: globeTurn's;
+  // lx/ly: the pointer last seen (client px), at: the box's place and size then
+  const b = box.getBoundingClientRect(), X = e.clientX - b.left, Y = e.clientY - b.top;
+  _wlg.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, mouse: e.pointerType === "mouse", moved: false,
+                P: globeInverse(X, Y, wlgView(box.clientWidth, box.clientHeight)), px: X, py: Y,
+                lx: e.clientX, ly: e.clientY, at: globeAt(box) };
+  wlgSpinGo();                              // paused while pressed
+  try { box.setPointerCapture(e.pointerId); } catch (x) {}
+  box.addEventListener("pointermove", wlgDragMove);
+  box.addEventListener("pointerup", wlgDragEnd);
+  box.addEventListener("pointercancel", wlgDragEnd);
+  box.addEventListener("lostpointercapture", wlgDragEnd);
+}
+function wlgDragMove(ev) {
+  const st = _wlg.drag;
+  if (!st || ev.pointerId !== st.id) return;
+  ev.stopPropagation();
+  if (st.mouse && ev.buttons === 0) { wlgDragEnd(ev); return; }   // released where the box never heard it
+  const dx = ev.clientX - st.x, dy = ev.clientY - st.y;
+  if (!st.moved) {
+    // a touch's up/down is the page's (pan-y): only sideways starts its drag
+    // (then its up/down tilts it too: the browser has left that gesture to us)
+    if (Math.abs(dx) < 3 && (!st.mouse || Math.abs(dy) < 3)) return;
+    st.moved = true;
+    _wlg.spin = false;                      // the first drag stops the spin for good
+    _wlg.box.classList.add("wlgdragging");
+  }
+  // both ways at once, the place grabbed under the pointer; one paint a frame
+  const box = _wlg.box, b = globeRebase(st, box, ev);
+  _wlg.ctr = globeTurn(st, ev.clientX - b.left, ev.clientY - b.top, wlgView(box.clientWidth, box.clientHeight));
+  if (!_wlg.dragRaf) _wlg.dragRaf = requestAnimationFrame(() => { _wlg.dragRaf = 0; if (_wlg.drag) wlgPaint(true); });
+}
+function wlgDragEnd(ev) {
+  const st = _wlg.drag, box = _wlg.box;
+  if (!st || (ev && ev.pointerId !== st.id)) return;
+  if (ev) ev.stopPropagation();
+  _wlg.drag = null;
+  box.removeEventListener("pointermove", wlgDragMove);
+  box.removeEventListener("pointerup", wlgDragEnd);
+  box.removeEventListener("pointercancel", wlgDragEnd);
+  box.removeEventListener("lostpointercapture", wlgDragEnd);
+  box.classList.remove("wlgdragging");
+  if (_wlg.dragRaf) { cancelAnimationFrame(_wlg.dragRaf); _wlg.dragRaf = 0; }
+  try { if (box.hasPointerCapture(st.id)) box.releasePointerCapture(st.id); } catch (x) {}
+  if (st.moved) { wlgPaint(false); globeSettle(); }   // where it is, sharp: nothing was held back for the release
+  wlgSpinGo();                              // a press that never moved: the spin goes on
+}
+// ⌂ in Globe view (capture phase on #visitedMap, before the zoom buttons'
+// own handler): back to the middle of your Been countries, sharp. The flat
+// map's own zoom stays as it was.
+function wlgHome(e) {
+  const t = e.target;
+  if (wlView() !== "globe" || !t || !t.closest || !t.closest('.mapzoom [data-z="reset"]')) return;
+  e.stopPropagation();
+  _wlg.ctr = wlgCentre([...(visited || [])], travelOrigin());
+  wlgPaint(false);
+}
+// Wheel and Safari's pinch over the globe (capture phase): never the flat
+// map's ctrl-wheel zoom or its "⌘ + scroll" hint. Not prevented: the page
+// still scrolls.
+function wlgStopInGlobe(e) { if (wlView() === "globe") e.stopPropagation(); }
+// The switch: a real two-option control (radiogroup + roving tabindex), made once.
+function wlgUI() {
+  if (_wlg.ui) return _wlg.ui;
+  const ui = document.createElement("div");
+  ui.className = "wlview";
+  ui.setAttribute("role", "radiogroup");
+  ui.setAttribute("aria-label", "View");
+  const mk = (v) => {
+    const b = document.createElement("button");
+    b.setAttribute("type", "button");
+    b.setAttribute("role", "radio");
+    b.dataset.v = v;
+    ui.appendChild(b);
+    return b;
+  };
+  _wlg.btns = { map: mk("map"), globe: mk("globe") };
+  // named "Map" and "Globe" by their words; on a phone the words are hidden
+  // (still read) and the pill is its two icons (styles.css .wlvt)
+  _wlg.btns.map.innerHTML = '<span class="wlvi" aria-hidden="true">🗺️</span><span class="wlvt">Map</span>';
+  _wlg.btns.globe.innerHTML = '<span class="wlvi" aria-hidden="true">🌍</span><span class="wlvt">Globe</span>';
+  // The press itself is stopped before attachMapZoom (wlgPress); the click is
+  // the switch's alone.
+  ui.onclick = (e) => {
+    const b = wlgBtnOf(e.target);
+    if (!b) return;
+    e.stopPropagation();
+    setWlView(b.dataset.v);
+  };
+  ui.onkeydown = wlgKey;
+  _wlg.ui = ui;
+  wlgSync();
+  return ui;
+}
+function wlgBtnOf(t) {
+  if (!_wlg.btns || !t) return null;
+  for (const b of [_wlg.btns.map, _wlg.btns.globe]) if (b === t || b.contains(t)) return b;
+  return null;
+}
+function wlgSync() {
+  if (!_wlg.btns) return;
+  const v = wlView();
+  for (const k of ["map", "globe"]) {
+    _wlg.btns[k].setAttribute("aria-checked", String(k === v));
+    _wlg.btns[k].setAttribute("tabindex", k === v ? "0" : "-1");
+  }
+}
+// Any arrow selects and focuses the other option (two options: next and
+// previous are the same one).
+function wlgKey(e) {
+  if (!/^Arrow(Left|Right|Up|Down)$/.test(e.key)) return;
+  const b = wlgBtnOf(e.target);
+  if (!b) return;
+  e.preventDefault();
+  const v = b.dataset.v === "globe" ? "map" : "globe";
+  setWlView(v);
+  _wlg.btns[v].focus();
+}
+function setWlView(v) {
+  const de = document.documentElement;
+  if (v === "globe") de.setAttribute("data-wlv", "globe"); else de.removeAttribute("data-wlv");
+  try { if (v === "globe") localStorage.setItem("wg_wlview", "globe"); else localStorage.removeItem("wg_wlview"); } catch (e) {}
+  wlgSync();
+  if (v === "globe") wlgShow();
+}
+// Capture phase on #visitedMap, so it runs before attachMapZoom's handlers:
+// a press on the switch never starts a pan (once a continent chip has zoomed
+// the map, a press that moves 6px is a pan, and its click guard eats the
+// click), and clears that guard. In Globe view a press on the globe is its
+// drag (wlgDragStart), one on ⌂/⛶ passes untouched (their clicks), and any
+// other press stops here too: none of them is the flat map's.
+function wlgPress(e) {
+  const host = e.currentTarget || $("visitedMap"), t = e.target;
+  if (_wlg.ui && _wlg.ui.contains(t)) {
+    host._dragJustHappened = false;
+    _wlg.uiPtr = e.pointerId;
+    e.stopPropagation();
+    return;
+  }
+  if (wlView() !== "globe" || (t && t.closest && t.closest(".mapzoom"))) return;
+  if (_wlg.box && _wlg.box.contains(t)) wlgDragStart(e);
+  else _wlg.uiPtr = e.pointerId;
+  e.stopPropagation();
+}
+// ... and that press's release (not a drag's: the globe's box stops its
+// own): attachMapZoom's pointerup re-arms the click guard from its own last
+// gesture (a pan earlier, not reset by a press it never saw), which would
+// eat the switch's click.
+function wlgRelease(e) {
+  if (_wlg.uiPtr === null || e.pointerId !== _wlg.uiPtr) return;
+  _wlg.uiPtr = null;
+  (e.currentTarget || $("visitedMap"))._dragJustHappened = false;
+  e.stopPropagation();
+}
+// After every drawMap: the globe's box (first, under the zoom buttons) and
+// the switch (just before the zoom buttons: top left, it comes first in the
+// Tab order too) back inside the host, the box renamed from the marks, a drag in
+// progress given its pointer back, and the globe drawn when Globe is on (a
+// saved Globe choice draws on buildVisited's first render). focusBtn: the
+// switch button that had focus before drawMap rewrote the map (and took it
+// out of the page), given focus back, so a keyboard user isn't dropped to
+// <body> by a render they didn't start (an account merge, a map card's mark).
+function wlgAttach(host, focusBtn) {
+  if (!host || !_wlg.ui) return;
+  if (_wlg.box && _wlg.box.parentNode !== host) host.insertBefore(_wlg.box, host.firstChild);
+  const zoom = host.querySelector(".mapzoom");
+  if (zoom) host.insertBefore(_wlg.ui, zoom); else host.appendChild(_wlg.ui);
+  wlgName();
+  if (_wlg.drag && _wlg.box) { try { _wlg.box.setPointerCapture(_wlg.drag.id); } catch (e) {} }
+  if (wlView() === "globe") wlgShow();
+  if (focusBtn && document.activeElement !== focusBtn) { try { focusBtn.focus({ preventScroll: true }); } catch (e) {} }
+}
+
 function renderVisited() {
   // The first-paint floor under the stats and chips (html[data-vis], set
   // from localStorage before this tab was parsed; styles.css) has done its
@@ -11742,11 +15630,14 @@ function renderVisited() {
     shareBtn.disabled = !canShare;
     shareBtn.title = canShare ? "" : "Mark at least one country first ✓";
   }
+  // drawMap rewrites the map, the switch with it: note which of its buttons
+  // has focus, for wlgAttach to give it back
+  const wlFocus = wlgBtnOf(document.activeElement);
   drawMap("visitedMap", (f) => {
     const iso = f.properties.iso, par = f.properties.sub;
-    // UK home nations paint with their own mark OR the whole-UK mark
-    const been = visited.has(iso) || (par && visited.has(par));
-    const want = wishlist.has(iso) || (par && wishlist.has(par));
+    // England, Scotland or Wales paint the UK; so does the whole-UK mark
+    const been = markedIn(visited, iso, par);
+    const want = markedIn(wishlist, iso, par);
     if (been && want)
       return { fill: VISITED_COLOR, cls: "been both",
                title: f.properties.name + " — been ✓ and want to go again ★" };
@@ -11755,6 +15646,7 @@ function renderVisited() {
     return { fill: "#e0e4e8",
       title: f.properties.name + " — click to mark " + (visitMode === "visited" ? "been" : "want to go") };
   }, "Your travel map");
+  wlgAttach($("visitedMap"), wlFocus);
   // an active continent filter (click a % chip) narrows the country chips too
   const inFilter = (iso) => !contFilter || continentOf(iso) === contFilter;
   // flag + name, like the bulk-add chips: this list is the one place each
@@ -11840,10 +15732,14 @@ function renderVisitedStats() {
   // looked out of place, with blank space under it (Doug, 2026-11-13).
   // Written before the empty state returns, so clearing the lists takes it
   // away again; server.py VISITED_HOLD's "s" holds its phone line at first
-  // paint by the same rule.
+  // paint by the same rule. Until /api/auth/me answers, the head script's
+  // sign-in flag (html[data-acct], the one "s" reads) stands in for it: a
+  // signed-in phone reload drew the button, then took it away when the
+  // answer came, and the map jumped down and back up.
   const save = $("visitedSaveRow");
   if (save) {
-    save.innerHTML = (ACCT_ON && !acctSignedIn() && (n || m))
+    const hintIn = !acctKnown && document.documentElement.getAttribute("data-acct") === "in";
+    save.innerHTML = (ACCT_ON && !acctSignedIn() && !hintIn && (n || m))
       ? `<button type="button" id="visitedSave">👤 Save this map</button>`
         + `<span class="muted" data-tip="${esc(`Saved in this browser only. Sign in to keep your `
           + (n ? `${n} been` : "") + (n && m ? " + " : "") + (m ? `${m} want to go` : "")
@@ -12000,8 +15896,9 @@ async function activateTab(name, push) {
   // being left, so Back skipped it (or opened a guide nobody chose).
   if (push) syncURL(true);
 
-  // Refresh visited marks when returning to the recommendation tab.
-  if (name === "value" && loaded.value) renderValue();
+  // Refresh visited marks when returning to the recommendation tab; an open
+  // postcard measured while the tab was hidden takes its width (pcPinOwed).
+  if (name === "value" && loaded.value) { renderValue(); pcPinOwed(); }
 
   try {
     if (name === "value" && !loaded.value) {
@@ -12145,10 +16042,12 @@ function setFlexFocus(m, guideDrawn) {
   if (loaded.flights && flightsData && flightsData.configured) renderFlights();
 }
 // The guide's parts that read the travel month, and the month they last drew.
+// (Not the things to do: they read no month since What's in season left
+// them, and drawn again their photos went back to the tint and faded in.)
 let guideMonthDrawn = null;
 function redrawGuideMonth(iso) {
   guideMonthDrawn = travelMonth();
-  renderCountryClimate(iso); renderGuideStay(iso); renderGuideAI(iso); renderActivity(iso); renderGuideFares(iso); renderGuideGrades(iso);
+  renderCountryClimate(iso); renderGuideSeason(iso); renderGuideStay(iso); renderGuideAI(iso); guideFareRedraw(iso); renderGuideGrades(iso);
 }
 // A guide drawn behind its tab, brought to the travel month however that
 // moved. A month picked on Top Picks never redrew it: a Japan guide left on
@@ -12545,6 +16444,10 @@ if ($("subscribeBtn")) $("subscribeBtn").addEventListener("click", () => openSub
     // setTravelOrigin, so calling it directly AND dispatching change ran the
     // whole fares/advisories/render pipeline twice on every seeded first
     // visit. Dispatch when the select is ready; call directly only when not.
+    // The seed is the page's guess, never the reader's input, however
+    // recently they tapped: an open postcard keeps its width (pcPin), now
+    // and through the redraws still to come (pcFromSeeded).
+    _pcInputAt = -1e9;
     const vo = $("valueOrigin");
     if (vo && [...vo.options].some((o) => o.value === iso)) {
       vo.value = iso;
@@ -12552,6 +16455,7 @@ if ($("subscribeBtn")) $("subscribeBtn").addEventListener("click", () => openSub
     } else {
       setTravelOrigin(iso);
     }
+    pcFromSeeded();
     if (!homeManual && CUR_BY_ISO[iso]) setHomeCur(CUR_BY_ISO[iso], false);
   } catch (e) { /* geo is a nicety; silence is the right failure mode */ }
 })();
@@ -12906,6 +16810,9 @@ async function shareCurrent() {
 // (priorities + visited list); post-phase sets controls after tabs exist.
 const sharedQ = new URLSearchParams(location.search);
 const GC_RE = /^[A-Z]{2}(-[A-Z]{3})?$/;   // guide codes: JP, and GB-SCT-style home nations
+// The guide a "Plan with AI" link opens with its panel open (postApplyShared,
+// openGuideAI): renderGuideAI holds the panel's room for it until then.
+let _aiOpenFor = sharedQ.get("ai") && GC_RE.test(sharedQ.get("gc") || "") ? sharedQ.get("gc") : null;
 
 function preApplyShared() {
   if (![...sharedQ.keys()].length) return;
@@ -12961,6 +16868,8 @@ function preApplyShared() {
   const tp = sharedQ.get("tp");
   if (tp) {
     _trip = new Set(tp.split(",").map((s) => s.trim().toUpperCase()).filter((s) => GC_RE.test(s)));
+    // In the sender's order, as "Your order" (round 16): what they shared.
+    _tripSharedSort = "mine";
     // Days/month from the link override the recipient's saved ones for this
     // view only — renderTripBar reads this instead of localStorage until the
     // recipient edits either control, which dissolves the shared view into
@@ -13167,11 +17076,578 @@ function milestoneInfo(n) {
   return { earned, next };
 }
 
+// ---- the globe story image (round 20) ----------------------------------------
+// Globe view's 📸 Share image: the same vertical story, its stats and flags,
+// with globes where the flat map was: one when the marked places fit on one
+// side of the Earth, two side by side (west first) when they don't, so
+// nothing marked is hidden round the back of both. Each globe is globeDraw
+// with the marks' colours (wlgMarks), drawn at SHARE_GLOBE_SCALE device px per
+// story unit and copied onto the card after its SVG, before the flags.
+const SHARE_GLOBE_SCALE = 2;
+// The split (round 20b). A mark is a marked place's points: its centroid, and
+// for a big place the edge of its main land (wlgExtent), so Canada's,
+// Russia's or Alaska's far edges count, not just a dot in the middle. A mark's
+// angle from a globe's centre: its farthest point's, each edge point first
+// pulled WLG_EDGE_SLACK degrees in toward the centroid (so a true edge sits
+// at most 15° farther out than the worst mark: counted in full, the far tips
+// of the Americas pushed Greece and Sweden out to the rim of a 34-place
+// list's globe to keep themselves in). The globes' centres make the worst
+// mark's angle as small as it can be (minimax), each mark whole on its nearer
+// globe, then each slides a little toward its marks (wlgSlide). One globe
+// when that worst is under WLG_ONE_MAX: past 45° a mark is
+// 70% of the way out and squashed to 70% of its width (and a big place's
+// edge to half), while two globes are 95% the size of one (wlgShareLayout)
+// and, on 1500 random lists, put the worst 12° or more nearer the middle
+// whenever one globe's is past 40° (20-30° nearer typically). A US + Japan
+// list's best single globe is at 49°, the two on opposite rims; the US with
+// western Europe stays one Atlantic globe (43°).
+const WLG_ONE_MAX = 45, WLG_EDGE_SLACK = 15;
+// One globe too when its worst is under WLG_ONE_WIDE and the marks fill its
+// face (their centroids' mean angle from its centre WLG_ONE_MEAN or less):
+// one wide region, Africa with Europe (50°, mean 32°), drawn as two globes
+// showed the same half of the Earth twice. Two clusters keep two globes:
+// their marks sit round the rim, so their mean is near their worst (US +
+// Japan 49° and 43°; the US, the Caribbean and Europe, Europe + Thailand and
+// Brazil + Iberia 45-48° and 37-40°). WLG_SLIDE: wlgSlide (the farthest
+// mark never pushed out: 0° more, or out to 30°).
+const WLG_ONE_WIDE = 52, WLG_ONE_MEAN = 33, WLG_SLIDE = [0, 30];
+// A place's points: its centroid, then up to 12 points round the edge of
+// its main land (the place's farthest vertex in each 30° direction from the
+// centroid, one 2.5° or more from every other kept point). Its main land: its
+// largest polygon, and any other at least 15% that size, 2 square degrees or
+// more and within 45° of it (Alaska yes; French Guiana, an ocean from France,
+// Hawaii, islands and atolls no). Small places keep the centroid alone; a
+// place with a centroid and no geometry (Bonaire) is its centroid. Made the
+// first time a place is asked for, then kept; null with no centroid.
+let _wlgExt = null;
+function wlgExtent(iso) {
+  const C = countryCentroids(), c = C[iso];
+  if (!c) return null;
+  if (!_wlgExt) {
+    _wlgExt = { feat: {}, pts: {} };
+    for (const f of worldGeo.features) {
+      const i = f.properties.iso;
+      if (!(f.properties.sub && i === f.properties.sub) && !_wlgExt.feat[i]) _wlgExt.feat[i] = f;
+    }
+  }
+  if (_wlgExt.pts[iso]) return _wlgExt.pts[iso];
+  const f = _wlgExt.feat[iso], pts = [c];
+  if (f) {
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], gap = Math.cos(2.5 * G_RAD), near = Math.cos(45 * G_RAD);
+    const poly = (ring) => {                // its outer ring, centroid and area (square degrees at its latitude)
+      let a2 = 0, cx = 0, cy = 0;
+      for (let i = 0; i < ring.length - 1; i++) {
+        const cr = ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
+        a2 += cr; cx += (ring[i][0] + ring[i + 1][0]) * cr; cy += (ring[i][1] + ring[i + 1][1]) * cr;
+      }
+      const m = a2 ? [cx / (3 * a2), cy / (3 * a2)] : ring[0];
+      return { ring, c: m, a: (Math.abs(a2) / 2) * Math.cos(m[1] * G_RAD) };
+    };
+    const ps = (f.geometry.type === "MultiPolygon" ? f.geometry.coordinates : [f.geometry.coordinates]).map((p) => poly(p[0]));
+    const big = ps.reduce((b, p) => (p.a > b.a ? p : b)), vb = tgVec(big.c), P = [], V = [];
+    for (const p of ps)
+      if (p === big || (p.a >= 0.15 * big.a && p.a >= 2 && dot(tgVec(p.c), vb) >= near))
+        for (const q of p.ring) { P.push(q); V.push(tgVec(q)); }
+    const l = c[0] * G_RAD, f0 = c[1] * G_RAD, kept = [tgVec(c)];
+    const E = [-Math.sin(l), Math.cos(l), 0], N = [-Math.sin(f0) * Math.cos(l), -Math.sin(f0) * Math.sin(l), Math.cos(f0)];
+    for (let k = 0; k < 12; k++) {
+      const ca = Math.cos(k * 30 * G_RAD), sa = Math.sin(k * 30 * G_RAD);
+      const d = [ca * E[0] + sa * N[0], ca * E[1] + sa * N[1], ca * E[2] + sa * N[2]];
+      let bi = -1, bd = -Infinity;
+      for (let i = 0; i < V.length; i++) { const s = dot(V[i], d); if (s > bd) { bd = s; bi = i; } }
+      if (bi >= 0 && kept.every((v) => dot(v, V[bi]) < gap)) { kept.push(V[bi]); pts.push([P[bi][0], P[bi][1]]); }
+    }
+  }
+  return (_wlgExt.pts[iso] = pts);
+}
+// The split's places: each Been and Want place once (a home nation as the
+// UK), in iso order (so a list synced or re-added in another order gets the
+// same globes); Antarctica (a marked one has its medallion beside the
+// globes, buildVisitedShareSVG) and places with no centroid left out.
+function wlgMarkIsos(isos) {
+  const C = countryCentroids(), keep = new Set();
+  for (const iso0 of isos) {
+    const iso = GUIDE_PARENT[iso0] || iso0;
+    if (iso !== "AQ" && iso !== "-99" && C[iso]) keep.add(iso);
+  }
+  return [...keep].sort();
+}
+// ... and their marks: each place's points (wlgExtent).
+function wlgMarkPts(isos) {
+  return wlgMarkIsos(isos).map((iso) => wlgExtent(iso));
+}
+function wlgSharePoints() {
+  return wlgMarkPts([...(visited || []), ...(wishlist || [])]);
+}
+// The share image's centres for your marks (wlgSplit), kept until they
+// change. wlgShow asks for them at the next idle moment (wlgShareSoon), so
+// the first 📸 Share click finds them made and the code warm: made cold on
+// the click they took 35-60 ms of a 4x-throttled phone's CPU, warm under 13.
+const _wlgShare = { key: null, cs: null, idle: 0 };
+function wlgShareSplit() {
+  const isos = wlgMarkIsos([...(visited || []), ...(wishlist || [])]), key = isos.join();
+  if (_wlgShare.key !== key) { _wlgShare.cs = wlgSplit(isos.map((iso) => wlgExtent(iso))); _wlgShare.key = key; }
+  return _wlgShare.cs.map((c) => ({ lon: c.lon, lat: c.lat }));
+}
+// Two idle steps, each its own task: the marks' points (wlgExtent, made the
+// first time a place is asked for), then the split. In one step the first
+// run of a page was a single 58-60 ms task at 4x CPU. Nothing to do when the
+// centres for these marks are already made.
+function wlgShareSoon() {
+  if (_wlgShare.idle || !worldGeo) return;
+  const soon = (f) => (typeof requestIdleCallback === "function" ? requestIdleCallback(f, { timeout: 3000 }) || 1 : setTimeout(f, 400) || 1);
+  const split = () => { _wlgShare.idle = 0; try { wlgShareSplit(); } catch (e) {} };
+  const marks = () => {
+    try {
+      const isos = wlgMarkIsos([...(visited || []), ...(wishlist || [])]);
+      if (_wlgShare.key === isos.join()) { _wlgShare.idle = 0; return; }
+      isos.forEach((iso) => wlgExtent(iso));
+    } catch (e) {}
+    _wlgShare.idle = soon(split);
+  };
+  _wlgShare.idle = soon(marks);
+}
+// The smallest circle round the points of marks ix (Welzl's algorithm, on a
+// fixed shuffle so it's the same every time): its centre, a unit vector, held
+// within 60° of the equator (past that the best longitude on the 60° circle).
+// Welzl needs them inside a hemisphere: when they aren't all within 88° of
+// seed, seed is the answer.
+function wlgCap(X, Y, Z, of, ix, seed) {
+  let n = 0;
+  for (const k of ix) n += of[k + 1] - of[k];
+  const id = new Int32Array(n);
+  for (let q = 0, i = 0; i < ix.length; i++) for (let j = of[ix[i]]; j < of[ix[i] + 1]; j++) id[q++] = j;
+  if (seed) for (let i = 0; i < n; i++) { const j = id[i]; if (seed[0] * X[j] + seed[1] * Y[j] + seed[2] * Z[j] < 0.035) return seed; }
+  for (let i = n - 1, s = 7; i > 0; i--) {
+    s = (s * 1103515245 + 12345) & 0x7fffffff;
+    const r = s % (i + 1), t = id[i]; id[i] = id[r]; id[r] = t;
+  }
+  let cx = X[id[0]], cy = Y[id[0]], cz = Z[id[0]], h = 1;
+  const on2 = (a, b) => {                   // the circle with a and b at the ends of a diameter
+    const x = X[a] + X[b], y = Y[a] + Y[b], z = Z[a] + Z[b], m = Math.hypot(x, y, z);
+    if (m < 1e-12) return;
+    cx = x / m; cy = y / m; cz = z / m; h = cx * X[a] + cy * Y[a] + cz * Z[a];
+  };
+  const on3 = (a, b, d) => {                // the circle through a, b and d
+    const ux = X[b] - X[a], uy = Y[b] - Y[a], uz = Z[b] - Z[a], vx = X[d] - X[a], vy = Y[d] - Y[a], vz = Z[d] - Z[a];
+    let x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+    const m = Math.hypot(x, y, z);
+    if (m < 1e-15) return;
+    x /= m; y /= m; z /= m;
+    if (x * X[a] + y * Y[a] + z * Z[a] < 0) { x = -x; y = -y; z = -z; }
+    cx = x; cy = y; cz = z; h = cx * X[a] + cy * Y[a] + cz * Z[a];
+  };
+  for (let i = 1; i < n; i++) {             // each point not yet inside (by 1e-12) widens the circle
+    const p = id[i];
+    if (cx * X[p] + cy * Y[p] + cz * Z[p] >= h - 1e-12) continue;
+    cx = X[p]; cy = Y[p]; cz = Z[p]; h = 1;
+    for (let j = 0; j < i; j++) {
+      const q = id[j];
+      if (cx * X[q] + cy * Y[q] + cz * Z[q] >= h - 1e-12) continue;
+      on2(p, q);
+      for (let k = 0; k < j; k++) { const r = id[k]; if (cx * X[r] + cy * Y[r] + cz * Z[r] < h - 1e-12) on3(p, q, r); }
+    }
+  }
+  const zmax = Math.sin(60 * G_RAD);
+  if (Math.abs(cz) <= zmax) return [cx, cy, cz];
+  const zz = cz > 0 ? zmax : -zmax, rr = Math.cos(60 * G_RAD);
+  // a point's cosine from a centre on that circle is within rr * its distance from the axis of zz * its z: one
+  // that is never under the lowest such ceiling is never the farthest, so it's left out
+  let ceil = 2, nf = 0;
+  for (let i = 0; i < n; i++) { const j = id[i]; ceil = Math.min(ceil, zz * Z[j] + rr * Math.hypot(X[j], Y[j])); }
+  for (let i = 0; i < n; i++) { const j = id[i]; if (zz * Z[j] - rr * Math.hypot(X[j], Y[j]) <= ceil) id[nf++] = j; }
+  const worst = (lo) => {
+    const x = rr * Math.cos(lo), y = rr * Math.sin(lo);
+    let mn = 1;
+    for (let i = 0; i < nf; i++) { const j = id[i], d = x * X[j] + y * Y[j] + zz * Z[j]; if (d < mn) mn = d; }
+    return mn;
+  };
+  let bl = 0, bv = -2;
+  for (let k = 0; k < 120; k++) { const v = worst(k * 3 * G_RAD); if (v > bv) { bv = v; bl = k * 3 * G_RAD; } }
+  for (let st = 1.5 * G_RAD; st > 0.01 * G_RAD; st /= 2) {
+    const a = worst(bl - st), b = worst(bl + st);
+    if (a > bv && a >= b) { bv = a; bl -= st; } else if (b > bv) { bv = b; bl += st; }
+  }
+  return [rr * Math.cos(bl), rr * Math.sin(bl), zz];
+}
+// An edge point b (a unit vector, t radians from its place's centroid a)
+// pulled d radians in toward a along their great circle; null when it's no
+// farther out than that.
+function wlgPull(a, b, t, d) {
+  if (t <= d) return null;
+  const s = Math.sin(t), wa = Math.sin(d) / s, wb = Math.sin(t - d) / s;
+  return [wa * a[0] + wb * b[0], wa * a[1] + wb * b[1], wa * a[2] + wb * b[2]];
+}
+// Marks (each a place's points, centroid first: wlgMarkPts; a bare [lon, lat]
+// is a mark of one point) -> the globes' centres {lon, lat}, west first: none
+// for none. The edges pulled WLG_EDGE_SLACK in (wlgPull), then wlgSplitPts.
+// Should a place's true edge (or centroid) still be 89° or more from both
+// centres, within a degree of round the back (a list round the whole world,
+// its worst past 74°: 2-3% of random lists, rare under 40 places: 3 in 6000
+// random lists of 2-40), the split again with the edges pulled 10°, then 5°,
+// then not at all, until none is; should one still be (never on the real
+// map: a made-up set of marks can), two opposite centres if they leave less
+// at the rim (wlgAnti: every point within 90° of one of them, so nothing is
+// ever round the back of both globes). Last, each centre slid toward its own
+// marks (wlgSlide).
+function wlgSplit(marks) {
+  if (!marks || !marks.length) return [];
+  const M = marks.length, A = [], B = [];    // each mark's centroid, and its edges [unit vector, radians out], as unit vectors
+  const TX = [], TY = [], TZ = [];           // every true point
+  for (const m0 of marks) {
+    const m = typeof m0[0] === "number" ? [m0] : m0, a = tgVec(m[0]), e = [];
+    TX.push(a[0]); TY.push(a[1]); TZ.push(a[2]);
+    for (let i = 1; i < m.length; i++) {
+      const b = tgVec(m[i]);
+      e.push([b, Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])))]);
+      TX.push(b[0]); TY.push(b[1]); TZ.push(b[2]);
+    }
+    A.push(a); B.push(e);
+  }
+  const T = [Float64Array.from(TX), Float64Array.from(TY), Float64Array.from(TZ)], RIM = Math.cos(89 * G_RAD);
+  let best = null;                          // { cs, rim: the cosine of the true point farthest from both centres, its pass's points }
+  for (const d of [WLG_EDGE_SLACK, 10, 5, 0]) {
+    const X = [], Y = [], Z = [], of = new Int32Array(M + 1), dr = d * G_RAD;
+    for (let k = 0; k < M; k++) {
+      of[k] = X.length; X.push(A[k][0]); Y.push(A[k][1]); Z.push(A[k][2]);
+      for (const [b, t] of B[k]) { const p = wlgPull(A[k], b, t, dr); if (p) { X.push(p[0]); Y.push(p[1]); Z.push(p[2]); } }
+    }
+    of[M] = X.length;
+    const P = [Float64Array.from(X), Float64Array.from(Y), Float64Array.from(Z), of];
+    const cs = wlgSplitPts(P[0], P[1], P[2], of), rim = wlgRim(T, cs);
+    if (!best || rim > best.rim) best = { cs, rim, P };
+    if (best.rim > RIM) break;
+  }
+  if (best.rim <= RIM) {
+    const cs = wlgAnti(T), rim = wlgRim(T, cs);
+    if (rim > best.rim) best = { cs, rim, P: best.P };
+  }
+  const cs = wlgSlide(best.P, best.cs, T, best.rim);
+  return cs.map((c) => ({ lon: Math.atan2(c[1], c[0]) / G_RAD, lat: Math.asin(Math.max(-1, Math.min(1, c[2]))) / G_RAD }))
+    .sort((p, q) => p.lon - q.lon);
+}
+// The cosine of the point (T: x, y, z arrays) farthest from its nearer centre (cs, unit vectors).
+function wlgRim(T, cs) {
+  const [X, Y, Z] = T;
+  let rim = 1;
+  for (let j = 0; j < X.length; j++) {
+    let near = -1;
+    for (const c of cs) { const d = c[0] * X[j] + c[1] * Y[j] + c[2] * Z[j]; if (d > near) near = d; }
+    if (near < rim) rim = near;
+  }
+  return rim;
+}
+// Two opposite centres (c and -c, |lat| ≤ 60), as far as they can be from
+// leaving any point (T) near the circle between them: every point is within
+// 90° of one of them. A 4° grid, then finer steps round the best.
+function wlgAnti(T) {
+  const [X, Y, Z] = T;
+  const score = (lo, la) => {
+    const c = tgVec([lo, la]);
+    let m = 1;
+    for (let j = 0; j < X.length; j++) { const d = Math.abs(c[0] * X[j] + c[1] * Y[j] + c[2] * Z[j]); if (d < m) m = d; }
+    return m;
+  };
+  let bl = -180, ba = 0, bv = -1;
+  for (let la = -60; la <= 60; la += 4) for (let lo = -180; lo < 0; lo += 4) { const v = score(lo, la); if (v > bv) { bv = v; bl = lo; ba = la; } }
+  for (const st of [2, 1, 0.5, 0.25])
+    for (let moved = true; moved;) {
+      moved = false;
+      for (const [dl, da] of [[st, 0], [-st, 0], [0, st], [0, -st]]) {
+        const la = ba + da;
+        if (Math.abs(la) > 60) continue;
+        const v = score(bl + dl, la);
+        if (v > bv) { bv = v; bl += dl; ba = la; moved = true; }
+      }
+    }
+  const c = tgVec([bl, ba]);
+  return [c, [-c[0], -c[1], -c[2]]];
+}
+// Each centre (cs, unit vectors) slid toward its own marks' middle (the
+// normalised mean of their centroids; a mark is the nearer centre's, by its
+// farthest point of P, the split's points), as far as its worst mark stays
+// no farther out than the image's worst before any slide (W0, the worse
+// globe's: WLG_SLIDE[0] = 0° more), or within WLG_SLIDE[1] (30°) of the
+// centre if that's farther, the centre within 60° of the equator, and no
+// true point (T) past 85° from both centres; none slides when one already
+// is (a list round the whole world: its mainland edges between the points
+// kept could slip round the back). So the farthest mark is never pushed
+// out: a slide that let each globe's worst go 3° farther put the 34 + 3
+// seed's at 68.8° (65.8° before) and left 1 random list in 4 more than 1°
+// worse than round 20; now only lists with every mark within 30° are (and
+// the few the one-globe rule merges). The minimax centre alone sits midway
+// between the outermost marks: it put a US-only globe's middle on Canada
+// (all within 30°: slid, it faces the lower 48); a globe without the
+// image's worst mark has room to slide toward its marks, the one with it
+// stays. One binary search on the share t of the way per centre.
+function wlgSlide(P, cs, T, rim0) {
+  const [X, Y, Z, of] = P, M = of.length - 1, out = cs.map((c) => c.slice());
+  const far = (c, k) => { let v = 1; for (let j = of[k]; j < of[k + 1]; j++) { const d = c[0] * X[j] + c[1] * Y[j] + c[2] * Z[j]; if (d < v) v = d; } return v; };
+  const side = new Int32Array(M);
+  if (out.length > 1) for (let k = 0; k < M; k++) side[k] = far(out[0], k) >= far(out[1], k) ? 0 : 1;
+  const zmax = Math.sin(60 * G_RAD), zr = Math.cos(60 * G_RAD), bar = Math.cos(85 * G_RAD);
+  if (rim0 < bar) return out;
+  let W0 = 0;                               // the image's worst mark before any slide, degrees
+  for (let k = 0; k < M; k++) W0 = Math.max(W0, Math.acos(Math.max(-1, Math.min(1, far(out[side[k]], k)))) / G_RAD);
+  for (let g = 0; g < out.length; g++) {
+    const ix = [];
+    let mx = 0, my = 0, mz = 0;
+    for (let k = 0; k < M; k++) if (side[k] === g) { ix.push(k); const j = of[k]; mx += X[j]; my += Y[j]; mz += Z[j]; }
+    const mm = Math.hypot(mx, my, mz);
+    if (!ix.length || mm < 1e-6 * ix.length) continue;
+    mx /= mm; my /= mm; mz /= mm;
+    const c0 = out[g], worst = (c) => { let v = 1; for (const k of ix) { const f = far(c, k); if (f < v) v = f; } return v; };
+    const w0 = Math.acos(Math.max(-1, Math.min(1, worst(c0)))) / G_RAD;
+    const lim = Math.cos(Math.min(180, Math.max(Math.max(w0, W0) + WLG_SLIDE[0], WLG_SLIDE[1])) * G_RAD) - 1e-12;
+    const at = (t) => {                     // the point a share t of the way, held within 60° of the equator
+      const x = c0[0] + t * (mx - c0[0]), y = c0[1] + t * (my - c0[1]), z = c0[2] + t * (mz - c0[2]), n = Math.hypot(x, y, z);
+      if (n < 1e-9) return null;
+      if (Math.abs(z / n) <= zmax) return [x / n, y / n, z / n];
+      const h = Math.hypot(x, y);
+      return h < 1e-9 ? null : [(zr * x) / h, (zr * y) / h, z > 0 ? zmax : -zmax];
+    };
+    const fits = (c) => { if (!c || worst(c) < lim) return false; out[g] = c; const r = wlgRim(T, out); out[g] = c0; return r >= bar; };
+    let lo = 0, hi = 1;
+    if (fits(at(1))) lo = 1;
+    else for (let i = 0; i < 18; i++) { const t = (lo + hi) / 2; if (fits(at(t))) lo = t; else hi = t; }
+    if (lo > 0) out[g] = at(lo);
+  }
+  return out;
+}
+// The centres the split starts from, 20° apart (|lat| ≤ 60; every point
+// within 15° of one), as unit vectors: made once.
+let _wlgGrid = null;
+function wlgGrid() {
+  if (!_wlgGrid) {
+    _wlgGrid = [];
+    for (let la = -60; la <= 60; la += 20) {
+      const k = Math.round(18 * Math.cos(la * G_RAD));
+      for (let j = 0; j < k; j++) _wlgGrid.push(tgVec([-180 + ((j + 0.5) * 360) / k, la]));
+    }
+  }
+  return _wlgGrid;
+}
+// cg[g * M + k]: the cosine of mark k's farthest point (points X, Y, Z: mark
+// k's are of[k] up to of[k + 1]) from centre G[g].
+function wlgGridCos(X, Y, Z, of, G) {
+  const M = of.length - 1, cg = new Float64Array(G.length * M);
+  for (let g = 0; g < G.length; g++) {
+    const gx = G[g][0], gy = G[g][1], gz = G[g][2], o = g * M;
+    for (let k = 0; k < M; k++) {
+      let v = 1;
+      for (let j = of[k]; j < of[k + 1]; j++) { const d = gx * X[j] + gy * Y[j] + gz * Z[j]; if (d < v) v = d; }
+      cg[o + k] = v;
+    }
+  }
+  return cg;
+}
+// The 8 best pairs of centres (cg: wlgGridCos, NG centres, M marks) by their
+// worst mark, each mark on its nearer centre: { v (that worst's cosine), a,
+// b }, each a different split of the marks with both centres used, none more
+// than 10° worse than the best; best first. U, the marks a leaves at or past
+// the bar (thr), must each be inside it from b.
+function wlgPairs(cg, NG, M, g1) {
+  const top = [], U = new Int32Array(M), gp = new Uint8Array(M), MARG = 10 * G_RAD;
+  // the bar starts 10° past the best pair with g1 (the best single centre) in it, which the loop finds anyway
+  let thr = -2, v0 = -2;
+  for (let b = 0; b < NG; b++) {
+    if (b === g1) continue;
+    let v = 1, na = 0;
+    for (let k = 0; k < M && v > v0; k++) {
+      const x = cg[g1 * M + k], y = cg[b * M + k];
+      if (x >= y) { na++; if (x < v) v = x; } else if (y < v) v = y;
+    }
+    if (v > v0 && na && na < M) v0 = v;
+  }
+  if (v0 > -2) thr = Math.cos(Math.min(Math.PI, Math.acos(Math.min(1, v0)) + MARG)) - 1e-12;
+  for (let a = 0; a < NG; a++) {
+    const oa = a * M;
+    let nu = 0;
+    for (let k = 0; k < M; k++) if (cg[oa + k] <= thr) U[nu++] = k;
+    for (let b = a + 1; b < NG; b++) {
+      const ob = b * M;
+      let t = 0;
+      while (t < nu && cg[ob + U[t]] > thr) t++;
+      if (t < nu) { const u = U[t]; U[t] = U[0]; U[0] = u; continue; }   // that mark is tried first for the next b
+      let v = 1, na = 0;
+      for (let k = 0; k < M && v > thr; k++) {
+        const x = cg[oa + k], y = cg[ob + k];
+        if (x >= y) { na++; if (x < v) v = x; } else if (y < v) v = y;
+      }
+      if (v <= thr || !na || na === M) continue;
+      const flip = cg[oa] >= cg[ob] ? 0 : 1;   // the split, the first mark's side as 0, and a hash of it
+      let hs = 0;
+      for (let k = 0; k < M; k++) { gp[k] = (cg[oa + k] >= cg[ob + k] ? 0 : 1) ^ flip; hs = (Math.imul(hs, 31) + gp[k] + 1) | 0; }
+      let dup = -1;
+      for (let i = 0; i < top.length && dup < 0; i++) {
+        if (top[i].hs !== hs) continue;
+        let same = true;
+        for (let k = 0; k < M && same; k++) same = top[i].g[k] === gp[k];
+        if (same) dup = i;
+      }
+      if (dup >= 0) { if (top[dup].v >= v) continue; top.splice(dup, 1); }
+      top.push({ v, a, b, hs, g: gp.slice() });
+      top.sort((p, q) => q.v - p.v);
+      if (top.length > 8) top.length = 8;
+      thr = Math.max(top.length === 8 ? top[7].v : -2, Math.cos(Math.min(Math.PI, Math.acos(Math.min(1, top[0].v)) + MARG)));
+      nu = 0;
+      for (let k = 0; k < M; k++) if (cg[oa + k] <= thr) U[nu++] = k;
+    }
+  }
+  const bar = top.length ? Math.cos(Math.min(Math.PI, Math.acos(Math.min(1, top[0].v)) + MARG)) : 2;
+  return top.filter((q, i) => !i || q.v > bar);   // one let in before the best was found
+}
+// The minimax centres of marks (points X, Y, Z: mark k's are of[k] up to
+// of[k + 1]; a mark's angle: its farthest point's), as unit vectors. One
+// globe, the smallest circle round every point (wlgCap), when its worst is
+// under WLG_ONE_MAX, or under WLG_ONE_WIDE with the marks spread over its
+// face rather than round its rim (their centroids' mean angle WLG_ONE_MEAN or
+// less). Else two: the 8 best pairs of grid centres (wlgPairs), each settled
+// (wlgSettle).
+function wlgSplitPts(X, Y, Z, of) {
+  const M = of.length - 1, G = wlgGrid(), cg = wlgGridCos(X, Y, Z, of, G);
+  let g1 = 0, v1 = -2;                      // the grid centre whose worst mark is nearest
+  for (let g = 0; g < G.length; g++) {
+    let mn = 1;
+    for (let k = 0; k < M; k++) if (cg[g * M + k] < mn) mn = cg[g * M + k];
+    if (mn > v1) { v1 = mn; g1 = g; }
+  }
+  let one = G[g1];
+  const deg = (v) => Math.acos(Math.max(-1, Math.min(1, v))) / G_RAD;
+  if (deg(v1) - 16 < WLG_ONE_WIDE || M < 2) {
+    const all = [];
+    for (let k = 0; k < M; k++) all.push(k);
+    one = wlgCap(X, Y, Z, of, all, G[g1]);
+    let w = 1;
+    for (let j = 0; j < X.length; j++) w = Math.min(w, one[0] * X[j] + one[1] * Y[j] + one[2] * Z[j]);
+    if (deg(w) < WLG_ONE_MAX || M < 2) return [one];
+    if (deg(w) < WLG_ONE_WIDE) {
+      let sum = 0;
+      for (let k = 0; k < M; k++) { const j = of[k]; sum += deg(one[0] * X[j] + one[1] * Y[j] + one[2] * Z[j]); }
+      if (sum / M <= WLG_ONE_MEAN) return [one];
+    }
+  }
+  const top = wlgPairs(cg, G.length, M, g1);
+  if (!top.length) return [one];
+  return wlgSettle(X, Y, Z, of, top.map((c) => {
+    const g = new Uint8Array(M);
+    for (let k = 0; k < M; k++) g[k] = cg[c.a * M + k] >= cg[c.b * M + k] ? 0 : 1;
+    return { g, sa: G[c.a], sb: G[c.b] };
+  }));
+}
+// Settle each split (cands: { g, each mark's globe, 0 or 1; sa, sb, its
+// globes' seeds }): every globe re-centred on the smallest circle round its
+// own marks (wlgCap) and the marks re-dealt to the nearer until none moves,
+// then one of the worse globe's outermost marks moved to the other when that
+// lowers the worst, and round again. The lowest worst wins; within 0.5° of
+// it, the lowest mean angle (ties: the first). Returns the two centres.
+function wlgSettle(X, Y, Z, of, cands) {
+  const M = of.length - 1, deg = (v) => Math.acos(Math.max(-1, Math.min(1, v))) / G_RAD;
+  // the split g's globes: each one's marks (A, B), centre (ca, cb) and worst mark's cosine (wa, wb); every
+  // mark's farthest point's cosine from each centre (ma, mb) only when needed (both)
+  const caps = (g, sa, sb) => {
+    const A = [], B = [];
+    for (let k = 0; k < M; k++) (g[k] ? B : A).push(k);
+    const ca = wlgCap(X, Y, Z, of, A, sa), cb = wlgCap(X, Y, Z, of, B, sb);
+    let wa = 1, wb = 1;
+    for (const k of A) for (let j = of[k]; j < of[k + 1]; j++) { const p = ca[0] * X[j] + ca[1] * Y[j] + ca[2] * Z[j]; if (p < wa) wa = p; }
+    for (const k of B) for (let j = of[k]; j < of[k + 1]; j++) { const q = cb[0] * X[j] + cb[1] * Y[j] + cb[2] * Z[j]; if (q < wb) wb = q; }
+    return { A, B, ca, cb, wa, wb, ma: null, mb: null };
+  };
+  const both = (S) => {                     // S's ma and mb, made when it's where the split is
+    if (S.ma) return S;
+    S.ma = new Float64Array(M); S.mb = new Float64Array(M);
+    for (let k = 0; k < M; k++) {
+      let u = 1, w = 1;
+      for (let j = of[k]; j < of[k + 1]; j++) {
+        const p = S.ca[0] * X[j] + S.ca[1] * Y[j] + S.ca[2] * Z[j], q = S.cb[0] * X[j] + S.cb[1] * Y[j] + S.cb[2] * Z[j];
+        if (p < u) u = p;
+        if (q < w) w = q;
+      }
+      S.ma[k] = u; S.mb[k] = w;
+    }
+    return S;
+  };
+  // a split settled from here once needn't be again (where it goes next depends only on the split): a
+  // candidate that reaches one another has is dropped, and a move to one isn't tried
+  const seen = new Set(), key = (g) => { let s = ""; for (let k = 0; k < M; k++) s += g[k] ^ g[0]; return s; };
+  const sols = [];
+  for (const cand of cands) {
+    const g = cand.g.slice(), h = new Uint8Array(M), own = new Set([key(g)]);
+    if (seen.has(key(g))) continue;
+    seen.add(key(g));
+    let S = caps(g, cand.sa, cand.sb), dup = false;
+    for (let it = 0; it < 16; it++) {
+      both(S);
+      let moved = false, n0 = 0;
+      for (let k = 0; k < M; k++) { h[k] = S.ma[k] >= S.mb[k] ? 0 : 1; if (h[k] !== g[k]) moved = true; if (!h[k]) n0++; }
+      if (moved && n0 && n0 < M) {
+        const kh = key(h);
+        if (own.has(kh)) break;             // round in a circle: it stays where it is
+        if (seen.has(kh)) { dup = true; break; }
+        g.set(h); seen.add(kh); own.add(kh);
+        S = caps(g, S.ca, S.cb);
+        continue;
+      }
+      const w = Math.min(S.wa, S.wb), side = S.wa <= S.wb ? S.A : S.B, mc = S.wa <= S.wb ? S.ma : S.mb;
+      if (side.length < 2) break;
+      let next = null;
+      for (const k of side) {
+        if (mc[k] > w + 1e-9) continue;
+        h.set(g); h[k] ^= 1;
+        if (seen.has(key(h))) continue;
+        const T = caps(h, S.ca, S.cb);
+        if (Math.min(T.wa, T.wb) > w + 1e-9) { next = T; g.set(h); seen.add(key(g)); own.add(key(g)); break; }
+      }
+      if (!next) break;
+      S = next;
+    }
+    if (dup) continue;
+    both(S);
+    let w = 1, sum = 0;
+    for (let k = 0; k < M; k++) { const d = Math.max(S.ma[k], S.mb[k]); if (d < w) w = d; sum += deg(d); }
+    sols.push({ worst: deg(w), mean: sum / M, ca: S.ca, cb: S.cb });
+  }
+  const low = Math.min(...sols.map((q) => q.worst));
+  let best = null;
+  for (const q of sols) if (q.worst <= low + 0.5 && (!best || q.mean < best.mean)) best = q;
+  return [best.ca, best.cb];
+}
+// Where the globes go on the 1080x1920 story (its units): where the flat map
+// was, between the continent lines and the flags, each halo (1.2R) inside it;
+// one globe's disc ends where two's do (1285), clear of the flags (~1312).
+function wlgShareLayout(centres) {
+  if (centres.length >= 2)
+    return [{ cx: 305, cy: 1090, R: 195, lon: centres[0].lon, lat: centres[0].lat },
+            { cx: 775, cy: 1090, R: 195, lon: centres[1].lon, lat: centres[1].lat }];
+  const c = centres[0] || { lon: 0, lat: 20 };
+  return [{ cx: 540, cy: 1080, R: 205, lon: c.lon, lat: c.lat }];
+}
+// The globes onto the story's canvas (ctx in story units); with no place to
+// centre on, one globe facing the From country. Returns how many.
+function wlgShareGlobes(ctx) {
+  let cs = wlgShareSplit();
+  if (!cs.length) cs = [wlgCentre([], travelOrigin())];
+  const colors = wlgMarks(), lay = wlgShareLayout(cs);
+  for (const g of lay) {
+    const s = 2.4 * g.R, oc = document.createElement("canvas"), view = { lon: g.lon, lat: g.lat, r: g.R, cx: 1.2 * g.R, cy: 1.2 * g.R, w: s, h: s };
+    oc.width = oc.height = Math.round(s * SHARE_GLOBE_SCALE);
+    globeDraw(oc, view, { colors });
+    wlgDots(oc, view, colors);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(oc, g.cx - 1.2 * g.R, g.cy - 1.2 * g.R, s, s);
+  }
+  return lay.length;
+}
+
 // orientation: "landscape" (1200x630, for X/LinkedIn/FB) or "story" (1080x1920,
 // for Instagram/TikTok Stories). Returns { svg, W, H, flag } — flags are drawn
-// on the canvas afterward (SVG can't render emoji).
-function buildVisitedShareSVG(orientation, withPins) {
-  const story = orientation === "story";
+// on the canvas afterward (SVG can't render emoji). globe (the story only):
+// no flat map or pins (downloadVisitedImage draws the globes in that band),
+// the Antarctica medallion only when Antarctica is marked (no globe shows
+// it: it's left out of their split), and the legend in the globe's colours.
+function buildVisitedShareSVG(orientation, withPins, globe) {
+  const story = orientation === "story", globeArt = story && !!globe;
   const W = story ? STORY_W : SHARE_W, H = story ? STORY_H : SHARE_H;
   const n = visited.size, m = wishlist.size;
   const pct = worldPct(visited);
@@ -13184,21 +17660,22 @@ function buildVisitedShareSVG(orientation, withPins) {
   const mapW = story ? 1040 : 960, latTop = 80, latBot = -56;
   const mapH = Math.round((mapW * (latTop - latBot)) / 360);
   let paths = "";
-  // same home-nation rules as the live map: the subdivisions replace the UK
-  // outline (when present) and paint with their own mark or the whole-UK mark
+  // same rules as the live map: a subdivision feature (none since
+  // 2026-11-29) replaces the UK outline, and markedIn colours (England,
+  // Scotland or Wales paint the UK)
   const hasSubs = worldGeo.features.some((x) => x.properties.sub);
-  for (const f of worldGeo.features) {
+  for (const f of globeArt ? [] : worldGeo.features) {
     const iso = f.properties.iso, par = f.properties.sub;
     if (!par && iso === "GB" && hasSubs) continue;
     // Antarctica projects BELOW the map crop, and unlike the live map there's
     // no viewBox here to clip it — flat-drawn it smears across the card as a
     // full-width band. It gets the polar medallion below instead.
     if (iso === "AQ") continue;
-    const marked = visited.has(iso) || (par && visited.has(par));
-    const wished = wishlist.has(iso) || (par && wishlist.has(par));
-    const fill = marked ? "#34d27b" : wished ? "#4f9bf0" : "#243449";
-    // been + want-to-go-again reads as green with a blue ring, like the live map
-    const stroke = marked && wished ? 'stroke="#4f9bf0" stroke-width="2.4"' : 'stroke="#0c1422" stroke-width="0.9"';
+    const marked = markedIn(visited, iso, par);
+    const wished = markedIn(wishlist, iso, par);
+    const fill = marked ? "#34d27b" : wished ? "#fb923c" : "#243449";
+    // been + want-to-go-again reads as green with a warm ring, like the live map
+    const stroke = marked && wished ? 'stroke="#fb923c" stroke-width="2.4"' : 'stroke="#0c1422" stroke-width="0.9"';
     const g = f.geometry, polys = g.type === "MultiPolygon" ? g.coordinates : [g.coordinates];
     let d = "";
     for (const poly of polys) for (const ring of poly)
@@ -13208,12 +17685,14 @@ function buildVisitedShareSVG(orientation, withPins) {
   // Antarctica medallion — same polar-view inset as the live travel map,
   // bottom-left of the map band, colored by its mark.
   let medal = "";
-  const aqF = worldGeo.features.find((x) => x.properties.iso === "AQ");
+  const aqF = globeArt && !visited.has("AQ") && !wishlist.has("AQ") ? null : worldGeo.features.find((x) => x.properties.iso === "AQ");
   if (aqF) {
     const mcx = 64, mcy = mapH - 58, mR = 46;
     const aqBeen = visited.has("AQ"), aqWant = wishlist.has("AQ");
-    const mFill = aqBeen ? "#34d27b" : aqWant ? "#4f9bf0" : "#243449";
-    const mStroke = aqBeen && aqWant ? ' stroke="#4f9bf0" stroke-width="2.4"' : ' stroke="#0c1422" stroke-width="0.9"';
+    // on the globe story, in the globes' colours (its legend's)
+    const cB = globeArt ? "#0a7d28" : "#34d27b", cW = globeArt ? "#f97316" : "#fb923c";
+    const mFill = aqBeen ? cB : aqWant ? cW : "#243449";
+    const mStroke = aqBeen && aqWant ? ` stroke="${cW}" stroke-width="2.4"` : ' stroke="#0c1422" stroke-width="0.9"';
     let d = "";
     for (const poly of aqF.geometry.coordinates)
       for (const ring of poly) {
@@ -13233,7 +17712,7 @@ function buildVisitedShareSVG(orientation, withPins) {
   // scrapbook metaphor (pins sit at centroids, not cities), and they're what
   // makes micro places like Singapore visible on the card at all.
   let pins = "";
-  if (withPins) {
+  if (withPins && !globeArt) {
     const cen = countryCentroids();
     for (const iso of visited) {
       const c = cen[iso];
@@ -13287,10 +17766,14 @@ function buildVisitedShareSVG(orientation, withPins) {
       ${badge ? pill(cx, 610, badge, "middle") : ""}
       ${statLine ? `<text x="${cx}" y="${badge ? 700 : 660}" text-anchor="middle" font-family="${font}" font-size="36" fill="#9fb3cd">${esc(statLine)}</text>` : ""}
       ${contLines}
-      <g transform="translate(${(W - mapW) / 2},900)">${paths}${pins}${medal}</g>
+      ${globeArt ? (medal ? `<g transform="translate(${(W - mapW) / 2},900)">${medal}</g>` : "") : `<g transform="translate(${(W - mapW) / 2},900)">${paths}${pins}${medal}</g>`}
       ${listLine ? `<text x="${cx}" y="1580" text-anchor="middle" font-family="${font}" font-size="34" fill="#9fb3cd">✦ ${esc(listLine)}</text>` : ""}
-      <circle cx="${cx - 168}" cy="1660" r="9" fill="#34d27b"/><text x="${cx - 150}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">been</text>
-      <circle cx="${cx + 14}" cy="1660" r="9" fill="#4f9bf0"/><text x="${cx + 32}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">want to go</text>
+      ${globeArt
+    // the globe's own colours (G_HL, WISH_GLOBE_RGB), not the flat card's
+    ? `<circle cx="${cx - 168}" cy="1660" r="9" fill="#0a7d28"/><text x="${cx - 150}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">been</text>
+      <circle cx="${cx + 14}" cy="1660" r="9" fill="#f97316"/><text x="${cx + 32}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">want to go</text>`
+    : `<circle cx="${cx - 168}" cy="1660" r="9" fill="#34d27b"/><text x="${cx - 150}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">been</text>
+      <circle cx="${cx + 14}" cy="1660" r="9" fill="#fb923c"/><text x="${cx + 32}" y="1669" font-family="${font}" font-size="28" font-weight="600" fill="#9fb3cd">want to go</text>`}
       <text x="${cx}" y="1772" text-anchor="middle" font-family="${font}" font-size="32" fill="#8fa3bd">Make your own map →</text>
       <text x="${cx}" y="1822" text-anchor="middle" font-family="${font}" font-size="42" font-weight="800" fill="#7fd99a">${host}</text>`;
     // flags fill the band between the map (~1315) and the wishlist line (1580)
@@ -13309,7 +17792,7 @@ function buildVisitedShareSVG(orientation, withPins) {
       <rect x="0" y="${H - 48}" width="${W}" height="48" fill="#000000"/>
       <rect x="0" y="${H - 49}" width="${W}" height="1.5" fill="#1c2940"/>
       <circle cx="68" cy="${H - 24}" r="7" fill="#34d27b"/><text x="83" y="${H - 18}" font-family="${font}" font-size="19" font-weight="600" fill="#9fb3cd">been</text>
-      <circle cx="152" cy="${H - 24}" r="7" fill="#4f9bf0"/><text x="167" y="${H - 18}" font-family="${font}" font-size="19" font-weight="600" fill="#9fb3cd">want to go</text>
+      <circle cx="152" cy="${H - 24}" r="7" fill="#fb923c"/><text x="167" y="${H - 18}" font-family="${font}" font-size="19" font-weight="600" fill="#9fb3cd">want to go</text>
       <text x="${W - 60}" y="${H - 18}" text-anchor="end" font-family="${font}" font-size="19" font-weight="700" fill="#7fd99a">Make your own map → ${host}</text>`;
     flag = { x: 60, y: H - 64, size: 30, align: "left", maxH: 36 };
   }
@@ -13666,7 +18149,9 @@ async function downloadVisitedImage(orientation) {
   try {
     await ensureWorld();
     loadVisited(); loadWishlist();
-    const { svg, W, H, flag } = buildVisitedShareSVG(orientation, SHARE_PINS);
+    // Globe view shares globes (the story only), named -globe
+    const globe = orientation === "story" && wlView() === "globe";
+    const { svg, W, H, flag } = buildVisitedShareSVG(orientation, SHARE_PINS, globe);
     const blobUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
     const img = new Image();
     await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = blobUrl; });
@@ -13676,6 +18161,7 @@ async function downloadVisitedImage(orientation) {
     ctx.scale(SHARE_SCALE, SHARE_SCALE);
     ctx.drawImage(img, 0, 0, W, H);
     URL.revokeObjectURL(blobUrl);
+    if (globe) wlgShareGlobes(ctx);
     // Flag emojis of EVERY country you've been to (canvas fillText renders
     // emoji where the SVG path can't), alphabetical. The size shrinks until
     // all of them fit the reserved band — no more "+62" truncation.
@@ -13697,7 +18183,9 @@ async function downloadVisitedImage(orientation) {
       });
     }
     const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
-    const name = orientation === "story" ? "wandergrade-wander-list-story.png" : "wandergrade-wander-list-map.png";
+    if (globe && blob) wlCount("globe_image");
+    const name = globe ? "wandergrade-wander-list-story-globe.png"
+      : orientation === "story" ? "wandergrade-wander-list-story.png" : "wandergrade-wander-list-map.png";
     const file = new File([blob], name, { type: "image/png" });
     // Native share sheet on phones (posts straight to socials); download elsewhere.
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -14906,7 +19394,14 @@ let acctKnown = false;              // the server has answered (or a 401 has)
 function acctSignedIn() { return !!(acctState && acctState.email); }
 // A 401 means the session is gone: show it, instead of silently dropping
 // every later sync.
-function acctSignedOut() { acctState = null; acctKnown = true; acctPaintButton(); }
+function acctSignedOut() { acctState = null; acctKnown = true; acctPaintButton(); acctPaintSave(); }
+// The Wander List's "👤 Save this map" shows by the sign-in state too
+// (renderVisitedStats), so a change of state repaints it: signing out left
+// the button away, and a sign-in /api/auth/me reported after the tab was
+// drawn left it up, until something else redrew the tab. (Drawn before the
+// answer, the head script's flag stands in, so this repaint changes the row
+// only when the flag was wrong.)
+function acctPaintSave() { if (loaded.visited) renderVisitedStats(); }
 
 async function acctLoad() {
   if (!ACCT_ON) return;
@@ -14917,6 +19412,7 @@ async function acctLoad() {
     acctKnown = true;
   } catch (e) { acctState = null; }
   acctPaintButton();
+  acctPaintSave();
   if (acctSignedIn() && acctState.user) await acctMergeDown(acctState.user);
 }
 
@@ -15259,9 +19755,15 @@ function openAccount() {
       await acctPrefs({ currency: curSel.value });
     }
     if (_syncTimer) await acctSync();   // a pending edit reaches the account first
-    try { await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }); } catch (e) {}
+    // The page changes at the tap, the request runs behind it: on a phone
+    // the Save row's return moves the map down, and drawn after a slow
+    // logout's round trip (past the tap's 500 ms) that move counted as a
+    // layout shift. keepalive: a reload right after can't cut it off.
+    const out = fetch("/api/auth/logout", { method: "POST", credentials: "same-origin", keepalive: true })
+      .catch(() => {});
     acctSignedOut();
     m.close();
+    await out;
     status("Signed out — your map stays in this browser.", "ok");
   };
 }

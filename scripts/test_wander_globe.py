@@ -1,0 +1,1665 @@
+"""The Wander List's Map | 🌍 Globe view (round 20). No network, no server
+process: styles.css, index.html and app.js read as text, and app.js's own
+functions run under jsc (scripts/appjs_harness.js).
+
+    /usr/bin/python3 scripts/test_wander_globe.py
+
+What it holds the code to (Task 6, the switch and the box):
+  * index.html's head script reads localStorage "wg_wlview" in its own
+    try/catch and sets html[data-wlv="globe"] before first paint only for the
+    exact string "globe" (anything else, nothing stored, or storage throwing:
+    Map, the default);
+  * styles.css: in Globe view #visitedMap is a near-square box, as tall as
+    the map is wide up to 480px (100cqw of .vmapwrap, which is the existing
+    first outside-media .vmapwrap rule made an inline-size container), 360px
+    where container units are missing; full screen sizes it by the stage;
+    the flat svg is hidden and ＋/－ stay hidden even in full screen;
+  * app.js: wlView/setWlView keep html[data-wlv] (the one source of truth)
+    and wg_wlview in step, and survive a throwing localStorage; the switch
+    (_wlg.ui) is a radiogroup "View" with two radio buttons "Map" and
+    "🌍 Globe" (the emoji aria-hidden), aria-checked + roving tabindex, any
+    arrow key selects and focuses the other one; a click selects; wlgPress
+    (capture pointerdown on #visitedMap) stops a press on the switch before
+    attachMapZoom sees it and clears its click guard, and wlgRelease does the
+    same for that press's pointerup, so a pan left over from earlier can't
+    swallow the switch's click; wlgAttach puts the switch back after every
+    drawMap and draws the globe when Globe is on; renderVisited calls it
+    right after drawMap;
+  * no class name of this round starts ad/adv/sponsor/banner/promo
+    (EasyList).
+Tasks 7-8 (the globe, its story image) are listed at their sections below.
+Task 9, the counts: wlCount posts the event's name alone (no credentials,
+no referrer, never awaited, a failure swallowed); globe_open once per page
+view at the globe's first visible paint, globe_image after a globe story
+image's toBlob; the two pings are the only ones in app.js.
+Task 10, accessibility: wlgLabel names the globe box (role img) from
+visited.size / wishlist.size, set when the box is made, each time it's
+shown and on every renderVisited (wlgAttach); renderVisited notes the
+focused switch button before drawMap rewrites the map and wlgAttach gives
+it focus back (preventScroll); the fixed interim label is gone.
+"""
+import json, os, re, subprocess, sys, tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+P = lambda *a: os.path.join(ROOT, *a)
+ok = lambda c, m: print(("  PASS  " if c else "  FAIL  ") + m) or c
+results = []
+APP = open(P("public", "app.js"), encoding="utf-8").read()
+HTML = open(P("public", "index.html"), encoding="utf-8").read()
+CSS = open(P("public", "styles.css"), encoding="utf-8").read()
+HARNESS = open(P("scripts", "appjs_harness.js"), encoding="utf-8").read()
+JSC = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc"
+HEAD = HTML[HTML.index("<head>"):HTML.index("</head>")]
+
+
+def jsc_run(prog, timeout=120):
+    fd, sp = tempfile.mkstemp(suffix=".js")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(prog)
+    try:
+        r = subprocess.run([JSC, sp], capture_output=True, text=True, timeout=timeout)
+    finally:
+        os.unlink(sp)
+    return r
+
+
+# --- styles.css --------------------------------------------------------------------
+def css_rules(text):
+    """(at-rule preludes joined, or "", normalised selector list, body) for every
+    style rule, through any nesting of @media / @container / @supports."""
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    out, stack, buf, i = [], [], "", 0
+    while i < len(text):
+        c = text[i]
+        if c == "{":
+            pre = " ".join(buf.split())
+            buf = ""
+            if pre.startswith("@") and not pre.startswith(("@font-face", "@page")):
+                stack.append(pre)
+            else:
+                j = text.index("}", i)
+                out.append((" ".join(stack), re.sub(r"\s*,\s*", ", ", pre), text[i + 1:j]))
+                i = j
+        elif c == "}":
+            buf = ""
+            if stack:
+                stack.pop()
+        else:
+            buf += c
+        i += 1
+    return out
+
+
+RULES = css_rules(CSS)
+
+
+def decls(sel, prop):
+    """Every value of `prop`, in order, in the rules whose selector list is exactly `sel` (any media)."""
+    vals = []
+    for m, s, b in RULES:
+        if s == sel:
+            vals += [v.strip() for v in re.findall(r"(?:^|;)\s*%s\s*:\s*([^;]+)" % re.escape(prop), b)]
+    return vals
+
+
+def first_rule(sel):
+    for m, s, b in RULES:
+        if s == sel and m == "":
+            return b
+    return ""
+
+
+def spec(sel):
+    """CSS specificity (ids, classes + attributes + pseudo-classes, types) of one selector."""
+    s = re.sub(r"\[[^\]]*\]", lambda m: " .ATTR ", sel)       # attributes count as classes
+    ids = len(re.findall(r"#[\w-]+", s))
+    cls = len(re.findall(r"\.[\w-]+", s)) + len(re.findall(r"(?<!:):[\w-]+", s))
+    types = len(re.findall(r"(?:^|[\s>+~])([a-zA-Z][\w-]*)", s))
+    return (ids, cls, types)
+
+
+snip = re.search(r'try\{[^}]*wg_wlview[^}]*\}catch\(e\)\{\}', HEAD)        # its own try/catch in the head script
+results.append(ok(snip, "head script reads wg_wlview in its own try/catch"))
+
+
+def run_head_all(vals):
+    prog = """var cases = %s, res = [];
+cases.forEach(function (val) {
+  var attrs = {};
+  var doc = { documentElement: { setAttribute: function (k, v) { attrs[k] = String(v); } } };
+  var ls = { getItem: function (k) { if (val === "THROW") throw new Error("denied"); return k === "wg_wlview" ? val : null; } };
+  (function (document, localStorage) { %s })(doc, ls);
+  res.push("data-wlv" in attrs ? attrs["data-wlv"] : null);
+});
+print(JSON.stringify(res));""" % (json.dumps(vals), snip.group(0) if snip else "")
+    r = jsc_run(prog, 30)
+    try:
+        return json.loads(r.stdout.strip().splitlines()[-1])
+    except Exception:
+        return [("ERR", r.stdout[-300:], r.stderr[-300:])] * len(vals)
+
+
+CASES = (("globe", "globe"), ("Globe", None), ("3d", None), ("", None), (None, None), ("THROW", None))
+got = run_head_all([v for v, _ in CASES]) if snip else [None] * len(CASES)
+for (val, want), g in zip(CASES, got):
+    results.append(ok(snip and g == want, f"pre-paint for wg_wlview={val!r} -> {g!r}"))
+
+results.append(ok(decls('html[data-wlv="globe"] #visitedMap', "height") == ["360px", "min(100cqw, 480px, calc(100svh - 40px))"]
+                  and decls('html[data-wlv="globe"] #visitedMap', "aspect-ratio") == ["auto"]
+                  and re.search(r"position:\s*relative", first_rule(".vmapwrap"))
+                  and re.search(r"container-type:\s*inline-size", first_rule(".vmapwrap")),
+                  "Globe box: near-square, at most 480px, 360px without container units; the container is the "
+                  "existing .vmapwrap rule %r" % decls('html[data-wlv="globe"] #visitedMap', "height")))
+results.append(ok(decls('html[data-wlv="globe"] #visitedMap', "background") == ["var(--mapbg)"]
+                  and decls('html[data-wlv="globe"] #visitedMap', "border-radius") == ["8px"],
+                  "the Globe box wears the flat map's background and corners (the hidden svg had them)"))
+results.append(ok(decls('html[data-wlv="globe"] .mapfs #visitedMap', "height") == ["auto"],
+                  "full screen sizes the globe by the stage"))
+results.append(ok(decls('html[data-wlv="globe"] #visitedMap > svg', "display") == ["none"],
+                  "Globe view hides the flat map's svg (the zoom buttons' own svgs are not direct children)"))
+zsel = 'html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"], html[data-wlv="globe"] #visitedMap .mapzoom [data-z="out"]'
+results.append(ok(decls(zsel, "display") == ["none"]
+                  and spec('html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"]') > spec('.mapfs .map .mapzoom [data-z="in"]'),
+                  "＋/－ hidden in Globe view and stay hidden in full screen %r > %r"
+                  % (spec('html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"]'), spec('.mapfs .map .mapzoom [data-z="in"]'))))
+
+# the switch's place: top left at every width and in both views (anchored to the box's top, which stays put
+# when Globe view makes the box taller: bottom-anchored it jumped 200-285px from under the pointer; top right on
+# phones it hid Europe on the flat map); phones get its two icons, the words visually hidden (still its names).
+# Replaces Doug's approval 1 (top right on phones, bottom from 561px): for his OK at the checkpoint.
+base_r = first_rule(".wlview")
+placed = [(m, s) for m, s, b in RULES if s == ".wlview" and re.search(r"\b(top|right|bottom|left|transform):", b)]
+phone_t = [b for m, s, b in RULES if s == ".wlview .wlvt" and "max-width: 560px" in m]
+phone_i = [b for m, s, b in RULES if s == ".wlview .wlvi, .wlview [data-v=\"map\"] .wlvi" and "max-width: 560px" in m]
+fc = [b for m, s, b in RULES if s == '.wlview button[aria-checked="true"]' and "forced-colors: active" in m]
+results.append(ok(re.search(r"position:\s*absolute", base_r) and re.search(r"z-index:\s*5\b", base_r)
+                  and re.search(r"height:\s*32px", base_r) and re.search(r"background:\s*var\(--card\)", base_r)
+                  and "inset 0 0 0 1px var(--line)" in base_r,
+                  ".wlview: absolute, z-index 5, a 32px card pill with the zoom buttons' 1px line"))
+results.append(ok(re.search(r"top:\s*10px", base_r) and re.search(r"left:\s*10px", base_r) and placed == [("", ".wlview")],
+                  "top 10px, left 10px at every width, in both views (no other rule moves it) %s" % placed))
+results.append(ok(phone_t and re.search(r"clip-path:\s*inset\(50%\)", phone_t[0]) and re.search(r"width:\s*1px", phone_t[0])
+                  and "display" not in phone_t[0] and phone_i and re.search(r"display:\s*inline", phone_i[0]),
+                  "≤560px: the icons only, the words visually hidden (not display none: still the buttons' names)"))
+results.append(ok(fc and re.search(r"background:\s*Highlight", fc[0]) and re.search(r"color:\s*HighlightText", fc[0])
+                  and re.search(r"forced-color-adjust:\s*none", fc[0]),
+                  "forced colours: the checked option in the system's selected colours (the green fill is dropped there)"))
+btn = decls(".wlview button", "height")
+chk = [b for m, s, b in RULES if s == '.wlview button[aria-checked="true"]' and m == ""]
+results.append(ok(btn == ["32px"] and chk and re.search(r"background:\s*var\(--green-fill\)", chk[0])
+                  and re.search(r"color:\s*#fff\b", chk[0]),
+                  "32px-tall buttons; the checked one in the site green with white text"))
+
+# this round's class names (not a diff: app.js already has 21 adv* classes, so the scan is of our own code)
+fn_bodies = re.findall(r"^function (?:wl\w*|setWlView|stayGlobe\w*)\(.*?^\}", APP, re.M | re.S)
+OURS = set(re.findall(r"(?<![\w-])\.((?:wl|stay)[\w-]*)", re.sub(r"/\*.*?\*/", "", CSS, flags=re.S)))
+for body in fn_bodies:
+    for grp in re.findall(r'class="([^"]+)"', body) + re.findall(r'className\s*=\s*"([^"]+)"', body):
+        OURS.update(grp.split())
+results.append(ok(OURS and "wlview" in OURS and not [c for c in OURS if re.match(r"(ad|adv|sponsor|banner|promo)", c)],
+                  "this round's class names %s" % sorted(OURS)))
+
+# app.js wiring: the switch is put back right after every drawMap; one capture-phase press listener
+rv = re.search(r"^function renderVisited\(\).*?^\}", APP, re.M | re.S)
+results.append(ok(rv and re.search(r'\}, "Your travel map"\);\s*wlgAttach\(\$\("visitedMap"\)(, wlFocus)?\);', rv.group(0)),
+                  "renderVisited calls wlgAttach($(\"visitedMap\")) right after drawMap"))
+bv = re.search(r"^function buildVisited\(\).*?^\}", APP, re.M | re.S)
+bvs = bv.group(0) if bv else ""
+results.append(ok(bvs.count('addEventListener("pointerdown", wlgPress, true)') == 1
+                  and bvs.count('addEventListener("pointerup", wlgRelease, true)') == 1
+                  and bvs.count('addEventListener("pointercancel", wlgRelease, true)') == 1
+                  and "wlgUI()" in bvs and bvs.index("wlgUI()") < bvs.rindex("renderVisited();"),
+                  "buildVisited makes the switch before its first render and adds the capture-phase press listeners once"))
+results.append(ok(not re.search(r"\b(wlg\w*|setWlView|wlView|_wlg)\b", (re.search(r"^function drawMap\(.*?^\}", APP, re.M | re.S) or [""])[0])
+                  and not re.search(r"\b(wlg\w*|setWlView|wlView|_wlg)\b", (re.search(r"^function attachMapZoom\(.*?^\}", APP, re.M | re.S) or [""])[0]),
+                  "drawMap and attachMapZoom don't know about the globe view"))
+
+# --- app.js under jsc ----------------------------------------------------------------
+DRIVER = r"""
+// the harness's stub elements have no insertBefore and never set parentNode: give them the DOM's answer
+const __mk0 = document.createElement, __ins = function (c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1);
+  this.children.unshift(c); c.parentNode = this; return c; }, __app = function (c) { const i = this.children.indexOf(c);
+  if (i >= 0) this.children.splice(i, 1); this.children.push(c); c.parentNode = this; return c; };
+const __dom = (e) => { e.insertBefore = __ins; e.appendChild = __app; return e; };
+document.createElement = function () { return __dom(__mk0.apply(this, arguments)); };
+__dom(document.getElementById("visitedMap"));
+var R = {};
+function T(n, f) { try { R[n] = f(); } catch (e) { R[n] = { ERR: String(e) + " " + (e.stack || "").split("\n").slice(0, 3).join(" | ") }; } }
+const de = document.documentElement, host = document.getElementById("visitedMap");
+const st = (b) => [b.getAttribute("aria-checked"), b.getAttribute("tabindex")];
+const LS = globalThis.localStorage;
+T("ui", () => { const ui = wlgUI(), again = wlgUI(); const [m, g] = [_wlg.btns.map, _wlg.btns.globe];
+  return { same: ui === again && ui === _wlg.ui, cls: ui.className, role: ui.getAttribute("role"), label: ui.getAttribute("aria-label"),
+           kids: ui.children.length, first: ui.children[0] === m, second: ui.children[1] === g,
+           m: [m.getAttribute("type"), m.getAttribute("role"), m.innerHTML, m.dataset.v],
+           g: [g.getAttribute("type"), g.getAttribute("role"), g.innerHTML, g.dataset.v] }; });
+T("default", () => { de.removeAttribute("data-wlv"); LS.clear(); wlgSync(); return { view: wlView(), m: st(_wlg.btns.map), g: st(_wlg.btns.globe) }; });
+T("set_globe", () => { setWlView("globe"); return { attr: de.getAttribute("data-wlv"), key: LS.getItem("wg_wlview"), view: wlView(),
+                                                    m: st(_wlg.btns.map), g: st(_wlg.btns.globe) }; });
+T("set_map", () => { setWlView("map"); return { attr: de.getAttribute("data-wlv"), key: LS.getItem("wg_wlview"), view: wlView(),
+                                                m: st(_wlg.btns.map), g: st(_wlg.btns.globe) }; });
+T("throwing_storage", () => { const boom = () => { throw new Error("denied"); };
+  globalThis.localStorage = { getItem: boom, setItem: boom, removeItem: boom, clear: boom };
+  const out = {}; try { setWlView("globe"); out.g = [de.getAttribute("data-wlv"), wlView(), st(_wlg.btns.globe)];
+                        setWlView("map"); out.m = [de.getAttribute("data-wlv"), wlView(), st(_wlg.btns.map)]; }
+  catch (e) { out.threw = String(e); }
+  globalThis.localStorage = LS; return out; });
+T("keys", () => { setWlView("map"); let focused = null; const pd = { n: 0 };
+  _wlg.btns.map.focus = () => { focused = "map"; }; _wlg.btns.globe.focus = () => { focused = "globe"; };
+  const key = (k, t) => { focused = null; const e = { key: k, target: t, preventDefault() { pd.n++; } }; _wlg.ui.onkeydown(e); return [wlView(), focused]; };
+  return { right: key("ArrowRight", _wlg.btns.map), left: key("ArrowLeft", _wlg.btns.globe), down: key("ArrowDown", _wlg.btns.map),
+           up: key("ArrowUp", _wlg.btns.globe), tab: key("Tab", _wlg.btns.map), enter: key("Enter", _wlg.btns.map), pd: pd.n }; });
+T("click", () => { setWlView("map"); _wlg.ui.onclick({ target: _wlg.btns.globe, stopPropagation() {} }); const a = wlView();
+  _wlg.ui.onclick({ target: _wlg.btns.globe, stopPropagation() {} }); const b = wlView();
+  _wlg.ui.onclick({ target: _wlg.btns.map, stopPropagation() {} }); const c = wlView();
+  _wlg.ui.onclick({ target: _wlg.ui, stopPropagation() {} }); return [a, b, c, wlView()]; });
+T("press", () => {
+  // the harness's contains() is always false: give the switch the DOM's answer
+  _wlg.ui.contains = (t) => t === _wlg.ui || t === _wlg.btns.map || t === _wlg.btns.globe;
+  const ev = (t, id) => ({ target: t, currentTarget: host, pointerId: id, sp: 0, stopPropagation() { this.sp++; } });
+  const out = {};
+  for (const v of ["map", "globe"]) { setWlView(v);
+    host._dragJustHappened = true; const a = ev(_wlg.btns.globe, 7); wlgPress(a);
+    const flagAfterDown = host._dragJustHappened;
+    host._dragJustHappened = true; const u = ev(_wlg.btns.globe, 7); wlgRelease(u); const flagAfterUp = host._dragJustHappened;
+    const u2 = ev(_wlg.btns.globe, 7); host._dragJustHappened = true; wlgRelease(u2);        // only that press's first release
+    host._dragJustHappened = true; const o = ev(host, 8); wlgPress(o); const ou = ev(host, 8); wlgRelease(ou);
+    out[v] = { down: [a.sp, flagAfterDown], up: [u.sp, flagAfterUp], again: u2.sp, other: [o.sp, ou.sp] }; }
+  return out; });
+T("attach", () => { let shown = 0; const real = wlgShow; wlgShow = () => { shown++; };
+  const h = document.createElement("div"); setWlView("map"); shown = 0; wlgAttach(h);
+  const map = { has: h.children.indexOf(_wlg.ui) >= 0, shown };
+  de.setAttribute("data-wlv", "globe"); shown = 0; const h2 = document.createElement("div"); wlgAttach(h2);
+  const globe = { has: h2.children.indexOf(_wlg.ui) >= 0, shown };
+  de.removeAttribute("data-wlv"); shown = 0; setWlView("globe"); const viaSet = shown; setWlView("map");
+  wlgShow = real; return { map, globe, viaSet }; });
+print(JSON.stringify(R));
+"""
+r = jsc_run(HARNESS + "\n" + APP + "\n" + DRIVER)
+try:
+    J = json.loads(r.stdout.strip().splitlines()[-1])
+except Exception:
+    J = {}
+    print("jsc output:", r.stdout[-1500:], r.stderr[-1500:])
+G = lambda k: J.get(k) or {}
+errs = {k: v["ERR"] for k, v in J.items() if isinstance(v, dict) and "ERR" in v}
+results.append(ok(J and not errs, "jsc ran every case %s" % (errs or "")))
+u = G("ui")
+results.append(ok(u.get("same") and u.get("cls") == "wlview" and u.get("role") == "radiogroup" and u.get("label") == "View"
+                  and u.get("kids") == 2 and u.get("first") and u.get("second")
+                  and u.get("m") == ["button", "radio", '<span class="wlvi" aria-hidden="true">🗺️</span><span class="wlvt">Map</span>', "map"]
+                  and u.get("g") == ["button", "radio", '<span class="wlvi" aria-hidden="true">🌍</span><span class="wlvt">Globe</span>', "globe"],
+                  "the switch: one radiogroup \"View\" with radio buttons named Map and Globe by their words (icons aria-hidden) %s" % u))
+results.append(ok(G("default") == {"view": "map", "m": ["true", "0"], "g": ["false", "-1"]},
+                  "Map by default: Map checked and the one Tab stop %s" % G("default")))
+results.append(ok(G("set_globe") == {"attr": "globe", "key": "globe", "view": "globe", "m": ["false", "-1"], "g": ["true", "0"]},
+                  "setWlView(\"globe\"): html[data-wlv], wg_wlview, Globe checked and the Tab stop %s" % G("set_globe")))
+results.append(ok(G("set_map") == {"attr": None, "key": None, "view": "map", "m": ["true", "0"], "g": ["false", "-1"]},
+                  "setWlView(\"map\"): attribute and key removed, Map checked %s" % G("set_map")))
+results.append(ok(G("throwing_storage") == {"g": ["globe", "globe", ["true", "0"]], "m": [None, "map", ["true", "0"]]},
+                  "a throwing localStorage: the view still switches %s" % G("throwing_storage")))
+k = G("keys")
+results.append(ok(k.get("right") == ["globe", "globe"] and k.get("left") == ["map", "map"] and k.get("down") == ["globe", "globe"]
+                  and k.get("up") == ["map", "map"] and k.get("tab") == ["map", None] and k.get("enter") == ["map", None]
+                  and k.get("pd") == 4,
+                  "arrows select and focus the other option (ArrowRight on Map -> Globe); Tab/Enter left alone %s" % k))
+results.append(ok(G("click") == ["globe", "globe", "map", "map"], "a click selects that option %s" % G("click")))
+pr = G("press")
+want_press = {"down": [1, False], "up": [1, False], "again": 0, "other": [0, 0]}
+results.append(ok(pr.get("map") == want_press and pr.get("globe") == dict(want_press, other=[1, 1]),
+                  "a press on the switch never reaches attachMapZoom (down and its release stopped, click guard "
+                  "cleared), in both views; a press elsewhere passes in Map view, and is stopped (with its release) "
+                  "in Globe view %s" % pr))
+a = G("attach")
+results.append(ok(a == {"map": {"has": True, "shown": 0}, "globe": {"has": True, "shown": 1}, "viaSet": 1},
+                  "wlgAttach puts the switch in the host and draws the globe only in Globe view; setWlView(\"globe\") draws it %s" % a))
+
+# --- Task 7: the globe view ------------------------------------------------------------
+results.append(ok(decls('html[data-wlv="globe"] #visitedMap', "touch-action") == ["pan-y pinch-zoom !important"],
+                  "Globe view: touch-action pan-y pinch-zoom !important on the host (beats attachMapZoom's inline none; "
+                  "a child can't loosen it; two fingers zoom the page) %r" % decls('html[data-wlv="globe"] #visitedMap', "touch-action")))
+wl_rules = [(m, s, b) for m, s, b in RULES if ".wlglobe" in s]
+results.append(ok(wl_rules and not [s for m, s, b in wl_rules if "touch-action" in b],
+                  "no touch-action in any .wlglobe rule %s" % [s for m, s, b in wl_rules]))
+results.append(ok(decls(".wlglobe", "display") == ["none"] and decls(".wlglobe", "position") == ["absolute"]
+                  and decls(".wlglobe", "inset") == ["0"]
+                  and decls('html[data-wlv="globe"] .wlglobe', "display") == ["block"]
+                  and decls(".wlglobe canvas", "width") == ["100%"] and decls(".wlglobe canvas", "height") == ["100%"],
+                  ".wlglobe: absolute over the whole box, shown only in Globe view; its canvas fills it"))
+mv = re.search(r"const WLG_MOVE_SCALE = ([\d.]+), WLG_SPIN_SHARP = (true|false);", APP)
+results.append(ok(mv and float(mv.group(1)) in (2, 1.5, 1, 0.75)
+                  and re.search(r"const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;", APP),
+                  "the move scale and spin verdict are Task 0's outcomes; 6°/s, repainted every 360/GM_W degrees %s"
+                  % ((mv.groups() if mv else None),)))
+MS = float(mv.group(1)) if mv else None
+results.append(ok(bvs.count('addEventListener("click", wlgHome, true)') == 1
+                  and bvs.count('addEventListener("wheel", wlgStopInGlobe, { capture: true, passive: true })') == 1
+                  and bvs.count('addEventListener("gesturestart", wlgStopInGlobe, true)') == 1
+                  and bvs.count('addEventListener("gesturechange", wlgStopInGlobe, true)') == 1,
+                  "buildVisited: capture-phase ⌂ click, and wheel/gesture stopped while Globe is on (added once)"))
+for fn in ("drawMap", "startGlobe", "drawGlobe", "attachMapZoom", "globeRaster", "globeDraw", "globeGeo", "globeMask"):
+    body = (re.search(r"^function %s\(.*?^\}" % fn, APP, re.M | re.S) or [""])[0]
+    results.append(ok(body and not re.search(r"\b(wlg\w*|_wlg|WLG_\w+)\b", body), "%s knows nothing of the Wander List globe" % fn))
+
+DRIVER7 = r"""
+// the harness's stub elements have no insertBefore and never set parentNode: give them the DOM's answer
+const __mk0 = document.createElement, __ins = function (c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1);
+  this.children.unshift(c); c.parentNode = this; return c; }, __app = function (c) { const i = this.children.indexOf(c);
+  if (i >= 0) this.children.splice(i, 1); this.children.push(c); c.parentNode = this; return c; };
+const __dom = (e) => { e.insertBefore = __ins; e.appendChild = __app; return e; };
+document.createElement = function () { return __dom(__mk0.apply(this, arguments)); };
+__dom(document.getElementById("visitedMap"));
+worldGeo = JSON.parse(read(WORLD_PATH));
+wlgUI();
+var R = {};
+function T(n, f) { try { R[n] = f(); } catch (e) { R[n] = { ERR: String(e) + " " + (e.stack || "").split("\n").slice(0, 3).join(" | ") }; } }
+const de = document.documentElement, host = document.getElementById("visitedMap");
+const r2 = (v) => Math.round(v * 100) / 100;
+const mkCv = () => { const c = document.createElement("canvas"); c.width = 0; c.height = 0; c.draws = 0;
+  c.getContext = () => ({ setTransform() {}, clearRect() {}, drawImage() { c.draws++; } }); return c; };
+const mkBox = (w, h) => { const b = document.createElement("div"); b.clientWidth = w; b.clientHeight = h; b.isConnected = true;
+  b.cap = {}; b.setPointerCapture = (id) => { b.cap[id] = 1; }; b.hasPointerCapture = (id) => !!b.cap[id];
+  b.releasePointerCapture = (id) => { delete b.cap[id]; }; return b; };
+const fresh = (w, h) => { if (_wlg.raf) cancelAnimationFrame(_wlg.raf); Object.assign(_wlg, { box: mkBox(w, h), cv: mkCv(), base: null, baseKey: "",
+  ctr: { lon: 0, lat: 20 }, marks: new Map(), marksSig: "", drag: null, dragRaf: 0, spin: true, raf: 0, spinT: null, vis: true, lastLon: null, scale: 0 }); };
+T("marks", () => { visited = new Set(["FR", "GB-ENG", "JP"]); wishlist = new Set(["JP", "PE", "GB", "-99"]);
+  const m = wlgMarks(); return { FR: m.get("FR"), GB: m.get("GB"), JP: m.get("JP"), PE: m.get("PE"), n99: m.has("-99"), eng: m.has("GB-ENG"), n: m.size }; });
+T("marks_want_parent", () => { visited = new Set(["GB"]); wishlist = new Set(["GB-SCT", "IS"]); const m = wlgMarks();
+  return { GB: m.get("GB"), IS: m.get("IS"), sct: m.has("GB-SCT") }; });
+T("gb_paints", () => { visited = new Set(["GB-SCT"]); wishlist = new Set(); const v = globeViewFor("GB", 400), d = globeRaster(v, 400, 400, { colors: wlgMarks() });
+  const at = (lon, lat) => { const q = globeProject(lon, lat, v), i = (Math.round(q[1]) * 400 + Math.round(q[0])) * 4; return [d[i], d[i + 1], d[i + 2]]; };
+  return { birmingham: at(-1.90, 52.49), omagh: at(-7.30, 54.60) }; });
+T("centre_europe", () => wlgCentre(["FR", "DE", "IT", "ES", "PT"], "US"));
+T("centre_from", () => { const c = wlgCentre([], "AU"), a = countryCentroids().AU; return { c, a }; });
+T("centre_none", () => wlgCentre([], "ZZ"));
+T("centre_antipodes", () => wlgCentre(["EC", "ID"], "US"));
+T("centre_clamp", () => [wlgCentre(["IS", "NO", "FI"], "US").lat, wlgCentre(["AQ"], "US").lat]);
+T("centre_parent", () => { const a = wlgCentre(["GB-SCT", "GB-ENG"], "US"), c = countryCentroids().GB; return [r2(a.lon - c[0]), r2(a.lat - Math.min(45, c[1]))]; });
+T("view", () => { _wlg.ctr = { lon: 12, lat: 30 }; return wlgView(726, 480); });
+T("scale", () => { const out = {}; window.devicePixelRatio = 2; fresh(726, 480);
+  const snap = () => [r2(_wlg.scale), _wlg.base.width, _wlg.base.height, _wlg.cv.width, _wlg.cv.height, _wlg.box.getAttribute("data-drawn")];
+  wlgPaint(true); out.move = snap(); wlgPaint(false); out.sharp = snap();
+  const d0 = _wlg.cv.draws; wlgPaint(false); out.cached = [_wlg.cv.draws - d0, _wlg.base.width];
+  _wlg.box.clientWidth = 1200; _wlg.box.clientHeight = 800; wlgPaint(true); out.fs = snap(); wlgPaint(false); out.fsSharp = snap();
+  window.devicePixelRatio = 3; _wlg.box.clientWidth = 360; _wlg.box.clientHeight = 360; wlgPaint(false); out.dpr3 = snap();
+  window.devicePixelRatio = 1; wlgPaint(true); out.dpr1 = snap();
+  window.devicePixelRatio = 2; _wlg.box.clientWidth = 0; const w0 = _wlg.cv.width, d1 = _wlg.cv.draws; wlgPaint(false);
+  out.hidden = [_wlg.cv.width === w0, _wlg.cv.draws === d1];
+  _wlg.box.clientWidth = 360; _wlg.box.isConnected = false; const d2 = _wlg.cv.draws; wlgPaint(false); out.gone = _wlg.cv.draws === d2;
+  return out; });
+T("show", () => { const out = {}; visited = new Set(["FR", "DE", "IT"]); wishlist = new Set(["PE"]);
+  de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2;
+  Object.assign(_wlg, { box: null, cv: null, startCtr: null, ctr: null, marks: null, marksSig: null, opened: false, base: null, baseKey: "",
+                        spin: true, drag: null, scale: 0 });
+  host.children.length = 0;
+  const paints = [], realPaint = wlgPaint; wlgPaint = (m) => { paints.push(m); _wlg.baseKey = "x"; _wlg.scale = m ? 1.5 : 2; };
+  wlgShow();
+  const b = _wlg.box;
+  out.first = { ctr: _wlg.ctr && [r2(_wlg.ctr.lon), r2(_wlg.ctr.lat)], start: _wlg.startCtr && [r2(_wlg.startCtr.lon), r2(_wlg.startCtr.lat)],
+    want: (() => { const c = wlgCentre(["FR", "DE", "IT"], "US"); return [r2(c.lon), r2(c.lat)]; })(),
+    cls: b && b.className, role: b && b.getAttribute("role"), label: b && b.getAttribute("aria-label"),
+    canvas: b && b.children.length === 1 && b.children[0] === _wlg.cv && _wlg.cv.getAttribute("aria-hidden"),
+    first: host.children[0] === b, paints: paints.slice(), opened: _wlg.opened, sig: _wlg.marksSig };
+  visited.add("JP"); visited.add("AU"); paints.length = 0; wlgShow();
+  out.second = { ctr: [r2(_wlg.ctr.lon), r2(_wlg.ctr.lat)], paints: paints.slice(), sameBox: _wlg.box === b };
+  paints.length = 0; wlgShow(); out.third = paints.slice();
+  _wlg.drag = { id: 1 }; visited.delete("AU"); paints.length = 0; wlgShow(); out.dragging = paints.slice(); _wlg.drag = null;
+  de.removeAttribute("data-wlv"); paints.length = 0; visited.add("NZ"); wlgShow(); out.mapView = paints.slice();
+  wlgPaint = realPaint; return out; });
+T("attach7", () => { const h = document.createElement("div");
+  const realShow = wlgShow; let shown = 0; wlgShow = () => { shown++; };
+  de.removeAttribute("data-wlv"); wlgAttach(h); const map = [h.children[0] === _wlg.box, h.children[h.children.length - 1] === _wlg.ui, shown];
+  de.setAttribute("data-wlv", "globe"); wlgAttach(h); const globe = [h.children[0] === _wlg.box, h.children[h.children.length - 1] === _wlg.ui, shown, h.children.length];
+  wlgShow = realShow; de.removeAttribute("data-wlv"); return { map, globe }; });
+T("press7", () => { de.setAttribute("data-wlv", "globe"); fresh(726, 480);
+  const cv = _wlg.cv; _wlg.box.contains = (t) => t === _wlg.box || t === cv;
+  _wlg.ui.contains = (t) => t === _wlg.ui || t === _wlg.btns.map || t === _wlg.btns.globe;
+  let started = 0; const realStart = wlgDragStart; wlgDragStart = () => { started++; };
+  const zoomBtn = { closest: (s) => (s === ".mapzoom" ? {} : null) }, other = { closest: () => null };
+  const ev = (t, id) => ({ target: t, currentTarget: host, pointerId: id, sp: 0, stopPropagation() { this.sp++; } });
+  const a = ev(cv, 3); wlgPress(a); const onGlobe = [started, a.sp];
+  const z = ev(zoomBtn, 4); wlgPress(z); const onZoom = [started, z.sp];
+  const o = ev(other, 5); wlgPress(o); const ou = ev(other, 5); host._dragJustHappened = true; wlgRelease(ou); const onOther = [started, o.sp, ou.sp, host._dragJustHappened];
+  de.removeAttribute("data-wlv"); const m = ev(cv, 6); wlgPress(m); const inMap = [started, m.sp];
+  wlgDragStart = realStart; return { onGlobe, onZoom, onOther, inMap }; });
+const pe = (type, id, x, y, extra) => Object.assign({ pointerId: id, pointerType: type, button: 0, buttons: 1, clientX: x, clientY: y, sp: 0,
+  stopPropagation() { this.sp++; } }, extra || {});
+T("drag", () => { const out = {}; de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480);
+  _wlg.ctr = { lon: 10, lat: 20 }; const paints = [], realPaint = wlgPaint; wlgPaint = (m) => paints.push(m);
+  wlgDragStart(pe("mouse", 1, 100, 100)); out.started = [!!_wlg.drag, !!_wlg.box.cap[1]];
+  const m0 = pe("mouse", 1, 102, 101); wlgDragMove(m0); out.small = [r2(_wlg.ctr.lon), _wlg.spin, m0.sp];
+  const m1 = pe("mouse", 1, 160, 130); wlgDragMove(m1); out.moved = [r2(_wlg.ctr.lon), r2(_wlg.ctr.lat), _wlg.spin, m1.sp];
+  const m2 = pe("mouse", 2, 400, 400); wlgDragMove(m2); out.otherPtr = [r2(_wlg.ctr.lon), m2.sp];
+  const s2 = pe("touch", 9, 50, 50); wlgDragStart(s2); out.second = _wlg.drag && _wlg.drag.id;
+  out.beforeEnd = r2(_wlg.ctr.lat); const u = pe("mouse", 1, 160, 130, { buttons: 0 }); wlgDragEnd(u);
+  out.end = [r2(_wlg.ctr.lat), _wlg.drag, u.sp, paints[paints.length - 1], !_wlg.box.cap[1]];
+  // touch: a vertical move turns nothing (the page scrolls), a sideways one turns it, and then its up/down tilts it live
+  _wlg.spin = true; wlgDragStart(pe("touch", 5, 100, 100));
+  wlgDragMove(pe("touch", 5, 101, 160)); out.tVert = [r2(_wlg.ctr.lon), _wlg.spin];
+  wlgDragMove(pe("touch", 5, 140, 160)); const lonT = r2(_wlg.ctr.lon); out.touchLive = r2(_wlg.ctr.lat);
+  wlgDragEnd(pe("touch", 5, 140, 160, { type: "pointercancel" })); out.touch = [lonT, r2(_wlg.ctr.lat), _wlg.drag, _wlg.spin];
+  // a press that never moves leaves the spin on; a right button never drags
+  _wlg.spin = true; wlgDragStart(pe("mouse", 7, 10, 10)); wlgDragEnd(pe("mouse", 7, 10, 10)); out.tap = [_wlg.spin, _wlg.drag];
+  wlgDragStart(pe("mouse", 8, 10, 10, { button: 2 })); out.right = _wlg.drag;
+  // a mouse released where the box never saw it: the next move (no buttons) ends the drag
+  wlgDragStart(pe("mouse", 11, 10, 10)); wlgDragMove(pe("mouse", 11, 40, 10, { buttons: 0 })); out.lost = _wlg.drag;
+  // a drag left without its pointer capture (the box re-inserted) gives way to the next press
+  wlgDragStart(pe("touch", 12, 10, 10)); delete _wlg.box.cap[12]; wlgDragStart(pe("touch", 13, 10, 10)); out.stale = _wlg.drag && _wlg.drag.id;
+  wlgDragEnd(pe("touch", 13, 10, 10));
+  wlgPaint = realPaint; return out; });
+T("spin", () => { const out = {}; de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480);
+  wlgPaint(false); out.first = [r2(_wlg.scale), _wlg.lastLon];
+  wlgSpin(1000); out.f0 = r2(_wlg.ctr.lon);
+  wlgSpin(1050); out.f1 = [r2(_wlg.ctr.lon), _wlg.lastLon];
+  wlgSpin(1100); out.f2 = [r2(_wlg.ctr.lon), r2(_wlg.lastLon), r2(_wlg.scale)];
+  wlgSpin(3000); out.clamp = r2(_wlg.ctr.lon);
+  _wlg.vis = false; wlgSpin(3100); out.off = [r2(_wlg.ctr.lon), r2(_wlg.scale)];
+  _wlg.vis = true; _wlg.spinT = null; const mm = window.matchMedia;
+  window.matchMedia = (q) => ({ matches: /reduce/.test(q), addEventListener() {}, addListener() {} });
+  wlgSpin(4000); wlgSpin(4500); out.reduced = [r2(_wlg.ctr.lon), r2(_wlg.scale)]; window.matchMedia = mm;
+  _wlg.spin = false; _wlg.spinT = null; wlgSpin(5000); wlgSpin(5500); out.stopped = r2(_wlg.ctr.lon);
+  return out; });
+T("home", () => { visited = new Set(["FR", "DE", "IT", "ES", "PT"]); de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480);
+  _wlg.ctr = { lon: 100, lat: 0 }; const hb = {};
+  const ev = (sel) => ({ target: { closest: (s) => (s === sel ? hb : null) }, sp: 0, stopPropagation() { this.sp++; } });
+  const fsE = ev("nothing"); wlgHome(fsE); const fs = [fsE.sp, _wlg.ctr.lon];
+  const e = ev('.mapzoom [data-z="reset"]'); wlgHome(e); const c = wlgCentre([...visited], "US");
+  const home = [e.sp, r2(_wlg.ctr.lon) === r2(c.lon) && r2(_wlg.ctr.lat) === r2(c.lat), r2(_wlg.scale)];
+  de.removeAttribute("data-wlv"); _wlg.ctr = { lon: 100, lat: 0 }; const m = ev('.mapzoom [data-z="reset"]'); wlgHome(m);
+  return { fs, home, map: [m.sp, _wlg.ctr.lon] }; });
+T("marks_order", () => { visited = new Set(["FR", "JP"]); wishlist = new Set(["PE", "FR", "KE"]);
+  return [...wlgMarks()].map(([k, c]) => k + (c === G_HL ? "+" : "*")); });
+T("specks", () => { const sp = wlgSpecks(); return ["TO", "PW", "KI", "MH", "FM", "KY", "CV", "FR", "MT", "SG", "GB", "JP", "BS"].map((i) => i + ":" + (sp && sp.has(i) ? 1 : 0)); });
+T("dots", () => { const arcs = []; let fill = null;
+  const ctx = { setTransform() {}, beginPath() {}, arc(x, y, r) { arcs.push([r2(x), r2(y), r2(r), null]); }, fill() { arcs[arcs.length - 1][3] = this.fillStyle; }, stroke() {} };
+  const cv = { width: 800, getContext: () => ctx }, to = countryCentroids().TO;
+  const view = { lon: to[0], lat: to[1], r: 172, cx: 200, cy: 200, w: 400, h: 400 };
+  wlgDots(cv, view, new Map([["TO", WISH_GLOBE_RGB], ["FR", G_HL], ["PW", G_HL], ["MT", G_HL]]));
+  const away = []; ctx.arc = (x, y, r) => away.push(1);
+  wlgDots(cv, { lon: to[0] + 180, lat: -to[1], r: 172, cx: 200, cy: 200, w: 400, h: 400 }, new Map([["TO", WISH_GLOBE_RGB]]));
+  return { arcs, away: away.length }; });
+T("attach_order", () => { const h = document.createElement("div"), zoom = { cls: "mapzoom" };
+  h.children.length = 0; h.children.push(zoom);
+  h.querySelector = (q) => (q === ".mapzoom" ? zoom : null);
+  Object.defineProperty(h, "firstChild", { get() { return this.children[0] || null; }, configurable: true });
+  h.insertBefore = function (c, ref) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1);
+    const j = ref ? this.children.indexOf(ref) : -1; if (j < 0) this.children.push(c); else this.children.splice(j, 0, c); c.parentNode = this; return c; };
+  const realShow = wlgShow; wlgShow = () => {}; de.removeAttribute("data-wlv"); wlgAttach(h); wlgShow = realShow;
+  return h.children.map((c) => (c === _wlg.ui ? "switch" : c === _wlg.box ? "globe" : c === zoom ? "zoom" : "?")); });
+T("stop_in_globe", () => { const ev = () => ({ sp: 0, stopPropagation() { this.sp++; } });
+  de.setAttribute("data-wlv", "globe"); const a = ev(); wlgStopInGlobe(a); de.removeAttribute("data-wlv"); const b = ev(); wlgStopInGlobe(b); return [a.sp, b.sp]; });
+print(JSON.stringify(R));
+"""
+r7 = jsc_run(HARNESS + "\n" + APP + "\n" + DRIVER7.replace("WORLD_PATH", json.dumps(P("public", "world.geojson"))), 180)
+try:
+    J7 = json.loads(r7.stdout.strip().splitlines()[-1])
+except Exception:
+    J7 = {}
+    print("jsc output (Task 7):", r7.stdout[-1500:], r7.stderr[-1500:])
+G7 = lambda k: J7.get(k) if J7.get(k) is not None else {}
+errs7 = {k: v["ERR"] for k, v in J7.items() if isinstance(v, dict) and "ERR" in v}
+results.append(ok(J7 and not errs7, "jsc ran every Task 7 case %s" % (errs7 or "")))
+mk = G7("marks")
+results.append(ok(mk.get("FR") == [10, 125, 40] and mk.get("GB") == [10, 125, 40] and mk.get("JP") == [10, 125, 40]
+                  and mk.get("PE") == [249, 115, 22] and mk.get("n99") is False and mk.get("eng") is False and mk.get("n") == 4,
+                  "wlgMarks: Been (and Been + Want) in G_HL, Want only warm, England as the UK and Been over its Want, no -99 %s" % mk))
+mp = G7("marks_want_parent")
+results.append(ok(mp == {"GB": [10, 125, 40], "IS": [249, 115, 22], "sct": False},
+                  "a Want on Scotland is the UK's, and the UK's Been wins %s" % mp))
+gp = G7("gb_paints")
+gpo = lambda c: isinstance(c, list) and len(c) == 3 and c[1] > c[0] and c[1] > c[2]
+results.append(ok(gpo(gp.get("birmingham")) and gpo(gp.get("omagh")) and gp.get("birmingham")[1] < 140,
+                  "a Scotland mark paints the whole UK on the globe, England and Northern Ireland in the Been green %s" % gp))
+ce = G7("centre_europe")
+results.append(ok(isinstance(ce, dict) and -10 <= ce.get("lon", 99) <= 20 and 38 <= ce.get("lat", 99) <= 46,
+                  "wlgCentre: the middle of five European countries %s" % ce))
+cf = G7("centre_from")
+results.append(ok(isinstance(cf, dict) and cf.get("c") and abs(cf["c"]["lon"] - cf["a"][0]) <= 2 and abs(cf["c"]["lat"] - cf["a"][1]) <= 2,
+                  "wlgCentre: no Been, the From country's centroid %s" % cf))
+results.append(ok(G7("centre_none") == {"lon": 0, "lat": 20}, "wlgCentre: neither, lon 0 lat 20 %s" % G7("centre_none")))
+ca = G7("centre_antipodes")
+import math
+results.append(ok(isinstance(ca, dict) and all(isinstance(ca.get(k), (int, float)) and math.isfinite(ca[k]) for k in ("lon", "lat")),
+                  "wlgCentre: opposite sides of the Earth still give a finite centre %s" % ca))
+cc = G7("centre_clamp")
+results.append(ok(isinstance(cc, list) and len(cc) == 2 and cc[0] == 45 and cc[1] == -45,
+                  "the start centre's latitude is held within ±45° (Nordics, Antarctica) %s" % cc))
+results.append(ok(G7("centre_parent") == [0, 0], "England and Scotland centre on the UK %s" % G7("centre_parent")))
+vw = G7("view")
+results.append(ok(vw == {"lon": 12, "lat": 30, "r": 206.4, "cx": 363, "cy": 240, "w": 726, "h": 480},
+                  "wlgView: r 0.43 x the short side, centred %s" % vw))
+sc = G7("scale")
+if MS is not None:
+    mvs = min(MS, MS * 480 / 480, 2)
+    fss = round(min(MS, MS * 480 / 800, 2), 2)
+    results.append(ok(sc.get("move") == [mvs, round(726 * mvs), round(480 * mvs), 1452, 960, "globe"]
+                      and sc.get("sharp") == [2, 1452, 960, 1452, 960, "globe"],
+                      "wlgPaint: moving at the move scale, sharp at the screen's density (DPR 2), the visible canvas "
+                      "always round(box x dpr) %s" % sc))
+    results.append(ok(sc.get("cached") == [1, 1452], "the same frame again is one copy from the kept base %s" % sc.get("cached")))
+    results.append(ok(sc.get("fs") == [fss, round(1200 * fss), round(800 * fss), 2400, 1600, "globe"],
+                      "a bigger box (full screen) moves at MOVE_SCALE x 480 / its short side %s" % sc.get("fs")))
+    fsh = min(2, max(1, (1.4e6 / (1200 * 800)) ** 0.5))
+    results.append(ok(sc.get("fsSharp") == [round(fsh, 2), round(1200 * fsh), round(800 * fsh), 2400, 1600, "globe"],
+                      "at rest in a big box (full screen) the frame stays within WLG_SHARP_PX device px (%.2fx), above "
+                      "its move scale %s" % (fsh, sc.get("fsSharp"))))
+    results.append(ok(sc.get("dpr3") == [2, 720, 720, 720, 720, "globe"] and sc.get("dpr1") == [1, 360, 360, 360, 360, "globe"],
+                      "DPR capped at 2; at DPR 1 the move scale is never above it %s %s" % (sc.get("dpr3"), sc.get("dpr1"))))
+    results.append(ok(sc.get("hidden") == [True, True] and sc.get("gone") is True,
+                      "no paint while the box has no width (Map view, a hidden tab) or is out of the page %s" % sc))
+sh = G7("show")
+f1 = sh.get("first") or {}
+results.append(ok(f1.get("ctr") == f1.get("want") and f1.get("start") == f1.get("want") and f1.get("cls") == "wlglobe"
+                  and f1.get("role") == "img" and f1.get("canvas") == "true" and f1.get("first") is True
+                  and f1.get("paints") == [False] and f1.get("opened") is False,
+                  "wlgShow: the box (role img, canvas aria-hidden) first in the map, centred on the Been countries, "
+                  "painted sharp once (opened is the first visible paint's to set, Task 9) %s" % f1))
+s2 = sh.get("second") or {}
+results.append(ok(s2.get("ctr") == f1.get("want") and s2.get("paints") == [False] and s2.get("sameBox") is True
+                  and sh.get("third") == [] and sh.get("dragging") == [True] and sh.get("mapView") == [],
+                  "new marks repaint (sharp; at the move scale mid-drag) but never move the start centre; no change, "
+                  "no paint; nothing in Map view %s" % {k: sh.get(k) for k in ("second", "third", "dragging", "mapView")}))
+a7 = G7("attach7")
+results.append(ok(a7 == {"map": [True, True, 0], "globe": [True, True, 1, 2]},
+                  "wlgAttach: the globe box back first and the switch last after every drawMap, in both views %s" % a7))
+p7 = G7("press7")
+results.append(ok(p7 == {"onGlobe": [1, 1], "onZoom": [1, 0], "onOther": [1, 1, 1, False], "inMap": [1, 0]},
+                  "Globe view: a press on the globe starts a drag and stops there; ⌂/⛶ pass; anything else stopped "
+                  "with its release; Map view never drags %s" % p7))
+dg = G7("drag")
+want_lon = round(10 - 60 / 206.4 / (math.pi / 180), 2)
+want_lat = round(20 + 30 / 206.4 / (math.pi / 180), 2)
+results.append(ok(dg.get("started") == [True, True] and dg.get("small") == [10, True, 1]
+                  and dg.get("moved") == [want_lon, want_lat, False, 1] and dg.get("otherPtr") == [want_lon, 0]
+                  and dg.get("second") == 1,
+                  "a mouse drag pressed beside the disc: sideways and up/down follow the pointer's movement at once (lon %s, "
+                  "lat %s), a 3px dead zone, another pointer ignored, a second finger can't take over; the first move stops "
+                  "the spin %s" % (want_lon, want_lat, dg)))
+results.append(ok(dg.get("beforeEnd") == want_lat and dg.get("end") == [want_lat, None, 1, False, True],
+                  "the drag ends where it is (lat %s before and after letting go: no tilt held for the release), sharp "
+                  "repaint, capture released %s" % (want_lat, dg.get("end"))))
+want_lat_t = round(20 + 30 / 206.4 / (math.pi / 180) + 60 / 206.4 / (math.pi / 180), 2)
+results.append(ok(dg.get("tVert") == [want_lon, True] and isinstance(dg.get("touch"), list) and dg["touch"][0] != want_lon
+                  and dg.get("touchLive") == want_lat_t and dg["touch"][1:] == [want_lat_t, None, False],
+                  "touch: a vertical move turns nothing and leaves the spin; once it has gone sideways it turns, and "
+                  "its up/down tilts it at once (lat %s, so a phone reaches far-south marks); pointercancel ends it there %s %s"
+                  % (want_lat_t, dg.get("tVert"), dg.get("touch"))))
+results.append(ok(dg.get("tap") == [True, None] and dg.get("right") is None and dg.get("lost") is None and dg.get("stale") == 13,
+                  "a press that never moves keeps the spin; a right button never drags; a mouse released unseen ends "
+                  "it; a drag without its capture gives way %s" % {k: dg.get(k) for k in ("tap", "right", "lost", "stale")}))
+sp = G7("spin")
+if MS is not None:
+    sscale = 2 if mv.group(2) == "true" else min(MS, MS * 480 / 480, 2)
+    results.append(ok(sp.get("first") == [2, 0] and sp.get("f0") == 0 and sp.get("f1") == [-0.3, 0]
+                      and sp.get("f2") == [-0.6, -0.6, sscale] and sp.get("clamp") == -1.2,
+                      "idle spin: 6°/s westward from the first frame, repainted only after 360/GM_W degrees, at %s; a "
+                      "long gap counts as 0.1 s %s" % (sscale, sp)))
+    results.append(ok(sp.get("off") == [-1.2, sscale] and sp.get("reduced") == [-1.2, 2] and sp.get("stopped") == -1.2,
+                      "offscreen it pauses (no sharp repaint nobody sees); back on screen with no spin allowed (reduced "
+                      "motion) it sharpens; never under reduced motion; never again once stopped %s" % sp))
+hm = G7("home")
+results.append(ok(hm.get("fs") == [0, 100] and hm.get("home") == [1, True, 2] and hm.get("map") == [0, 100],
+                  "⌂ in Globe view: back to the Been countries' centre, sharp, stopped before the flat map's reset; "
+                  "⛶ and Map view untouched %s" % hm))
+results.append(ok(G7("marks_order") == ["PE*", "KE*", "FR+", "JP+"],
+                  "wlgMarks: Want first, Been last, so a Been dot is drawn over a neighbour's Want dot %s" % G7("marks_order")))
+results.append(ok(G7("specks") == ["TO:1", "PW:1", "KI:1", "MH:1", "FM:1", "KY:1", "CV:1", "FR:0", "MT:0", "SG:0", "GB:0", "JP:0", "BS:0"],
+                  "wlgSpecks: the archipelagos the globe leaves unmarked (spread 1.5° or more, under 6 mask cells); not "
+                  "big countries, nor tiny places globeDraw already dots %s" % G7("specks")))
+dt = G7("dots")
+results.append(ok(isinstance(dt, dict) and len(dt.get("arcs") or []) == 2 and dt["arcs"][0][:3] == [200, 200, 4]
+                  and dt["arcs"][0][3] == "rgb(249,115,22)" and dt["arcs"][1][3] == "rgb(10,125,40)" and dt.get("away") == 0,
+                  "wlgDots: a dot in the mark's colour for each such place on the near side (Tonga at the centre, "
+                  "Palau), radius 4; none for big or already-dotted places, none round the back %s" % dt))
+results.append(ok(G7("attach_order") == ["globe", "switch", "zoom"],
+                  "wlgAttach: the globe first, the switch just before the zoom buttons (top left, so first in the Tab "
+                  "order too) %s" % G7("attach_order")))
+results.append(ok(G7("stop_in_globe") == [1, 0], "wheel and gesture events stop at the map in Globe view only %s" % G7("stop_in_globe")))
+
+# --- Task 8: the share image with one or two globes ---------------------------------------
+dv = (re.search(r"^async function downloadVisitedImage\(.*?^\}", APP, re.M | re.S) or [""])[0]
+results.append(ok(re.search(r"const SHARE_GLOBE_SCALE = 2;", APP)
+                  and 'orientation === "story" && wlView() === "globe"' in dv
+                  and '"wandergrade-wander-list-story-globe.png"' in dv
+                  and '"wandergrade-wander-list-story.png"' in dv and '"wandergrade-wander-list-map.png"' in dv
+                  and "buildVisitedShareSVG(orientation, SHARE_PINS, globe)" in dv
+                  and re.search(r'imageSmoothingQuality = "high"', (re.search(r"^function wlgShareGlobes\(.*?^\}", APP, re.M | re.S) or [""])[0])
+                  and dv.index("drawImage(img") < dv.index("wlgShareGlobes(") < dv.index("fitFlagRows("),
+                  "downloadVisitedImage: Globe view's story gets the globes (after the SVG, before the flags) and a "
+                  "-globe file name; Map view's image and names as before"))
+
+DRIVER8 = r"""
+worldGeo = JSON.parse(read(WORLD_PATH));
+var R = {};
+function T(n, f) { try { R[n] = f(); } catch (e) { R[n] = { ERR: String(e) + " " + (e.stack || "").split("\n").slice(0, 3).join(" | ") }; } }
+const C = countryCentroids(), P = (isos) => isos.map((i) => C[i]);
+const far = (pts, cs) => Math.max(...pts.map((p) => Math.min(...cs.map((c) => Math.acos(Math.max(-1, Math.min(1, tgVec(p).reduce((s, v, k) => s + v * tgVec([c.lon, c.lat])[k], 0)))) / G_RAD))));
+T("split_empty", () => wlgSplit([]));
+T("split_europe", () => wlgSplit(P(["FR", "DE", "IT", "ES", "PT"])).length);
+T("split_one_centre", () => { const pts = P(["FR", "DE", "IT", "ES", "PT"]), c = wlgSplit(pts)[0];
+  let b = 180; for (let la = 20; la <= 70; la += 0.1) for (let lo = -30; lo <= 40; lo += 0.1) b = Math.min(b, far(pts, [{ lon: lo, lat: la }]));
+  const m = pts.map(tgVec).reduce((a, v) => [a[0] + v[0], a[1] + v[1], a[2] + v[2]], [0, 0, 0]), mid = { lon: Math.atan2(m[1], m[0]) / G_RAD, lat: Math.atan2(m[2], Math.hypot(m[0], m[1])) / G_RAD };
+  return [c.lon, c.lat, far(pts, [c]), b, far([[mid.lon, mid.lat]], [c])]; });
+T("split_three", () => { const pts = P(["US", "FR", "JP"]), cs = wlgSplit(pts); return [cs.length, far(pts, cs), cs[0].lon < cs[1].lon]; });
+T("split_ring", () => { const pts = [...Array(12)].map((_, k) => [-180 + 30 * k, 0]), cs = wlgSplit(pts); return [cs.length, far(pts, cs)]; });
+T("split_world", () => { const pts = P(["IS","NO","AR","ZA","AU","JP","US","BR","IN","EG","NZ","CA","MX","TH","KE","PE","RU","CL","MA","FJ"]), cs = wlgSplit(pts); return far(pts, cs); });
+T("split_fast", () => { const pts = P(Object.keys(C).filter((i) => i !== "AQ" && i !== "-99").slice(0, 200)), t = Date.now(), cs = wlgSplit(pts); return [Date.now() - t, far(pts, cs)]; });
+T("split_all", () => { const pts = P(Object.keys(C).filter((i) => i !== "AQ" && i !== "-99")), cs = wlgSplit(pts); return [pts.length, cs.length, far(pts, cs)]; });
+T("split_dateline", () => { const pts = P(["FJ", "NZ", "TO", "WS"]), cs = wlgSplit(pts); return [cs.length, far(pts, cs)]; });
+T("layout", () => [wlgShareLayout([{ lon: 0, lat: 0 }]), wlgShareLayout([{ lon: -90, lat: 10 }, { lon: 100, lat: 10 }])]);
+const AQM = 'fill="rgba(148,163,184,.10)"';
+T("split_variants", () => { const o = {};
+  for (const [k, isos] of Object.entries({ usOnly: ["US", "CA", "MX", "AU"], ukSpainThai: ["GB", "ES", "FR", "TH", "AU"], eu1: ["FR", "DE", "IT", "ES", "PT", "GR"] })) {
+    const pts = P(isos), cs = wlgSplit(pts); o[k] = [cs.length, Math.round(far(pts, cs))]; }
+  return o; });
+T("svg_globe_noaq", () => { visited = new Set(["FR"]); wishlist = new Set(["PE"]); const s = buildVisitedShareSVG("story", true, true).svg;
+  return { medal: s.includes(AQM), anyPath: (s.match(/<path/g) || []).length }; });
+T("svg_globe_aqwant", () => { visited = new Set(["FR"]); wishlist = new Set(["AQ"]); const s = buildVisitedShareSVG("story", true, true).svg;
+  return { medal: s.includes(AQM), anyPath: (s.match(/<path/g) || []).length, fill: (s.match(/<path d="[^"]*" fill="(#[0-9a-f]+)"/) || [])[1] }; });
+T("svg_globe", () => { visited = new Set(["FR", "AQ"]); wishlist = new Set(["PE"]); const s = buildVisitedShareSVG("story", true, true).svg;
+  return { paths: (s.match(/data-iso=/g) || []).length, medal: s.includes(AQM), been: s.includes('fill="#0a7d28"'), want: s.includes('fill="#f97316"'),
+           anyPath: (s.match(/<path/g) || []).length, flatWant: s.includes('fill="#fb923c"'),
+           wander: s.includes("WANDER LIST"), cta: s.includes("Make your own map"), pins: s.includes("#ff4d57") }; });
+T("svg_flat", () => { visited = new Set(["FR", "AQ"]); wishlist = new Set(["PE"]); const s = buildVisitedShareSVG("story", true).svg, s2 = buildVisitedShareSVG("story", true, false).svg;
+  return { paths: (s.match(/<path/g) || []).length, legendWant: s.includes('fill="#fb923c"'), same: s === s2, globeDots: s.includes('fill="#f97316"') }; });
+T("svg_landscape", () => { const a = buildVisitedShareSVG("map", true).svg, b = buildVisitedShareSVG("map", true, true).svg; return a === b; });
+T("points", () => { visited = new Set(["FR", "GB-ENG", "AQ", "ZZ"]); wishlist = new Set(["GB", "PE", "FR"]);
+  return wlgSharePoints().map((m) => [m[0].join(",") === C[["FR", "GB", "PE"][0]].join(",") ? "FR" : m[0].join(",") === C.GB.join(",") ? "GB" : m[0].join(",") === C.PE.join(",") ? "PE" : "?", m.length]); });
+T("globes", () => {
+  // what downloadVisitedImage draws: one offscreen canvas per globe, round(2.4R x 2) square, copied at 2.4R
+  visited = new Set(["US", "FR", "JP"]); wishlist = new Set(); const calls = [], made = [];
+  const mk0 = document.createElement; document.createElement = function (t) { const e = mk0.apply(this, arguments); if (t === "canvas") made.push(e); return e; };
+  const gd = globeDraw; globeDraw = (cv, view, opts) => calls.push({ w: cv.width, h: cv.height, view, colors: [...opts.colors.keys()].sort().join(",") });
+  const draws = []; const ctx = { set imageSmoothingQuality(v) { this.q = v; }, get imageSmoothingQuality() { return this.q; },
+    drawImage(c, x, y, w, h) { draws.push([made.indexOf(c), Math.round(x), Math.round(y), Math.round(w), Math.round(h), this.q]); } };
+  let n = 0; try { n = wlgShareGlobes(ctx); } finally { globeDraw = gd; document.createElement = mk0; }
+  return { n, calls: calls.map((c) => [c.w, c.h, c.view.r, c.view.cx, c.view.w, c.colors]), draws }; });
+print(JSON.stringify(R));
+"""
+r8 = jsc_run(HARNESS + "\n" + APP + "\n" + DRIVER8.replace("WORLD_PATH", json.dumps(P("public", "world.geojson"))), 180)
+try:
+    J8 = json.loads(r8.stdout.strip().splitlines()[-1])
+except Exception:
+    J8 = {}
+    print("jsc output (Task 8):", r8.stdout[-1500:], r8.stderr[-1500:])
+G8 = lambda k: J8.get(k) if J8.get(k) is not None else {}
+errs8 = {k: v["ERR"] for k, v in J8.items() if isinstance(v, dict) and "ERR" in v}
+results.append(ok(J8 and not errs8, "jsc ran every Task 8 case %s" % (errs8 or "")))
+results.append(ok(G8("split_empty") == [] and G8("split_europe") == 1, "wlgSplit: nothing -> no globe; five European countries -> one globe %s %s"
+                  % (G8("split_empty"), G8("split_europe"))))
+oc = G8("split_one_centre")
+results.append(ok(isinstance(oc, list) and len(oc) == 5 and -10 <= oc[0] <= 20 and 35 <= oc[1] <= 55 and oc[2] <= 30 and oc[4] <= 0.01,
+                  "its centre: slid from the smallest circle (a 0.1° grid's best %.2f°) to their middle, the normalised "
+                  "mean (%.3f° off it), with the farthest %.2f°, within 30° (wlgSlide) %s"
+                  % (oc[3] if isinstance(oc, list) else -1, oc[4] if isinstance(oc, list) and len(oc) > 4 else -1,
+                     oc[2] if isinstance(oc, list) else -1, oc)))
+s3 = G8("split_three")
+results.append(ok(isinstance(s3, list) and s3[0] == 2 and s3[1] < 80 and s3[2] is True,
+                  "US, France, Japan: two globes, west first, nothing more than 80° from a centre %s" % s3))
+sr = G8("split_ring")
+results.append(ok(isinstance(sr, list) and sr[0] == 2 and sr[1] < 90, "a ring round the equator: two globes, nothing hidden %s" % sr))
+sw = G8("split_world")
+results.append(ok(isinstance(sw, (int, float)) and sw < 85, "20 countries all round the world: none past 85° on both globes (%s)" % sw))
+sf = G8("split_fast")
+results.append(ok(isinstance(sf, list) and sf[0] < 50 and sf[1] < 85, "200 places split in under 50 ms, none hidden on both %s" % sf))
+sa = G8("split_all")
+results.append(ok(isinstance(sa, list) and sa[1] == 2 and sa[2] < 85, "every centroid: two globes, the farthest %.1f° from one (%s)" % (sa[2] if isinstance(sa, list) else -1, sa)))
+sd = G8("split_dateline")
+results.append(ok(isinstance(sd, list) and sd[0] == 1 and sd[1] < 40, "Pacific islands across the dateline: one globe %s" % sd))
+ly = G8("layout")
+one_ok = isinstance(ly, list) and len(ly) == 2 and len(ly[0]) == 1 and len(ly[1]) == 2
+if one_ok:
+    a1, (b1, b2) = ly[0][0], ly[1]
+    one_ok = ((a1["cx"], a1["cy"], a1["R"], a1["lon"], a1["lat"]) == (540, 1080, 205, 0, 0)
+              and a1["cy"] + a1["R"] == b1["cy"] + b1["R"] == 1285
+              and (b1["cx"], b1["cy"], b1["R"], b1["lon"]) == (305, 1090, 195, -90)
+              and (b2["cx"], b2["cy"], b2["R"], b2["lon"]) == (775, 1090, 195, 100)
+              and all(830 <= g["cy"] - 1.2 * g["R"] and g["cy"] + 1.2 * g["R"] <= 1352 and 0 <= g["cx"] - 1.2 * g["R"]
+                      and g["cx"] + 1.2 * g["R"] <= 1080 for g in (a1, b1, b2))
+              and b1["cx"] + 1.2 * b1["R"] <= b2["cx"] - 1.2 * b2["R"])
+results.append(ok(one_ok, "wlgShareLayout: one globe 540/1080 R205, two at 305 and 775 R195, every disc ending at 1285 (clear "
+                  "of the flags); every halo inside y 830..1352, x 0..1080, the two apart %s" % ly))
+sg = G8("svg_globe")
+results.append(ok(sg.get("paths") == 0 and sg.get("medal") is True and sg.get("been") and sg.get("want")
+                  and sg.get("anyPath") == 1 and sg.get("flatWant") is False and sg.get("pins") is False
+                  and sg.get("wander") and sg.get("cta"),
+                  "the globe story's SVG: no flat country or pin; Antarctica marked, its medallion (the one path: no "
+                  "globe shows it); legend dots #0a7d28 / #f97316; the rest (title, stats, CTA) as the flat story %s" % sg))
+results.append(ok(G8("svg_globe_noaq") == {"medal": False, "anyPath": 0},
+                  "Antarctica unmarked: no medallion on the globe story %s" % G8("svg_globe_noaq")))
+aw = G8("svg_globe_aqwant")
+results.append(ok(aw.get("medal") is True and aw.get("anyPath") == 1 and aw.get("fill") == "#f97316",
+                  "Antarctica on the Want list: its medallion, in the globes' want colour (the legend's) %s" % aw))
+sv = G8("split_variants")
+results.append(ok(isinstance(sv, dict) and sv.get("usOnly", [0])[0] == 2 and sv["usOnly"][1] < 30
+                  and sv.get("ukSpainThai", [0])[0] == 2 and sv["ukSpainThai"][1] < 30
+                  and sv.get("eu1", [0])[0] == 1 and sv["eu1"][1] < 30,
+                  "one globe only when every mark is under 60° from its centre: the US + Australia and a UK, Spain, "
+                  "Thailand + Australia list get two globes, every mark well inside (not one mid-ocean globe with "
+                  "them all on its rim); a European list stays one %s" % sv))
+sfl = G8("svg_flat")
+results.append(ok(isinstance(sfl, dict) and sfl.get("paths", 0) > 150 and sfl.get("legendWant") and sfl.get("same") is True
+                  and sfl.get("globeDots") is False,
+                  "the flat story is as before through the two-argument call (and globe false) %s" % sfl))
+results.append(ok(G8("svg_landscape") is True, "the landscape card never takes the globes"))
+pt = G8("points")
+results.append(ok(isinstance(pt, list) and [x[0] for x in pt] == ["FR", "GB", "PE"] and all(x[1] >= 1 for x in pt),
+                  "the split's marks: each Been and Want place once, its centroid first (England as the UK; Antarctica "
+                  "and places without a centroid left out) %s" % pt))
+gl = G8("globes")
+cal, drw = gl.get("calls") or [], gl.get("draws") or []
+want_cal = [[round(2.4 * 195 * 2), round(2.4 * 195 * 2), 195, 1.2 * 195, 2.4 * 195, "FR,JP,US"]] * 2
+results.append(ok(gl.get("n") == 2 and cal == want_cal
+                  and [d[1:] for d in drw] == [[305 - 234, 1090 - 234, 468, 468, "high"], [775 - 234, 1090 - 234, 468, 468, "high"]]
+                  and [d[0] for d in drw] == [0, 1],
+                  "wlgShareGlobes: each globe drawn at SHARE_GLOBE_SCALE into its own canvas round(2.4R x 2) square "
+                  "with the marks' colours, copied at 2.4R round its centre, smoothing high %s" % gl))
+
+
+# --- Round 20b: the share image's globe centres -----------------------------------------------------
+# wlgSplit picks the centres by minimax: the worst mark's angle from its globe's centre as small as it can be,
+# a big place counted by the edge of its main land (wlgExtent), its edge points pulled WLG_EDGE_SLACK (15°)
+# in; one globe when that worst is under WLG_ONE_MAX (45°), or under WLG_ONE_WIDE (52°) with the marks' mean
+# angle WLG_ONE_MEAN (33°) or less (one wide region, not two clusters). Then each centre slides toward its
+# marks' middle (wlgSlide: never past the image's worst before the slide, or out to 30°). A true point still 89° from both
+# after every pull gets two opposite centres (wlgAnti). Places are taken in iso order (the same globes for
+# any order), and the share image reads the split from a cache filled at idle (wlgShareSplit/wlgShareSoon).
+# The shipped round 20 split is kept here, verbatim, as the reference (OLD_SPLIT: it took each place's
+# centroid).
+OLD_SPLIT = r"""
+function oldSplit(pts) {
+  if (!pts || !pts.length) return [];
+  const V = pts.map(tgVec), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const arc = (ix) => {                     // [middle, span] of the shortest arc covering ix's longitudes
+    const ls = ix.map((i) => pts[i][0]).sort((a, b) => a - b);
+    let gap = 360 - (ls[ls.length - 1] - ls[0]), start = ls[0];
+    for (let k = 1; k < ls.length; k++) if (ls[k] - ls[k - 1] > gap) { gap = ls[k] - ls[k - 1]; start = ls[k]; }
+    return [tgWrap(start + (360 - gap) / 2), 360 - gap];
+  };
+  const centre = (ix) => {                  // cos: the cosine of its farthest point's angle
+    const lon = arc(ix)[0], mlat = ix.reduce((t, i) => t + pts[i][1], 0) / ix.length;
+    let best = null;
+    for (let lat = -60; lat <= 60; lat += 5) {
+      const c = tgVec([lon, lat]);
+      let mn = 1;
+      for (const i of ix) { const d = dot(c, V[i]); if (d < mn) mn = d; }
+      if (!best || mn > best.cos + 1e-12 || (mn > best.cos - 1e-12 && Math.abs(lat - mlat) < Math.abs(best.lat - mlat)))
+        best = { lon, lat, cos: mn };
+    }
+    return best;
+  };
+  const all = pts.map((_, i) => i), one = centre(all);
+  if (arc(all)[1] <= 150 && one.cos > Math.cos(60 * G_RAD)) return [{ lon: one.lon, lat: one.lat }];
+  const cuts = [];
+  for (const L of new Set(pts.map((p) => p[0]))) {
+    const A = [], B = [];
+    for (const i of all) ((((pts[i][0] - L) % 360) + 360) % 360 < 180 ? A : B).push(i);
+    if (!A.length || !B.length) continue;
+    const a = centre(A), b = centre(B), va = tgVec([a.lon, a.lat]), vb = tgVec([b.lon, b.lat]);
+    let worst = 0, sum = 0;                 // degrees from each point to its nearer centre
+    for (const i of all) {
+      const d = Math.acos(Math.min(1, Math.max(dot(va, V[i]), dot(vb, V[i])))) / G_RAD;
+      if (d > worst) worst = d;
+      sum += d;
+    }
+    cuts.push({ worst, mean: sum / all.length, a, b });
+  }
+  if (!cuts.length) return [{ lon: one.lon, lat: one.lat }];
+  const low = Math.min(...cuts.map((c) => c.worst));
+  let best = null;
+  for (const c of cuts) if (c.worst <= low + 3 && (!best || c.mean < best.mean)) best = c;
+  return [best.a, best.b].map((c) => ({ lon: c.lon, lat: c.lat })).sort((p, q) => p.lon - q.lon);
+}
+"""
+results.append(ok(re.search(r"const WLG_ONE_MAX = 45, WLG_EDGE_SLACK = 15;", APP)
+                  and re.search(r"const WLG_ONE_WIDE = 52, WLG_ONE_MEAN = 33, WLG_SLIDE = \[0, 30\];", APP)
+                  and "function oldSplit" not in APP,
+                  "the split's numbers: one globe under 45° (or under 52° with a mean of 33° or less), edges pulled "
+                  "15° in, the slide never past the image's worst before it (0° more, or out to 30°)"))
+_fn = lambda n: (re.search(r"^function %s\(.*?^\}" % n, APP, re.M | re.S) or [""])[0]
+results.append(ok("wlgShareSplit()" in _fn("wlgShareGlobes") and "wlgSplit(" not in _fn("wlgShareGlobes")
+                  and _fn("wlgShow").rstrip("}").rstrip().endswith("wlgShareSoon();")
+                  and "requestIdleCallback(f, { timeout: 3000 })" in _fn("wlgShareSoon") and "setTimeout(f, 400)" in _fn("wlgShareSoon")
+                  and "_wlgShare.idle = soon(marks);" in _fn("wlgShareSoon") and "_wlgShare.idle = soon(split);" in _fn("wlgShareSoon"),
+                  "the share image takes its centres from wlgShareSplit's cache; wlgShow fills it at idle in two steps, "
+                  "the marks then the split (requestIdleCallback, timeout 3 s; setTimeout where there's none)"))
+DRIVER8B = r"""
+worldGeo = JSON.parse(read(WORLD_PATH));
+var R = {};
+function T(n, f) { try { R[n] = f(); } catch (e) { R[n] = { ERR: String(e) + " " + (e.stack || "").split("\n").slice(0, 3).join(" | ") }; } }
+const C = countryCentroids();
+const ISOS = Object.keys(C).filter((i) => i !== "AQ" && i !== "-99");
+const now = () => (typeof preciseTime === "function" ? preciseTime() * 1000 : Date.now());
+const r1 = (v) => Math.round(v * 10) / 10;
+const dotv = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const ang = (p, c) => Math.acos(Math.max(-1, Math.min(1, dotv(tgVec(p), tgVec([c.lon, c.lat]))))) / G_RAD;
+// the test's own pull: e moved d degrees toward c along their great circle (null within d)
+function pull(c, e, d) {
+  const A = tgVec(c), B = tgVec(e), t = Math.acos(Math.max(-1, Math.min(1, dotv(A, B))));
+  if (t <= d * G_RAD) return null;
+  const u = t - d * G_RAD, x = [0, 1, 2].map((i) => (Math.sin(t - u) * A[i] + Math.sin(u) * B[i]) / Math.sin(t));
+  return [Math.atan2(x[1], x[0]) / G_RAD, Math.atan2(x[2], Math.hypot(x[0], x[1])) / G_RAD];
+}
+const pulled = (m) => [m[0]].concat(m.slice(1).map((e) => pull(m[0], e, 15)).filter(Boolean));
+const mAng = (m, c) => Math.max(...m.map((p) => ang(p, c)));
+const worstOf = (marks, cs) => Math.max(...marks.map((m) => Math.min(...cs.map((c) => mAng(m, c)))));   // each whole on its nearer globe
+// obj: the split's own measure (centroids, edges pulled 15° in); cen: centroids alone; full: edges in full;
+// rim: any extent point's angle from the NEARER centre (90+ = round the back of both)
+// meanC: the marks' centroids' mean angle from the nearer centre; m55: centroids past 55°; p79: true points past
+// 78.8° (under the rim's stroke: globeDraw's ring, R/26 wide, starts at 0.981R)
+const meas = (full, cs) => { const nr = (p) => Math.min(...cs.map((c) => ang(p, c))), cen = full.map((m) => nr(m[0]));
+  return { obj: worstOf(full.map(pulled), cs), cen: worstOf(full.map((m) => [m[0]]), cs), full: worstOf(full, cs),
+           rim: Math.max(...full.map((m) => Math.max(...m.map(nr)))), meanC: cen.reduce((a, b) => a + b, 0) / cen.length,
+           m55: cen.filter((a) => a > 55).length, p79: full.reduce((a, m) => a + m.filter((p) => nr(p) > 78.8).length, 0),
+           npts: full.reduce((a, m) => a + m.length, 0) }; };
+const markOf = (iso) => wlgMarkPts([iso])[0];
+const sideOf = (iso, cs) => { const m = pulled(markOf(iso)), a = cs.map((c) => mAng(m, c)); return a.indexOf(Math.min(...a)); };
+const brute1 = (marks) => { let b = 180, at = null;           // the best single centre on a 1° grid, |lat| <= 60
+  for (let la = -60; la <= 60; la++) for (let lo = -180; lo < 180; lo++) { const c = { lon: lo, lat: la }, w = Math.max(...marks.map((m) => mAng(m, c))); if (w < b) { b = w; at = c; } }
+  return [r1(b), at]; };
+const OUT = (cs) => cs.map((c) => [r1(c.lon), r1(c.lat)]);
+const run = (isos) => { const full = wlgMarkPts(isos), cs = wlgSplit(full), old = oldSplit(full.map((m) => m[0])), M = meas(full, cs), O = meas(full, old);
+  return { n: cs.length, cs: OUT(cs), obj: r1(M.obj), cen: r1(M.cen), full: r1(M.full), rim: r1(M.rim),
+           old: { n: old.length, cs: OUT(old), obj: r1(O.obj), cen: r1(O.cen), full: r1(O.full), rim: r1(O.rim) }, _cs: cs }; };
+const LIST = ["AR","AT","BS","BO","BA","BR","CA","CL","CN","CO","CZ","DO","GB-ENG","FR","DE","GR","GT","HU","IS","IT",
+  "JP","MX","MA","PE","PL","PT","PR","SK","ES","SE","CH","TH","US","VN"], WANT = ["NZ", "KE", "PE"];
+T("fx_a", () => { const r = run(LIST.concat(WANT));
+  r.amer = [...new Set(["US","CA","MX","BR","AR","CL","PE","CO","BO","GT","DO","BS","PR"].map((i) => sideOf(i, r._cs)))];
+  r.asia = [...new Set(["CN","JP","TH","VN","KE","NZ"].map((i) => sideOf(i, r._cs)))]; delete r._cs; return r; });
+T("fx_b", () => { const isos = ["US","CA","MX","JP"], r = run(isos);
+  r.na = [...new Set(["US","CA","MX"].map((i) => sideOf(i, r._cs)))]; r.jp = sideOf("JP", r._cs);
+  r.jpOff = r1(ang(C.JP, r._cs[r.jp])); r.one = brute1(wlgMarkPts(isos).map(pulled)); delete r._cs; return r; });
+T("fx_c", () => { const r = run(["FR","DE","IT","ES","PT","NL","BE","AT","CH","GR"]); delete r._cs; return r; });
+T("fx_d", () => { const f = run(["FR"]), u = run(["US"]), ru = run(["RU"]);
+  const fo = r1(ang(C.FR, f._cs[0])), uo = r1(ang(C.US, u._cs[0])); [f, u, ru].forEach((x) => delete x._cs); return { fr: f, frOff: fo, us: u, usOff: uo, ru }; });
+// one wide region: Africa with Europe (16 Been + 4 Want), one globe; two clusters keep two
+const AF = ["MA","EG","TN","ZA","KE","TZ","NA","BW","GH","SN","FR","ES","IT","GB","DE","PT","MG","ET","NO","IS"];
+const capOf = (isos) => { const pm = wlgMarkPts(isos).map(pulled), X = [], Y = [], Z = [], of = [];
+  for (const m of pm) { of.push(X.length); for (const p of m) { const v = tgVec(p); X.push(v[0]); Y.push(v[1]); Z.push(v[2]); } } of.push(X.length);
+  const v = wlgCap(Float64Array.from(X), Float64Array.from(Y), Float64Array.from(Z), Int32Array.from(of), pm.map((_, i) => i)), c = { lon: Math.atan2(v[1], v[0]) / G_RAD, lat: Math.asin(v[2]) / G_RAD };
+  return [r1(worstOf(pm, [c])), r1(pm.reduce((a, m) => a + ang(m[0], c), 0) / pm.length)]; };
+T("fx_af", () => { const r = run(AF); r.cap = capOf(AF); delete r._cs; return r; });
+T("fx_two", () => { const L = { b: ["US","CA","MX","JP"], usCaribEurope: ["US","MX","DO","PR","BS","CR","FR","ES","IT","GB"], europeThai: ["FR","ES","IT","GB","DE","TH"],
+    brazilIberia: ["BR","AR","PT","ES"] }, out = {};
+  for (const [k, isos] of Object.entries(L)) out[k] = [run(isos).n].concat(capOf(isos));
+  return out; });
+// nothing round the back of both, even for made-up marks the minimax can't place (two opposite centres)
+T("anti", () => { const syn = [[[0,0],[60,0],[-60,0],[0,60],[0,-60]], [[120,0],[180,0],[60,0]], [[-120,0],[-60,0],[-180,0]]], cs = wlgSplit(syn);
+  return [cs.length, r1(Math.max(...syn.flat().map((p) => Math.min(...cs.map((c) => ang(p, c))))))]; });
+// the same places in any order: the same centres
+T("order", () => { let s = 4242, diff = 0; const rnd = () => { s = (Math.imul(s, 1103515245) + 12345) >>> 0; return (s >>> 8) / 16777216; };
+  for (let t = 0; t < 300; t++) { const pick = new Set(), k = 2 + Math.floor(rnd() * 60); while (pick.size < k) pick.add(ISOS[Math.floor(rnd() * ISOS.length)]);
+    const l = [...pick]; if (JSON.stringify(wlgSplit(wlgMarkPts(l))) !== JSON.stringify(wlgSplit(wlgMarkPts(l.slice().reverse())))) diff++; }
+  return diff; });
+// wlgShareSplit's cache, and wlgShareSoon filling it at idle in two steps, the marks then the split (one
+// request at a time; one step and nothing more when the centres for these marks are made)
+T("cache", () => { const q = [], ric = requestIdleCallback; requestIdleCallback = (f, o) => { q.push([f, o]); return 7; };
+  try {
+    visited = new Set(["FR", "IT"]); wishlist = new Set(["JP"]); _wlgShare.idle = 0; _wlgShare.key = null; _wlgExt = null;
+    wlgShareSoon(); wlgShareSoon(); const queued = q.length, timeout = q[0] && q[0][1] && q[0][1].timeout, before = _wlgShare.key;
+    q[0][0]();
+    const step1 = { queued: q.length, key: _wlgShare.key, pending: _wlgShare.idle === 7, marks: _wlgExt ? Object.keys(_wlgExt.pts).sort().join() : null };
+    wlgShareSoon(); step1.again = q.length;
+    q[1][0](); const filled = _wlgShare.key, done = _wlgShare.idle, a = wlgShareSplit(); a[0].lon = 999; const b = wlgShareSplit();
+    const fresh = JSON.stringify(b) === JSON.stringify(wlgSplit(wlgMarkPts(["FR", "IT", "JP"])));
+    wlgShareSoon(); q[2][0](); const same = { queued: q.length, idle: _wlgShare.idle };
+    visited.add("US"); const c = wlgShareSplit(), again = _wlgShare.key;
+    wishlist = new Set(["JP", "US"]); visited = new Set(["IT", "FR"]); const d = wlgShareSplit();
+    return { queued, timeout, before, step1, filled, done, kept: b[0].lon !== 999, fresh, same, changed: again, n: [b.length, c.length], sameAsAnyOrder: JSON.stringify(c) === JSON.stringify(d) };
+  } finally { requestIdleCallback = ric; } });
+T("fx_e", () => { const r = run(["ES","NZ"]); delete r._cs; return r; });
+// lists people have: how many globes each gets, and its worst
+T("fx_real", () => { const L = { usEurope: ["US","GB","FR","IT","ES"], safariEurope: ["KE","TZ","ZA","GB","FR"], usOnly: ["US"],
+    northAmerica: ["US","CA","MX"], seAsiaAu: ["TH","VN","KH","LA","MY","SG","ID","AU"], eastAsiaOceania: ["JP","KR","CN","TH","AU","NZ"],
+    americas: ["MX","US","CA","BR","AR","PE"], pacific: ["AU","NZ","FJ","US"] }, out = {};
+  for (const [k, isos] of Object.entries(L)) { const r = run(isos); out[k] = [r.n, r.obj, r.rim]; }
+  return out; });
+T("fx_f", () => { visited = new Set(); wishlist = new Set(); const calls = [];
+  const gd = globeDraw; globeDraw = (cv, view) => calls.push([r1(view.lon), r1(view.lat)]);
+  const ctx = { drawImage() {} }; let n = 0; try { n = wlgShareGlobes(ctx); } finally { globeDraw = gd; }
+  const w = wlgCentre([], travelOrigin()); return { split: wlgSplit([]), marks: wlgSharePoints().length, n, calls, want: [r1(w.lon), r1(w.lat)] }; });
+T("extents", () => { const X = {}; for (const i of Object.keys(C)) X[i] = wlgExtent(i); const pt = (iso) => X[iso] || [];
+  const big = Object.keys(X).filter((i) => X[i].slice(1).some((p) => ang(p, { lon: X[i][0][0], lat: X[i][0][1] }) > 15)).sort();
+  return { usAlaska: pt("US").some((p) => p[0] < -140 && p[1] > 55), usHawaii: pt("US").some((p) => p[1] < 23),
+           frGuiana: pt("FR").some((p) => p[0] < -6), caNorth: pt("CA").some((p) => p[1] > 65),
+           idWide: pt("ID").some((p) => p[0] < 100) && pt("ID").some((p) => p[0] > 135),
+           small: ["BE","SG","KI","FJ","MT","PF","FM","BQ"].map((i) => (X[i] || []).length), none: wlgExtent("ZZ"),
+           first: Object.keys(X).every((i) => X[i][0] === C[i]), far: r1(Math.max(...Object.keys(X).map((i) => Math.max(...X[i].map((p) => ang(p, { lon: X[i][0][0], lat: X[i][0][1] })))))),
+           n: Object.keys(X).length, big }; });
+T("pull", () => { const P = (c, e) => { const a = tgVec(c), b = tgVec(e), v = wlgPull(a, b, Math.acos(Math.min(1, dotv(a, b))), 15 * G_RAD);
+    return v && [r1(Math.atan2(v[1], v[0]) / G_RAD), r1(Math.atan2(v[2], Math.hypot(v[0], v[1])) / G_RAD), r1(Math.hypot(...v) * 1e6) / 1e6]; };
+  return [P([0, 0], [20, 0]), P([0, 0], [10, 0]), P([0, 0], [0, 40]), P([170, 0], [-170, 0])]; });
+// the split with every edge pulled 15° in and nothing else (wlgSplit's first pass) -> { the true points' rim, the centres }
+const firstPass = (full) => { const X = [], Y = [], Z = [], of = [];
+  for (const m of full) { of.push(X.length); for (const p of pulled(m)) { const v = tgVec(p); X.push(v[0]); Y.push(v[1]); Z.push(v[2]); } }
+  of.push(X.length);
+  const cs = wlgSplitPts(Float64Array.from(X), Float64Array.from(Y), Float64Array.from(Z), Int32Array.from(of))
+    .map((c) => ({ lon: Math.atan2(c[1], c[0]) / G_RAD, lat: Math.asin(Math.max(-1, Math.min(1, c[2]))) / G_RAD }));
+  const m = meas(full, cs); m.cs = cs.slice().sort((p, q) => p.lon - q.lon); return m; };
+// the slide never pushes the image's farthest mark out: a South America list's globe holds it, so it stays where
+// the minimax put it; the other globe has room and slides toward its marks
+T("fx_sa", () => { const isos = ["AR","BR","CL","PE","CO","EC","BO","UY","PY","VE","PA","CR","MX","ES","PT","IT","GY","SR","CU","MA"];
+  const r = run(isos), F = firstPass(wlgMarkPts(isos)), M = meas(wlgMarkPts(isos), r._cs);
+  r.pre = { cs: OUT(F.cs), obj: r1(F.obj), meanC: r1(F.meanC) }; r.meanC = r1(M.meanC); delete r._cs; return r; });
+T("cap", () => { let s = 99; const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+  let bad = 0, worstGain = 0;
+  for (let t = 0; t < 60; t++) {
+    const c0 = [-180 + 360 * rnd(), -45 + 90 * rnd()], spread = 5 + 60 * rnd(), n = 2 + Math.floor(rnd() * 40), pts = [];
+    while (pts.length < n) { const p = [c0[0] + (rnd() - 0.5) * 3 * spread, Math.max(-85, Math.min(85, c0[1] + (rnd() - 0.5) * 2 * spread))];
+      if (ang(p, { lon: c0[0], lat: c0[1] }) <= spread) pts.push([tgWrap(p[0]), p[1]]); }
+    const Xs = new Float64Array(n), Ys = new Float64Array(n), Zs = new Float64Array(n), of = new Int32Array(n + 1), ix = [];
+    pts.forEach((p, i) => { const v = tgVec(p); Xs[i] = v[0]; Ys[i] = v[1]; Zs[i] = v[2]; of[i] = i; ix.push(i); }); of[n] = n;
+    const v = wlgCap(Xs, Ys, Zs, of, ix), c = { lon: Math.atan2(v[1], v[0]) / G_RAD, lat: Math.asin(v[2]) / G_RAD };
+    if (Math.abs(c.lat) > 59.9) continue;                       // held at 60°: not the free optimum
+    const w = Math.max(...pts.map((p) => ang(p, c)));
+    for (let k = 0; k < 16; k++) { const a = k * Math.PI / 8, q = { lon: c.lon + 0.05 * Math.cos(a) / Math.cos(c.lat * G_RAD), lat: c.lat + 0.05 * Math.sin(a) };
+      const g = w - Math.max(...pts.map((p) => ang(p, q))); if (g > worstGain) worstGain = g; if (g > 1e-6) bad++; } }
+  return { bad, worstGain }; });
+T("cap_held", () => { const pts = [[0, 75], [120, 75], [-120, 75]], n = 3, Xs = new Float64Array(n), Ys = new Float64Array(n), Zs = new Float64Array(n), of = new Int32Array([0, 1, 2, 3]);
+  pts.forEach((p, i) => { const v = tgVec(p); Xs[i] = v[0]; Ys[i] = v[1]; Zs[i] = v[2]; });
+  const v = wlgCap(Xs, Ys, Zs, of, [0, 1, 2]); return r1(Math.asin(v[2]) / G_RAD); });
+// mainland: every vertex of each place's largest polygon (countryCentroids' choice), as unit vectors, once
+const LAND = {};
+for (const f of worldGeo.features) { const polys = f.geometry.type === "MultiPolygon" ? f.geometry.coordinates : [f.geometry.coordinates];
+  let best = null, ba = -1; for (const p of polys) { let a = 0; const r = p[0]; for (let i = 0; i < r.length - 1; i++) a += r[i][0] * r[i + 1][1] - r[i + 1][0] * r[i][1]; a = Math.abs(a); if (a > ba) { ba = a; best = r; } }
+  if (best && !LAND[f.properties.iso]) LAND[f.properties.iso] = best.map(tgVec); }
+// the fuzz's lists: the round 20 gate's generator (GATE: its float product loses bits, so its lists repeat every
+// 306 after the 225th, about 530 different lists in 1500), the same LCG done exactly in 32 bits (1500 different),
+// or the round 20b gate's (G20B: 2400 lists, xorshift seed 0x5eed2b0b; in turn 1-40 or 1-150 places at random,
+// travel lists round 1-3 hubs plus up to 4 wants anywhere, and 1-4 big countries plus up to 14 others)
+function FUZZ(kind) {
+  let seed = 12345, s32 = 0x5eed2b0b;
+  const rnd = kind === "gate" ? () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+    : kind === "g20b" ? () => { s32 ^= s32 << 13; s32 >>>= 0; s32 ^= s32 >>> 17; s32 ^= s32 << 5; s32 >>>= 0; return s32 / 4294967296; }
+    : () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) / 16777216; };
+  const pickN = (k) => { const s = new Set(); while (s.size < k) s.add(ISOS[Math.floor(rnd() * ISOS.length)]); return [...s]; };
+  const clustered = () => { const hubs = ["FR","US","TH","BR","ZA","JP","AU","MX","EG","IN","PE","DE","KE","CN","AR","TR","ID","CA","RU","MA","NZ","CL","VN","ES","GB"];
+    const nr = 1 + Math.floor(rnd() * 3), out = new Set();
+    for (let r = 0; r < nr; r++) { const h = C[hubs[Math.floor(rnd() * hubs.length)]], rad = 8 + rnd() * 35, k = 1 + Math.floor(rnd() * 20);
+      const near = ISOS.filter((i) => ang(C[i], { lon: h[0], lat: h[1] }) <= rad);
+      for (let j = 0; j < k && near.length; j++) out.add(near[Math.floor(rnd() * near.length)]); }
+    const w = Math.floor(rnd() * 5); for (let j = 0; j < w; j++) out.add(ISOS[Math.floor(rnd() * ISOS.length)]);
+    return [...out]; };
+  const bigMix = () => { const bigs = ["US","CA","RU","BR","AU","CN","AR","IN","KZ","DZ","CL","ID","MX","GL"], out = new Set(), nb = 1 + Math.floor(rnd() * 4);
+    for (let j = 0; j < nb; j++) out.add(bigs[Math.floor(rnd() * bigs.length)]);
+    for (const i of pickN(Math.floor(rnd() * 15))) out.add(i);
+    return [...out]; };
+  const seen = new Set(), NL = kind === "g20b" ? 2400 : 1500;
+  const D = { objN: [], objO: [], objF: [], cenN: [], cenO: [], fullN: [], fullO: [], rimN: [], rimO: [], landN: [], meanN: [], meanS: [], meanF: [], meanO: [], ms: [], msOld: [] };
+  let one = 0, n = 0, worseObj = 0, worseCen = 0, worseFull = 0, worst = null, ex = { obj: null, cen: null }, retry = { n: 0, before: 0, after: 0, worse: 0, fewest: 999, minWorst: 999 };
+  let worseMin = 0, slideOver = 0, rimOver = 0, m55 = [0, 0, 0, 0], p79 = 0, npts = 0;   // m55: slid, minimax, old (all lists), slid (not redone)
+  // the lists more than 1° worse than round 20 on the split's own measure: lt30 [count, most worse by, its worst]
+  // (every mark within 30° of its centre); named [isos, globes, round 20's globes, worst, round 20's, before the slide]
+  const wb = { lt30: [0, 0, 0], named: [] };
+  for (let t = 0; t < NL; t++) {
+    let list;
+    if (kind === "g20b") { const g = t % 3; list = g === 0 ? pickN(1 + Math.floor(rnd() * (t % 2 ? 150 : 40))) : g === 1 ? clustered() : bigMix(); }
+    else { const k = 1 + Math.floor(rnd() * (t % 3 === 0 ? 120 : 30)), pick = new Set(); while (pick.size < k) pick.add(ISOS[Math.floor(rnd() * ISOS.length)]); list = [...pick]; }
+    const full = wlgMarkPts(list);
+    if (!full.length) continue;
+    n++; seen.add(list.slice().sort().join());
+    const t0 = now(), cs = wlgSplit(full), t1 = now(), old = oldSplit(full.map((m) => m[0])), t2 = now();
+    const N = meas(full, cs), O = meas(full, old), CV = cs.map((c) => tgVec([c.lon, c.lat]));
+    const F = firstPass(full), r15 = F.rim; // a true point 89° or more out after the first pass: the split was redone
+    let land = 0;
+    for (const iso of list) for (const v of (LAND[GUIDE_PARENT[iso] || iso] || [])) { let b = -1; for (const c of CV) b = Math.max(b, dotv(c, v)); land = Math.max(land, Math.acos(Math.max(-1, Math.min(1, b))) / G_RAD); }
+    D.objN.push(N.obj); D.objO.push(O.obj); D.cenN.push(N.cen); D.cenO.push(O.cen); D.fullN.push(N.full); D.fullO.push(O.full);
+    D.rimN.push(N.rim); D.rimO.push(O.rim); D.landN.push(land); D.ms.push(t1 - t0); D.msOld.push(t2 - t1);
+    if (cs.length === 1) one++;
+    if (N.obj > O.obj + 1) {
+      worseObj++;
+      if (N.obj <= 30.05) { wb.lt30[0]++; if (N.obj - O.obj > wb.lt30[1]) { wb.lt30[1] = r1(N.obj - O.obj); wb.lt30[2] = r1(N.obj); } }
+      else wb.named.push([wlgMarkIsos(list).join(" "), cs.length, old.length, r1(N.obj), r1(O.obj), r1(F.obj)]);
+    }
+    m55[0] += N.m55; m55[2] += O.m55; p79 += N.p79; npts += N.npts; D.meanN.push(N.meanC); D.meanO.push(O.meanC);
+    if (N.cen > O.cen + 1) { worseCen++; if (!ex.cen || N.cen - O.cen > ex.cen[1] - ex.cen[2]) ex.cen = [t, r1(N.cen), r1(O.cen), list.length, list.slice(0, 8).join(",")]; }
+    if (N.full > O.full + 1) worseFull++;
+    if (!worst || N.rim > worst[0]) worst = [r1(N.rim), list.length, list.slice(0, 8).join(",")];
+    if (r15 >= 89) { retry.n++; retry.before = Math.max(retry.before, r15); retry.after = Math.max(retry.after, N.rim); retry.fewest = Math.min(retry.fewest, full.length); retry.minWorst = Math.min(retry.minWorst, r1(F.obj)); if (N.rim > r15 + 1e-9) retry.worse++; }
+    else {                                  // F: the minimax centres before the slide
+      D.objF.push(F.obj); D.meanF.push(F.meanC); D.meanS.push(N.meanC); m55[1] += F.m55; m55[3] += N.m55;
+      if (F.obj > O.obj + 1) { worseMin++; if (!ex.obj) ex.obj = [t, r1(F.obj), r1(O.obj), list.slice(0, 8).join(",")]; }
+      if (N.obj > Math.max(F.obj, 30) + 0.05) slideOver++;
+      if (N.rim > Math.max(F.rim, 85) + 1e-6) rimOver++;
+    }
+  }
+  const q = (a, p) => { const s = a.slice().sort((x, y) => x - y); return r1(s[Math.min(s.length - 1, Math.floor(p * s.length))]); };
+  const dist = {};
+  for (const [k2, a] of Object.entries(D)) dist[k2] = [q(a, 0.5), q(a, 0.9), q(a, 0.95), q(a, 0.99), r1(Math.max(...a))];
+  return { n, one, two: n - one, distinct: seen.size, worseObj, worseCen, worseFull, ex, worstRim: worst, retry, dist,
+           worseMin, slideOver, rimOver, m55, p79: r1(1000 * p79 / npts) / 10, wb }; }
+T("fuzz", () => FUZZ("rand"));
+T("fuzz_gate", () => FUZZ("gate"));
+T("fuzz_g20b", () => FUZZ("g20b"));
+T("timing", () => { const m = wlgMarkPts(ISOS.slice(0, 200)), ts = [];
+  for (let i = 0; i < 20; i++) { const t0 = now(); wlgSplit(m); ts.push(now() - t0); }
+  const s = ts.slice().sort((a, b) => a - b); return { marks: m.length, first: r1(ts[0]), median: r1(s[10]), max: r1(s[19]) }; });
+T("determinism", () => { const a = wlgMarkPts(LIST.concat(WANT)), b = wlgMarkPts(ISOS.slice(0, 150));
+  return JSON.stringify(wlgSplit(a)) === JSON.stringify(wlgSplit(a)) && JSON.stringify(wlgSplit(b)) === JSON.stringify(wlgSplit(b)); });
+print(JSON.stringify(R));
+"""
+t8b0 = __import__("time").time()
+r8b = jsc_run(HARNESS + "\n" + APP + "\n" + OLD_SPLIT + "\n" + DRIVER8B.replace("WORLD_PATH", json.dumps(P("public", "world.geojson"))), 600)
+try:
+    J8B = json.loads(r8b.stdout.strip().splitlines()[-1])
+except Exception:
+    J8B = {}
+    print("jsc output (round 20b):", r8b.stdout[-1500:], r8b.stderr[-1500:])
+G8B = lambda k: J8B.get(k) if J8B.get(k) is not None else {}
+errs8b = {k: v["ERR"] for k, v in J8B.items() if isinstance(v, dict) and "ERR" in v}
+results.append(ok(J8B and not errs8b, "jsc ran every round 20b case (%.1f s) %s" % (__import__("time").time() - t8b0, errs8b or "")))
+# (a): its worst as shipped (65.8°: the minimax's, at the optimum a brute-force grid finds; the slide may not
+# push it out), within the 66° asked
+FA_SHIPPED = 65.8
+fa = G8B("fx_a")
+_fa_old = (fa.get("old") or {}).get("obj", 0)
+results.append(ok(fa.get("n") == 2 and isinstance(fa.get("obj"), (int, float)) and fa["obj"] <= FA_SHIPPED
+                  and fa["obj"] <= _fa_old - 3 and len(fa.get("amer") or []) == 1
+                  and len(fa.get("asia") or []) == 1 and fa["amer"] != fa["asia"] and fa.get("rim", 99) < 90,
+                  "(a) the 34 Been + 3 Want seed: two globes, the worst %s° (shipped %s°: %.1f° to spare; %.1f° under the 66° "
+                  "asked, %.1f° under round 20's %s°; centroids alone %s°, was %s°; edges in full %s°, was %s°), the "
+                  "Americas on one globe and Kenya, Asia and New Zealand on the other %s"
+                  % (fa.get("obj"), FA_SHIPPED, FA_SHIPPED - (fa.get("obj") or 0), 66 - (fa.get("obj") or 0),
+                     _fa_old - (fa.get("obj") or 0), _fa_old, fa.get("cen"), (fa.get("old") or {}).get("cen"),
+                     fa.get("full"), (fa.get("old") or {}).get("full"), fa)))
+fb = G8B("fx_b")
+results.append(ok(fb.get("n") == 2 and fb.get("obj", 99) <= 30.5 and len(fb.get("na") or []) == 1 and fb["na"][0] != fb.get("jp")
+                  and fb.get("jpOff", 99) <= 1 and (fb.get("one") or [0])[0] >= 45,
+                  "(b) US, Canada, Mexico + Want Japan: the best single globe has a mark %s° out (45 or more), so two "
+                  "globes, North America on one and Japan at the other's centre; the worst %s° (was one globe at %s, "
+                  "the worst %s°) %s" % ((fb.get("one") or [None])[0], fb.get("obj"), (fb.get("old") or {}).get("cs"),
+                                         (fb.get("old") or {}).get("obj"), fb)))
+fc8 = G8B("fx_c")
+results.append(ok(fc8.get("n") == 1 and fc8.get("obj", 99) < 20,
+                  "(c) ten European countries with Greece: one globe, the worst %s° %s" % (fc8.get("obj"), fc8)))
+fd = G8B("fx_d")
+results.append(ok((fd.get("fr") or {}).get("n") == 1 and fd.get("frOff", 99) <= 0.5 and (fd.get("us") or {}).get("n") == 1
+                  and (fd.get("us") or {}).get("full", 99) <= (fd.get("us") or {}).get("obj", 0) + 15.1
+                  and fd.get("usOff", 99) <= 3 and (fd.get("ru") or {}).get("n") == 1,
+                  "(d) one country: one globe; France's on its centroid (%s° off); the US's on the lower 48 (%s, %s° "
+                  "from its centroid; Alaska in, its edges %s° out), Russia's %s %s" % (fd.get("frOff"), (fd.get("us") or {}).get("cs"),
+                  fd.get("usOff"), (fd.get("us") or {}).get("full"), (fd.get("ru") or {}).get("cs"), fd)))
+faf = G8B("fx_af")
+results.append(ok(faf.get("n") == 1 and (faf.get("cap") or [99])[0] < 52 and (faf.get("cap") or [0, 99])[1] <= 33
+                  and faf.get("rim", 99) < 70 and (faf.get("old") or {}).get("n") == 1,
+                  "Africa with Europe (16 Been + 4 Want): one globe (its smallest circle %s°, mean %s°: one wide region), "
+                  "as round 20 drew it, not two showing the same half of the Earth; edges in full %s° %s"
+                  % ((faf.get("cap") or [None])[0], (faf.get("cap") or [None, None])[1], faf.get("full"), faf)))
+ftw = G8B("fx_two")
+results.append(ok(isinstance(ftw, dict) and len(ftw) == 4 and all(v[0] == 2 and 45 <= v[1] < 52 and v[2] > 33 for v in ftw.values()),
+                  "two clusters keep two globes though one would fit under 52°: their marks round its rim, the mean near "
+                  "the worst ([globes, one globe's worst, its mean]) %s" % ftw))
+fsa = G8B("fx_sa")
+_sa_pre = fsa.get("pre") or {}
+results.append(ok(fsa.get("n") == 2 and fsa.get("obj", 99) <= _sa_pre.get("obj", 0) + 0.05
+                  and (fsa.get("cs") or [None])[0] == (_sa_pre.get("cs") or [0])[0]
+                  and (fsa.get("cs") or [None, None])[1] != (_sa_pre.get("cs") or [0, 0])[1]
+                  and fsa.get("meanC", 99) < _sa_pre.get("meanC", 0) and fsa.get("rim", 99) < 60,
+                  "the slide never pushes the farthest mark out: a South America list's worst %s° (before the slide %s°) "
+                  "is on the South America globe, which stays at the minimax's %s; the other globe slides %s -> %s "
+                  "toward its marks (the marks' mean angle %s° -> %s°) %s"
+                  % (fsa.get("obj"), _sa_pre.get("obj"), (fsa.get("cs") or [None])[0], (_sa_pre.get("cs") or [None, None])[1],
+                     (fsa.get("cs") or [None, None])[1], _sa_pre.get("meanC"), fsa.get("meanC"), fsa)))
+an = G8B("anti")
+results.append(ok(an == [2, 60], "made-up marks the minimax leaves 104° from both centres get two opposite ones: none past 60° %s" % an))
+results.append(ok(G8B("order") == 0, "the same places in reverse order: the same centres (300 lists; %s differ)" % G8B("order")))
+ch = G8B("cache")
+results.append(ok(ch.get("queued") == 1 and ch.get("timeout") == 3000 and ch.get("before") is None
+                  and ch.get("step1") == {"queued": 2, "key": None, "pending": True, "marks": "FR,IT,JP", "again": 2}
+                  and ch.get("filled") == "FR,IT,JP" and ch.get("done") == 0 and ch.get("same") == {"queued": 3, "idle": 0}
+                  and ch.get("kept") is True and ch.get("fresh") is True and ch.get("changed") == "FR,IT,JP,US"
+                  and ch.get("sameAsAnyOrder") is True,
+                  "wlgShareSoon queues one idle request (timeout 3 s) that makes the marks' points and queues a second, "
+                  "which fills wlgShareSplit's cache for the marks (iso order); no other request while one is pending; "
+                  "with the centres made, one step and nothing more; a caller can't change the cache; a new mark makes "
+                  "new centres %s" % ch))
+fe = G8B("fx_e")
+results.append(ok(fe.get("n") == 2 and fe.get("full", 99) <= 10 and fe.get("cen", 99) <= 10,
+                  "(e) Spain + New Zealand (antipodes): two globes, each place within %s° of its centre (edges in full) %s"
+                  % (fe.get("full"), fe)))
+fr8 = G8B("fx_real")
+results.append(ok(isinstance(fr8, dict) and [fr8.get(k, [0])[0] for k in ("usEurope", "safariEurope", "usOnly", "northAmerica", "seAsiaAu")] == [1] * 5
+                  and [fr8.get(k, [0])[0] for k in ("eastAsiaOceania", "americas", "pacific")] == [2] * 3
+                  and all(v[2] < 60 for v in fr8.values()),
+                  "lists people have, [globes, worst, edges in full]: the US with western Europe, a safari with Europe, the US "
+                  "alone, North America and Southeast Asia with Australia one globe; East Asia with Oceania, the Americas and "
+                  "the Pacific two; nothing past 60° %s" % fr8))
+ff = G8B("fx_f")
+results.append(ok(ff.get("split") == [] and ff.get("marks") == 0 and ff.get("n") == 1 and ff.get("calls") == [ff.get("want")],
+                  "(f) nothing marked: no split, one globe facing the From country as before %s" % ff))
+ex8 = G8B("extents")
+results.append(ok(ex8.get("usAlaska") is True and ex8.get("usHawaii") is False and ex8.get("frGuiana") is False
+                  and ex8.get("caNorth") is True and ex8.get("idWide") is True and ex8.get("small") == [1] * 8
+                  and ex8.get("first") is True and ex8.get("far", 99) < 60 and "none" in ex8 and ex8["none"] is None,
+                  "wlgExtent: the centroid first, then the edge of the main land: Alaska in, Hawaii and French Guiana out, "
+                  "Canada's north, Indonesia from Sumatra to Papua; small places and archipelagos the centroid alone; "
+                  "places whose edges count (past 15°): %s %s" % (ex8.get("big"), {k: v for k, v in ex8.items() if k != "big"})))
+pl = G8B("pull")
+results.append(ok(pl == [[5, 0, 1], None, [0, 25, 1], [175, 0, 1]],
+                  "wlgPull: an edge moved 15° in toward its centroid along their great circle (a unit vector), none "
+                  "within 15° (across the dateline too) %s" % pl))
+cp = G8B("cap")
+results.append(ok(cp.get("bad") == 0, "wlgCap: the smallest circle (no 0.05° move of its centre lowers its farthest point, 60 random "
+                  "sets) %s" % cp))
+results.append(ok(G8B("cap_held") == 60, "wlgCap holds the centre within 60° of the equator %s" % G8B("cap_held")))
+# The lists of each fuzz more than 1° worse than round 20 on the split's own measure whose worst mark is past
+# 30° (a list whose marks are all within 30° of their centres can lose a few degrees to the slide: no harm):
+# exactly these, each one the one-globe rule merging what round 20 split in two (Greenland + Hong Kong: one globe
+# at 41°, round 20 two at 15°). Any other list here means the centres pushed a far mark farther out.
+WORSE_NAMED = {"fuzz": [], "fuzz_gate": [], "fuzz_g20b": ["CA ES IQ IR LU LY RO SM", "GL HK"]}
+for fzk, fzname in (("fuzz", "1500 random lists"), ("fuzz_gate", "the round 20 gate's 1500 lists"),
+                    ("fuzz_g20b", "the round 20b gate's 2400 lists")):
+    fz = G8B(fzk)
+    dz = fz.get("dist") or {}
+    wb = fz.get("wb") or {}
+    named = wb.get("named") or []
+    results.append(ok(fz.get("worseMin") == len(WORSE_NAMED[fzk]) and fz.get("slideOver") == 0 and fz.get("rimOver") == 0
+                      and dz.get("objN") and dz["objN"][2] < dz["objO"][2] and dz["objN"][4] < dz["objO"][4],
+                      "%s (%s different): the worst mark (the split's own measure) of the minimax centres more than "
+                      "1° worse than the round 20 split's on %s lists (the one-globe rule's, below), the slide never "
+                      "past the worst before it or 30° (%s) nor a true point past 85° (%s); p95 and max lower: "
+                      "minimax %s, slid %s, old %s; one globe %s, two %s"
+                      % (fzname, fz.get("distinct"), fz.get("worseMin"), fz.get("slideOver"), fz.get("rimOver"),
+                         dz.get("objF"), dz.get("objN"), dz.get("objO"), fz.get("one"), fz.get("two"))))
+    results.append(ok(sorted(x[0] for x in named) == WORSE_NAMED[fzk]
+                      and all(x[1] == 1 and x[2] == 2 and x[5] > x[4] + 1 for x in named)
+                      and fz.get("worseObj") == (wb.get("lt30") or [0])[0] + len(named) and (wb.get("lt30") or [0, 0, 99])[2] <= 30.05,
+                      "%s: %s lists more than 1° worse than round 20 (the split's own measure, after the slide): %s "
+                      "with every mark within 30° of its centre (at most %s° worse, that list's worst %s°), and %s "
+                      "past 30°, which only the one-globe rule's may be (one globe where round 20 drew two, already "
+                      "worse before the slide: [isos, globes, round 20's, worst, round 20's, before the slide]) %s"
+                      % (fzname, fz.get("worseObj"), (wb.get("lt30") or [None])[0], (wb.get("lt30") or [None, None])[1],
+                         (wb.get("lt30") or [None, None, None])[2], len(named), named)))
+    rt = fz.get("retry") or {}
+    results.append(ok((rt.get("n", 0) > 0 or fzk == "fuzz_g20b") and rt.get("worse") == 0 and rt.get("after", 99) < 89,
+                      "%s: the %s lists whose first pass (edges pulled 15° in) left a true point %.2f° out at worst are "
+                      "split again with less pull: every one now under 89° (worst %.2f°), none worse (the fewest places "
+                      "among them: this generator's) %s"
+                      % (fzname, rt.get("n"), rt.get("before", -1), rt.get("after", -1), rt)))
+    results.append(ok(dz.get("rimN") and dz["rimN"][4] < 90 and dz.get("landN") and dz["landN"][4] < 90,
+                      "%s: nothing marked round the back of both globes: every extent point %s and every mainland vertex "
+                      "%s (p50/p90/p95/p99/max) under 90° from the nearer centre (the round 20 split's extent points: %s) "
+                      "worst list %s" % (fzname, dz.get("rimN"), dz.get("landN"), dz.get("rimO"), fz.get("worstRim"))))
+    mm = fz.get("m55") or [0, 0, 0, 0]
+    results.append(ok(dz.get("fullN") and dz["fullN"][2] < dz["fullO"][2] and dz["fullN"][4] < dz["fullO"][4]
+                      and dz.get("meanS") and dz["meanS"][0] < dz["meanF"][0] and dz["meanS"][1] < dz["meanF"][1]
+                      and mm[3] < mm[1],
+                      "%s, other measures: edges in full new %s vs old %s (%s lists more than 1° worse); on the lists not "
+                      "redone, the marks' mean angle (p50/p90/p95/p99/max) slid %s vs minimax %s and marks past 55° slid "
+                      "%s vs minimax %s; on all, marks past 55° %s (old %s), mean angle %s (old %s); true points under the "
+                      "rim's stroke (past 78.8°) %.2f%%; centroids alone new %s vs old %s (%s lists more than 1° worse, "
+                      "worst %s: the price of big countries' edges and the slide)"
+                      % (fzname, dz.get("fullN"), dz.get("fullO"), fz.get("worseFull"), dz.get("meanS"), dz.get("meanF"),
+                         mm[3], mm[1], mm[0], mm[2], dz.get("meanN"), dz.get("meanO"), fz.get("p79", -1),
+                         dz.get("cenN"), dz.get("cenO"), fz.get("worseCen"), (fz.get("ex") or {}).get("cen"))))
+dz = (G8B("fuzz") or {}).get("dist") or {}
+tm = G8B("timing")
+results.append(ok(tm.get("marks") == 200 and tm.get("max", 99) <= 20,
+                  "200 places split in %s ms at most under jsc (first %s, median %s; random lists p50/p95/max %s ms, the "
+                  "round 20 split %s ms)" % (tm.get("max"), tm.get("first"), tm.get("median"), dz.get("ms"), dz.get("msOld"))))
+results.append(ok(G8B("determinism") is True, "the same marks give the same centres"))
+
+# --- Task 9: the two anonymous pings -------------------------------------------------------------
+wc = (re.search(r"^function wlCount\(ev\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+results.append(ok(wc and 'fetch("/api/count", {' in wc and 'method: "POST"' in wc and "body: ev," in wc
+                  and "keepalive: true" in wc and 'credentials: "omit"' in wc and 'referrerPolicy: "no-referrer"' in wc
+                  and '"Content-Type": "text/plain"' in wc and ".catch(() => {})" in wc
+                  and not re.search(r"cookie|localStorage|visited|wishlist|travelOrigin|userAgent", wc),
+                  "wlCount posts the event's name alone: no credentials (cookie), no referrer, never awaited, "
+                  "errors swallowed"))
+pings = re.findall(r'\bwlCount\("([^"]*)"\)', APP)
+results.append(ok(sorted(pings) == ["globe_image", "globe_open"], "two pings in all of app.js, one per event %s" % pings))
+wp = (re.search(r"^function wlgPaint\(moving\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+results.append(ok(re.search(r'if \(!_wlg\.opened\) \{ _wlg\.opened = true; wlCount\("globe_open"\); \}', wp)
+                  and wp.index("wlCount(") > wp.index("drawImage(_wlg.base"),
+                  "globe_open: once per page view, at the globe's first visible paint (the switch or the remembered "
+                  "choice; never while the box has no width)"))
+results.append(ok(re.search(r'const blob = await new Promise\(\(r\) => canvas\.toBlob\(r, "image/png"\)\);\s*'
+                            r'if \(globe && blob\) wlCount\("globe_image"\);', dv),
+                  "globe_image: after each globe story image's toBlob succeeds, before the share sheet or download"))
+
+DRIVER9 = r"""
+const __mk0 = document.createElement, __ins = function (c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1);
+  this.children.unshift(c); c.parentNode = this; return c; }, __app = function (c) { const i = this.children.indexOf(c);
+  if (i >= 0) this.children.splice(i, 1); this.children.push(c); c.parentNode = this; return c; };
+const __dom = (e) => { e.insertBefore = __ins; e.appendChild = __app; return e; };
+document.createElement = function () { return __dom(__mk0.apply(this, arguments)); };
+__dom(document.getElementById("visitedMap"));
+worldGeo = JSON.parse(read(WORLD_PATH));
+wlgUI();
+var R = {};
+function T(n, f) { try { R[n] = f(); } catch (e) { R[n] = { ERR: String(e) + " " + (e.stack || "").split("\n").slice(0, 3).join(" | ") }; } }
+const de = document.documentElement, host = document.getElementById("visitedMap");
+const mkCv = () => { const c = document.createElement("canvas"); c.width = 0; c.height = 0;
+  c.getContext = () => ({ setTransform() {}, clearRect() {}, drawImage() {} }); return c; };
+const mkBox = (w, h) => { const b = document.createElement("div"); b.clientWidth = w; b.clientHeight = h; b.isConnected = true; return b; };
+const fresh = (w, h) => Object.assign(_wlg, { box: mkBox(w, h), cv: mkCv(), base: null, baseKey: "", ctr: { lon: 0, lat: 20 },
+  marks: new Map(), marksSig: "", drag: null, dragRaf: 0, spin: false, raf: 0, spinT: null, vis: true, lastLon: null, scale: 0 });
+const calls = [], realFetch = fetch;
+fetch = function (u, o) { calls.push({ u, o: JSON.parse(JSON.stringify(o)) }); return Promise.reject(new Error("offline")); };
+T("ping", () => { calls.length = 0; const r = wlCount("globe_open"); return { ret: r === undefined, calls: calls.slice() }; });
+T("ping_throws", () => { const f = fetch; fetch = () => { throw new Error("no fetch here"); };
+  try { wlCount("globe_image"); return "quiet"; } catch (e) { return "threw " + e; } finally { fetch = f; } });
+T("open_once", () => { de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480); _wlg.opened = false; calls.length = 0;
+  _wlg.box.clientWidth = 0; wlgPaint(false); const hidden = calls.length;
+  _wlg.box.clientWidth = 726; wlgPaint(false); const first = calls.map((c) => c.o.body);
+  wlgPaint(true); _wlg.ctr.lon += 5; wlgPaint(false); fresh(360, 360); wlgPaint(false);
+  return { hidden, first, after: calls.length, opened: _wlg.opened }; });
+T("show_no_ping", () => { calls.length = 0; visited = new Set(["FR"]); wishlist = new Set(); de.setAttribute("data-wlv", "globe");
+  Object.assign(_wlg, { box: null, cv: null, startCtr: null, ctr: null, marks: null, marksSig: null, opened: false, base: null, baseKey: "" });
+  const realPaint = wlgPaint; wlgPaint = () => { _wlg.baseKey = "x"; }; wlgShow(); wlgShow(); wlgPaint = realPaint;
+  return [calls.length, _wlg.opened]; });
+// Task 10
+T("label", () => [wlgLabel(34, 3), wlgLabel(1, 0), wlgLabel(0, 0), wlgLabel(0, 2), wlgLabel(2, 1)]);
+T("label_show", () => { visited = new Set(["FR", "DE"]); wishlist = new Set(["PE"]); de.setAttribute("data-wlv", "globe");
+  Object.assign(_wlg, { box: null, cv: null, startCtr: null, ctr: null, marks: null, marksSig: null, base: null, baseKey: "" });
+  const realPaint = wlgPaint; wlgPaint = () => { _wlg.baseKey = "x"; }; wlgShow(); const a = _wlg.box.getAttribute("aria-label");
+  visited.add("JP"); wlgShow(); const b = _wlg.box.getAttribute("aria-label"); wlgPaint = realPaint; return [a, b]; });
+T("label_attach", () => { visited = new Set(["FR", "DE", "JP", "GB-ENG", "US"]); wishlist = new Set(["PE", "KE"]);
+  de.removeAttribute("data-wlv"); fresh(726, 480); const h = document.createElement("div"); wlgAttach(h);
+  const a = _wlg.box.getAttribute("aria-label"); visited.clear(); wishlist.clear(); wlgAttach(h); const b = _wlg.box.getAttribute("aria-label");
+  return [a, b]; });
+T("focus", () => { const h = document.createElement("div"), got = [];
+  _wlg.btns.map.focus = (o) => got.push(["map", !!(o && o.preventScroll)]); _wlg.btns.globe.focus = (o) => got.push(["globe", !!(o && o.preventScroll)]);
+  de.removeAttribute("data-wlv"); wlgAttach(h, _wlg.btns.globe); const a = got.splice(0);
+  wlgAttach(h, _wlg.btns.map); const b = got.splice(0); wlgAttach(h, null); const c = got.splice(0); wlgAttach(h); const d = got.splice(0);
+  return { a, b, c, d, last: h.children[h.children.length - 1] === _wlg.ui }; });
+T("focused_btn", () => { const out = []; for (const t of [_wlg.btns.map, _wlg.btns.globe, _wlg.ui, host, null, undefined]) { const b = wlgBtnOf(t);
+  out.push(b === _wlg.btns.map ? "map" : b === _wlg.btns.globe ? "globe" : b); } return out; });
+fetch = realFetch;
+print(JSON.stringify(R));
+"""
+r9 = jsc_run(HARNESS + "\n" + APP + "\n" + DRIVER9.replace("WORLD_PATH", json.dumps(P("public", "world.geojson"))), 180)
+try:
+    J9 = json.loads(r9.stdout.strip().splitlines()[-1])
+except Exception:
+    J9 = {}
+    print("jsc output (Tasks 9-10):", r9.stdout[-1500:], r9.stderr[-1500:])
+G9 = lambda k: J9.get(k) if J9.get(k) is not None else {}
+errs9 = {k: v["ERR"] for k, v in J9.items() if isinstance(v, dict) and "ERR" in v}
+results.append(ok(J9 and not errs9, "jsc ran every Task 9-10 case %s" % (errs9 or "")))
+pg = G9("ping")
+results.append(ok(pg == {"ret": True, "calls": [{"u": "/api/count", "o": {"method": "POST", "body": "globe_open", "keepalive": True,
+                                                                        "credentials": "omit", "referrerPolicy": "no-referrer",
+                                                                        "headers": {"Content-Type": "text/plain"}}}]},
+                  "wlCount(\"globe_open\"): one POST of the name alone, keepalive, no credentials, no referrer; a "
+                  "rejected fetch is swallowed %s" % pg))
+results.append(ok(G9("ping_throws") == "quiet", "a fetch that throws never breaks the globe %s" % G9("ping_throws")))
+oo = G9("open_once")
+results.append(ok(oo == {"hidden": 0, "first": ["globe_open"], "after": 1, "opened": True},
+                  "globe_open once per page view: not while the box has no width, then at the first paint, never "
+                  "again (moves, turns, a new size) %s" % oo))
+results.append(ok(G9("show_no_ping") == [0, False], "wlgShow alone never pings (a paint has to show it) %s" % G9("show_no_ping")))
+
+# --- Task 10: labels, keyboard, focus ------------------------------------------------------------------
+lb = G9("label")
+results.append(ok(lb == ["Your travel map on a globe: 34 countries been, 3 want to go",
+                         "Your travel map on a globe: 1 country been, 0 want to go",
+                         "Your travel map on a globe: nothing marked yet",
+                         "Your travel map on a globe: 0 countries been, 2 want to go",
+                         "Your travel map on a globe: 2 countries been, 1 want to go"],
+                  "wlgLabel: the globe's summary %s" % lb))
+results.append(ok(G9("label_show") == ["Your travel map on a globe: 2 countries been, 1 want to go",
+                                       "Your travel map on a globe: 3 countries been, 1 want to go"],
+                  "the globe box is named from the marks when made and each time it's shown %s" % G9("label_show")))
+results.append(ok(G9("label_attach") == ["Your travel map on a globe: 5 countries been, 2 want to go",
+                                         "Your travel map on a globe: nothing marked yet"],
+                  "every renderVisited (wlgAttach) renames it from visited.size / wishlist.size, in Map view too %s"
+                  % G9("label_attach")))
+fc = G9("focus")
+results.append(ok(fc == {"a": [["globe", True]], "b": [["map", True]], "c": [], "d": [], "last": True},
+                  "wlgAttach gives focus back to the switch button that had it before drawMap (without scrolling), "
+                  "and takes it nowhere otherwise %s" % fc))
+results.append(ok(G9("focused_btn") == ["map", "globe", None, None, None, None],
+                  "wlgBtnOf: the switch button an element is (or is in), else null %s" % G9("focused_btn")))
+rvs = rv.group(0) if rv else ""
+results.append(ok("const wlFocus = wlgBtnOf(document.activeElement);" in rvs
+                  and rvs.index("const wlFocus = wlgBtnOf(document.activeElement);") < rvs.index('drawMap("visitedMap"')
+                  and re.search(r'\}, "Your travel map"\);\s*wlgAttach\(\$\("visitedMap"\), wlFocus\);', rvs),
+                  "renderVisited notes the focused switch button before drawMap rewrites the map, and hands it to wlgAttach"))
+results.append(ok(APP.count('"Your travel map on a globe') == 1 and "Your travel map on a globe\")" not in APP,
+                  "the globe's name comes from wlgLabel alone (the interim fixed label is gone)"))
+
+# --- Round 23: the drag follows the pointer both ways ------------------------------------------------------
+# Doug, 2026-12-01: "the globe doesnt let me drag properly in the direction i want it to go" -- a drag's up/down
+# only tilted it once the button was let go (a jump), and a diagonal turned it sideways only. Now:
+#   * the place grabbed follows the pointer (globeTurn), each axis by its own movement: sideways only spins
+#     it (the place's x stays under the pointer's), up/down only tilts it (its y follows, taking back part of
+#     what a sideways curve left), north up, the latitude within ±60: along a diagonal and a vertical drag the
+#     drawn place is within half a pixel of the pointer; the latitude changes move by move; letting go
+#     changes nothing (no jump), then one sharp paint;
+#   * a purely sideways drag never tilts it, however far or often (review B: holding the place exactly with
+#     north up made every sideways sweep tilt it, up to the 60° stop);
+#   * drag right -> the surface goes right (the centre's longitude falls), always: near a pole too (review A:
+#     holding the place past the pole turned it backwards); a move's step eases from holding the place (up to
+#     2x the old rate) over to the old rate by 4x, so its rate never jumps, and no move turns it over 15°
+#     more than the old rate would; at the tilt stop the way back is live at once;
+#   * the first move past the 3px dead zone stops the spin for good;
+#   * pressed off the disc (beside it in a wide box), or once the pointer leaves the disc: turned by the
+#     pointer's movement (dx / r sideways, dy / r up/down, as before, now live); back on the disc the place
+#     under the pointer is taken and followed; the box moving under a held pointer (a wheel scroll) turns
+#     nothing;
+#   * touch: a vertical-first swipe never starts a drag (the page scrolls: pan-y); sideways first, then up/down
+#     tilts live; pointercancel leaves the view where it is;
+#   * while a drag tilts it, a slow frame lowers the drawing scale a step (WLG_DRAG_K, two frames over
+#     WLG_DRAG_MS), never under half the move scale, and a run of fast ones raises it back; the spin and frames
+#     at rest never use it;
+#   * a moving frame's geometry goes in its own list (globeGeo's three moving tables, the oldest's arrays
+#     reused), never churning the three kept at rest, and draws the same bytes as the rest path for the same
+#     view; each list keeps to its bytes; a drag draws its tilt in 0.25° steps on a visible canvas the size of
+#     the drawing (box x dpr again at rest, the exact tilt).
+PRE23 = DRIVER7[:DRIVER7.index('T("marks",')] + re.search(r"^const pe = .*?\n.*?\n", DRIVER7, re.M).group(0)
+DRIVER23 = PRE23 + r"""
+const view0 = () => wlgView(_wlg.box.clientWidth, _wlg.box.clientHeight);
+const errAt = (P, X, Y) => { const q = globeProject(P[0], P[1], view0()); return q[2] ? Math.hypot(q[0] - X, q[1] - Y) : 999; };
+const exAt = (P, X) => { const q = globeProject(P[0], P[1], view0()); return q[2] ? Math.abs(q[0] - X) : 999; };
+// press at pts[0], then each move: [lon, lat, the press's place's distance from the pointer (null: pressed off the disc)]
+const path = (type, id, pts) => { const P = globeInverse(pts[0][0], pts[0][1], view0());
+  wlgDragStart(pe(type, id, pts[0][0], pts[0][1]));
+  return { P, rows: pts.slice(1).map((p) => { wlgDragMove(pe(type, id, p[0], p[1])); return [_wlg.ctr.lon, _wlg.ctr.lat, P ? errAt(P, p[0], p[1]) : null, P ? exAt(P, p[0]) : null]; }) }; };
+const end = (type, id, x, y, extra) => wlgDragEnd(pe(type, id, x, y, Object.assign({ buttons: 0 }, extra || {})));
+const line = (x0, y0, dx, dy, n) => { const a = []; for (let k = 0; k <= n; k++) a.push([x0 + dx * k, y0 + dy * k]); return a; };
+const stubPaint = () => { const paints = [], real = wlgPaint; wlgPaint = (m) => paints.push([m, r2(_wlg.ctr.lon), r2(_wlg.ctr.lat)]);
+  return { paints, done: () => { wlgPaint = real; } }; };
+const emax = (rows) => Math.max(...rows.map((r) => r[2]));
+const rises = (a) => a.every((v, i) => !i || ((((v - a[i - 1]) % 360) + 540) % 360 - 180) > 0);
+const fresh23 = (lon, lat) => { de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480); _wlg.ctr = { lon, lat }; };
+T("diag", () => { fresh23(10, 10); const sp = stubPaint();
+  const d = path("mouse", 1, line(303, 200, 12, 8, 10)); const st = _wlg.drag, before = [_wlg.ctr.lon, _wlg.ctr.lat], spin = _wlg.spin;
+  end("mouse", 1, 423, 280); sp.done();
+  return { lats: d.rows.map((r) => r2(r[1])), lons: d.rows.map((r) => r2(r[0])), errMax: emax(d.rows), spin,
+    jump: Math.max(Math.abs(_wlg.ctr.lon - before[0]), Math.abs(_wlg.ctr.lat - before[1])), paints: sp.paints, drag: _wlg.drag,
+    held: !!(st && st.P) }; });
+T("vert", () => { fresh23(10, 20); const d = path("mouse", 2, line(443, 300, 0, -12, 10)); end("mouse", 2, 443, 180);
+  return { lats: d.rows.map((r) => r2(r[1])), errMax: emax(d.rows) }; });
+T("horiz", () => { fresh23(10, 20); const d = path("mouse", 3, line(363, 240, 20, 0, 6)); end("mouse", 3, 483, 240);
+  return { lons: d.rows.map((r) => r2(r[0])), lats: d.rows.map((r) => r[1]), exMax: Math.max(...d.rows.map((r) => r[3])), errMax: emax(d.rows) }; });
+// review B: purely sideways sweeps (1px steps, globeTurn itself) in the 684x480 box (r 206.4) and the 360 phone box
+// (r 154.8), from several tilts and rows: the tilt after each move; three phone swipes one after another
+const sweep = (r, w, h, ctr, fx0, fx1, fy, step) => { const view = () => ({ lon: ctr.lon, lat: ctr.lat, r, cx: w / 2, cy: h / 2, w, h });
+  const X0 = w / 2 + fx0 * r, X1 = w / 2 + fx1 * r, Y = h / 2 + fy * r, n = Math.ceil(Math.abs(X1 - X0) / step);
+  const st = { P: globeInverse(X0, Y, view()), px: X0, py: Y }, lats = [];
+  for (let i = 1; i <= n; i++) { const c = globeTurn(st, X0 + (X1 - X0) * i / n, Y, view()); ctr.lon = c.lon; ctr.lat = c.lat; lats.push(c.lat); }
+  return lats; };
+T("sweeps", () => { const out = { rows: [] };
+  for (const [l0, a, b, y] of [[45, 0.6, -0.85, 0], [45, 0, -0.6, 0], [45, 0.7, -0.2, -0.3], [45, -0.2, 0.8, -0.3], [45, 0.8, -0.8, 0], [20, 0.6, -0.6, 0.3], [60, 0.5, -0.5, 0], [-30, -0.7, 0.7, 0.5]]) {
+    const lats = sweep(206.4, 684, 480, { lon: 0, lat: l0 }, a, b, y, 1); out.rows.push([l0, Math.min(...lats), Math.max(...lats)]); }
+  out.phone = [[45, 0.4, -0.7, 0], [45, 0.6, -0.3, 0], [20, 0.4, -0.7, 0], [-30, 0.4, -0.7, 0]].map(([l0, a, b, y]) => { const c = { lon: 0, lat: l0 }, after = [];
+    for (let k = 0; k < 3; k++) { sweep(154.8, 360, 360, c, a, b, y, 3); after.push(c.lat); } return [l0, after]; });
+  // and in the real box through wlgDragMove: a sweep left along the middle row
+  fresh23(10, 45); const d = path("mouse", 51, line(530, 240, -10, 0, 30)); end("mouse", 51, 230, 240);
+  out.box = [Math.min(...d.rows.map((r) => r[1])), Math.max(...d.rows.map((r) => r[1])), rises(d.rows.map((r) => r[0]))];   // dragged left: the centre goes east
+  return out; });
+T("clamp", () => { fresh23(10, 20); const a = path("mouse", 4, line(363, 100, 0, 15, 25)); end("mouse", 4, 363, 475);
+  const b = path("mouse", 5, line(363, 380, 0, -15, 25)); end("mouse", 5, 363, 5);
+  return { max: r2(Math.max(...a.rows.map((r) => r[1]))), min: r2(Math.min(...b.rows.map((r) => r[1]))),
+           all: a.rows.concat(b.rows).every((r) => r[1] >= -60 && r[1] <= 60 && Number.isFinite(r[0])) }; });
+T("off_disc", () => { fresh23(10, 20); const out = [];
+  wlgDragStart(pe("mouse", 6, 110, 240));
+  for (const p of line(110, 240, 15, 3, 16).slice(1)) { const b = [_wlg.ctr.lon, _wlg.ctr.lat], H = _wlg.drag.P && _wlg.drag.P.slice(); wlgDragMove(pe("mouse", 6, p[0], p[1]));
+    out.push([r2(_wlg.ctr.lon - b[0]), r2(_wlg.ctr.lat - b[1]), !!_wlg.drag.P, H ? r2(exAt(H, p[0])) : null, r2(Math.hypot(p[0] - 363, p[1] - 240) / 206.4)]); }
+  end("mouse", 6, 350, 288); return out; });
+T("leave_disc", () => { fresh23(10, 20); const out = []; wlgDragStart(pe("mouse", 7, 363, 240));
+  for (const p of line(363, 240, 15, 0, 18).slice(1)) { const b = [_wlg.ctr.lon, _wlg.ctr.lat]; wlgDragMove(pe("mouse", 7, p[0], p[1]));
+    out.push([p[0], r2(_wlg.ctr.lon - b[0]), r2(_wlg.ctr.lat - b[1]), !!_wlg.drag.P]); }
+  end("mouse", 7, 633, 240); return out; });
+T("touch", () => { fresh23(10, 20); _wlg.spin = true; const out = {};
+  wlgDragStart(pe("touch", 8, 363, 240)); const P = globeInverse(363, 240, view0());
+  wlgDragMove(pe("touch", 8, 364, 280)); out.vfirst = [_wlg.ctr.lon, _wlg.ctr.lat, _wlg.spin, _wlg.drag.moved];
+  wlgDragMove(pe("touch", 8, 384, 280)); out.side = [_wlg.spin, _wlg.drag.moved, r2(errAt(P, 384, 280))];
+  const rows = [384, 264, 248, 232, 216].slice(1).map((y) => { wlgDragMove(pe("touch", 8, 384, y)); return [r2(_wlg.ctr.lat), errAt(P, 384, y)]; });
+  out.lats = rows.map((r) => r[0]); out.errMax = Math.max(...rows.map((r) => r[1]));
+  const before = [_wlg.ctr.lon, _wlg.ctr.lat]; end("touch", 8, 384, 216, { type: "pointercancel" });
+  out.cancel = [Math.abs(_wlg.ctr.lon - before[0]) + Math.abs(_wlg.ctr.lat - before[1]), _wlg.drag];
+  // a vertical swipe the browser takes (pointercancel before any sideways move): nothing turned, the spin on
+  _wlg.spin = true; const c0 = [_wlg.ctr.lon, _wlg.ctr.lat]; wlgDragStart(pe("touch", 9, 300, 300));
+  wlgDragMove(pe("touch", 9, 301, 330)); wlgDragMove(pe("touch", 9, 302, 360)); end("touch", 9, 302, 360, { type: "pointercancel" });
+  out.swipe = [_wlg.ctr.lon === c0[0] && _wlg.ctr.lat === c0[1], _wlg.spin, _wlg.drag]; return out; });
+T("pace", () => { fresh23(10, 20); const out = {}; let clock = 0, cost = 40;
+  const pn = performance.now, gd = globeDraw; performance.now = () => clock;
+  globeDraw = function () { clock += cost; return gd.apply(this, arguments); };
+  _wlg.drag = { id: 1, moved: true }; const sc = [];
+  for (let k = 0; k < 12; k++) { _wlg.ctr.lat += 0.5; wlgPaint(true); sc.push(r2(_wlg.scale)); }
+  out.slow = sc.splice(0);
+  for (let k = 0; k < 6; k++) { _wlg.ctr.lon += 0.5; wlgPaint(true); sc.push(r2(_wlg.scale)); }   // turns only: not timed
+  out.lonOnly = sc.splice(0);
+  cost = 5; for (let k = 0; k < 40; k++) { _wlg.ctr.lat += 0.5; wlgPaint(true); sc.push(r2(_wlg.scale)); }
+  out.fast = sc.splice(0);
+  cost = 40; for (let k = 0; k < 4; k++) { _wlg.ctr.lat += 0.5; wlgPaint(true); } out.again = r2(_wlg.scale);
+  _wlg.drag = null; wlgPaint(true); out.spin = r2(_wlg.scale); wlgPaint(false); out.rest = r2(_wlg.scale);
+  _wlg.drag = { id: 2, moved: true }; wlgPaint(true); out.kept = r2(_wlg.scale);                                 // the next drag starts where the last one left it
+  _wlg.box.clientWidth = 360; _wlg.box.clientHeight = 360; _wlg.ctr.lat += 0.5; wlgPaint(true); out.newBox = r2(_wlg.scale);   // a new box starts afresh
+  _wlg.drag = null; performance.now = pn; globeDraw = gd; return out; });
+// review A: sideways rows above the middle of a view tilted to the 60° stop (and 45°), both ways, 3px steps, the
+// Trip globe's r 120.4 and the box's r 206.4: the turn rate move by move against the old dx / r
+T("pole_rows", () => { const out = { moves: 0, back: 0, lurch: 0, maxRate: 0, tilted: 0 };
+  for (const r of [120.4, 206.4]) for (const t of [60, 45, -60]) for (const fy of [-0.65, -0.55, -0.45, -0.35, 0.45]) for (const dir of [1, -1]) {
+    let ctr = { lon: 159, lat: t }; const view = () => ({ lon: ctr.lon, lat: ctr.lat, r, cx: 300, cy: 300, w: 600, h: 600 });
+    const X0 = 300 - 0.6 * r * dir, Y = 300 + fy * r, st = { P: globeInverse(X0, Y, view()), px: X0, py: Y }; let prev = null;
+    for (let X = X0 + 3 * dir; Math.abs(X - 300) <= 0.6 * r + 1e-9; X += 3 * dir) {
+      const c = globeTurn(st, X, Y, view()), rate = -((((c.lon - ctr.lon) % 360) + 540) % 360 - 180) / (3 * dir / r / G_RAD);
+      out.moves++; if (rate < -1e-9) out.back++; if (c.lat !== ctr.lat) out.tilted++; out.maxRate = Math.max(out.maxRate, rate);
+      if (prev != null && prev > 0.05 && rate > 0.05 && (rate / prev > 2 || prev / rate > 2)) out.lurch++;
+      prev = rate; ctr = c; } }
+  out.maxRate = r2(out.maxRate); return out; });
+// review A: at the 60° stop the way back is live: dragged down past the stop, then back up, 1px a move
+T("stop_back", () => { const out = [];
+  for (const r of [206.4, 435]) { let ctr = { lon: 0, lat: 45 }; const view = () => ({ lon: ctr.lon, lat: ctr.lat, r, cx: 500, cy: 500, w: 1000, h: 1000 });
+    const st = { P: globeInverse(520, 500 - 0.5 * r, view()), px: 520, py: 500 - 0.5 * r }; let y = st.py;
+    for (; y < 500 + 0.5 * r; y++) ctr = globeTurn(st, 520, y + 1, view());
+    const top = ctr.lat; let k = 0; for (; k < 400; k++) { y--; const c = globeTurn(st, 520, y, view()); const moved = c.lat !== ctr.lat; ctr = c; if (moved) break; }
+    out.push([top, k + 1]); }
+  return out; });
+// review B: one fast move (45px) pressed near a pole at the stop, eight ways: the most it turns against the old step
+T("flick", () => { let worst = 0, over = 0;
+  for (const t of [60, -60]) for (const fy of [-0.5, -0.4, 0.4, 0.5]) for (let a = 0; a < 8; a++) {
+    const r = 120.4, ctr = { lon: 159, lat: t }, view = { lon: ctr.lon, lat: ctr.lat, r, cx: 140, cy: 140, w: 280, h: 280 };
+    const X = 140, Y = 140 + fy * r, st = { P: globeInverse(X, Y, view), px: X, py: Y }, dx = 45 * Math.cos(a * Math.PI / 4), dy = 45 * Math.sin(a * Math.PI / 4);
+    const c = globeTurn(st, X + dx, Y + dy, view), turned = Math.max(Math.abs((((c.lon - ctr.lon) % 360) + 540) % 360 - 180), Math.abs(c.lat - ctr.lat));
+    const oldStep = Math.max(Math.abs(dx), Math.abs(dy)) / r / G_RAD; worst = Math.max(worst, turned);
+    if (turned > Math.max(oldStep, 15) + 1e-9) over++; }
+  return { worst: r2(worst), over }; });
+// the pole itself in hand (drawn at the top of a 60° view): small moves turn it a little, nothing NaN
+T("pole", () => { fresh23(10, 60); const py = 240 - 0.5 * 206.4; wlgDragStart(pe("mouse", 42, 363, py)); const pr = [];
+  for (const p of [[366, py], [366, py - 3], [360, py - 3], [360, py + 3], [366, py + 3]]) { const b = [_wlg.ctr.lon, _wlg.ctr.lat];
+    wlgDragMove(pe("mouse", 42, p[0], p[1]));
+    pr.push([r2(Math.max(Math.abs(((_wlg.ctr.lon - b[0]) % 360 + 540) % 360 - 180), Math.abs(_wlg.ctr.lat - b[1]))), Number.isFinite(_wlg.ctr.lat) && Number.isFinite(_wlg.ctr.lon)]); }
+  end("mouse", 42, 366, py + 3); return pr; });
+// review B: the page scrolled 200px by wheel with the button held, then a 1px move: it turns by that 1px only
+T("scroll_mid", () => { fresh23(10, 30); let top = 0; _wlg.box.getBoundingClientRect = () => ({ left: 0, top, right: 726, bottom: top + 480, width: 726, height: 480 });
+  wlgDragStart(pe("mouse", 61, 363, 200)); for (let k = 1; k <= 4; k++) wlgDragMove(pe("mouse", 61, 363 + 5 * k, 200 + 2 * k));
+  const b = [_wlg.ctr.lon, _wlg.ctr.lat]; top = -200; wlgDragMove(pe("mouse", 61, 383, 209));
+  const out = [r2(Math.abs(((_wlg.ctr.lon - b[0]) % 360 + 540) % 360 - 180)), r2(Math.abs(_wlg.ctr.lat - b[1]))];
+  const b2 = [_wlg.ctr.lon, _wlg.ctr.lat]; wlgDragMove(pe("mouse", 61, 383, 214)); out.push(r2(_wlg.ctr.lat - b2[1]), !!_wlg.drag.P);
+  end("mouse", 61, 383, 214); return out; });
+// a drag's frames: the visible canvas the drawing's own size and the tilt in 0.25° steps; at rest box x dpr, exact
+T("drag_canvas", () => { fresh23(10, 20.13); _wlg.dragK = 0; _wlg.dragKFor = "726x480"; const lats = [], gd = globeDraw; globeDraw = function (c, v) { lats.push(v.lat); return gd.apply(this, arguments); };
+  _wlg.drag = { id: 1, moved: true }; wlgPaint(true); const mv = [_wlg.cv.width, _wlg.cv.height, _wlg.base.width, _wlg.base.height];
+  _wlg.ctr.lat = 20.2; wlgPaint(true);
+  _wlg.drag = null; wlgPaint(true); const spin = [_wlg.cv.width, _wlg.cv.height];
+  wlgPaint(false); const rest = [_wlg.cv.width, _wlg.cv.height, _wlg.scale]; globeDraw = gd;
+  // letting go keeps only the newest moving table (globeSettle)
+  const v = { lon: 10, r: 100, cx: 120, cy: 120, w: 240, h: 240 }; _gGeoM.length = 0;
+  for (let k = 1; k <= 3; k++) globeRaster(Object.assign({}, v, { lat: k }), 240, 240, { moving: true });
+  const newest = _gGeoM[0], sp = stubPaint(); const was = _gGeoM.length;
+  wlgDragStart(pe("mouse", 71, 363, 240)); wlgDragMove(pe("mouse", 71, 383, 250)); end("mouse", 71, 383, 250); sp.done();
+  return { lats, mv, spin, rest, settle: [was, _gGeoM.length, _gGeoM[0] === newest] }; });
+T("edges", () => { const out = {};
+  // a box with no size (out of the page mid-drag): the centre stays, nothing NaN
+  const st = { P: [10, 20], px: 5, py: 5 }, c = globeTurn(st, 40, 60, { lon: 12, lat: 30, r: 0, cx: 0, cy: 0, w: 0, h: 0 });
+  out.zero = [c.lon, c.lat, st.px, st.py];
+  // pressed mid-spin: the centre goes back to the longitude on screen (the spin repaints a mask column at a time)
+  fresh23(5.3, 20); _wlg.spin = true; _wlg.lastLon = 5; wlgDragStart(pe("mouse", 31, 400, 250));
+  const P = _wlg.drag.P, q = globeProject(P[0], P[1], wlgView(726, 480)); out.spin = [_wlg.ctr.lon, r2(q[0]), r2(q[1])];
+  end("mouse", 31, 400, 250);
+  // after a drag the spin is off: the centre is what was drawn, left alone
+  fresh23(5.3, 20); _wlg.spin = false; _wlg.lastLon = 5; wlgDragStart(pe("mouse", 32, 400, 250)); out.noSpin = _wlg.ctr.lon; end("mouse", 32, 400, 250);
+  return out; });
+const fnv = (d) => { let h = 2166136261; for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 16777619) >>> 0; } return h; };
+T("geo_moving", () => { const v = { lon: 10, lat: 20, r: 100, cx: 120, cy: 120, w: 240, h: 240 }, out = {};
+  const colors = new Map([["FR", [10, 125, 40]], ["PE", [249, 115, 22]], ["JP", [10, 125, 40]]]);
+  _gGeo.length = 0; _gGeoM.length = 0;
+  globeRaster(v, 240, 240, { colors }); globeRaster(Object.assign({}, v, { lat: 40 }), 300, 300, { colors });
+  const kept = _gGeo.map((g) => g.key).join(";"), mv = [], bufs = [];
+  for (let k = 0; k < 6; k++) { const vk = Object.assign({}, v, { lat: 20 + 0.7 * (k + 1) });
+    mv.push(fnv(globeRaster(vk, 240, 240, { colors, moving: true }))); bufs.push(_gGeoM[0].pix); }
+  out.kept = _gGeo.map((g) => g.key).join(";") === kept && _gGeo.length === 2;
+  out.own = new Set(bufs.slice(0, 3)).size === 3; out.reused = bufs[3] === bufs[0] && bufs[4] === bufs[1] && bufs[5] === bufs[2]; out.len = _gGeoM.length;
+  // back to a tilt drawn two frames ago: found, moved to the front, nothing rebuilt
+  const was = _gGeoM.map((g) => g.pix); globeRaster(Object.assign({}, v, { lat: 20 + 0.7 * 5 }), 240, 240, { colors, moving: true });
+  out.hit = _gGeoM[0].pix === was[1] && _gGeoM[1].pix === was[0] && _gGeoM[2].pix === was[2];
+  _gGeo.length = 0; _gGeoM.length = 0; const rest = [];
+  for (let k = 0; k < 6; k++) rest.push(fnv(globeRaster(Object.assign({}, v, { lat: 20 + 0.7 * (k + 1) }), 240, 240, { colors })));
+  out.same = mv.join(",") === rest.join(","); out.distinct = new Set(mv).size;
+  // a smaller frame fits the oldest's bigger arrays; a rest call never lands in the moving list
+  _gGeoM.length = 0; for (let k = 1; k <= 3; k++) globeRaster(Object.assign({}, v, { lat: k }), 240, 240, { colors, moving: true });
+  const big = _gGeoM[2].pix; globeRaster(Object.assign({}, v, { lat: 4, r: 60, cx: 70, cy: 70, w: 140, h: 140 }), 140, 140, { colors, moving: true });
+  out.smaller = _gGeoM[0].pix === big && _gGeoM[0].n < big.length;
+  const m0 = _gGeoM.slice(); globeRaster(Object.assign({}, v, { lat: 5 }), 240, 240, { colors }); out.restApart = _gGeoM.every((g, i) => g === m0[i]) && _gGeo[0].key.endsWith("5.0000");
+  // bytes: rest tables of an 800x800 globe (r 390: 9.7 MB each) keep to G_GEO_REST_B (two), the newest always kept
+  _gGeo.length = 0; const V = { lon: 0, r: 390, cx: 400, cy: 400, w: 800, h: 800 };
+  for (let k = 0; k < 3; k++) globeGeo(Object.assign({}, V, { lat: k }), 800, 800);
+  out.restBytes = [_gGeo.length, Math.round(globeGeoBytes(_gGeo) / 1e5) / 10, _gGeo[0].key.endsWith("|2.0000")];
+  const huge = globeGeo(Object.assign({}, V, { r: 1200, cx: 1250, cy: 1250, w: 2500, h: 2500 }), 2500, 2500);   // 92 MB alone: kept, alone
+  out.alone = _gGeo.length === 1 && _gGeo[0] === huge;
+  _gGeo.length = 0; _gGeoM.length = 0;
+  return out; });
+print(JSON.stringify(R));
+"""
+r23 = jsc_run(HARNESS + "\n" + APP + "\n" + DRIVER23.replace("WORLD_PATH", json.dumps(P("public", "world.geojson"))), 180)
+try:
+    J23 = json.loads(r23.stdout.strip().splitlines()[-1])
+except Exception:
+    J23 = {}
+    print("jsc output (round 23):", r23.stdout[-1500:], r23.stderr[-1500:])
+G23 = lambda k: J23.get(k) if J23.get(k) is not None else {}
+errs23 = {k: v["ERR"] for k, v in J23.items() if isinstance(v, dict) and "ERR" in v}
+results.append(ok(J23 and not errs23, "jsc ran every round 23 case %s" % (errs23 or "")))
+inc = lambda a: isinstance(a, list) and len(a) > 1 and all(a[i] > a[i - 1] for i in range(1, len(a)))
+dec = lambda a: isinstance(a, list) and len(a) > 1 and all(a[i] < a[i - 1] for i in range(1, len(a)))
+d23 = G23("diag")
+results.append(ok(inc(d23.get("lats")) and d23.get("errMax", 99) < 0.5 and d23.get("held") is True,
+                  "a diagonal mouse drag: the latitude changes move by move (%s), the place grabbed stays under the pointer "
+                  "(at most %.3f px off)" % (d23.get("lats"), d23.get("errMax", 99))))
+results.append(ok(d23.get("jump", 99) == 0 and d23.get("drag") is None and d23.get("paints") == [[False] + (d23.get("paints") or [[0, 0, 0]])[-1][1:]]
+                  and d23.get("spin") is False,
+                  "letting go moves nothing (jump %s), then one sharp paint %s; the drag stopped the spin" % (d23.get("jump"), d23.get("paints"))))
+v23 = G23("vert")
+results.append(ok(dec(v23.get("lats")) and v23.get("errMax", 99) < 0.5,
+                  "a vertical drag (up, right of centre): the latitude falls move by move %s, the place within %.3f px"
+                  % (v23.get("lats"), v23.get("errMax", 99))))
+h23 = G23("horiz")
+results.append(ok(dec(h23.get("lons")) and h23.get("exMax", 99) < 0.5 and len(set(h23.get("lats") or [0, 1])) == 1 and h23["lats"][0] == 20,
+                  "drag right: the surface goes right (the centre's longitude falls %s), the place's x within %.3f px of the "
+                  "pointer's (%.1f px in all: a circle of latitude draws as a curve), and the tilt never moves %s"
+                  % (h23.get("lons"), h23.get("exMax", 99), h23.get("errMax", 99), sorted(set(h23.get("lats") or [])))))
+sw = G23("sweeps")
+results.append(ok(len(sw.get("rows") or []) == 8 and all(r[1] == r[0] and r[2] == r[0] for r in sw["rows"])
+                  and [p[1] for p in sw.get("phone") or []] == [[p[0]] * 3 for p in sw.get("phone") or []] and len(sw.get("phone") or []) == 4
+                  and sw.get("box") == [45, 45, True],
+                  "review B: sideways sweeps never tilt it, 1px at a time across the box (tilt [from, min, max] %s), three phone "
+                  "swipes in a row from 45, 20 and -30 (%s), and through the real box's drag left (tilt min, max, turned east each move: %s)" % (sw.get("rows"), sw.get("phone"), sw.get("box"))))
+c23 = G23("clamp")
+results.append(ok(c23.get("max") == 60 and c23.get("min") == -60 and c23.get("all") is True,
+                  "the tilt stops at ±60° (%s / %s), never past it, nothing NaN" % (c23.get("max"), c23.get("min"))))
+o23 = G23("off_disc") or []
+step_lon, step_lat = round(-15 / 206.4 / (math.pi / 180), 2), round(3 / 206.4 / (math.pi / 180), 2)
+first_held = next((i for i, r in enumerate(o23) if r[2]), None)
+on_disc = next((i for i, r in enumerate(o23) if r[4] <= 1), None)
+results.append(ok(len(o23) == 16 and first_held == on_disc == 3 and all(r[:3] == [step_lon, step_lat, False] for r in o23[:3])
+                  and all(r[2] for r in o23[first_held:]) and all(r[0] < 0 and r[1] > 0 for r in o23)
+                  and all(r[3] < 0.5 for r in o23[first_held + 4:]),
+                  "pressed beside the disc: turned by the movement (%s°, %s° a step, live) until the pointer is on the disc "
+                  "(step %s), then the place under it is taken and followed (its x within %.3f px once in), never the other way %s"
+                  % (step_lon, step_lat, first_held, max([r[3] for r in o23[(first_held or 0) + 4:]] or [99]), [r[:3] for r in o23[:7]])))
+l23 = G23("leave_disc") or []
+out_rows = [r for r in l23 if (r[0] - 363) / 206.4 > 1]
+results.append(ok(len(l23) == 18 and out_rows and all(r[1:] == [step_lon, 0, False] for r in out_rows)
+                  and all(r[3] for r in l23 if (r[0] - 363) / 206.4 <= 1),
+                  "the pointer off the disc mid-drag: the hand lets go and it turns by the movement (%s° a step), no jump %s"
+                  % (step_lon, out_rows[:2])))
+t23 = G23("touch")
+results.append(ok(t23.get("vfirst") == [10, 20, True, False] and t23.get("side") == [False, True, 0]
+                  and dec(t23.get("lats")) and t23.get("errMax", 99) < 0.5 and t23.get("cancel") == [0, None]
+                  and t23.get("swipe") == [True, True, None],
+                  "touch: a vertical-first swipe starts nothing (the page's: pan-y) and keeps the spin; sideways first, then up "
+                  "tilts it live %s (place within %.3f px); pointercancel leaves it there %s"
+                  % (t23.get("lats"), t23.get("errMax", 99), {k: t23.get(k) for k in ("vfirst", "side", "cancel", "swipe")})))
+pc = G23("pace")
+ms_ = (MS or 1.5)
+r2js = lambda v: math.floor(v * 100 + 0.5) / 100          # the driver's r2 (Math.round), not Python's round-half-even
+ks = [r2js(ms_ * k) for k in (1, 0.84, 0.71, 0.59, 0.5)]
+sl = pc.get("slow") or []
+results.append(ok(sl[:2] == [ks[0], ks[0]] and sl[-1] == ks[-1] and min(sl or [0]) == ks[-1] and all(s in ks for s in sl)
+                  and all(sl[i] <= sl[i - 1] for i in range(1, len(sl))),
+                  "slow tilting frames (40 ms each) step the drawing scale down after two in a row, to half the move scale and "
+                  "no lower %s" % sl))
+fa = pc.get("fast") or []
+results.append(ok(pc.get("lonOnly") == [ks[-1]] * 6 and fa and fa[-1] == ks[0] and all(fa[i] >= fa[i - 1] for i in range(1, len(fa)))
+                  and all(s in ks for s in fa) and pc.get("again") == ks[1],
+                  "turn-only frames don't count; a run of fast tilting frames (5 ms) steps it back up to the move scale %s; "
+                  "slow again, down again (%s)" % (fa, pc.get("again"))))
+results.append(ok(pc.get("spin") == ks[0] and pc.get("rest") == 2 and pc.get("kept") == ks[2] and pc.get("newBox") == r2js(min(ms_, ms_ * 480 / 360, 2)),
+                  "the spin (%s) and a frame at rest (%s) never use it; the next drag starts where the last one ended (%s); a new "
+                  "box size starts afresh (%s)" % (pc.get("spin"), pc.get("rest"), pc.get("kept"), pc.get("newBox"))))
+gm = G23("geo_moving")
+results.append(ok(gm.get("kept") is True and gm.get("own") is True and gm.get("reused") is True and gm.get("len") == 3
+                  and gm.get("hit") is True and gm.get("same") is True and gm.get("distinct") == 6 and gm.get("smaller") is True
+                  and gm.get("restApart") is True,
+                  "moving frames keep three tables of their own (then each new one rebuilds the oldest's arrays), never touching "
+                  "the ones kept at rest; a tilt drawn two frames back is found, not rebuilt; same bytes as the rest path for each "
+                  "view; a smaller frame fits the bigger arrays; a rest call stays out of the moving list %s" % gm))
+results.append(ok(gm.get("restBytes") == [2, 19.5, True] and gm.get("alone") is True,
+                  "review A: the tables kept at rest keep to 24 MB (two 9.7 MB ones of an 800x800 globe, the newest first %s); "
+                  "one bigger than that is still kept, alone (%s)" % (gm.get("restBytes"), gm.get("alone"))))
+dc = G23("drag_canvas")
+results.append(ok(dc.get("lats") == [20.25, 20.2, 20.2] and dc.get("mv") == [1089, 720, 1089, 720] and dc.get("spin") == [1452, 960]
+                  and dc.get("rest") == [1452, 960, 2] and dc.get("settle") == [3, 1, True],
+                  "a drag's frames draw the tilt in 0.25° steps (drawn at %s: 20.13 and then 20.2 both draw 20.25, so the second "
+                  "frame is the first one copied) on a visible canvas the drawing's own size (canvas, drawing: %s); the spin and "
+                  "the frame at rest are box x dpr again (%s, %s), at the exact tilt; letting go keeps only the newest moving "
+                  "table (%s)" % (dc.get("lats"), dc.get("mv"), dc.get("spin"), dc.get("rest"), dc.get("settle"))))
+pr = G23("pole_rows")
+results.append(ok(pr.get("moves", 0) > 1000 and pr.get("back") == 0 and pr.get("lurch") == 0 and pr.get("tilted") == 0 and 1 <= pr.get("maxRate", 99) <= 2.13,
+                  "review A: sideways rows above the middle of a globe at the 60° stop (and 45°, and -60°), both ways: it never "
+                  "turns against the pointer, its rate never jumps over 2x move to move, at most 2.13x the old rate, the tilt "
+                  "left alone %s" % pr))
+sb = G23("stop_back")
+results.append(ok(isinstance(sb, list) and len(sb) == 2 and all(t == 60 and k <= 2 for t, k in sb),
+                  "review A: dragged down to the 60° stop and on, then back up: the tilt moves back within 2px of the turn "
+                  "(r 206.4, r 435: [tilt, px] %s)" % sb))
+fl = G23("flick")
+results.append(ok(fl.get("over") == 0 and 0 < fl.get("worst", 99) <= 21.42,
+                  "review B: one fast 45px move pressed near a pole never turns it more than the old step (or 15°): at most %s° "
+                  "(the old step 21.4°) %s" % (fl.get("worst"), fl)))
+po = G23("pole") or []
+pole_max = 2.13 * 6 / 206.4 / (math.pi / 180)
+results.append(ok(len(po) == 5 and all(r[1] for r in po) and 0 < max(r[0] for r in po) <= pole_max,
+                  "the pole itself in hand: 3-6px moves turn it a little (at most %.2f°, 2.13x their own rate), nothing NaN %s"
+                  % (pole_max, po)))
+sm = G23("scroll_mid") or []
+one = 2.13 / 206.4 / (math.pi / 180)
+results.append(ok(len(sm) == 4 and sm[0] <= 0.01 and sm[1] <= one + 0.01 and 0 < sm[2] <= one * 5 + 0.01 and sm[3] is True,
+                  "review B: the box scrolled 200px under a held mouse, then a 1px move: it turns by that 1px only (lon %s°, "
+                  "tilt %s°; was 12°), and the next move tilts it as usual (%s°), the place under the pointer taken again %s"
+                  % (sm[0] if sm else None, sm[1] if len(sm) > 1 else None, sm[2] if len(sm) > 2 else None, sm)))
+ed = G23("edges")
+results.append(ok(ed.get("zero") == [12, 30, 5, 5] and ed.get("spin") == [5, 400, 250] and ed.get("noSpin") == 5.3,
+                  "a box with no size turns nothing (no NaN); pressed mid-spin, the place taken is the one drawn under the "
+                  "pointer (the centre back to the longitude on screen); after the spin, the centre is left alone %s" % ed))
+SRC = {n: (re.search(r"^function %s\(.*?^\}" % n, APP, re.M | re.S) or [""])[0] for n in ("wlgDragMove", "wlgDragEnd", "tgDragStart", "globeTurn", "globeRebase", "globeAt", "tgPaint", "wlgPaint")}
+results.append(ok("globeDraw(b, view, fast ? { highlight: new Set(_tg.hl), moving: true } : { highlight: new Set(_tg.hl) });" in SRC["tgPaint"]
+                  and "globeDraw(b, view, moving ? { colors: _wlg.marks || new Map(), moving: true } : { colors: _wlg.marks || new Map() });" in SRC["wlgPaint"],
+                  "both globes' moving frames (the Trip globe's 1x drag frames, the Wander List's moving ones) use globeGeo's moving "
+                  "slot; frames at rest pass exactly what they did"))
+results.append(ok(SRC["wlgDragMove"] and "globeTurn(" in SRC["wlgDragMove"] and "globeRebase(" in SRC["wlgDragMove"]
+                  and "lat1" not in SRC["wlgDragMove"] + SRC["wlgDragEnd"]
+                  and "globeTurn(" in SRC["tgDragStart"] and "globeRebase(" in SRC["tgDragStart"] and "lat1" not in SRC["tgDragStart"]
+                  and SRC["globeTurn"] and SRC["globeRebase"] and "function globeGrab(" not in APP
+                  and not re.search(r"\b(wlg\w*|_wlg|WLG_\w+|_tg\b|tg[A-Z]\w*)", SRC["globeTurn"] + SRC["globeRebase"] + SRC["globeAt"]),
+                  "both hand-turned globes move through globeTurn after globeRebase (no tilt held for the release); globeTurn "
+                  "and globeRebase know neither globe"))
+
+passed = sum(1 for r_ in results if r_)
+print("\n%d/%d passed" % (passed, len(results)))
+sys.exit(0 if passed == len(results) else 1)

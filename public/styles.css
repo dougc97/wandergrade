@@ -179,16 +179,53 @@ select { padding: 7px 10px; border: 1px solid var(--border-input); border-radius
 .actdesc { color: var(--gray); font-size: 13px; line-height: 1.45; margin-top: 2px; }
 .seasdesc { flex-basis: 100%; color: var(--gray); font-size: 13px; line-height: 1.45; margin-top: 3px; }
 .actemoji { flex: none; width: 1.3em; text-align: center; }
-/* Per-activity photo thumbnail (right edge of the row, click to enlarge). */
-.actthumbslot { flex: none; margin-left: auto; }
+/* Per-activity photo thumbnail (right edge of the row, click to enlarge).
+   Its slot is the photo's size from the first paint (and on a phone, below),
+   so a row is as tall before its photo lands, without one, or when it fails
+   as with it: "Things to do" sits right under the photos, and a row growing
+   as its photo landed took the whole guide under it down. Empty, a soft
+   tint (the postcard's flag fallback family); the photo fades in over it. */
+.actthumbslot { flex: none; margin-left: auto; width: 84px; height: 58px; border-radius: 8px;
+  background: color-mix(in srgb, var(--green) 10%, var(--soft)); }
+/* A row with no photo (app.js loadActivityThumbs: none found, or the same
+   picture as a row above) shows its own emoji, faint, in the tint, the
+   slot's size unchanged: a plain box read as a photo that failed to load.
+   Drawing, not words: the row's emoji already leads it. */
+.actthumbslot.none { display: flex; align-items: center; justify-content: center; }
+.actthumbslot.none::after { content: attr(data-emo); content: attr(data-emo) / ""; font-size: 24px; line-height: 1; opacity: .45; }
 .actthumb { width: 84px; height: 58px; object-fit: cover; border-radius: 8px;
-  cursor: zoom-in; display: block; }
+  cursor: zoom-in; display: block; opacity: 0; transition: opacity .25s; }
+.actthumb.in { opacity: 1; }
 .actthumb:hover { filter: brightness(1.12); }
+@media (prefers-reduced-motion: reduce) { .actthumb { transition: none; } }
+/* "🎒 Top things to do" (renderActivity's h3, its stand-in's div): the h4's size. */
+.acth3 { font-size: 1em; margin: .6em 0 .2em; font-weight: 800; }
+/* The things-to-do stand-in's heading (guide_sizers.acts) is the h2's weight. */
+#actDetail .besthead .gh2 { font-weight: 800; }
+/* The tours button while bookings aren't known (renderActivity): its room
+   kept, unseen, until it shows or goes. */
+.guidetours[data-wait] { visibility: hidden; }
 
+/* "What's in season" (index.html #guideSeason, app.js renderGuideSeason):
+   on a phone after the month table, from 900px at the foot of the right
+   column under the fares and FX. Its heading starts at the block's own 16px
+   top margin at every width (from 900px the block is a flex item and the
+   h3's margin no longer collapses into it). The column is as wide as the
+   left one it left, so its rows wrap as they did there. No seasonal list,
+   no block, no room. */
+.guideseason { margin-top: 16px; }
+.guideseason:empty { display: none; }
+.guideseason > .acth3, .guideseason > .gsizer > .acth3 { margin-top: 0; }
 .seasrow { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; flex-wrap: wrap; }
 .seasrow:last-child { border-bottom: none; }
 .seasrow .what { flex: 1; min-width: 160px; display: flex; align-items: baseline; gap: 9px; }
 .seasrow .months { color: var(--gray); font-size: 12px; }
+/* The tag is one width whatever it says ("in season", "not in Mar"): the
+   travel month changes only its words (a ?vmn= link, a month-bar click, a
+   local date in another month than the server's stand-in), and a wider tag
+   wrapped a row where a narrower one hadn't. Wide enough for the widest,
+   in the brand font and the system one a cold visit paints with. */
+.seasrow :is(.inseason, .offseason) { flex: none; width: 84px; box-sizing: border-box; text-align: center; white-space: nowrap; }
 .inseason { background: var(--green-fill); color: #fff; border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 700; }
 .offseason { background: var(--softer); color: var(--gray); border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 700; }
 .visited-tag { background: #2a2a2a; color: #fff; border-radius: 999px; padding: 1px 7px; font-size: 10px; font-weight: 700; margin-left: 6px; }
@@ -237,18 +274,182 @@ select { padding: 7px 10px; border: 1px solid var(--border-input); border-radius
 .foldable[open] { padding-bottom: 14px; }
 .foldable .tablewrap { padding: 0; margin-top: 10px; }
 
-/* tap-for-detail country card */
-.countrycard { position: relative; margin-top: 10px; padding: 14px 38px 12px 16px; border: 1px solid var(--line);
-  border-left: 4px solid var(--green); border-radius: 8px; background: var(--card2); font-size: 14px; }
-.countrycard h3 { margin: 0 0 6px; font-size: 16px; }
-.countrycard .ccfacts { display: flex; flex-wrap: wrap; gap: 6px 18px; color: #333; margin-bottom: 8px; }
-.countrycard .ccfacts span { white-space: nowrap; }
-.countrycard .ccsummary { color: var(--gray); margin: 0 0 8px; }
-.countrycard .ccbtns { display: flex; gap: 8px; flex-wrap: wrap; }
-.countrycard .ccbtns button { padding: 5px 11px; font-size: 13px; }
-.countrycard .ccclose { position: absolute; top: 8px; right: 8px; border: none; background: none;
-  font-size: 15px; color: var(--gray); cursor: pointer; padding: 4px; }
-.countrycard .ccclose:hover { color: var(--ink); }
+/* ---- the postcard: a country at a glance (app.js postcardHTML) ----
+   A Top Picks / Hidden gems row opens it under itself (tr.pcrow, one cell
+   across the table); every map's country card (.countrycard) is one too.
+   Its height is set when it opens and nothing arriving later moves it: the
+   photo box has its size before the photo comes (the flag on a tint until
+   then, or for good), a fact still loading holds its line ("…"), and the
+   facts are one line (one line each on a phone). */
+.gradetable tbody tr.pcrow { cursor: auto; animation: none; background: none; }
+/* The stripes (tbody tr:nth-child(even)) don't flip under an open postcard:
+   the rows after it count one more, so they swap back, and its own row takes
+   the stripe of the row it belongs to. */
+.gradetable tbody tr:nth-child(even) + tr.pcrow { background: var(--zebra); }
+.gradetable tbody tr.pcrow ~ tr:nth-child(odd) { background: var(--zebra); }
+.gradetable tbody tr.pcrow ~ tr:nth-child(even) { background: none; }
+.gradetable tr.pcrow > td { padding: 2px 0 12px; text-align: left; border-top: 0; }
+/* width 0 + min-width 100%: the card fills its cell but adds nothing to the
+   table's own sizing, so no column widens when one opens. */
+.postcard { position: relative; box-sizing: border-box; width: 0; min-width: 100%;
+  display: flex; gap: 14px; align-items: center; padding: 12px 40px 12px 12px;
+  border: 1px solid var(--line); border-left: 4px solid var(--green); border-radius: 10px;
+  background: var(--card2); color: var(--ink); font-size: 14px; font-weight: 400; line-height: 1.4;
+  white-space: normal; text-align: left; }
+.pcphoto { position: relative; flex: none; width: 168px; height: 112px; border-radius: 8px; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--green) 10%, var(--soft)); }
+.pcflag { font-size: 46px; line-height: 1; }
+.pcimg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .25s; }
+.pcimg.in { opacity: 1; }
+/* The photo's credit: an ⓘ in its corner (a.tiplink: tap for the tip, again
+   for the file page). [data-tip] outranks the tips' own position: relative. */
+.pcphoto a.pccredit[data-tip] { position: absolute; right: 5px; bottom: 5px; width: 22px; height: 22px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; font-size: 12px; line-height: 1;
+  background: rgba(0,0,0,.5); color: #fff; z-index: 2; }
+/* A row's postcard: a still globe of where the country is (app.js pcBadge),
+   a canvas after the words. Its box is fixed from first paint, so nothing
+   moves when it draws; it takes no taps. From 960px it sits right after the
+   words, ~28px on as the eye sees it (the card's 14px gap + the 4px pad
+   app.js pcPin adds to the words' width + the ~9-10px the sphere's edge sits
+   inside its canvas; no margin, so where the words don't fit they wrap
+   exactly where they always did), so photo, words and globe read as one
+   group and the spare room goes to the right, by the ✕ (the words' width:
+   the second 960px block below); vertically centred,
+   104px: inside the 112px photo's height, so the card is no taller
+   for it. Narrower, the words need that room (beside them it made cards
+   taller below 860px and cut a "…" into longer facts lines below 960px), so
+   it stays a 72px badge over the photo's bottom-left corner, 6px in, under
+   the credit ⓘ: here the photo beside the words (centred in the card, 12px
+   in), and in the phone rules below the photo strip on top. app.js
+   pcBadgePx draws it at the size shown: change the 960px and the sizes
+   together. */
+.pcglobe { position: absolute; left: 18px; top: calc(50% - 22px); width: 72px; height: 72px; z-index: 1;
+  pointer-events: none; filter: drop-shadow(0 2px 5px rgba(0,0,0,.35)); }
+/* With the badge over the photo beside the words, the flag centres in the
+   space right of it, not under it. (The phone strip is wide enough as it is.) */
+@media (min-width: 601px) and (max-width: 959.98px) {
+  .postcard:not(.pcmap) .pcphoto { padding-left: 78px; }
+}
+@media (min-width: 960px) {
+  .pcglobe { position: static; flex: none; width: 104px; height: 104px; filter: none; }
+}
+/* Its focus ring inside the dot: the photo box's rounded, clipped corner cut
+   the browser's own ring off on two sides. */
+.pcphoto a.pccredit:focus-visible { outline: 2px solid #fff; outline-offset: -2px; box-shadow: inset 0 0 0 4px var(--green); }
+.pcbody { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.pcname { margin: 0; font-size: 17px; font-weight: 800; letter-spacing: -0.2px; }
+.pcname .visited-tag { font-size: 12px; font-weight: 600; }
+/* The one line, as a postcard says it: Plus Jakarta Sans 800. */
+.pcline { margin: 0; min-height: 1.35em; font-size: 15.5px; font-weight: 800; line-height: 1.35; letter-spacing: -0.15px; }
+.pcfacts { margin: 0; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A row's postcard: the facts (.pcfl) and then their ⓘ, right after the last
+   one. Facts too long for the line are cut short ("…") inside .pcfl, never
+   the ⓘ, and the line itself doesn't clip, so the ⓘ's touch target (the
+   [data-tip]::after rule) reaches out over it. */
+.postcard:not(.pcmap) .pcfacts { display: flex; align-items: baseline; overflow: visible; }
+.postcard:not(.pcmap) .pcfl { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pcfacts .pcinfo { flex: none; width: 16px; margin-left: 5px; padding: 0; text-align: center; }
+/* Its touch target off its neighbours: not back over the last fact (the 5px
+   margin) nor down onto the buttons (the body's 7px gap + their 1px margin);
+   29px across. The selector outranks the general [data-tip]::after rule. */
+.postcard .pcfacts .pcinfo[data-tip]::after { inset: -9px -9px -7px -4px; }
+/* While a fact before it waits (app.js postcardHTML): hidden, its slot kept,
+   so it shows once, in its final place. */
+.pcfacts .pcinfo.pcwait { visibility: hidden; }
+.pcmap .pcfl { display: contents; }
+.pcsep, .pcpend { color: var(--gray); }
+/* The line of a fact this open showed waiting that then had nothing to say
+   (app.js postcardHTML's hold): kept, empty, so the card doesn't shrink. */
+.pchold { visibility: hidden; }
+/* From 960px a row's postcard has its words only as wide as they need (+ a
+   4px pad), so the globe sits right after them. That width is taken when
+   the card opens (app.js pcPin sets --pcw on its row, auto until then) and
+   kept while it stays open: nothing that lands later (a non-US reader's
+   visa table, a fact the loads leave out, the trip button's other label, a
+   late home-country guess) slides the globe sideways; only the reader's
+   own month or From pick, window size or translation takes it again. Too
+   little room and they are laid out in exactly the room they had before
+   (the same line breaks, the facts cut short ("…") as before), then kept
+   only as wide as their widest line there. A machine-translated page keeps
+   all the room (--pcw 100%). While the visa fact waits ("🛂 …"), its
+   hidden ⓘ holds room after it for the widest label ("Restricted", ~57px
+   more than "…" at 13.5px in Plus Jakarta Sans, ~53px in system-ui; held
+   as 4.5em, ~61px), so the width taken has room for whichever comes. Map
+   cards (no globe) and narrower screens keep all the room (.pcbody's
+   flex: 1). */
+@media (min-width: 960px) {
+  .postcard:not(.pcmap) .pcbody { flex: 0 1 var(--pcw, auto); }
+  .postcard:not(.pcmap) .pcfacts .pcinfo.pcwait { margin-right: 4.5em; }
+}
+.pcbtns { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 1px; }
+.pcbtn { display: inline-flex; align-items: center; min-height: 34px; box-sizing: border-box; padding: 6px 13px;
+  border-radius: 9px; font-size: 13.5px; font-weight: 700; line-height: 1.25; text-decoration: none; cursor: pointer; }
+a.pcguide { background: var(--green-fill); border: 1px solid var(--green-fill); color: #fff; }
+a.pcguide:hover { filter: brightness(1.08); }
+button.pctrip { background: none; border: 1px solid var(--line); color: inherit; }
+button.pctrip:hover, button.pctrip.on { border-color: var(--green); color: var(--green); }
+/* A map card's Wander List toggles, a step quieter than the two buttons. */
+button.pcbtn2 { min-height: 30px; padding: 4px 11px; border: 1px solid var(--line); border-radius: 999px;
+  background: none; color: var(--gray); font-size: 12.5px; font-weight: 600; }
+button.pcbtn2:hover, button.pcbtn2.on { border-color: var(--green); color: var(--green); }
+.pcinfo { margin-left: auto; padding: 4px 4px; }
+button.pcclose { position: absolute; top: 6px; right: 6px; min-width: 30px; min-height: 30px; padding: 0;
+  border: 0; border-radius: 50%; background: none; color: var(--gray); font-size: 15px; line-height: 1; cursor: pointer; }
+button.pcclose:hover { color: var(--ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .pcrow.pcnew .postcard { animation: pcin .18s ease-out both; }
+  @keyframes pcin { from { opacity: 0; transform: translateY(-4px); } }
+}
+/* A map card: under its map (or floating over it in full screen), often in
+   a half-width column. Its facts wrap as a row (no " · " left at a line's
+   end), the map's own one on a line of its own (the Currency map's says
+   what its figure nets out); the photo sits at the top. */
+.countrycard { position: relative; margin-top: 10px; }
+.countrycard .postcard { width: auto; min-width: 0; align-items: flex-start; }
+.pcmap .pcfacts { display: flex; flex-wrap: wrap; gap: 2px 14px; white-space: normal; overflow: visible; }
+/* A fact takes a line of its own before it breaks, and breaks rather than
+   run out of the card (a long price fact in a narrow column). */
+.pcmap .pcfact { white-space: normal; }
+.pcmap .pcfact[data-k="map"] { flex-basis: 100%; }
+.pcmap .pcsep { display: none; }
+/* Two maps abreast (above 760px) leave a map card a column 320-490px wide:
+   too narrow for the photo beside the words (the words went one to a line
+   and ran out of the card). By the card's own width (a container), it stacks
+   as on a phone. Not the full-screen card: that one is as wide as its
+   content, which a size container can't be (it is outside .toprow). */
+.toprow .countrycard { container: pccard / inline-size; }
+@container pccard (max-width: 479.98px) {
+  .countrycard .postcard { flex-direction: column; align-items: stretch; gap: 10px; padding: 10px; }
+  .countrycard .pcphoto { width: 100%; height: 120px; }
+  .countrycard button.pcclose { top: 14px; right: 14px; background: rgba(0,0,0,.5); color: #fff; }
+  .countrycard button.pcclose:hover { color: #fff; }
+}
+/* Narrower screens: one fact a line, where one line of three no longer fits
+   beside the photo (so a fact filling in never re-wraps the others) ... */
+@media (max-width: 760px) {
+  .pcfacts { white-space: normal; overflow: visible; }
+  .pcfact, .pchold { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pcmap .pcfact { white-space: normal; }
+  .pcsep { display: none; }
+  /* A row's postcard: a line each, the ⓘ on the last fact's line (that fact
+     leaves it room, cut short if it must), a held empty line after it. */
+  .postcard:not(.pcmap) .pcfacts { flex-wrap: wrap; }
+  .postcard:not(.pcmap) .pcfl { display: contents; }
+  .postcard:not(.pcmap) .pcfact, .postcard:not(.pcmap) .pchold { flex: 0 0 100%; min-width: 0; }
+  .postcard:not(.pcmap) .pcfact.pclast { flex: 0 1 auto; max-width: calc(100% - 21px); }
+}
+/* ... and phones: stacked, the photo a short wide strip on top. */
+@media (max-width: 600px) {
+  .postcard { flex-direction: column; align-items: stretch; gap: 10px; padding: 10px; }
+  .pcphoto { width: 100%; height: 120px; }
+  /* The globe over the photo strip's bottom-left corner, 6px in: the strip
+     starts 10px in (the card's padding) and is 120px tall. */
+  .pcglobe { left: 16px; top: 52px; }
+  /* Over the photo strip's corner. */
+  button.pcclose { top: 14px; right: 14px; background: rgba(0,0,0,.5); color: #fff; }
+  button.pcclose:hover { color: #fff; }
+}
 .map svg path { cursor: pointer; }
 
 /* visited */
@@ -258,7 +459,7 @@ select { padding: 7px 10px; border: 1px solid var(--border-input); border-radius
 }  /* literal 📍 pushpin cursor; image-set gives a crisp 2x asset on hi-DPI */
 .chip2.rm { cursor: pointer; }
 .chip2.rm:hover { background: #fdecef; color: var(--red); }
-.chip2.rm.w { background: #e3f0fb; color: #1763a6; }
+.chip2.rm.w { background: #fdeadb; color: #9a3412; }
 .chiprow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
 .chiplabel { font-size: 12px; font-weight: 700; color: var(--gray); margin-right: 2px; }
 
@@ -557,6 +758,39 @@ html[data-theme="dark"] .chdown, html[data-theme="dark"] .fxmark.fxup { color: #
   background: none; border-radius: 0; }
 .map .mapzoom button svg path, html[data-theme] .map .mapzoom button svg path,
 .map .mapzoom button svg path:hover { fill: none; stroke: currentColor; stroke-width: 2.2; cursor: pointer; }
+/* The Wander List's Map | 🌍 Globe switch (app.js _wlg.ui, put back inside
+   #visitedMap after every drawMap, so it goes into full screen with the map).
+   A card pill with the zoom buttons' 1px line and 32px height; the checked
+   option in the site green, held 3px inside the pill by a card-coloured ring
+   (the .vsave look: flush, it ran into a marked country's same green).
+   Top left at every width, in both views: anchored to the box's top, which
+   stays put when Globe view makes the box taller, so the switch never moves
+   from under the pointer that pressed it (bottom-anchored it jumped 200-285px
+   from 561px). There the flat map has Alaska, the globe an empty corner, and
+   "Save this map" (.vsave) and ⛶/⌂ hold the top right. Phones: its two icons
+   only (the words stay for screen readers): a 140px pill over a 360x139 map
+   hid Europe, ten of a heavy list's Been countries among it, from taps.
+   Absolute, so it moves nothing. */
+.wlview { position: absolute; z-index: 5; top: 10px; left: 10px; display: flex; height: 32px; border-radius: 8px;
+  background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
+.wlview button { font: inherit; font-weight: 700; font-size: 14px; line-height: 1; height: 32px;
+  padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--ink);
+  white-space: nowrap; cursor: pointer; }
+.wlview button[aria-checked="true"] { background: var(--green-fill); color: #fff;
+  box-shadow: inset 0 0 0 1px var(--line), inset 0 0 0 3px var(--card); }
+.wlview button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.wlview .wlvi { margin-right: 6px; }
+.wlview [data-v="map"] .wlvi { display: none; }
+@media (max-width: 560px) {
+  .wlview button { padding: 0 9px; }
+  .wlview .wlvi, .wlview [data-v="map"] .wlvi { display: inline; margin: 0; }
+  .wlview .wlvt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+/* Windows' forced colours drop the green fill, the checked option's only
+   cue: the system's own selected colours instead. */
+@media (forced-colors: active) {
+  .wlview button[aria-checked="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; box-shadow: none; }
+}
 
 /* Full-screen map (openMapFullscreen): the map element moves into this
    overlay. Above the page and its sticky bits, below tooltips (.wgtip 2000)
@@ -587,11 +821,16 @@ html.mapfs-open, html.mapfs-open body { overflow: hidden; }
 .mapfs .mappicksrow { margin: 0; }
 /* An opened country floats over the map instead of shrinking it. */
 .mapfs .countrycard { position: absolute; left: 12px; bottom: 12px; margin: 0; z-index: 6;
-  max-width: min(480px, calc(100% - 24px)); max-height: 60%; overflow: auto;
-  box-sizing: border-box;
-  background: var(--card); box-shadow: 0 8px 28px rgba(0,0,0,.35); }
+  max-width: min(520px, calc(100% - 24px)); max-height: 60%; overflow: auto;
+  box-sizing: border-box; border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.35); }
+.mapfs .countrycard .postcard { background: var(--card); }
+.mapfs .pcphoto { width: 132px; height: 88px; }
+@media (max-width: 600px) { .mapfs .pcphoto { width: 100%; height: 84px; } }
 /* A short (landscape phone) screen: the card takes less of the map. */
-@media (max-height: 500px) { .mapfs .countrycard { max-height: 48%; max-width: min(420px, 55%); padding: 10px 34px 10px 12px; } }
+@media (max-height: 500px) {
+  .mapfs .countrycard { max-height: 48%; max-width: min(440px, 60%); }
+  .mapfs .pcphoto { width: 96px; height: 64px; }
+}
 /* "Ctrl/⌘ + scroll to zoom": a plain wheel scrolls the page past the map. */
 .maphint { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 4;
   background: rgba(0,0,0,.66); color: #fff; font-size: 13px; font-weight: 600; padding: 6px 12px;
@@ -607,9 +846,11 @@ html.mapfs-open, html.mapfs-open body { overflow: hidden; }
    white unvisited landmass), the share card's bright pair on dark theme so
    your marks glow instead of receding — one green across site and export. */
 .map svg path.been { fill: #0a7d28; }
-.map svg path.want { fill: #2b6cb0; }
-/* been AND want-to-go-again: green fill with a blue ring */
-.map svg path.both { stroke: #2b6cb0; stroke-width: 1.8; }
+.map svg path.want { fill: #d9480f; }
+/* been AND want-to-go-again: green fill with a warm ring. Want to go is warm
+   everywhere (round 20): the old blue was almost the small globe's ocean.
+   scripts/test_want_colour.py holds every shade to its contrast checks. */
+.map svg path.both { stroke: #d9480f; stroke-width: 1.8; }
 .map svg path:hover { stroke: #222; stroke-width: 0.9; }
 /* Outside the chosen region (drawMap): a quiet shape, neither data nor "no data". */
 .map svg path.out { fill: var(--mapout); }
@@ -1147,48 +1388,118 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
    visitorFee): ink, kept whole so it wraps as one piece. */
 .guidecost .guidefee { color: var(--ink); font-weight: 700; white-space: nowrap; }
 
-/* Guide top half in two columns from 900px (index.html .guidegrid): visa |
-   trip + AI, safety | stays + insurance, weather chart | fares + FX.
-   Each block used to take a full 1158px row with two thirds of it empty, and
-   the two 12-bar charts sat one above the other. Phones keep the DOM order;
-   the rule inside the grid is a phone-only fold. Three rows, no spans: a
-   block spanning two rows spreads its height across both and opens a gap
-   between the pair beside it. */
+/* Guide top half in two columns from 900px (index.html .guidegrid), each
+   stacking on its own: visa, safety, weather chart and the folded month
+   table on the left; stays + insurance, fares + FX and What's in season on
+   the right. They were three shared rows (visa | AI, safety | stays, chart |
+   fares), each as tall as its taller side: a long advisory left a blank band
+   under the stays (Egypt's three "avoid" areas 146px at 1280 and 189 at 1000,
+   Ethiopia's 296 and 406; 48 guides at 1280) and the fares beside the weather
+   chart's foot. Now the only blank is under the shorter column. Below 900px
+   the two column wrappers (.lcol: visa, safety; .gcol: What's in season,
+   fares, rule, stays) are display:contents — the boxes a phone lays out are
+   the ones it had, in the DOM order — and the rule between the fares and the
+   stays is a phone-only fold.
+   Three rows: 1 the visa + safety wrapper and the top of the right-hand
+   wrapper (it spans 1-3); 2 the chart; 3 the month table, folded under its
+   button (it was a full-width row under both columns). What's in season
+   (it left "Things to do in X": it is about timing) ends the right column,
+   under the fares and FX (Doug, 2026-11-28: with it under the fold the right
+   column was the shorter on all 190 guides, its blank up 51% at 1280). The
+   stays globe (round 17, +310px) then made the right column the taller on
+   most guides (68 of 80 sampled at 1000 and 1280), so the grid's height now
+   follows it: its holds (.farecol.loading, #guideFx 86px, #guideInsurance,
+   the season stand-ins) must stay exact, or a late change there moves the
+   rule, the newsletter box and the footer under the grid. The
+   trip and AI buttons that had row 1 on the right sit beside "Things to do
+   in X" now (.actwrap, below), so the stays start level with the visa line.
+   A spanning item's extra height goes to the row that has room for it: row 3
+   is 1fr in a grid of no set height, which is as tall as it needs to be, and
+   an item crossing a flexible row grows only that row (CSS Grid's "spanning
+   items crossing flexible tracks"), so a right column taller than the left
+   one lengthens row 3 under the fold instead of opening a gap above it, and
+   the chart and the fold each start right under the block before. Opened,
+   the table makes row 3 as tall as it is; the right column doesn't move.
+   A visa line that changes height moves only its own column. A German
+   reader's is drawn a line short for a moment while its link loads, and
+   where the line is the taller (two lines below ~1060px) a shared row took
+   both columns up and back with it (Egypt at 1000: 0.0095 a load shared,
+   0.0048 free). */
+.lcol, .gcol { display: contents; }
 @media (min-width: 900px) {
-  .guidegrid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px; align-items: start; }
+  .guidegrid { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto auto 1fr;
+    column-gap: 28px; align-items: start; }
   .guidegrid > * { min-width: 0; }
-  .guidegrid > hr { display: none; }
-  #guideVisa { grid-row: 1; grid-column: 1; }
-  #guideAI { grid-row: 1; grid-column: 2; margin-top: 0; }
-  /* The trip and AI buttons stay one row beside the visa line: each takes
-     at most half of it (less half the 12px gap) and a long name wraps inside
-     its button, 61px tall. Stacked, they made row 1 100px and left a blank
-     band of 46px under the visa line (1280: "Add the United Kingdom to my
-     trip", the Falklands, the UAE and eight more; 1000: 47 guides); wrapped,
-     7px. The server's held row (guide_sizers.ai, in a display:contents
-     .gsizer) gets the same rule, so it holds what app.js draws. */
-  .guideai :is(.tripbtn, .aibtn) { max-width: calc(50% - 6px); text-wrap: balance; }
-  #guideSafety { grid-row: 2; grid-column: 1; }
-  .guidegrid .staycol { grid-row: 2; grid-column: 2; }
-  #bestDetail { grid-row: 3; grid-column: 1; }
-  .guidegrid .farecol { grid-row: 3; grid-column: 2; }
-  /* Placed, not in reading order: the stays + insurance (row 2) come after
-     the chart, month table and fare column (rows 3-4) in the HTML, as the AI
-     block (row 1) comes after the advisory (row 2) — the DOM order is the
-     phone's order and a screen reader's. A frame painted while the page was
-     still arriving, before the stays, showed rows 3-4 where they were, and
-     the stays then grew row 2 and dropped them 74px (1280, Puerto Rico; CLS
-     0.002-0.005 a load). Until anything follows the grid, so all of it is
-     in, every row under the first stays unseen in its place (the advisory
-     too, should the AI block ever outgrow the visa line beside it); without
-     :has() the rule is skipped. */
-  .guidegrid:not(:has(+ *)) > :not(#guideVisa, #guideAI) { visibility: hidden; }
-  /* "Top things to do" beside "What's in season" (renderActivity): three
-     short season rows were each stretched across the whole card, label at
-     the left edge and months a thousand pixels away. */
-  .actgrid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 28px; align-items: start; }
-  .actgrid > div { min-width: 0; }
+  /* Flex, not a block: like the grid items they were, the blocks in each
+     column keep their own margins (no collapsing between them) and heights. */
+  .lcol { display: flex; flex-direction: column; grid-row: 1; grid-column: 1; }
+  #bestDetail { grid-row: 2; grid-column: 1; }
+  #when-to-go { grid-row: 3; grid-column: 1; }
+  .gcol { display: flex; flex-direction: column; grid-row: 1 / 4; grid-column: 2; }
+  .gcol > hr { display: none; }
+  /* Placed, not in reading order: the stays + insurance come after the
+     fares in the HTML, and What's in season before them, as the month
+     table comes before the fares — the DOM order is the phone's order and a
+     screen reader's: on the right the stays, then the fares, then What's in
+     season. A frame painted while
+     the page was still arriving, before the stays, showed the fares and the
+     month table where they were, and the stays then landed over them and
+     dropped them (as rows: 74px at 1280, Puerto Rico; CLS 0.002-0.005 a
+     load). Until anything follows the grid, so all of it is in, every block
+     but the visa line stays unseen in its place (the advisory and the chart
+     too, as before); without :has() the rule is skipped. */
+  .gcol > .staycol { order: -1; }
+  .gcol > #guideSeason { order: 1; }
+  .guidegrid:not(:has(+ *)) > :not(.lcol),
+  .guidegrid:not(:has(+ *)) > .lcol > :not(#guideVisa) { visibility: hidden; }
 }
+/* From 900px the "Top things to do" rows run in two columns (row order left
+   to right, then down), so a row isn't stretched across the card with its
+   photo far from its words; the stand-in is the same markup. */
+@media (min-width: 900px) {
+  .actlist { display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px; }
+}
+/* The trip and AI buttons with "Things to do in X" (index.html .actwrap).
+   Below 900px they follow the list, as the block's last row (see the
+   things, then add the country). From 900px they sit at the right end of
+   its heading line, not in a rail beside the list: the wrapper is a grid
+   whose items are the two blocks' own children (and their stand-ins',
+   .gsizer being display: contents too) — the heading, then each button at
+   most 30% of the line (257px at 900, 347 at 1280) with a long name
+   wrapping inside it ("Add the French Southern Territories to my trip":
+   61px, two lines), so it is the heading that wraps, never the buttons onto
+   a line of their own; the AI panel,
+   when opened, under that line across the card; then the rest of the
+   block (.actbody: summary, chips, the list, the tours button). The
+   line is as tall as the taller of the heading and the buttons, the same
+   for the stand-ins as drawn. The wrapper takes the block's 14px top
+   margin, which a display: contents box no longer has. */
+@media (min-width: 900px) {
+  .actwrap { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(30%) fit-content(30%);
+    column-gap: 12px; align-items: center; margin-top: 14px; }
+  .actwrap > :is(#actDetail, #guideAI) { display: contents; }
+  .actwrap .besthead { grid-area: 1 / 1; }
+  .actwrap .tripbtn { grid-area: 1 / 2; }
+  .actwrap .aibtn { grid-area: 1 / 3; }
+  .actwrap .aipanel { grid-area: 2 / 1 / 3 / -1; }
+  .actwrap .actbody { grid-area: 3 / 1 / 4 / -1; }
+  .actwrap :is(.tripbtn, .aibtn) { text-wrap: balance; }
+}
+/* A guide the page wasn't served for, painted before app.js draws it (the
+   homepage's guide tab: a ?tab=guide&gc= link, "Plan with AI"'s ai=1): no
+   stand-ins, so "Things to do in X" is empty right under the photos, and
+   everything under it stays unseen in its place until renderGuide fills
+   it, in the frame the rest of the guide is drawn in (appearing where it
+   lands is no move). Shown, it rode down the 600-700px the list fills
+   (CLS 0.54 at 390, 0.22 at 1280, where main's list at the card's foot
+   moved nothing). On /guide/<slug> the block has its stand-in, and never
+   this rule while the crawler block is there (#ssrGuide with its words):
+   a stand-in that failed on the server must not hide the guide, the served
+   month table with it, from a reader or crawler without JS. */
+#tab-guide:has(#actDetail:empty):not(:has(#ssrGuide:not(:empty))) :is(.actwrap, .guidejump, .guidegrid, .guidegrid + hr) { visibility: hidden; }
+/* A "Plan with AI" link's panel while its prompt is gathered: its room,
+   unseen (app.js aiPanelShape). */
+.aipanel[data-wait] { visibility: hidden; }
 
 /* The Overall grade is the verdict, not a fifth peer chip — a full step up in
    size, and the whole column sits on its own band so the eye lands there. */
@@ -1211,6 +1522,11 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
    both themes: the pills carry their own background. */
 .grA, .grBp, .grB, .grC, .grD { color: #000; }
 .grx  { background: var(--soft); color: var(--gray); }
+/* A Level 4 guide's grades line is its warning (app.js renderGuideGrades,
+   guide_lines.L4_BADGE): the advisory block's red Level 4 badge, visible
+   under the title, where a grey "—" stood. */
+.ggl4 { display: inline-block; border-radius: 999px; padding: 3px 11px; font-size: 12px; font-weight: 700;
+  color: #fff; background: #b00020; white-space: nowrap; }
 /* The advisory's own words on the guide safety line. Quoted styling on
    purpose — it is the government speaking, not us. */
 .advwhy { display: block; margin: 4px 0 2px; font-style: italic; color: var(--ink); }
@@ -1302,7 +1618,7 @@ a.visa:hover { filter: brightness(0.95); text-decoration: underline; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .herocredit { bottom: 10px; left: 12px; max-width: calc(100% - 100px); background: rgba(0,0,0,.45);
   padding: 1px 8px; border-radius: 999px; opacity: .85; }
-.herocredit:empty, .lbcredit:empty { display: none; }
+.herocount:empty, .herocredit:empty, .lbcredit:empty { display: none; }
 .herocredit a, .lbcredit a { color: inherit; text-decoration: none; }
 .herocredit a:hover, .lbcredit a:hover { text-decoration: underline; }
 .lbcredit { top: 22px; left: 18px; max-width: calc(100vw - 90px); font-size: 12px; opacity: .8; }
@@ -1429,8 +1745,9 @@ select.combosel { height: 32px; padding: 0 10px; border-radius: 8px; }
    guide pages. Pills echo .tripseed so the tab keeps one visual language. */
 /* The trip list: one grid, so the name, 🌤️, ✈️ and link columns line up
    across rows (each row a subgrid) under a header row in the grade tables'
-   th style. Desktop: name | 🌤️ | fare | links | ×. At 900 and under the links
-   take a second line; the × stays on the first. */
+   th style. Desktop: name | 🌤️ | fare | links | ×. Under 1200 the links
+   take a second line; the × stays on the first (from 901 to 1199 the
+   route's globe takes 304px beside the list, round 16). */
 .tripbook { margin-top: 14px; display: grid; column-gap: 14px;
   grid-template-columns: minmax(0, max-content) auto auto auto 1fr; }
 .tbrow { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center;
@@ -1449,6 +1766,14 @@ select.combosel { height: 32px; padding: 0 10px; border-radius: 8px; }
 .tbfarenote { font-size: 12px; white-space: nowrap; }
 .tblow { color: var(--gray); }
 .tblinks { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+/* A row's links before anything says what they are (its fares and the
+   advisories' marks still coming): an invisible pill holds the links line
+   where the links take a line of their own (under 1200px), so it doesn't
+   open 27px under every row when they land (renderTripBook). */
+.tbph { visibility: hidden; }
+@media (min-width: 1200px) {
+  .triplink.tbph { display: none; }
+}
 .tbx { justify-self: end; background: none; border: 0; color: var(--gray); font-size: 18px; line-height: 1;
   min-width: 28px; min-height: 28px; border-radius: 6px; cursor: pointer; }
 .tbx:hover { color: #b00020; background: var(--soft); }
@@ -1461,7 +1786,7 @@ select.combosel { height: 32px; padding: 0 10px; border-radius: 8px; }
 #tripBook .farestrip { gap: 1px; width: 95px; flex: none; }
 #tripBook .farestrip .fcell { width: 7px; height: 11px; border-radius: 1px; }
 #tripBook .farestrip .fcell.now { outline: 0; box-shadow: 0 3px 0 -1px var(--ink); }
-@media (max-width: 900px) {
+@media (max-width: 1199px) {
   .tripbook { grid-template-columns: minmax(0, 1fr) auto auto auto; column-gap: 10px; }
   .tbrow .tblinks { grid-column: 1 / -1; grid-row: 2; margin-top: 6px; }
   .tbrow .tbx { grid-column: 4; grid-row: 1; }
@@ -1483,13 +1808,78 @@ select.combosel { height: 32px; padding: 0 10px; border-radius: 8px; }
   #tripBook .tblow { position: absolute; width: 1px; height: 1px; overflow: hidden;
     clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
 }
+/* The trip's route (round 16): the order switch over the list, a drag handle
+   per row, a leg line before, between and after the rows, the totals. Each
+   is one fixed-height line from first paint (index.html's stand-in draws the
+   same), so the legs filling in move nothing; contain: inline-size keeps a
+   long leg from widening the grid's columns. */
+.tripsort { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  margin: 0 0 10px; font-size: 13px; }
+.tripsort .windowtoggle { margin-top: 0; }
+.tripsort .windowtoggle button { white-space: nowrap; }
+.tsmine { font-weight: 700; white-space: nowrap; }
+.tsrec { font: inherit; font-weight: 600; background: none; border: 0; padding: 4px 2px; color: var(--green);
+  cursor: pointer; white-space: nowrap; }
+.tsrec:hover { text-decoration: underline; }
+/* Six dots, drawn (no glyph to go missing): a 10x15 content box of 5px tiles. */
+.tbdrag { display: inline-block; vertical-align: middle; width: 24px; height: 26px; margin: 0 2px 0 0; padding: 5px 7px;
+  border: 0; border-radius: 6px; cursor: grab; touch-action: none;
+  background: radial-gradient(circle, var(--gray) 1.2px, transparent 1.6px) content-box 0 0 / 5px 5px; }
+.tbdrag:hover { background-color: var(--soft); }
+.tbdrag:active { cursor: grabbing; }
+.tbdrag:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+/* The stop's number, as the globe marks it. */
+.tbno { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; width: 18px; height: 18px;
+  margin: 0 6px 0 0; border-radius: 50%; background: var(--green-fill); color: #fff; font-size: 11px; font-weight: 800; line-height: 1; }
+/* A country's first cell on one line: the handle, the number, the name and
+   its ⚠️. The name gives way (its ellipsis), never the ⚠️: as inline boxes a
+   long name took the whole cell and the ⚠️ wrapped under the handle, a
+   phone row growing 80 to 93px. (The header and the whole-trip row keep
+   their own.) */
+.tbrow:not(.tbhdr):not(.tbins) > .tbn { display: flex; align-items: center; }
+.tbn > .tbdrag, .tbn > .tbno, .tbn > .hzmark { flex: none; }
+.tbn > .tbdest { flex: 0 1 auto; min-width: 0; }
+.tbrow.tbdragging { position: relative; z-index: 2; background: var(--card); border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(0,0,0,.2); }
+.tbrow.tbdropb { box-shadow: inset 0 2px 0 var(--green); }
+.tbrow.tbdropa { box-shadow: inset 0 -2px 0 var(--green); }
+.tbleg, .tbtotal { grid-column: 1 / -1; min-width: 0; contain: inline-size; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; line-height: 18px; }
+.tbleg { height: 24px; padding: 3px 0 3px 28px; font-size: 12px; color: var(--gray); }
+.tbtotal { height: 31px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 13px; font-weight: 700; }
+/* The route on a globe (app.js tripGlobeUpdate): above the list, beside it
+   from 901px. A fixed box from first paint (index.html's stand-in has it),
+   the canvas laid over it, so drawing it moves nothing. A sideways drag
+   turns it; a vertical swipe stays the page's (pan-y). The globe looks the
+   same in both themes (the spin globe's); its box is the maps' ground. */
+.tripglobe { position: relative; height: 260px; margin: 14px 0 0; border-radius: 12px; overflow: hidden;
+  background: var(--mapbg); contain: size layout paint; touch-action: pan-y; cursor: grab;
+  user-select: none; -webkit-user-select: none; }
+.tripglobe.tgdragging { cursor: grabbing; }
+.tripglobe canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+@media (min-width: 561px) {
+  .tripglobe { width: min(100%, 480px); height: 300px; margin-left: auto; margin-right: auto; }
+}
+@media (min-width: 901px) {
+  .triproute { display: grid; grid-template-columns: minmax(0, 1fr) 280px; column-gap: 24px; align-items: start; }
+  .triproute > .tripbook { grid-column: 1; grid-row: 1; min-width: 0; }
+  .tripglobe { grid-column: 2; grid-row: 1; width: auto; height: 280px; margin: 14px 0 0; }
+}
+@media (max-width: 560px) {
+  .tripsort .windowtoggle button { padding: 5px 9px; }
+  /* 8px more for a phone's names: the dots' side padding and the gaps. */
+  .tbdrag { width: 20px; padding: 5px; margin: 0; }
+  .tbno { margin-right: 4px; }
+}
 .triplink { font-size: 12px; padding: 4px 10px; border: 1px solid var(--line);
   border-radius: 999px; color: var(--ink); text-decoration: none; }
 .triplink:hover { border-color: var(--green); color: var(--green); }
 .triplink .ext { color: var(--gray); font-size: 10px; }
 
 /* Travel Guide per-country "Plan with AI" */
-.guideai { margin: 12px 0 0; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+/* Below 900px the buttons end "Things to do in X" (index.html .actwrap), the
+   jump buttons 14px under them. */
+.guideai { margin: 12px 0 14px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .guideai .aihint { flex: 1 1 240px; }
 .guideai .aipanel { flex: 1 1 100%; }
 .aipanel { margin-top: 10px; border: 1px solid var(--line); border-radius: 10px;
@@ -1554,7 +1944,23 @@ html[data-theme="dark"] .fvband.high { background: #3a151c; }
 /* Travel Guide "Where to stay" Stay22 map. */
 .guidestay { margin-top: 20px; }
 .staytitle { font-size: 18px; font-weight: 800; margin: 0 0 8px; }
-.staynear { font-weight: 400; font-size: 14px; color: var(--gray); }
+/* The country and its stay spots on a globe (app.js stayGlobeMount), under
+   the heading. A fixed box from the first paint (guide_sizers.stay draws it
+   in the stand-in, and every #guideStay:empty hold counts it: +250 on a
+   phone, +310 from 561px), the canvas laid over it, so drawing it moves
+   nothing: the column's width x 240 on a phone, centred up to 480 x 300
+   from 561px, the right column's width x 300 from 900px. Static (no drag:
+   a phone's swipe stays the page's). The globe looks the same in both
+   themes; its box is the maps' ground. */
+.stayglobe { position: relative; height: 240px; margin: 0 0 10px; border-radius: 12px; overflow: hidden;
+  background: var(--mapbg); contain: size layout paint; }
+.stayglobe canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+@media (min-width: 561px) {
+  .stayglobe { width: min(100%, 480px); height: 300px; margin-left: auto; margin-right: auto; }
+}
+@media (min-width: 900px) {
+  .stayglobe { width: auto; margin-left: 0; margin-right: 0; }
+}
 /* Compact stay-provider buttons (replaced the embedded Stay22 map). */
 .staychips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }
 .staychip { border: 1px solid var(--line); background: var(--card2); border-radius: 999px;
@@ -1566,6 +1972,55 @@ html[data-theme="dark"] .fvband.high { background: #3a151c; }
   font-size: 13.5px; font-weight: 600; color: var(--ink); text-decoration: none; background: var(--card2); }
 .staybtn:hover { border-color: var(--green); color: var(--green); }
 .staybtn .ext { font-size: 11px; opacity: .6; }
+/* Booking.com and Vrbo name the spot they search ("🏨 Booking.com · Osaka
+   ↗", renderGuideStay). The place is its own span, cut with an ellipsis when
+   its row is too narrow; its full name is in the chip above, the span's
+   title and the link's name. Each button is at least 19em (Booking.com) or
+   13em (Vrbo) wide and grows up to its place's length: the rows wrap on
+   those widths, never on the name, so a chip tap can't add or drop a row,
+   and the server's stand-in (guide_sizers.stay), the same spans, wraps the
+   same. Measured on all 772 place names: 19em keeps Booking.com on a row
+   of its own on a phone (room for 98% of names at 390; beside Hostelworld
+   it had room for a third), and 13em lets Vrbo share the next row with
+   Hostelworld from 360px; at 1280 Booking.com and Vrbo share a row and
+   Hostelworld goes under them (beside them, room for three names in five).
+   Shrink 1: rows still break on the 19em/13em start widths, so only a
+   button alone on a row narrower than that (a screen under ~290px, or a big
+   page zoom) shrinks, down to its min(…, 100%), the column; with shrink 0 a
+   long name kept it 19em wide and 7px past the column at 280. */
+.staybtn.stayto { display: inline-flex; justify-content: center; align-items: baseline; white-space: nowrap;
+  flex: 1 1 19em; min-width: 19em; min-width: min(19em, 100%); max-width: max-content; }
+.staybtn.stayvr { flex-basis: 13em; min-width: 13em; min-width: min(13em, 100%); }
+/* Hostelworld names the spot where it has a Hostelworld city page
+   ("🎒 Hostelworld · Kyoto ↗"). In a country where any spot has one its
+   button starts from a fixed width, named or not, so a chip tap can't move
+   a row either (guide_sizers.stay draws the same class): 12em, just over
+   "🎒 Hostelworld · ↗" itself, so it keeps main's rows almost everywhere
+   and grows into the row's room for the name. One row more only where the
+   buttons used to just fit on one: from about 626 to 651px beside
+   Booking.com and Vrbo, and from 900 to 922px beside Booking.com in a
+   country without Vrbo (#guideStay[data-hw] holds both). On a phone it
+   starts from 17em instead: a row of its own beside Vrbo up to 442px (17em
+   is more than that screen has left beside Vrbo), and in a country without
+   Vrbo up to 523px, where main's plain button shared Booking.com's row
+   from 435px. Beside Vrbo, at 390, a 12em button had room for a letter or
+   two of the name (197 of 290 named spots cut), which is the whole point
+   of naming it. With a row each, the buttons fill their rows
+   there (no max-width), so the stack reads as a list, not three staggered
+   widths. Rows still break on the same start widths (flex-basis and
+   min-width; here a max-width only caps the growth), so no height moves. */
+.staybtn.stayhw { flex-basis: 12em; min-width: 12em; min-width: min(12em, 100%); }
+@media (max-width: 560px) {
+  .staybtn.stayhw { flex-basis: 17em; min-width: 17em; min-width: min(17em, 100%); }
+  .staybtns:has(> .stayhw) > .stayto { max-width: none; }
+}
+.stayto > * { flex: none; }
+/* position: the screen-reader words inside the place (" (opens in a new tab)")
+   are an absolute 1px box at the end of the whole name, which a cut name put
+   past the page's edge: Guam's longest scrolled a phone sideways 23px. */
+.stayto .stayat { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; position: relative; }
+.stayto .staysep { padding: 0 .3em; }
+.stayto .ext { margin-left: .3em; }
 /* Server-rendered guide content shown until app.js hydrates the interactive
    guide (then removed). Kept legible so first paint / no-JS reads cleanly. */
 /* The SSR block below is real, visible content that renderGuide() deletes on
@@ -1602,12 +2057,21 @@ html[data-tab="guide"] #tab-guide .cardwide { min-height: 100vh; }
    where they are drawn (.charthead .muted); elsewhere it keeps its text's
    colour, never a link's blue and underline. */
 a.tiplink { position: relative; color: inherit; text-decoration: none; cursor: pointer; }
-/* Viator "book activities" CTA under the things-to-do list. */
-.viatorbtn { display: inline-block; margin: 6px 0 4px; padding: 8px 14px; border: 1px solid var(--line);
+/* "Book tours & activities in X" under the things-to-do list (app.js
+   renderActivity, its stand-in guide_sizers.acts): the lead-in, then the
+   Viator and GetYourGuide buttons (the old Viator button's look). One line
+   where it fits; else the lead-in takes its own line (always on a phone),
+   balanced so no word sits alone, and the two buttons sit side by side
+   under it wherever they fit (with text enlarged on a narrow phone, one
+   under the other, never past the card). */
+.tourrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0 4px; }
+.tourlead { font-size: 14px; font-weight: 700; text-wrap: balance; }
+.tourbtns { display: flex; flex-wrap: wrap; gap: 8px; }
+.tourbtn { display: inline-block; white-space: nowrap; padding: 8px 14px; border: 1px solid var(--line);
   border-radius: 10px; font-size: 13.5px; font-weight: 600; color: var(--ink); text-decoration: none;
   background: var(--card2); }
-.viatorbtn:hover { border-color: var(--green); color: var(--green); }
-.viatorbtn .ext { font-size: 11px; opacity: .6; }
+.tourbtn:hover { border-color: var(--green); color: var(--green); }
+.tourbtn .ext { font-size: 11px; opacity: .6; }
 /* The current country, spotlighted in the guide's h1; balanced lines, so a
    phone never strands "go" alone on the second. */
 #guideH1 { text-wrap: balance; } #guideH1 .gname { color: var(--green); }
@@ -1679,10 +2143,24 @@ html[data-vb] #gemsBox, html[data-vb="empty"] #topCards > table.skeleton { displ
 .surprisebtn:hover { filter: brightness(1.08); }
 .hazardline { font-size: 13px; color: var(--gray); margin: 6px 0 0; line-height: 1.45; }
 /* The guide's month table (render_guide.month_table, #when-to-go): a row a
-   month under the weather chart, served in the page's HTML. It scrolls sideways
-   on a phone rather than crushing its numbers, and from 900px takes the whole
-   width under the chart and the fare column (.guidegrid's fourth row). */
-.whentogo { margin-top: 18px; }
+   month under the weather chart, served in the page's HTML, folded away (a
+   closed <details>, Doug 2026-11-27: the guide should be pleasant to scroll
+   for ideas) under one "📊 Month-by-month data" button in the guide's jump-
+   button look (.guidejump button); opened, the table under it. From 900px
+   it sits in the left column under the chart (.guidegrid's third row). */
+.whentogo { margin-top: 14px; }
+.monthfold > summary { display: inline-flex; align-items: center; gap: 6px; list-style: none; cursor: pointer;
+  border: 1px solid var(--line); background: var(--card2); border-radius: 999px;
+  padding: 6px 13px; font-size: 13px; font-weight: 600; color: var(--ink); line-height: normal; }
+.monthfold > summary::-webkit-details-marker { display: none; }
+/* The arrow is drawing, not words: its alt text is empty (the summary's
+   role already says open or closed), where it was read out as part of the
+   button's name ("… data, down-pointing small triangle"). A browser without
+   the alt-text form keeps the first declaration. */
+.monthfold > summary::after { content: "▾"; content: "▾" / ""; font-size: 11px; color: var(--gray); }
+.monthfold[open] > summary::after { content: "▴"; content: "▴" / ""; }
+.monthfold > summary:hover { border-color: var(--green); color: var(--green); }
+.monthfold[open] > .wtgscroll { margin-top: 10px; }
 .wtgscroll { overflow-x: auto; }
 .whentogo table { font-variant-numeric: tabular-nums; }
 .whentogo caption { caption-side: bottom; text-align: left; padding: 6px 2px 0; font-size: 12px; color: var(--gray); }
@@ -1691,10 +2169,10 @@ html[data-vb] #gemsBox, html[data-vb="empty"] #topCards > table.skeleton { displ
 .whentogo tr.best { background: var(--green-bg); }
 .whentogo .fvband { min-width: 0; padding: 1px 7px; font-size: 11.5px; margin-left: 2px; }
 .wtgnote { margin: 8px 0 0; font-size: 12.5px; color: var(--gray); }
-@media (min-width: 900px) { #when-to-go { grid-row: 4; grid-column: 1 / -1; } }
 /* A phone stacks each cell's second unit (°F, rainy days, the fare's band)
-   under the first, so the six columns fit 360px instead of scrolling. */
-@media (max-width: 560px) {
+   under the first, so the six columns fit 360px instead of scrolling; from
+   900px the same, so the opened table fits the left column (465px at 1000). */
+@media (max-width: 560px), (min-width: 900px) {
   .whentogo th, .whentogo td { padding: 6px 5px; }
   .whentogo .wtg2 { display: block; font-size: 11.5px; color: var(--gray); white-space: nowrap; }
   .whentogo .wtg2 .fvband { margin: 2px 0 0; }
@@ -1776,15 +2254,14 @@ html[data-theme="dark"] { --doodle: 0.10; }
     --doodle: 0.10;
   }
 }
-html[data-theme="dark"] .countrycard .ccfacts { color: var(--ink); }
 html[data-theme="dark"] .status.err { background: #3a151c; }
 html[data-theme="dark"] .chip2.rm:hover { background: #3a151c; }
-html[data-theme="dark"] .chip2.rm.w { background: #16304a; color: #7fb3e6; }
+html[data-theme="dark"] .chip2.rm.w { background: #3b2210; color: #fdba74; }
 html[data-theme="dark"] .visited-tag { background: #4a5158; }
 html[data-theme="dark"] .map svg path { stroke: var(--card); }
 html[data-theme="dark"] .map svg path.been { fill: #34d27b; }
-html[data-theme="dark"] .map svg path.want { fill: #4f9bf0; }
-html[data-theme="dark"] .map svg path.both { stroke: #4f9bf0; }
+html[data-theme="dark"] .map svg path.want { fill: #fb923c; }
+html[data-theme="dark"] .map svg path.both { stroke: #fb923c; }
 /* Unmarked countries on the travel map: the light-theme grey stayed in dark
    mode, where "been" (#34d27b) was 1.5:1 against it and the whole map glared.
    The fill is set inline by renderVisited (dotFor compares against that
@@ -1806,8 +2283,35 @@ html[data-theme="dark"] .bars .col.best .fill { outline-color: var(--gray); }
 .vrow { margin-top: 10px; }
 /* The map and its "Save this map" button (.vsave, below) in one box: the
    button's corner is measured from the map's, and the box is the grid cell. */
-.vmapwrap { position: relative; }
+.vmapwrap { position: relative; container-type: inline-size; }
 .vmapwrap > .map { margin-top: 0; }
+/* 🌍 Globe view (html[data-wlv], set before first paint from wg_wlview by
+   index.html's head script, then by the switch): a near-square box, as tall
+   as the map is wide up to 480px (100cqw = .vmapwrap's width; 360px where
+   container units are missing), so a remembered Globe choice paints at its
+   final height and only the reader's own press moves what is below. Full
+   screen sizes it by the stage. The flat map's svg stays in the DOM (drawMap
+   owns it) but hidden; ＋/－ mean nothing on a globe, even in full screen.
+   The box wears the flat map's own background (it came from the svg), so it
+   reads as the map box before the globe draws into it. touch-action pan-y:
+   a vertical swipe on the globe scrolls the page and only a sideways one
+   turns it; pinch-zoom: two fingers zoom the page, as over the flat map. On
+   the host, !important: attachMapZoom sets an inline none while the flat map
+   is zoomed (a continent chip) and in full screen, and a child can't loosen
+   its ancestor's touch-action. A phone held sideways: never taller than the
+   screen less 40px (svh: fixed per orientation, so still its final height at
+   first paint), so the whole disc fits. */
+html[data-wlv="globe"] #visitedMap { aspect-ratio: auto; height: 360px; height: min(100cqw, 480px, calc(100svh - 40px));
+  background: var(--mapbg); border-radius: 8px; touch-action: pan-y pinch-zoom !important; }
+html[data-wlv="globe"] .mapfs #visitedMap { height: auto; }
+html[data-wlv="globe"] #visitedMap > svg { display: none; }
+html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"], html[data-wlv="globe"] #visitedMap .mapzoom [data-z="out"] { display: none; }
+/* The globe (app.js wlgShow) over the whole box, Globe view only; ⌂/⛶ and the
+   switch (z-index 5) sit above it. */
+.wlglobe { display: none; position: absolute; inset: 0; cursor: grab; }
+html[data-wlv="globe"] .wlglobe { display: block; }
+.wlglobe.wlgdragging { cursor: grabbing; }
+.wlglobe canvas { display: block; width: 100%; height: 100%; }
 @media (min-width: 900px) {
   .vrow { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 18px; align-items: start; }
   .vrow > .visitedstats { margin-top: 0; }
@@ -2024,7 +2528,10 @@ button.chip2 { border: 0; }
   .lbl-tab-sm { display: inline; }
 }
 
-@media (max-width: 560px) { .actthumb { width: 68px; height: 50px; } }
+@media (max-width: 560px) {
+  .actthumb { width: 68px; height: 50px; }
+  .actthumbslot { width: 68px; height: 50px; }
+}
 
 @media (max-width: 760px) {
   .toprow { grid-template-columns: 1fr; }
@@ -2226,7 +2733,7 @@ button.chip2 { border: 0; }
      ~314, which clears 360 and 375 with room. Below ~340 they still take two
      rows, which is fine; nothing is hidden. */
   #tab-guide .guidejump { gap: 6px; }
-  #tab-guide .guidejump > * { white-space: nowrap; font-size: 12px; padding: 6px 7px; }
+  #tab-guide .guidejump > *, #tab-guide .monthfold > summary { white-space: nowrap; font-size: 12px; padding: 6px 7px; }
 }
 
 
@@ -2341,6 +2848,38 @@ button.chip2 { border: 0; }
 /* Fare-by-month strip (guide + trip). Same visual grammar as the season
    strip: cells across a year, colour carries the answer, tips carry numbers. */
 .guidefares { display: block; margin: 14px 0 4px; }
+/* [hidden] has to say so here, as for .guidecost: the display above outranks
+   the browser's own [hidden] rule. A strip renderGuideFares hid stayed on the
+   page once the column settled: the last guide's (Japan's "United States →
+   Japan" on Croatia's page after picking Croatia), or an empty block whose
+   14px margin came back as .loading went, dropping all under the column 4px
+   about 2.9 s into a slow load. The FX line likewise. */
+.guidefares[hidden], .guidefx[hidden] { display: none; }
+/* Where a strip's room was held (data-fm) and the strip didn't come, the
+   settled FX line keeps the strip's 14px gap, not its own 10: given back as
+   the column settled (a German reader whose fares the server hadn't cached
+   yet), the room's 196px went and the column rose 4px in the same frame, and
+   Chrome scored both. Only there: with no room held the line keeps its 10px
+   from the first paint on, as any 14 while loading made its own held room
+   4px taller and the fall where it never came 4px longer. data-fm changes
+   only while .loading is on. ~, not +: _GUIDE_HOLD's <script> can sit
+   between them. */
+#tab-guide[data-fm] .farecol:not(.loading) > #guideFares[hidden] ~ #guideFx { margin-top: 14px; }
+/* Below 900px the fare column is a plain block (its wrapper is no box there)
+   and the top margin of whichever block came first in it went through it:
+   the column started 14px under the block above with the strip first, 10
+   with the FX line first. A held strip given up while the column still
+   loaded (data-fm dropped for a first German reader after a restart, the
+   strip not served yet) so took the held column and the stays 4px up on
+   screen (Japan at 390, scrolled 2000: 0.0015). Kept inside it, as from
+   900px where it is a flex item, the column starts right under the block
+   above whatever comes first, and its blocks sit where they did. Their 4px
+   bottom margins go: inside, they would add to the rule's 18 under it
+   (between the two, the FX line's 10 was the gap anyway). */
+@media (max-width: 899px) {
+  .farecol { display: flow-root; }
+  .farecol > :is(#guideFares, #guideFx) { margin-bottom: 0; }
+}
 .fareshead { display: block; font-size: 13.5px; font-weight: 700; margin-bottom: 6px; }
 /* Under the bars, the chart's one booking link (renderGuideFares'
    guideFareLink, guide_lines.fares): one line, held empty where there is no
@@ -3069,9 +3608,10 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
    the picker wraps or not from the first frame as it will after. On a phone
    the block always fills the row (the grades wrap to two lines), so the
    picker always starts on its own row. Not on a Level 4 guide (data-level,
-   from the server): its line is a lone "—", and held at 440px the picker
+   from the server): its line was a lone "—", and held at 440px the picker
    sat under the title and then rose beside it, taking the hero and grid up
-   49px (CLS 0.32 at 768-785). */
+   49px (CLS 0.32 at 768-785). It is the red Level 4 badge and the days now
+   (380-421px drawn from 900px, under the 440 a graded line is held at). */
 @media (min-width: 561px) { #tab-guide:not([data-level="4"]) #guideGrades:empty { min-width: 440px; } }
 /* Below 820px the title takes its own row and the picker sits under it, always.
    Beside it or not used to depend on the grades line's width: held at 440px
@@ -3131,7 +3671,26 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
 #bestDetail.loading { min-height: 222px; }
 #tab-guide[data-hz="1"] #bestDetail.loading { min-height: 247px; }
 #tab-guide[data-hz="2"] #bestDetail.loading { min-height: 272px; }
-#guideStay:empty { min-height: 115px; }
+/* The stays' medians of the 162 guides that have them (2026-11, buttons
+   naming their spot): 115 at 768, two rows of buttons on a phone (199), and
+   from 900px Booking.com and Vrbo above Hostelworld for most (160). Where
+   a spot has a Hostelworld city page its button starts from a fixed width
+   (.stayhw), which adds a row in three bands; renderGuideStay marks those
+   countries before the files land (data-hw, from app.js HW_ANY), and they
+   are held at their own medians (below): beside Vrbo ("vrbo", 76 guides)
+   245 on a phone up to 442px and 160 from 561 to 651px; without it
+   ("solo", 43) 199 from 900 to 922px. Their third band, 435 to 523px
+   without Vrbo, keeps the phone's 199: their median there (199 to 470px,
+   then 160) is nearer it than main's (154, then 115) was. Each hold here
+   adds the globe's box and its gap (.stayglobe, round 17): 250 on a phone,
+   310 from 561px. */
+#guideStay:empty { min-height: 425px; }
+@media (min-width: 561px) and (max-width: 651px) {
+  #guideStay[data-hw="vrbo"]:empty { min-height: 470px; }
+}
+@media (min-width: 900px) and (max-width: 922px) {
+  #guideStay[data-hw="solo"]:empty { min-height: 509px; }
+}
 #guideInsurance:empty { min-height: 67px; }
 @media (max-width: 560px) {
   #guideVisa:empty { min-height: 59px; }
@@ -3140,8 +3699,11 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
   #bestDetail.loading { min-height: 302px; }
   #tab-guide[data-hz="1"] #bestDetail.loading { min-height: 328px; }
   #tab-guide[data-hz="2"] #bestDetail.loading { min-height: 353px; }
-  #guideStay:empty { min-height: 154px; }
+  #guideStay:empty { min-height: 449px; }
   #guideInsurance:empty { min-height: 84px; }
+}
+@media (max-width: 442px) {
+  #guideStay[data-hw="vrbo"]:empty { min-height: 495px; }
 }
 /* The fare column's blocks (fares by month, FX) fill from two fetches in
    either order, and the fares strip, arriving last, sat on top and pushed
@@ -3169,37 +3731,83 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
   .farecol.loading > #guideFares[hidden] { min-height: 186px; }
   .farecol.loading > #guideFx[hidden] { min-height: 86px; }
 }
-@media (min-width: 900px) and (max-width: 1149px) {
-  .farecol.loading > #guideFx[hidden] { min-height: 86px; }
-}
-/* From 900px they pair up in rows (index.html .guidegrid), and only a row's
-   height moves what is under it: visa | AI, advisory | stays + insurance,
-   chart | fare column. The advisory is held at its row's usual height (the
-   stays and insurance set it unless the advisory runs longer), and the
-   half-width column wraps more below ~1150px: the visa line takes two lines
-   up to ~1060, the stays up to ~1000, the insurance note up to ~1150. */
+/* From 900px the fare column sits in the right-hand column over What's in
+   season (index.html .guidegrid): what it holds sets where that block
+   starts. The FX line arrives last, from its own fetch, and
+   in the half-width column its heading takes two lines (86px) on nearly
+   every guide up to ~1150px (170 of the 174 that draw it at 1000) and on
+   about half of them above it (98 at 1280), one line (68) on the rest: no
+   hold fits both, and held at either one what was under it moved 18px on
+   the others as it landed. So from 900px the line is
+   86px held AND drawn, a one-line heading leaving 18px under its sparkline.
+   (A block that never comes takes no room once the column has settled at
+   every width: .guidefares[hidden], .guidefx[hidden] above.) Below 900px the
+   column sits between the chart and the stays as before, and is left as it
+   was. */
 @media (min-width: 900px) {
-  #guideSafety:is(:empty, .filling) { min-height: 228px; }
-  #tab-guide[data-hz="1"] #bestDetail.loading { min-height: 266px; }
-  #tab-guide[data-hz="2"] #bestDetail.loading { min-height: 290px; }
+  .farecol.loading > #guideFx[hidden] { min-height: 86px; }
+  .farecol > #guideFx:not([hidden]) { min-height: 86px; }
+}
+/* From 900px each column stacks on its own (index.html .guidegrid): a held
+   block moves only what is under it in its column — the visa line the
+   advisory, the chart and the fold, the advisory the chart and the fold,
+   the stays the fares and What's in season. (The trip and AI buttons
+   left the column for the "Things to do in X" heading line, round 15: the
+   column is as wide, so the medians below stand, re-measured 2026-11-28.)
+   So each is held at its own median in the half-width column (a US reader's
+   drawn blocks on all 190 guides, 2026-11-27, at 1280 and 1000; at 1280 the
+   chart's are the base rules above, 222, 247 and 272). As rows the advisory
+   was held at its row's height instead (the stays and insurance beside it
+   set that unless it ran longer): 228 and 284px for a Level 2 advisory whose
+   own medians are 186 and 208. The half-width column wraps more below
+   ~1150px: the visa line takes two lines up to ~1060, the insurance note up
+   to ~1150 (the stays' buttons take two rows from 900px wherever Vrbo has
+   one, at every width). */
+@media (min-width: 900px) {
+  #guideSafety:is(:empty, .filling) { min-height: 186px; }
 }
 @media (min-width: 900px) and (max-width: 1149px) {
   #guideInsurance:empty { min-height: 84px; }
-  #guideSafety:is(:empty, .filling) { min-height: 284px; }
+  #guideSafety:is(:empty, .filling) { min-height: 208px; }
   #bestDetail.loading { min-height: 241px; }
+  #tab-guide[data-hz="1"] #bestDetail.loading { min-height: 283px; }
+  #tab-guide[data-hz="2"] #bestDetail.loading { min-height: 299px; }
 }
 @media (min-width: 900px) and (max-width: 1059px) {
   #guideVisa:empty { min-height: 60px; }
 }
-@media (min-width: 900px) and (max-width: 999px) {
-  #guideStay:empty { min-height: 154px; }
+@media (min-width: 900px) {
+  #guideStay:empty { min-height: 470px; }
+}
+/* Another country's stays drawn in-app while a government's list is still on
+   its way (app.js stayGlobeWanted: data-sg="0") get no globe box, as the
+   server's own stand-in then (guide_sizers.stay(globe=False)): if a list
+   rules the country out the block drops no more than before the globe
+   (0.28 vs 0.59 at 390 for a switch to Saudi Arabia). So its hold is the one
+   from before the box. After every hold above: same specificity as the
+   data-hw ones, so later wins; with data-hw too it is more specific. */
+#guideStay[data-sg="0"]:empty { min-height: 115px; }
+@media (max-width: 560px) {
+  #guideStay[data-sg="0"]:empty { min-height: 199px; }
+}
+@media (max-width: 442px) {
+  #guideStay[data-sg="0"][data-hw="vrbo"]:empty { min-height: 245px; }
+}
+@media (min-width: 561px) and (max-width: 651px) {
+  #guideStay[data-sg="0"][data-hw="vrbo"]:empty { min-height: 160px; }
+}
+@media (min-width: 900px) {
+  #guideStay[data-sg="0"]:empty { min-height: 160px; }
+}
+@media (min-width: 900px) and (max-width: 922px) {
+  #guideStay[data-sg="0"][data-hw="solo"]:empty { min-height: 199px; }
 }
 /* The advisory block runs with its level (data-level, the server's snapshot
    of it): at Level 1 it is mostly the badge and its links (133px at 768, 211
-   on a phone, and from 900px shorter than the stays beside it, which then
-   set the row), at Level 3 it quotes the government's reasons (317, 557, and
-   346-374 beside the stays). Held at Level 2's for all, it was 47-65px too
-   tall for Japan or Iceland. A Level 1 visa line is longer on a phone (78). */
+   on a phone, 145 and 166 in the column at 1280 and 1000), at Level 3 it
+   quotes the government's reasons (317, 557, 323 and 342). Held at Level 2's
+   for all, it was 47-65px too tall for Japan or Iceland. A Level 1 visa line
+   is longer on a phone (78). */
 @media (max-width: 899px) {
   #tab-guide[data-level="1"] #guideSafety:is(:empty, .filling) { min-height: 133px; }
   #tab-guide[data-level="3"] #guideSafety:is(:empty, .filling) { min-height: 317px; }
@@ -3210,11 +3818,12 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
   #tab-guide[data-level="3"] #guideSafety:is(:empty, .filling) { min-height: 557px; }
 }
 @media (min-width: 900px) {
-  #tab-guide[data-level="1"] #guideSafety:is(:empty, .filling) { min-height: 140px; }
-  #tab-guide[data-level="3"] #guideSafety:is(:empty, .filling) { min-height: 374px; }
+  #tab-guide[data-level="1"] #guideSafety:is(:empty, .filling) { min-height: 145px; }
+  #tab-guide[data-level="3"] #guideSafety:is(:empty, .filling) { min-height: 323px; }
 }
 @media (min-width: 900px) and (max-width: 1149px) {
-  #tab-guide[data-level="3"] #guideSafety:is(:empty, .filling) { min-height: 346px; }
+  #tab-guide[data-level="1"] #guideSafety:is(:empty, .filling) { min-height: 166px; }
+  #tab-guide[data-level="3"] #guideSafety:is(:empty, .filling) { min-height: 342px; }
 }
 /* A Level 4 guide (data-level="4", from the server) is another page below the
    grades: no stays or insurance under "do not travel" (held anyway, they
@@ -3226,18 +3835,22 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
    its places is outside the zones Canada says to avoid (Ethiopia). */
 #tab-guide[data-nostay] #guideStay:empty { display: none; }
 /* …and no "Where to stay" jump chip pointing at it (it scrolled to the
-   newsletter box on Syria, Yemen, Antarctica). */
-#tab-guide[data-nostay] .guidejump [data-go="guideStay"] { display: none; }
+   newsletter box on Syria, Yemen, Antarctica): with only "When to go" left,
+   no jump bar at all (a lone chip under "Things to do in X" on 28 guides,
+   the 24 Level 4 ones among them). The server marks its own guide before
+   the first paint, and app.js keeps that mark for it (renderGuideStay), so
+   the bar is there or not from the first frame. */
+#tab-guide[data-nostay] .guidejump { display: none; }
 #tab-guide[data-level="4"] #guideSafety:is(:empty, .filling) { min-height: 243px; }
 @media (max-width: 560px) {
   #tab-guide[data-level="4"] #guideVisa:empty { min-height: 78px; }
   #tab-guide[data-level="4"] #guideSafety:is(:empty, .filling) { min-height: 384px; }
 }
 @media (min-width: 900px) {
-  #tab-guide[data-level="4"] #guideSafety:is(:empty, .filling) { min-height: 276px; }
+  #tab-guide[data-level="4"] #guideSafety:is(:empty, .filling) { min-height: 269px; }
 }
 @media (min-width: 900px) and (max-width: 1149px) {
-  #tab-guide[data-level="4"] #guideSafety:is(:empty, .filling) { min-height: 288px; }
+  #tab-guide[data-level="4"] #guideSafety:is(:empty, .filling) { min-height: 293px; }
   #tab-guide[data-level="4"]:not([data-hz]) #bestDetail.loading { min-height: 258px; }
 }
 

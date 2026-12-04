@@ -69,6 +69,10 @@
     // came and took Hidden gems and the map row with it (CLS 0.057 at 768).
     try{var pc=q.get("pc")||localStorage.getItem("fx_pickcount");
       if(pc==="10"||pc==="20")document.documentElement.setAttribute("data-pc",pc);}catch(e){}
+    // The Wander List's remembered 🌍 Globe view: its near-square box (styles.css
+    // html[data-wlv]) from first paint, so a returning Globe visitor never sees
+    // the map box grow. Only the exact "globe"; anything else is Map, the default.
+    try{if(localStorage.getItem("wg_wlview")==="globe")document.documentElement.setAttribute("data-wlv","globe")}catch(e){}
     // The header buttons app.js reveals, decided now so the header is its
     // final height at first paint (each late button re-wrapped the title and
     // moved the whole tab below: +62px at 768-895). A signed-in visitor's
@@ -167,7 +171,7 @@
       <div class="charthead">
         <div>
           <h2>Where should you go?</h2>
-          <p class="chartsub">Graded like a report card — tap a row for the full guide.</p>
+          <p class="chartsub">Graded like a report card — tap a row for a quick look.</p>
         </div>
         <div class="herobtns">
           <!-- Guided entry: a tester froze at the filter row because filters
@@ -513,22 +517,46 @@
       <!-- Loading from the first frame: the hero's 300px is reserved before
            app.js runs (renderGuideHero keeps or clears the class). -->
       <div id="guideHero" class="guidehero loading"></div>
+      <!-- Things to do right under the photos (Doug, 2026-11-27): a reader
+           first decides whether they want to go, and the photos and these
+           give the country's feel; the logistics come after. Up here what it
+           gains as it fills moves the whole guide under it, so on
+           /guide/<slug> the server writes its invisible stand-in (GUIDE_ACTS,
+           fxtracker/guide_sizers.acts) and each row's photo has a fixed slot:
+           it is its own height from the first paint.
+           The trip and AI buttons come with it (.actwrap): after the list on
+           a phone (see the things, then add the country), and from 900px at
+           the right end of the "Things to do in X" heading line (styles.css),
+           with their own stand-in (GUIDE_AI, guide_sizers.ai). -->
+      <div class="actwrap">
+        <div id="actDetail" class="bestdetail">{{GUIDE_ACTS}}</div>{{ACTS_VISITED}}
+        <div id="guideAI" class="guideai">{{GUIDE_AI}}</div>
+      </div>
+      <!-- No "What to do" jump: it is right above. -->
       <nav class="guidejump" aria-label="jump to a guide section">
         <button type="button" data-go="bestDetail">🌤️ When to go</button>
         <button type="button" data-go="guideStay">🏨 Where to stay</button>
-        <button type="button" data-go="actDetail">🎒 What to do</button>
       </nav>
-      <!-- Two columns from 900px up (styles.css .guidegrid): visa + safety +
-           weather chart on the left, trip/AI + stays + fares + FX on the right.
-           Each block used to sit alone on a 1158px row with two thirds of it
-           empty. The DOM order is the phone order and is unchanged — below
-           900px this wrapper is a plain block. The two column-pair wrappers
-           (staycol, farecol) exist only so that a pair is ONE grid cell:
-           spanning a tall left-hand block across two rows would have spread its
-           height between them and opened a gap between stays and insurance. -->
+      <!-- Two columns from 900px up (styles.css .guidegrid), each stacking on
+           its own: visa, safety, weather chart and the month table folded
+           under its button (GUIDE_MONTHS) on the left; stays + insurance,
+           fares + FX and what's in season on the right. They used to be
+           three shared rows (visa | AI, safety | stays, chart | fares), each
+           as tall as its taller side, and a long advisory (Egypt's three
+           "avoid" areas) left
+           a blank band under the stays. The DOM order is the phone order and a
+           screen reader's: the two column wrappers only group neighbours
+           that already sit together in it (.lcol: visa, safety; .gcol: fares,
+           rule, stays, with what's in season right before the fares) and
+           are display:contents below 900px, so a phone lays out exactly the
+           boxes it would without them. The pair wrappers
+           (staycol, farecol) keep each pair one box: stays + insurance, and
+           fares + FX. -->
       <div class="guidegrid">
-        <!-- Visa, safety, the AI block, the weather chart, the stays and the
-             insurance line are filled by app.js: arriving one by one, they
+        <div class="lcol">
+        <!-- Visa, safety, the weather chart, what's in season (it is about
+             timing), the stays and the insurance line are filled by app.js:
+             arriving one by one, they
              pushed everything under them down 600px in one frame on a tablet
              (CLS 0.45). On /guide/<slug> the server writes each one's
              invisible stand-in (the GUIDE_* tokens, fxtracker/guide_sizers.py), so
@@ -536,13 +564,21 @@
              empty (the chart as .loading) and are held at their usual
              heights (styles.css). Safety is not [hidden] here for the same
              reason; renderGuideSafety hides it when there is no advisory. -->
-        <div id="guideVisa" class="guidevisa">{{GUIDE_VISA}}</div>
+        <div id="guideVisa" class="guidevisa">{{GUIDE_VISA}}</div>{{GUIDE_VISA_ALT}}
         <div id="guideSafety" class="guidevisa">{{GUIDE_SAFETY}}</div>
-        <div id="guideAI" class="guideai">{{GUIDE_AI}}</div>
+        </div>
         <div id="bestDetail" class="bestdetail{{CHART_LOADING}}">{{GUIDE_CHART}}</div>{{GUIDE_MONTHS}}
+        <div class="gcol">
+        <!-- What's in season: a phone reads it after the month table and
+             before the fares (this wrapper is no box there); from 900px it
+             ends the right column, under the fares and FX (Doug, 2026-11-28:
+             the right column was the shorter on every guide). -->
+        <div id="guideSeason" class="guideseason">{{GUIDE_SEASON}}</div>
         <!-- .loading: its blocks hold their places until renderGuide's two
-             fills have settled (styles.css). -->
-        <div class="farecol loading">
+             fills have settled (styles.css). FM_PICK: the strip's room for
+             the reader's From, set before the column is parsed (server.py
+             _FM_PICK; on a guide where another origin's strip differs). -->
+        {{FM_PICK}}<div class="farecol loading">
           <!-- Fare-by-month strip: the flights answer to "when should I go".
                Static host (CLS rule); renderGuideFares fills or leaves hidden. -->
           <div id="guideFares" class="guidefares"{{FARES_HIDDEN}}>{{GUIDE_FARES}}</div>{{GUIDE_HOLD}}
@@ -561,9 +597,12 @@
           <div id="guideStay" class="guidestay">{{GUIDE_STAY}}</div>
           <div id="guideInsurance" class="afflink">{{GUIDE_INSURANCE}}</div>
         </div>
+        </div>
       </div>
+      <!-- The rule stays after the grid: from 900px styles.css shows the
+           grid's blocks once anything follows it (.guidegrid:not(:has(+ *))),
+           and the crawler block below goes on hydration. -->
       <hr class="softrule">
-      <div id="actDetail" class="bestdetail"></div>
       <!-- Server-rendered guide content for crawlers and readers without JS.
            Last in the card, not above the hero: app.js removes it on hydration,
            and above it that removal pulled the whole page up 365px on desktop
@@ -600,20 +639,35 @@
           b.querySelector(".tripstart").insertAdjacentHTML("beforeend",'<button type="button" class="tripseed" id="tripSeed">★ Use my wishlist</button>');}catch(e){}return;}
         // One row as renderTripBook draws it before its fares land: name,
         // weather pill, the strip's fixed slot, Stays and Things to do, ×.
-        var row='<div class="tbrow"><span class="tbn"><a class="tbdest">🇵🇹 Portugal</a></span><span class="tbwx"><span class="gr">A</span></span>'
-          +'<span class="tbfare"><span class="farestrip empty"></span></span><span class="tblinks"><a class="triplink">🏨 Stays ↗</a>'
-          +'<a class="triplink">🎟️ Things to do ↗</a></span><button type="button" class="tbx">×</button></div>',rows="";
-        for(var i=0;i<n;i++)rows+=row;
+        // The fare cell's note too, as renderTripBook holds it ("Mar USD 600
+        // · low Aug USD 605" with a trip month, "low Aug ..." flexible; the
+        // "low" part hidden on phones as the real one's is).
+        // The route's parts too (round 16): with 2+ countries the order
+        // switch (and "Your order" with ↺ Recommended when a drag or a shared
+        // link put the trip in the reader's own order) and a drag handle and
+        // stop number per row; a leg line before, between and after the
+        // rows; the totals; the route's globe box (above the list, beside
+        // it from 901px: styles.css sizes it).
+        var multi=n>1,mine=false,mset=true;
+        try{mset=localStorage.getItem("fx_tripmonth")!=="0";}catch(e){}
+        try{mine=!!new URLSearchParams(location.search).get("tp")||localStorage.getItem("fx_tripsort")==="mine";}catch(e){}
+        var leg='<div class="tbleg"><span>✈️ …</span></div>';
+        var row='<div class="tbrow"><span class="tbn">'+(multi?'<button type="button" class="tbdrag"></button><span class="tbno">1</span>':'')+'<a class="tbdest">🇵🇹 Portugal</a></span><span class="tbwx"><span class="gr">A</span></span>'
+          +'<span class="tbfare"><span class="farestrip empty"></span><span class="tbfarenote">'+(mset?'<b>Mar</b> USD 600':'')+'<span class="tblow">'+(mset?' · ':'')+'low Aug USD 605</span></span></span><span class="tblinks"><a class="triplink">🏨 Stays ↗</a>'
+          +'<a class="triplink">🎟️ Things to do ↗</a></span><button type="button" class="tbx">×</button></div>',rows=leg;
+        for(var i=0;i<n;i++)rows+=row+leg;
+        var sort=multi?'<div class="tripsort"><div class="windowtoggle"><button type="button"'+(mine?'':' class="active"')+'>Best overall</button><button type="button">Cheapest</button><button type="button">Quickest</button></div>'
+          +(mine?'<span class="tsmine">Your order</span><button type="button" class="tsrec">↺ Recommended</button>':'')+'<span class="muted">ⓘ</span></div>':'';
         b.innerHTML='<div aria-hidden="true" style="visibility:hidden"><div class="triphead"><label class="tripdays">for <input type="number" value="14"> days</label>'
           +'<label class="tripmonth">in <select><option>I\'m flexible</option><option>September</option></select></label></div>'
-          +'<div class="tripbook"><div class="tbrow tbhdr"><span class="tbn">'+n+' countries</span><span class="tbwx">🌤️</span>'
+          +'<div class="triproute"><div class="tripglobe"></div><div class="tripbook">'+sort+'<div class="tbrow tbhdr"><span class="tbn">'+n+' countries</span><span class="tbwx">🌤️</span>'
           +'<span class="tbfare">✈️<span class="thw"> Fares by month</span><span class="muted"> ⓘ</span></span><span class="tbacts"><button type="button" class="tripseed">Clear</button></span></div>'
-          +rows+'<div class="tbrow tbins"><span class="tbn">🧳 The whole trip</span><span class="tblinks"><a class="triplink">Travel insurance (EKTA) ↗</a></span></div>'
-          +'<p class="affnote">These earn us a commission at no extra cost to you — it’s what keeps the site free.</p></div></div>';})();</script>
+          +rows+'<div class="tbtotal"><span>…</span></div><div class="tbrow tbins"><span class="tbn">🧳 The whole trip</span><span class="tblinks"><a class="triplink">Travel insurance (EKTA) ↗</a></span></div>'
+          +'<p class="affnote">These earn us a commission at no extra cost to you — it’s what keeps the site free.</p></div></div></div>';})();</script>
       <div class="aibar">
         <button id="tripPlanBtn" class="aibtn" type="button" title="Build a planning prompt for these countries">✨ Plan this trip with AI →</button>
         <!-- The hint sentence repeated its own ⓘ tip; the ⓘ alone carries it. -->
-        <span class="aihint"><span class="muted" data-tip="Builds a realistic route from your shortlist and says plainly what doesn't fit in your days. Choose “I'm flexible” and it picks the best month too. Opens in ChatGPT, Claude, Grok or Perplexity." title="">ⓘ</span></span>
+        <span class="aihint"><span class="muted" data-tip="Plans your trip in the order shown above, which the AI keeps unless ground travel, borders or the seasons argue for another, and says plainly what doesn't fit in your days. Choose “I'm flexible” and it picks the best month too. Opens in ChatGPT, Gemini, Claude, Grok or Perplexity." title="">ⓘ</span></span>
       </div>
       <div id="tripPanel" class="aipanel" hidden></div>
     </div>

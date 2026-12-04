@@ -10,6 +10,8 @@ Endpoints:
   GET  /api/config      current settings
   POST /api/config      update settings (JSON body)
   POST /api/check       run the alert check now, return what it found
+  POST /api/count       one anonymous daily count: globe_open | globe_image (fxtracker/usecount.py)
+  GET  /api/count       those counts, the last 30 days (unlinked; scripts/dev/globe_counts_report.py)
 """
 
 import _thread
@@ -37,8 +39,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from fxtracker import (
     accounts, advhistory, advisories, build_dataset, build_pl_history, build_ppp, flights,
-    flightvalue, guide_facts, guide_lines, guide_sizers, health, home_picks, llms_txt, mailer, map_picks, picks, popularity, rates,
-    render_cheapest, render_guide, render_lists, render_methodology, render_privacy, store, strip_comments, watchouts
+    flightshadow, flightvalue, guide_facts, guide_lines, guide_sizers, health, home_picks, llms_txt, mailer, map_picks, picks, popularity, rates,
+    render_cheapest, render_guide, render_lists, render_methodology, render_privacy, store, strip_comments, triplegs,
+    usecount, watchouts
 )
 
 # Optional HTTP Basic Auth — enforced only when BOTH env vars are set, so local
@@ -209,9 +212,13 @@ _HTML_DEFAULTS = {
     "GUIDE_HIDDEN": " hidden",
     "GUIDE_DATA": "",
     "GUIDE_VISA": "",
+    # The visa line's stand-ins for the other passports and the script that
+    # picks the reader's (guide_sizers.visa_passports), right after #guideVisa.
+    "GUIDE_VISA_ALT": "",
     "GUIDE_CHART": "Loading…",
-    # The guide's month-by-month table (render_guide.month_table, #when-to-go),
-    # its own block right after #bestDetail. In index.html with no bytes of its
+    # The guide's month-by-month table (render_guide.month_table, #when-to-go,
+    # folded under its "📊 Month-by-month data" button, then _FOLD_OPEN), its
+    # own block right after #bestDetail. In index.html with no bytes of its
     # own, so the homepage and every guide not rolled out to stay byte-identical.
     "GUIDE_MONTHS": "",
     "CHART_LOADING": " loading",
@@ -219,6 +226,13 @@ _HTML_DEFAULTS = {
     "GUIDE_AI": "",
     "GUIDE_STAY": "",
     "GUIDE_INSURANCE": "",
+    # "Things to do in X" right under the photos (guide_sizers.acts), then
+    # the script that gives its heading a visited reader's tag (_ACTS_VISITED).
+    "GUIDE_ACTS": "",
+    "ACTS_VISITED": "",
+    # "What's in season" (guide_sizers.season), for the month a first visit
+    # plans for: after the month table on a phone, under the fares from 900px.
+    "GUIDE_SEASON": "",
     "VALUE_ACTIVE": ' class="active"',
     "GUIDE_ACTIVE": "",
     "JSONLD": _WEBSITE_JSONLD,
@@ -309,6 +323,10 @@ _HTML_DEFAULTS = {
     # A guide's 💰 local-prices line under its grades (guide_lines.cost,
     # _guide_cost); hidden and empty, as index.html had it, elsewhere.
     "COST_ATTRS": " hidden", "GUIDE_COST": "", "COST_HOLD": "",
+    # The script that sets a guide's fares-strip room for the reader's From
+    # before first paint (_FM_PICK), only where another origin's strip
+    # differs from the page's mark; nothing elsewhere.
+    "FM_PICK": "",
 }
 _html_tpl = None
 
@@ -539,6 +557,17 @@ _SITE = "https://wandergrade.com"   # canonical origin for sitemap URLs
 
 _dataset_cache = {"at": 0, "payload": None, "csv": None, "retry_at": 0, "error": ""}
 _DATASET_TTL = 3600
+# The rebuild in flight, if any (a threading.Event, set when it lands or
+# fails): one at a time, shared by every request that finds the copy expired
+# meanwhile (_dataset).
+_dataset_flight = [None]
+_dataset_flight_lock = threading.Lock()
+# Seconds a request waits on another's rebuild before rebuilding itself, as
+# every request did before. Above a rebuild's worst case on a failing
+# upstream, as ADV_FLIGHT_WAIT is: build_dataset.build makes three rates
+# fetches one after another (rates.compute_favorability), each 3 tries of
+# rates.TIMEOUT (20 s) plus 1.5 + 3 s of backoff, so 3 x 64.5 = 193.5 s.
+DATASET_FLIGHT_WAIT = 240
 
 
 def _dataset():
@@ -551,24 +580,58 @@ def _dataset():
     one): /data reads the dataset three times per view, and with the rates
     down each read rebuilt, fetching with its retries and, on a page slot,
     queueing for the slot again after each.
+
+    One rebuild at a time: a request that finds one in flight waits for it
+    (holding no page slot, _idle_wait) and gets what it made, the new copy,
+    or the stale copy or the error inside the backoff it set. When the hourly
+    copy expired, every /data view and CSV/JSON download that came in during
+    the rebuild used to rebuild too, side by side, each its own rates fetch.
     """
-    now = time.time()
-    if _dataset_cache["payload"] is None or now - _dataset_cache["at"] > _DATASET_TTL:
+    while True:
+        now = time.time()
+        if _dataset_cache["payload"] is not None and now - _dataset_cache["at"] <= _DATASET_TTL:
+            return _dataset_cache
         if now < _dataset_cache.get("retry_at", 0):
             if _dataset_cache["payload"] is None:
                 raise RuntimeError(_dataset_cache.get("error") or "dataset rebuild failed")
             return _dataset_cache
+        with _dataset_flight_lock:
+            flight = _dataset_flight[0]
+            lead = flight is None
+            if lead:
+                flight = _dataset_flight[0] = threading.Event()
+        if lead:
+            break
+        if not _idle_wait(flight, DATASET_FLIGHT_WAIT):
+            # Stuck on the network past any real rebuild: rebuild as before.
+            with _no_slot():
+                return _dataset_rebuild()
+        # Landed or failed: the loop reads what it left (the copy, or the backoff).
+    # A rates fetch: /data gives its page slot back meanwhile, and the
+    # waiters get the outcome before it queues for the slot again.
+    with _no_slot():
         try:
-            with _no_slot():   # a rates fetch: /data gives its page slot back meanwhile
-                payload = build_dataset.build(_ppp_data())
-            _dataset_cache.update(at=now, payload=payload,
-                                  csv=build_dataset.to_csv(payload), retry_at=0, error="")
-        except Exception as e:
-            have = _dataset_cache["payload"] is not None
-            _dataset_cache.update(retry_at=time.time() + (STALE_RETRY if have else FAIL_RETRY),
-                                  error=str(e))
-            if not have:
-                raise
+            return _dataset_rebuild()
+        finally:
+            with _dataset_flight_lock:
+                _dataset_flight[0] = None
+            flight.set()
+
+
+def _dataset_rebuild():
+    """Rebuild the dataset into _dataset_cache and return the cache; on a
+    failure set the backoff and return the copy in hand, or raise with none."""
+    now = time.time()
+    try:
+        payload = build_dataset.build(_ppp_data())
+        _dataset_cache.update(at=now, payload=payload,
+                              csv=build_dataset.to_csv(payload), retry_at=0, error="")
+    except Exception as e:
+        have = _dataset_cache["payload"] is not None
+        _dataset_cache.update(retry_at=time.time() + (STALE_RETRY if have else FAIL_RETRY),
+                              error=str(e))
+        if not have:
+            raise
     return _dataset_cache
 
 
@@ -1665,6 +1728,77 @@ def _render_404_page(message, suggest=None):
     return _shell_page("Not found | WanderGrade", body, _NOINDEX, credits=False)
 
 
+# The 404 page's bytes and gzip, by message and suggestion: a handful of
+# pages (one per suggestion at most) that never change while the process
+# runs, made once each. A guide miss is answered without a page slot
+# (_guide_miss), so its cost is outside the slots' bound.
+_nf_memo = {}
+_NF_MEMO_MAX = 256
+_nf_lock = threading.Lock()
+# At most one guide "Did you mean" search (difflib over every guide name)
+# per SUGGEST_EVERY seconds for a 404 answered without a slot (_suggest_ok).
+# Wall-clock seconds, so on a
+# starved CPU (Render's free tier; stall_check --on-ms 2 runs the process 2%
+# of the time) a shorter gap is a bigger share: 0.05 s let a burst that took
+# 3-4 s to drain run ~70 searches, about what its other 130 misses cost. Once
+# a second it's a few. _nf_suggest_at: when the last one started
+# (time.monotonic()).
+SUGGEST_EVERY = 1.0
+_nf_suggest_at = [float("-inf")]
+
+
+def _not_found_bytes(message, suggest, gz):
+    """(raw, gzip or None) of _render_404_page(message, suggest); gzip only
+    when `gz` (the client takes it)."""
+    key = (message, suggest)
+    hit = _nf_memo.get(key)   # one dict read, atomic: no lock for the usual case
+    if hit is None:
+        hit = [_render_404_page(message, suggest), None]
+        with _nf_lock:
+            if len(_nf_memo) >= _NF_MEMO_MAX:
+                _nf_memo.clear()
+            hit = _nf_memo.setdefault(key, hit)
+    if gz and hit[1] is None:
+        hit[1] = gzip.compress(hit[0], GZIP_LEVEL)
+    return hit[0], (hit[1] if gz else None)
+
+
+def _suggest_ok(path):
+    """True when the 404 for `path` may run its "Did you mean" search
+    (difflib, _did_you_mean). Always with slots off (tests, tools) or when
+    this request holds a slot: the slots bound those. Always for a path
+    outside /guide/ (any case, as _did_you_mean reads it): its search is over
+    a short list (the list pages, /cheapest/<month>: ~0.01-0.04 ms, less than
+    a 503), those 404s never took a slot, and they search as they always
+    did, so a scanner's /wp-login.php spends no turn and a reader's
+    /safe-and-cheep keeps its suggestion during a crawl. A /guide/ 404
+    answered without a slot (a guide miss, _guide_miss) searches every guide
+    name (~0.2-0.35 ms, most of a miss's cost) only while a slot is free and
+    at most once per SUGGEST_EVERY across all of them: misses take no slot,
+    so in a burst made of nothing but misses the slots look free. 150 typo URLs at once
+    (stall_check --on-ms 2) each ran the search and held /healthz up to
+    5.8 s, where shedding most of them 503 had held it 0.7-2.7 s; paced at
+    0.05 s, 36 searches ran while the burst drained (worst probe 4.0 s);
+    once a second, 3, and over six runs beside the shedding code the worst
+    probe was 1.2-2.4 s against its 1.5-2.8 s, at the same CPU. A lone typo
+    keeps its suggestion."""
+    slots = _page_slots
+    if slots is None or getattr(_slot_held, "slots", None) is not None:
+        return True
+    if not path.lower().startswith("/guide/"):
+        return True
+    if slots._value == 0:
+        return False
+    now = time.monotonic()
+    if now - _nf_suggest_at[0] < SUGGEST_EVERY:   # the burst's usual answer, without the lock
+        return False
+    with _nf_lock:
+        if now - _nf_suggest_at[0] < SUGGEST_EVERY:
+            return False
+        _nf_suggest_at[0] = now
+    return True
+
+
 def _render_verify_page(token):
     """The page the emailed link opens. It spends nothing: mail scanners and
     link previewers (Safe Links, Proofpoint, chat unfurlers) GET every link
@@ -1692,18 +1826,76 @@ def _fare_strip_hint(iso):
     Slovakia for a reader scrolling during a slow load; 0.002 held only
     here). Not known (no token, fares not cached yet) is no hold."""
     try:
-        if not flights.is_configured():
-            return False
-        hit = _flights_cache.get(flightvalue.DEFAULT_ORIGIN)
-        rows = (hit[1].get("countries") or []) if hit else []
-        row = next((r for r in rows if r.get("iso") == iso), None)
-        if not row:
-            return False
-        m = flights.get_country_monthly(flightvalue.DEFAULT_ORIGIN, row, lookup=flights.monthly_cached)
-        win = set(flightvalue.window_months())
-        return bool(m) and sum(1 for k in (m.get("months") or {}) if k in win) >= 3
+        return _fare_strip_known(flightvalue.DEFAULT_ORIGIN, iso) is True
     except Exception:
         return False
+
+
+def _fare_strip_known(origin, iso):
+    """Whether guide `iso`'s fares strip will draw for a reader flying from
+    `origin`, from the caches alone (never an upstream call), as
+    /api/flight-months would answer that reader: True or False where the
+    origin's cached fares and the country's cached route curves say, None
+    where they can't (no token, the origin's fares or a route's curve not
+    cached yet). No row for the country is no strip (flight-months answers
+    it empty)."""
+    if not flights.is_configured():
+        return None
+    hit = _flights_cache.get(origin)
+    if not hit:
+        return None
+    # The country's row as /api/flight-months finds it, by the first two
+    # letters of the guide's code: England, Scotland and Wales (GB-ENG,
+    # GB-SCT, GB-WLS) draw the UK's strip, and looked up whole they got no
+    # hold, the strip landing late and taking what was under it down.
+    key = (iso or "").strip().upper()[:2]
+    row = next((r for r in hit[1].get("countries") or [] if r.get("iso") == key), None)
+    if not row:
+        return False
+    m = flights.get_country_monthly(origin, row, lookup=flights.monthly_cached)
+    if m is None:
+        return None
+    win = set(flightvalue.window_months())
+    return sum(1 for k in (m.get("months") or {}) if k in win) >= 3
+
+
+def _fare_strip_others(iso, mark):
+    """The other origins the From picker offers whose strip for this guide
+    the caches know differs from the page's mark (`mark`, _fare_strip_hint:
+    the default origin's), as a data- attribute the first-paint script
+    (_FM_PICK) and app.js servedFareMark read: data-fmy=",GB,IE," (these draw
+    it where the mark holds nothing), data-fmn (these don't where it holds).
+    A British reader's strip was the US one's to hold, and on a fifth of the
+    guides Britain's fares disagree: Croatia's came 2.9 s into a slow load
+    and the stays and things to do under it dropped 186px (CLS 0.20 at 390
+    for a reader scrolled down), Sweden's was given back (0.16). An origin
+    whose fares aren't cached (nobody from there lately) isn't listed: its
+    reader keeps the mark, as before. "" when none differs."""
+    try:
+        diff = [o for o in sorted(flights.ORIGIN_HUBS)
+                if o != flightvalue.DEFAULT_ORIGIN and o in _flights_cache
+                and _fare_strip_known(o, iso) not in (None, mark)]
+    except Exception:
+        return ""
+    return ' data-%s=",%s,"' % ("fmn" if mark else "fmy", ",".join(diff)) if diff else ""
+
+
+# Before first paint, on a guide where another origin's fares strip differs
+# from the page's mark (_fare_strip_others): the reader's From (a shared link's
+# ?vo= / ?fo= where the picker offers it, else the saved one) sets the strip's
+# held room (data-fm) to theirs, before the fare column is parsed. A first
+# visit keeps the mark (its origin comes from /api/geo, after paint). ES5,
+# like index.html's other inline scripts.
+_FM_PICK = (
+    '<script>(function(){try{var g=document.getElementById("tab-guide"),y=g.getAttribute("data-fmy"),'
+    'n=g.getAttribute("data-fmn"),v=new URLSearchParams(location.search),o;v=v.get("vo")||v.get("fo");'
+    'o=","+(/^[A-Z]{2}$/.test(v||"")&&"FROMS".indexOf(","+v+",")>=0?v:localStorage.getItem("fx_origin")||"US")+",";'
+    'if(y&&y.indexOf(o)>=0)g.setAttribute("data-fm","1");if(n&&n.indexOf(o)>=0)g.removeAttribute("data-fm");'
+    '}catch(e){}})();</script>')
+
+
+def _fm_pick():
+    return _FM_PICK.replace("FROMS", "," + ",".join(sorted(flights.ORIGIN_HUBS)) + ",")
 
 
 # flightvalue.build for the default origin, as the server's pages read it:
@@ -1776,15 +1968,45 @@ def _fare_col_hints(iso):
 
 def _guide_sizers(iso, level, no_bookings=False):
     """Invisible stand-ins for the guide blocks app.js fills (the visa line,
-    the advisory, the AI buttons, the weather chart, the stays and the
-    insurance line; fxtracker/guide_sizers.py),
+    the advisory, the AI buttons, the weather chart, the stays, the
+    insurance line, the things to do and what's in season;
+    fxtracker/guide_sizers.py),
     from the data files and what the caches hold right now — never an
     upstream call. Nothing for a block whose content isn't cached yet: it
-    keeps its per-level height (styles.css). No stays where a government
-    says not to travel at all (no_bookings, _guide_no_bookings). The
-    attributes for #tab-guide go under "_ATTRS" (the per-source levels)."""
+    keeps its per-level height (styles.css). No stays, and no tours button
+    in the things to do, where a government says not to travel at all
+    (no_bookings, _guide_no_bookings). The attributes for #tab-guide go
+    under "_ATTRS" (the per-source levels)."""
     out = {}
     attrs = ""
+    # The things to do and what's in season first, each on its own: the
+    # things to do are what styles.css waits for before it shows the guide
+    # under the photos (#tab-guide:has(#actDetail:empty)), so a stand-in
+    # that failed after them (the advisory's, the stays') emptied the block
+    # and hid the whole grid, the served month table with it, from readers
+    # and crawlers without JS. Its tours button by the stays' rule, from the
+    # US list as cached (us4, below).
+    lvl0 = level == 4
+    try:
+        hit = _adv_cache.get("us")
+        it0 = {it.get("iso"): it for it in ((hit[1] if hit else None) or {}).get("items") or []
+               if it.get("iso")}.get(iso) or {}
+        lvl0 = lvl0 or int(it0.get("level") or 0) == 4
+    except Exception as e:   # a hint only: never the page
+        print("[guide-sizers] %s: %s" % (iso, e), file=sys.stderr, flush=True)
+    try:
+        out["GUIDE_ACTS"] = guide_sizers.acts(iso, render_guide.name_in_text(iso), lvl0 or no_bookings)
+        out["ACTS_VISITED"] = _ACTS_VISITED
+    except Exception as e:   # a hint only: never the page
+        print("[guide-sizers] %s acts: %s" % (iso, e), file=sys.stderr, flush=True)
+    try:
+        # For the month a first visit's page plans for (the grades line's,
+        # guide_lines.guide_month); another month changes only its tags'
+        # words, which keep one width (styles.css).
+        today = datetime(*time.gmtime()[:3]).date()
+        out["GUIDE_SEASON"] = guide_sizers.season(iso, guide_lines.guide_month(today), today)
+    except Exception as e:   # a hint only: never the page
+        print("[guide-sizers] %s season: %s" % (iso, e), file=sys.stderr, flush=True)
     try:
         out["GUIDE_VISA"] = guide_sizers.visa(iso)
         out["GUIDE_AI"] = guide_sizers.ai(iso, render_guide.name_in_text(iso))
@@ -1815,6 +2037,12 @@ def _guide_sizers(iso, level, no_bookings=False):
             if p:
                 others[src] = (p, {it.get("iso"): it for it in p.get("items") or [] if it.get("iso")})
                 attrs += ' data-lv%s="%d"' % (src, guide_sizers.level_of(iso, others[src][1]))
+        # The visa line as every other From reads it: a German passport's is a
+        # line longer than the US one above (its government's link, from that
+        # government's list as cached), and it dropped the advisory 19px when
+        # the matrix landed. Without a list, no German or Canadian stand-in.
+        out["GUIDE_VISA_ALT"] = guide_sizers.visa_passports(
+            iso, flights.ORIGIN_HUBS, {src.upper(): p.get("items") or [] for src, (p, _its) in others.items()})
         if notes is not None:
             out["GUIDE_SAFETY"] = guide_sizers.safety(
                 iso, items, (adv or {}).get("source_name"), notes, health.get_doc())
@@ -1832,7 +2060,12 @@ def _guide_sizers(iso, level, no_bookings=False):
         lvl_now = int((items.get(iso) or {}).get("level") or 0)
         us4 = level == 4 or lvl_now == 4
         if not us4 and not no_bookings:
-            out["GUIDE_STAY"] = guide_sizers.stay(iso)
+            # The globe's box only with every list in hand. While one is on
+            # its way (the first readers after a restart; the page goes out
+            # no-store, _guide_cache) the stays may yet drop (app.js none()),
+            # and a block without the box drops no more than it did before
+            # the globe; app.js draws none over this stand-in (stayGlobeWanted).
+            out["GUIDE_STAY"] = guide_sizers.stay(iso, globe=not _adv_dnt()["unknown"])
         if not us4 or any(guide_sizers.level_of(iso, its) != 4 for _p, its in others.values()):
             out["GUIDE_INSURANCE"] = guide_sizers.insurance(iso)
     except Exception as e:   # a hint only: never the page
@@ -1922,6 +2155,35 @@ _GUIDE_HOLD = (
     'var f=document.getElementById("guideFares");f.hidden=true;f.innerHTML="";}})();</script>')
 
 
+# Right after "Things to do in X" and its stand-in (guide_sizers.acts):
+# before first paint, a reader who marked the guide's country visited (the
+# map's list, fx_visited) gets the "✓ visited" tag on the stand-in's heading,
+# as app.js renderActivity draws it. Without it the drawn heading wrapped a
+# line its stand-in hadn't on 9 guides at 390 (the Dominican Republic, the
+# UAE, the UK…: 26px) and took the whole guide under it down (CLS 0.022, a
+# reader scrolled to 1000). Not for a shared map's ?v= link (app.js then
+# reads the sharer's list), nor a guide with no activity profile (app.js
+# draws no tag there). ES5, like index.html's other inline scripts.
+_ACTS_VISITED = (
+    '<script>(function(){try{var g=window.__WGGC__,h=document.querySelector("#actDetail .gsizer .gh2"),z=h&&h.closest(".gsizer");'
+    'if(!g||!z||z.getAttribute("data-for")!==g||!z.querySelector(".actlist")||new URLSearchParams(location.search).has("v"))return;'
+    'if(JSON.parse(localStorage.getItem("fx_visited")||"[]").indexOf(g)<0)return;'
+    'h.insertAdjacentHTML("beforeend",\' <span class="visited-tag">\u2713 visited</span>\');}catch(e){}})();</script>')
+
+
+# Right after the folded month table (render_guide.month_table, a closed
+# <details id="when-to-go">): before first paint, a link to it or to a month
+# row in it (/guide/x#march, the "best time to visit X" searches' jump links)
+# opens it, so the row is there for the browser to scroll to. By id (never a
+# selector built from the address); served with the table only. ES5, like
+# index.html's other inline scripts; app.js opens it for such a link
+# followed later (hashchange).
+_FOLD_OPEN = (
+    '<script>(function(){try{var f=document.getElementById("when-to-go"),'
+    'h=decodeURIComponent(location.hash.slice(1)),e=h&&document.getElementById(h);'
+    'if(f&&e&&(e===f||f.contains(e)))f.open=true;}catch(x){}})();</script>')
+
+
 def _guide_lines(iso):
     """A guide's grades line and fares strip for a first visit
     (fxtracker/guide_lines.py), as tokens, from the caches alone — the
@@ -1943,7 +2205,14 @@ def _guide_lines(iso):
         if not fares:
             return {}
         fv = _fv_build(fares)
-        row = next((r for r in fares.get("countries") or [] if r.get("iso") == iso), None)
+        # The country's row as /api/flight-months finds it, and as the strip's
+        # room is held (_fare_strip_known): by the first two letters of the
+        # code, England, Scotland and Wales on the UK's. Looked up whole they
+        # were served an empty, held room, which a reader with no curve of
+        # their own (a first visit from Britain) lost as the fare column
+        # settled, where a served strip stays (app.js renderGuideFares).
+        key = iso[:2]
+        row = next((r for r in fares.get("countries") or [] if r.get("iso") == key), None)
         curve = flights.get_country_monthly(flightvalue.DEFAULT_ORIGIN, row, lookup=flights.monthly_cached) \
             if row else None
     d = render_guide._load()
@@ -2117,6 +2386,11 @@ def _render_index(gc_iso=None):
         # Canada's notes as cached: a marked place's ⓘ drops a quote they
         # show gone or reworded (fxtracker/avoid_marks.py).
         r = render_guide.render(gc_iso, fv, fares_at, no_book, watchouts.cached(gc_iso))
+        # The fares strip's held room: the default origin's (data-fm), and
+        # where another origin's caches say its strip differs, theirs
+        # (data-fmy / data-fmn, set before first paint by _FM_PICK).
+        fm = _fare_strip_hint(gc_iso)
+        fmo = _fare_strip_others(gc_iso, fm)
         vals.update(
             TITLE=html.escape(r["title"]),
             DESC=html.escape(r["desc"], quote=True),
@@ -2125,7 +2399,7 @@ def _render_index(gc_iso=None):
             GUIDE_H1_HIDDEN="",
             GUIDE_H1=r["h1_html"],                    # already-safe HTML
             SSR_BODY=r["body"],                       # already-safe HTML
-            GUIDE_MONTHS=("\n        " + r["months"]) if r["months"] else "",
+            GUIDE_MONTHS=("\n        " + r["months"] + _FOLD_OPEN) if r["months"] else "",
             GC_JS="<script>window.__WGGC__=%s;</script>" % json.dumps(gc_iso),
             # No JSON-LD: the WebSite block is the homepage's (Google reads the
             # site name from there only), and the guides' FAQPage went with
@@ -2148,8 +2422,9 @@ def _render_index(gc_iso=None):
             GUIDE_DATA=(' data-level="%d"' % r["adv"] if r.get("adv") in (1, 2, 3, 4) else "")
             + (' data-hz="%d"' % min(r.get("hz") or 0, 2) if r.get("hz") else "")
             + ("" if not no_book and guide_sizers.stay(gc_iso) else ' data-nostay="1"')
-            + (' data-fm="1"' if _fare_strip_hint(gc_iso) else "")
+            + (' data-fm="1"' if fm else "") + fmo
             + _fare_col_hints(gc_iso),
+            FM_PICK=_fm_pick() if fmo else "",
             VALUE_ACTIVE="",
             GUIDE_ACTIVE=' class="active"',
             # No first-paint stand-ins for tabs a guide never shows first —
@@ -2248,7 +2523,10 @@ def _page_inputs(iso):
         notes = watchouts.cache_entry(iso)
         if notes is None or notes[1].get("_failed"):
             _warm_watchouts(iso)       # as _guide_sizers does with no notes in hand
-        objs += (notes,)
+        # The other origins' fares too (_fare_strip_others); their curves
+        # are in fv's (_fv_build reads every cached curve).
+        objs += (notes,) + tuple(_flights_cache.get(o) for o in sorted(flights.ORIGIN_HUBS)
+                                 if o != flightvalue.DEFAULT_ORIGIN)
     else:
         pop = _pop_cache.get("data")
         if not (pop or {}).get("arrivals"):
@@ -2664,13 +2942,13 @@ def _guide_query_redirect(raw_path):
 #
 # A slot bounds CPU, so only the routes that render from what the server
 # already holds take one (_SLOT_PATHS, _slot_route), GET and HEAD alike:
-#   (i)   slot: / (the app shell), /guide/<slug> (and the 404 page of a
-#         /guide/ path that names no guide), /data, /safe-and-cheap,
+#   (i)   slot: / (the app shell), /guide/<slug>, /data, /safe-and-cheap,
 #         /do-not-travel, /cheapest and its 12 months, /dollar-strength and
 #         /privacy. Each reads caches and refreshes them
 #         on background threads, with two exceptions that wait on the network
 #         inline and give the slot back while they do (_no_slot): /data
-#         rebuilding its dataset (_dataset: a rates fetch, at most hourly), and
+#         rebuilding its dataset (_dataset: a rates fetch, at most hourly,
+#         computing it or waiting on the rebuild another request leads), and
 #         a list page asking for an advisory list not in hand at all
 #         (_adv_compute_once, after a cold start: computing it, or waiting on
 #         the computation another thread leads).
@@ -2678,7 +2956,8 @@ def _guide_query_redirect(raw_path):
 #         app.js, styles.css, images), /health.json and /guide-facts.json
 #         (bytes memoized per document), /ppp.json and /pl_history.json
 #         (bytes memoized per table, _json_bytes), /sitemap.xml and /llms.txt
-#         (well under a millisecond each), redirects, 404s. The app fetches
+#         (well under a millisecond each), /api/flight-shadow (bytes
+#         memoized, fxtracker/flightshadow.py), redirects, 404s. The app fetches
 #         the two tables on a visitor's first load, past Cloudflare's HTML
 #         cache, and the Top Picks tab doesn't build without the first: shed
 #         with the crawler's guides they were, and a Googlebot fetch of the
@@ -2692,7 +2971,18 @@ def _guide_query_redirect(raw_path):
 #         /?tab=guide&gc=XX: each waited behind guide renders like a page,
 #         and past PAGE_QUEUE_MAX got the 503 page where the crawler needed
 #         the 301 to reach the guide. Answering one is a few dict lookups.
+#         So is a /guide/ path that names no guide, answered with the 404
+#         page (_guide_miss: the shell's, made once, its "Did you mean"
+#         left out while every slot is taken and paced to one search per
+#         SUGGEST_EVERY, _suggest_ok): queued with the crawler's guides, a
+#         miss could get the 503 page instead of its 404.
 #         /?tab=guide&gc=SC (no Seychelles guide) is the homepage: a slot.
+#         Not a 301 to /: it is the address app.js gives the guide of each
+#         of the 29 countries with data but no guide page (guidePath, for
+#         links, shares and the guide's own canonical, setGuideMeta), and
+#         the app opens that guide there. A 301 would land those readers
+#         on Top Picks, and browsers would keep it if a guide page came
+#         later. The homepage's served canonical is / anyway.
 #   (iii) no slot, may wait on an upstream inline: every /api/* route
 #         (rates, flights and fare months via Travelpayouts, Canada's notes,
 #         fx-trend, the advisories fallback, Upstash for /api/auth/me),
@@ -2764,6 +3054,7 @@ _slot_since = {}        # thread ident -> time.monotonic() it took the slot it h
 # last window's counts once things go quiet. Redirects take no slot
 # (_redirect_only), so they are in none of the counts: a crawl like Nov 18's
 # reads lower here than it did on 0c811b5, where its 301s queued and were shed.
+# Nor do a guide miss's 404s (_guide_miss).
 BUSY_LOG_EVERY = 30
 BUSY_QUEUE_DEEP = 4
 _busy = {"at": 0.0, "queue": 0, "wait": 0, "slotless": 0, "deep": 0, "peak": 0, "stuck": 0, "bot": 0,
@@ -2901,6 +3192,29 @@ def _redirect_only(path, raw_path, host):
     except Exception:
         pass
     return False
+
+
+def _guide_miss(path, raw_path):
+    """True when Handler._do_get answers this /guide/ request with the 404
+    page: neither a guide's exact slug nor another spelling of one
+    (_guide_path_redirect), so do_GET runs it without a slot, as a redirect
+    (class (ii) above). Its page is the shell's 404 with the guide index,
+    made once (_not_found_bytes), with a "Did you mean" (difflib,
+    _did_you_mean) only while a slot is free and at most once per
+    SUGGEST_EVERY across all slotless misses (_suggest_ok): a whole request
+    ~0.35 ms of CPU on a Mac with it, ~0.08 ms without, where the 503 a
+    shed miss got was ~0.05 ms. A slot let a miss wait behind the crawler's
+    guides and be shed 503 like them. Anything else, a URL longer than
+    REDIRECT_CHECK_MAX, or an error here, is False: the request queues for a
+    slot as before. Asked after _redirect_only, which has answered the
+    onrender.com host."""
+    try:
+        if not path.startswith("/guide/") or len(raw_path) > REDIRECT_CHECK_MAX:
+            return False
+        raw = path[len("/guide/"):]
+        return not render_guide.iso_for_slug(raw) and _guide_path_redirect(raw, raw_path) is None
+    except Exception:
+        return False
 
 
 def _slot_taken():
@@ -3349,13 +3663,15 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/") or path.endswith(".json"):
             self._send_json({"error": "not found"}, 404)
             return
-        try:
-            suggest = _did_you_mean(path)
-        except Exception as e:   # a suggestion is a nicety: never a 500 instead of the 404
-            print("[404] no suggestion for %r: %s" % (path[:80], e), flush=True)
-            suggest = None
-        self._send_body(_render_404_page(message, suggest), "text/html; charset=utf-8", 404,
-                        cache="no-store", extra=[("X-Robots-Tag", "noindex")])
+        suggest = None
+        if _suggest_ok(path):
+            try:
+                suggest = _did_you_mean(path)
+            except Exception as e:   # a suggestion is a nicety: never a 500 instead of the 404
+                print("[404] no suggestion for %r: %s" % (path[:80], e), flush=True)
+        raw, gz = _not_found_bytes(message, suggest, self._gzip_ok())
+        self._send_body(raw, "text/html; charset=utf-8", 404, cache="no-store",
+                        extra=[("X-Robots-Tag", "noindex")], gzipped=gz)
 
     def _send_file(self, path, versioned=False):
         # Directories (/fonts) and anything else that isn't a plain file get
@@ -3567,8 +3883,10 @@ class Handler(BaseHTTPRequestHandler):
         slots = _page_slots
         path = self.path.split("?", 1)[0]
         # A redirect on a slot route (/?tab=guide&gc=JP, /guide/Japan, the
-        # onrender.com host) renders nothing: never queued, never shed.
-        if slots is None or not _slot_route(path) or _redirect_only(path, self.path, _request_host(self.headers)):
+        # onrender.com host) renders nothing, and a guide miss's 404 page next
+        # to nothing: never queued, never shed.
+        if (slots is None or not _slot_route(path)
+                or _redirect_only(path, self.path, _request_host(self.headers)) or _guide_miss(path, self.path)):
             return self._do_get()
         why = _take_slot(slots, bool(_BOT_UA.search(self.headers.get("User-Agent") or "")))
         if why == "stuck":
@@ -3685,8 +4003,28 @@ class Handler(BaseHTTPRequestHandler):
                     return
             self._send_fare_months(flights.get_monthly(origin, dest))
             return
+        if path == "/api/trip-legs":
+            self._handle_trip_legs()
+            return
         if path == "/api/flight-value":
             self._handle_flight_value()
+            return
+        if path == "/api/flight-shadow":
+            # The fare-source comparison so far (fxtracker/flightshadow.py),
+            # for scripts/dev/flight_shadow_report.py: linked from nowhere,
+            # from memory alone (no upstream or storage call), never cached
+            # or indexed.
+            raw, gz = flightshadow.body(self._gzip_ok())
+            self._send_body(raw, "application/json; charset=utf-8", cache="no-store",
+                            extra=[("X-Robots-Tag", "noindex")], gzipped=gz)
+            return
+        if path == "/api/count":
+            # The globe's anonymous daily counts (fxtracker/usecount.py), for
+            # scripts/dev/globe_counts_report.py: two numbers a day, public
+            # and linked from nowhere (Doug's approval, 2026-11-29), one
+            # Upstash MGET a minute at most, never cached or indexed.
+            self._send_body(usecount.body(), "application/json; charset=utf-8", cache="no-store",
+                            extra=[("X-Robots-Tag", "noindex")])
             return
         if path == "/api/fx-trend":
             from urllib.parse import parse_qs, urlparse
@@ -3776,8 +4114,8 @@ class Handler(BaseHTTPRequestHandler):
             # name (turkiye, usa), an ISO code (tr, gb-eng) — 301s to it,
             # query and all (UTM tags are how Reddit traffic is attributed).
             # /guide/Japan used to answer 200: a duplicate page per spelling.
-            # A true miss gets a real 404 page. (A redirect takes no page
-            # slot: do_GET asks _redirect_only, from the same helper.)
+            # A true miss gets a real 404 page. (Neither takes a page slot:
+            # do_GET asks _redirect_only and _guide_miss, from the same helper.)
             target = _guide_path_redirect(raw, self.path)
             if target:
                 self._redirect(target)
@@ -3976,6 +4314,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
+        # The globe's anonymous daily counts: on the public site, before the
+        # owner-only checks, and never a page slot (do_POST takes none).
+        if path == "/api/count":
+            self._handle_count_post()
+            return
         # Account endpoints must work on the public site — that's their whole
         # point — unlike the owner-only settings/email endpoints below.
         if path.startswith("/api/auth/"):
@@ -3995,6 +4338,39 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_check()
         else:
             self._send_json({"error": "not found"}, 404)
+
+    def _handle_count_post(self):
+        """POST /api/count: one anonymous count (fxtracker/usecount.py), the
+        body an event's name and nothing else read from the request but the
+        browser's same-origin headers: no cookie, no address, nothing kept
+        about who sent it (the request log line is the request line, as for
+        every request). Our own pages only (another site's page could
+        otherwise run the counts up); 204 whether counted or capped."""
+        noindex = [("X-Robots-Tag", "noindex")]
+        if not self._same_origin():
+            self._send_json({"error": "forbidden"}, 403, extra=noindex)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > usecount.MAX_BODY:
+            self.close_connection = True   # the unread body can't be parsed as a request
+            self._send_json({"error": "bad request"}, 400, extra=noindex)
+            return
+        event = (self.rfile.read(length) if length else b"").decode("ascii", "replace").strip()
+        if event not in usecount.EVENTS:
+            self._send_json({"error": "bad request"}, 400, extra=noindex)
+            return
+        usecount.record(event)
+        # No body, so no Content-Type or Content-Length (a 204 carries neither).
+        self.send_response(204)
+        for hk, hv in SECURITY_HEADERS.items():
+            self.send_header(hk, hv)
+        self.send_header("Cache-Control", "no-store")
+        for hk, hv in noindex:
+            self.send_header(hk, hv)
+        self.end_headers()
 
     def _redirect(self, location, status=301):
         self.send_response(status)
@@ -4053,6 +4429,30 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": str(e)}, 500)
             return
         self._send_json(_public_fares(data))
+
+    def _handle_trip_legs(self):
+        # The Trip tab's legs between its countries (fxtracker/triplegs.py),
+        # from the cached hub fares only: at most triplegs.MAX_FETCH uncached
+        # hub payloads per request, none while the server is busy (the rest
+        # come back pending and the browser estimates them). /api/ takes no
+        # page slot. Per reader and trip, so never cached; linked from
+        # nowhere a crawler follows, and noindex in case.
+        from urllib.parse import parse_qs, urlparse
+        qs = parse_qs(urlparse(self.path).query)
+        hdrs = [("Cache-Control", "no-store"), ("X-Robots-Tag", "noindex")]
+        try:
+            origin, isos, month = triplegs.parse(qs.get("origin", [""])[0], qs.get("isos", [""])[0],
+                                                 qs.get("month", [""])[0])
+        except ValueError as e:
+            self._send_json({"error": str(e)}, 400, extra=hdrs)
+            return
+        if not flights.is_configured():
+            self._send_json({"configured": False, "origin": origin, "month": month, "legs": {},
+                             "fit": {"a": None, "b": None, "n": 0}, "pending": []}, extra=hdrs)
+            return
+        out = triplegs.legs(origin, isos, month, fares_for=_fares, cached=_fares_fresh,
+                            busy=bool(_flight_shadow_busy()), stale_for=_fares_in_hand)
+        self._send_json(out, extra=hdrs)
 
     def _handle_flight_value(self):
         # Low / typical / high per destination for the Flights tab: every
@@ -4296,6 +4696,51 @@ def _warm_flight_value(origin=flightvalue.DEFAULT_ORIGIN, delay=20):
     threading.Thread(target=run, daemon=True).start()
 
 
+def _flight_shadow_busy():
+    """Why the log-only fare comparison (fxtracker/flightshadow.py) must wait
+    right now, or None. It asks before its daily run and before every call
+    it makes: a background refresh that parses a feed, a page being rendered
+    or waiting for a slot, or pages queued deep or shed in the last 10
+    minutes (a [busy] line: a crawl)."""
+    if _adv_warming:
+        return "advisory refresh"
+    if _strength_warm["busy"]:
+        return "FX history fetch"
+    if health._running.locked():
+        return "health rebuild"
+    if guide_facts._running.locked():
+        return "guide facts rebuild"
+    slots = _page_slots
+    if slots is not None and (slots._value < slots._initial_value or _slot_waiting[0]):
+        return "pages rendering"
+    if _busy["at"] and time.time() - _busy["at"] < 600:
+        return "pages queued or shed lately"
+    return None
+
+
+def _cached_fares(origin):
+    """The fares payload in the cache for `origin`, or None: never a refresh
+    (the comparison must not move what readers see, not even its timing)."""
+    hit = _flights_cache.get(origin)
+    return hit[1] if hit else None
+
+
+def _fares_fresh(origin):
+    """True when _fares(origin) answers from the cache (a copy inside its
+    hour): /api/trip-legs reads those freely, and counts the rest against
+    its fetch cap."""
+    hit = _flights_cache.get(origin)
+    return bool(hit) and time.time() - hit[0] < FLIGHTS_TTL
+
+
+def _fares_in_hand(origin):
+    """A copy past its hour but inside STALE_MAX (what a failed refresh would
+    serve), or None: never a refresh. /api/trip-legs uses it rather than
+    fetch, or leave the country pending."""
+    hit = _flights_cache.get(origin)
+    return hit[1] if hit and time.time() - hit[0] < STALE_MAX else None
+
+
 def _warm_rates(delay=15):
     # /safe-and-cheap's dollar column reads the cached /api/rates rows and is
     # left out until some request has computed them (_fx_inputs: a page must
@@ -4429,6 +4874,11 @@ def main():
         get_rates=lambda: _rates_payload(store.load_config(), "USD"),
         get_advisories=lambda: _advisories_payload("us", background=True),
         get_ppp=lambda: _ppp_data() if _ppp_cache["at"] else None)
+    # Two weeks of a log-only, once-a-day comparison of the fare source with
+    # Travelpayouts' grouped_prices (fxtracker/flightshadow.py): Render only,
+    # off the request path, reads the caches and writes only its own Upstash
+    # keys; /api/flight-shadow shows what it has found.
+    flightshadow.start(_cached_fares, busy=_flight_shadow_busy)
     # One-off after deploy: opt-outs from before they reached Buttondown (see
     # accounts.reconcile_optouts). Background, and a no-op without the
     # Buttondown/Upstash keys or once its done-marker is set.

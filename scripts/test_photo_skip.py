@@ -28,7 +28,10 @@
     a title still going through pageimages; PHOTO_LICENCE_OK and
     gallery_entry.LICENCE_OK agree on a table of licence names;
   * an activity photo is named for its row's label, as is the viewer it
-    opens, never its subject (a Commons file name, a disambiguation);
+    opens, never its subject (a Commons file name, a disambiguation); a
+    thumb that fails tries the API's own URL (photoHeld), the raw file only
+    where it is 960px or less, then shows its emoji: an unscaled 1916px
+    original (6.8 MB) never fills an 84px slot (round 21 review);
   * photo_sweep.py, offline: a kept pinned file Commons has since deleted,
     relicensed or shrunk is flagged, and the hero strip it saves for raters
     is the desktop hero's 1158x300 centre crop.
@@ -152,6 +155,7 @@ results.append(ok(app.count('val("LicenseShortName")') == 1 and "_creditFrom(ii)
 
 # --- app.js on a fixture, under jsc ---------------------------------------------------
 UP = "https://upload.wikimedia.org/wikipedia/commons/"
+TH = "https://thumb.wikimedia.org/wikipedia/commons/"
 
 
 USER_ARTIST = ('<p>photo <a href="https://commons.wikimedia.org/wiki/User:Aboubacarkhoraa" class="extiw" '
@@ -160,14 +164,16 @@ USER_ARTIST = ('<p>photo <a href="https://commons.wikimedia.org/wiki/User:Abouba
                'title="c:User:GrandEscogriffe">c:User:GrandEscogriffe</a>\n</p>')
 
 
-def ii(title, w, h, lic, code, artist='<a href="//commons.wikimedia.org/wiki/User:Jane">Jane <b>Doe</b></a>'):
+def ii(title, w, h, lic, code, artist='<a href="//commons.wikimedia.org/wiki/User:Jane">Jane <b>Doe</b></a>', thumbs=TH):
     """What Commons answers today: thumbwidth/height are the size ASKED for
     (1600, even past a smaller original, which then comes back unscaled), the
-    thumb itself is the next fixed step (1920px), utm_* tags on both URLs."""
+    thumb itself is the next fixed step (1920px) on thumb.wikimedia.org (since
+    September 2026; thumbs=UP: on upload.wikimedia.org, as it answered from May),
+    the original on upload.wikimedia.org, utm_* tags on both URLs."""
     n = title[5:].replace(" ", "_")
     utm = "?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content="
     return {"title": title, "imageinfo": [{
-        "thumburl": (UP + "thumb/a/ab/%s/1920px-%s" % (n, n) + utm + "thumbnail") if w > 1600
+        "thumburl": (thumbs + "thumb/a/ab/%s/1920px-%s" % (n, n) + utm + "thumbnail") if w > 1600
         else UP + "a/ab/" + n + utm + "thumbnail_unscaled",
         "thumbwidth": 1600, "thumbheight": round(h * 1600 / w), "url": UP + "a/ab/" + n + utm + "original",
         "width": w, "height": h,
@@ -181,7 +187,8 @@ FIX = {t.lower(): v for t, v in {
     "File:Gfdl only.jpg": ii("File:Gfdl only.jpg", 3000, 2000, "GFDL 1.2", "gfdl"),
     "File:Skipped beach.jpg": ii("File:Skipped beach.jpg", 3000, 2000, "CC BY-SA 4.0", "cc-by-sa-4.0"),
     "File:Small beach.jpg": ii("File:Small beach.jpg", 640, 427, "CC BY-SA 3.0", "cc-by-sa-3.0"),
-    "File:Old Freetown.jpg": ii("File:Old Freetown.jpg", 1827, 1095, "Public domain", "pd"),
+    # the thumb on upload.wikimedia.org, as Commons answered from May to September 2026
+    "File:Old Freetown.jpg": ii("File:Old Freetown.jpg", 1827, 1095, "Public domain", "pd", thumbs=UP),
     # Guinea's Grand Mosque credits its uploaders by interwiki user link.
     "File:Grand mosque.jpg": ii("File:Grand mosque.jpg", 1358, 1024, "CC-BY-SA-4.0", "cc-by-sa-4.0", USER_ARTIST),
 }.items()}
@@ -239,7 +246,7 @@ LICENCES = {"CC BY-SA 4.0": True, "cc-by-sa-4.0": True, "CC BY 2.0": True, "cc-b
             "CC BY-NC-SA 4.0": False, "GFDL": False, "GFDL 1.2": False, "FAL": False, "Attribution": False,
             "": False, "CC BY-SA 4.0 or GFDL": False, "Copyrighted free use": False}
 parts = [js_line("const esc = ") + "\n" + js_line('  (c) => ({ "&": "&amp;"'),
-         js_line("const PHOTO_BAD = "), js_line("const PHOTO_LICENCE_OK = "), js_line("let _photoSkip = "),
+         js_line("const photoPath = "), js_line("const PHOTO_BAD = "), js_line("const PHOTO_LICENCE_OK = "), js_line("let _photoSkip = "),
          js_block("function photoSkip("), js_block("function photoSubjects("), js_block("async function wikiIconic("),
          js_line("const _licenceRefused = "), js_block("async function commonsPhoto("), js_line("const _photoCredit = "),
          js_block("function _plainText("), js_line("const _photoCreditP = "), js_block("function loadPhotoCredits("),
@@ -260,11 +267,12 @@ results.append(ok(o.get("subjects") == GALLERY, "photoSubjects hands the gallery
 results.append(ok((o.get("title") or {}).get("file") == "Bintumani_lead.jpg" and "titles=Mount%20Bintumani" in o.get("titleUrl", ""),
                   "a title still resolves through pageimages"))
 UTM = "?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content="
-# ar: the file's shape (4000x2248), so a box asks for the width it fills (photoAt).
-want = {"thumb": UP + "thumb/a/ab/Beach_in_Freetown.jpg/1920px-Beach_in_Freetown.jpg" + UTM + "thumbnail",
+# ar: the file's shape (4000x2248), so a box asks for the width it fills (photoAt);
+# ow: the original's width, up to which it asks (scripts/test_photo_sizes.py).
+want = {"thumb": TH + "thumb/a/ab/Beach_in_Freetown.jpg/1920px-Beach_in_Freetown.jpg" + UTM + "thumbnail",
         "full": UP + "a/ab/Beach_in_Freetown.jpg" + UTM + "original", "file": "Beach_in_Freetown.jpg",
-        "ar": 4000 / 2248}
-results.append(ok(o.get("ok") == want, "a file entry gives {thumb, full original, file canonical, ar its shape} (%s)"
+        "ar": 4000 / 2248, "ow": 4000}
+results.append(ok(o.get("ok") == want, "a file entry gives {thumb, full original, file canonical, ar its shape, ow its width} (%s)"
                   % o.get("ok")))
 results.append(ok(o.get("keys") == ["Beach_in_Freetown.jpg", "Beach_in_Freetown.jpg", "Bintumani_lead.jpg", "Beach_in_Freetown.jpg"],
                   "fileKey names the file from a thumb or an original, whatever utm tail (the hero/activity de-dupe) (%s)" % o.get("keys")))
@@ -282,8 +290,9 @@ results.append(ok("skipped" in o and o["skipped"] is None, "the skip list applie
 results.append(ok("small" in o and o["small"] is None and (o.get("smallThumb") or {}).get("file") == "Small_beach.jpg",
                   "the size gate reads the real thumb (a 640px original asked at 1600 fails the hero's 800, passes 600x400)"))
 results.append(ok("bad" in o and o["bad"] is None and o.get("badCalls") == 0, "PHOTO_BAD drops a pinned name before any request"))
-results.append(ok("missing" in o and o["missing"] is None and (o.get("pd") or {}).get("file") == "Old_Freetown.jpg",
-                  "a missing file is null; a public-domain file shows"))
+results.append(ok("missing" in o and o["missing"] is None and (o.get("pd") or {}).get("file") == "Old_Freetown.jpg"
+                  and (o.get("pd") or {}).get("thumb", "").startswith(UP + "thumb/"),
+                  "a missing file is null; a public-domain file shows (its thumb on upload.wikimedia.org, the form before September)"))
 uc = o.get("userCredit", "")
 results.append(ok(">photo Aboubacarkhoraa, correction de perspective GrandEsco…</a>" in uc and "User:" not in uc
                   and gallery_entry._plain(USER_ARTIST) == "photo Aboubacarkhoraa, correction de perspective GrandEscogriffe",
@@ -325,7 +334,8 @@ results.append(ok(sorted(verdicts.get("skip") or []) == sorted(files) and not (s
                   "photo_verdicts.json mirrors the skip list and keeps nothing it rejects (%d keep)" % len(verdicts.get("keep") or [])))
 
 # --- the sizes the guide's photos are asked at (review #12) and their names (#39) ---
-size_parts = [js_block("function wmThumbAt("), js_line("const PHOTO_STEPS = "), js_block("function photoAt("),
+size_parts = [js_block("function wmThumbAt("), js_line("const photoOW = "), js_line("const photoHeld = "), js_line("const photoLossless = "),
+              js_line("const PHOTO_HERO_MP = "), js_line("const PHOTO_STEPS = "), js_block("function photoAt("),
               js_block("function viewerSrc("), js_block("function photoPlace("), js_block("function photoWhere(")]
 T = UP + "thumb/a/ab/Beach.jpg/1920px-Beach.jpg?utm_source=x"
 O = UP + "a/ab/Small.jpg"
@@ -350,11 +360,15 @@ def run_sizes(dpr):
         return {"error": str(e)[:200]}
 s3, s1 = (run_sizes(3), run_sizes(1)) if all(size_parts) else ({}, {})
 px = lambda u: (re.search(r"/(\d+)px-", u or "") or [None, "orig"])[1]
-results.append(ok(px(s3.get("phone")) == "960" and px(s3.get("desk")) == "1920" and px(s3.get("big")) == "1920"
+# Doug, 2026-11-29 (soft photos on a Retina laptop): the 2x and 1920px caps went;
+# scripts/test_photo_sizes.py holds the rest (3840, the first paint, the viewer).
+results.append(ok(px(s3.get("phone")) == "1280" and px(s3.get("desk")) == "1920" and px(s3.get("big")) == "1920"
                   and px(s3.get("none")) == "500" and px(s1.get("phone")) == "500" and px(s1.get("desk")) == "1280"
-                  and px(s1.get("orig")) == "orig" and px(s1.get("origSmall")) == "500" and px(s3.get("viewer")) == "960",
-                  "a photo is asked at its box's width x at most 2 device pixels, rounded up to 500/960/1280/1920 "
-                  "(a 360px phone hero: 960, not the 1920 thumb; an original never upscaled) %s"
+                  and s1.get("orig") == TH + "thumb/a/ab/Small.jpg/1280px-Small.jpg" and px(s1.get("origSmall")) == "500"
+                  and px(s3.get("viewer")) == "1280",
+                  "a photo is asked at its box's width x up to 3 device pixels, rounded up to a step (a 360px 3x phone hero: "
+                  "1280, not the 1920 thumb; with no known original never past the API's thumb; an 1100px original at 1x: "
+                  "its 1280 step, never the original or an off-step width) %s"
                   % ({k: px(v) for k, v in s3.items() if isinstance(v, str)} if s3 else size_parts.count("") or "")))
 results.append(ok(s1.get("places") == ["Golden Circle", "Lumley Beach", "Wat Arun"]
                   and s1.get("where") == ["Wat Arun, Thailand", "Ella, Sri Lanka", "Thailand"],
@@ -366,26 +380,39 @@ results.append(ok(s1.get("places") == ["Golden Circle", "Lumley Beach", "Wat Aru
 # ("File:Aurora Borealis over … (16283783717).jpg — open the photo viewer") and 9 a
 # Wikipedia disambiguation ("Blue Lagoon (geothermal spa)").
 THUMB_DRIVER = r"""
+// jsc has no TextEncoder: wmThumbAt only reads a name's byte length.
+if (typeof TextEncoder === "undefined") this.TextEncoder = function () { this.encode = (s) => ({ length: unescape(encodeURIComponent(s)).length }); };
 activities = JSON.parse(read(ACTS_PATH));
 ccGuideIso = "IS";
 renderActivity("IS");
 const html = $("actDetail").innerHTML, slots = [], made = [], opened = [];
-html.replace(/<span class="actthumbslot" data-subj="([^"]*)" data-place="([^"]*)"><\/span>/g, (m, subj, place) => {
+html.replace(/<span class="actthumbslot" data-subj="([^"]*)" data-place="([^"]*)" data-emo="[^"]*"><\/span>/g, (m, subj, place) => {
   const kids = [];
   slots.push({ dataset: { subj: unesc(subj), place: unesc(place) }, childElementCount: 0, isConnected: true,
+               classList: { add() {} }, setAttribute() {},
                appendChild(c) { kids.push(c); this.childElementCount = kids.length; return c; } });
 });
 function unesc(s) { return s.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"); }
 document.querySelectorAll = (q) => (q.indexOf("actthumbslot") >= 0 ? slots : []);
-document.createElement = () => { const on = {}, el = __mkEl(); el.addEventListener = (k, f) => { on[k] = f; }; el._on = on; made.push(el); return el; };
+document.createElement = () => { const on = {}, el = __mkEl(); el.addEventListener = (k, f) => { on[k] = f; }; el._on = on;
+  el.remove = () => { el._removed = true; }; made.push(el); return el; };
 let n = 0;
+// Rows 1 and 4: a scaled thumb (the API's 1920); row 2: a 1916px original handed back unscaled (Madagascar's lemur, 6.8 MB);
+// row 3: an 800px one.
+const AW = { 2: 1916, 3: 800 }, UP = "https://upload.wikimedia.org/wikipedia/commons/";
 actPhoto = async (subj) => { n++; const f = "P" + n + ".jpg";
-  return { thumb: "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/" + f + "/1920px-" + f, full: "https://upload.wikimedia.org/wikipedia/commons/a/ab/" + f, file: f }; };
+  return AW[n] ? { thumb: UP + "a/ab/" + f, full: UP + "a/ab/" + f, file: f, w: AW[n], ow: AW[n], ar: 1.5 }
+               : { thumb: UP + "thumb/a/ab/" + f + "/1920px-" + f, full: UP + "a/ab/" + f, file: f }; };
 loadPhotoCredits = async () => {};
 openLightboxSingle = (p) => { opened.push(photoWhere(p, "IS")); };
 loadActivityThumbs("IS").then(() => {
   made.forEach((img) => img._on.click && img._on.click());
-  print(JSON.stringify({ subj: slots.map((x) => x.dataset.subj), alts: made.map((i) => i.alt), opened: opened }));
+  // each thumb failing over and over: the URLs it tries, in order, and whether its slot gives up (its emoji)
+  const tag = (u) => { const m = /\/(\d+)px-[^/?]*$/.exec(u || ""); return (/^https:\/\/thumb\./.test(u) ? "th:" : "up:") + (m ? m[1] : "orig"); };
+  const fails = made.map((img) => { const seen = [tag(img.src)];
+    for (let i = 0; i < 5 && img.onerror; i++) { const was = img.src; img.onerror(); if (img.src !== was) seen.push(tag(img.src)); }
+    return { seen, removed: !!img._removed }; });
+  print(JSON.stringify({ subj: slots.map((x) => x.dataset.subj), alts: made.map((i) => i.alt), opened: opened, fails }));
 }).catch((e) => print(JSON.stringify({ error: String(e && e.stack || e) })));
 """
 import tempfile  # noqa: E402
@@ -407,5 +434,10 @@ results.append(ok(any(x.startswith("File:") for x in th.get("subj", [])) and "Bl
                                            "Blue Lagoon spa, Iceland", "Ring Road drive, Iceland"],
                   "each activity photo is named for its row, never its subject's file name or disambiguation, "
                   "and so is the viewer it opens %s" % ({k: th[k] for k in ("alts", "opened", "error") if k in th})))
+results.append(ok(th.get("fails") == [{"seen": ["up:330", "up:1920"], "removed": True}, {"seen": ["th:330", "th:1280"], "removed": True},
+                                      {"seen": ["th:330", "up:orig"], "removed": True}, {"seen": ["up:330", "up:1920"], "removed": True}],
+                  "a things-to-do thumb that fails tries the API's own URL (photoHeld: the 1920 thumb, or an unscaled original's "
+                  "1280 step), the raw file only where it is 960px or less (the 800px one), then shows its emoji: a 1916px "
+                  "original (6.8 MB for Madagascar's lemur) is never loaded into an 84px slot (%s)" % th.get("fails")))
 print("\n%d/%d passed" % (sum(results), len(results)))
 sys.exit(0 if all(results) else 1)
