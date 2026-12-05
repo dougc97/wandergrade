@@ -109,6 +109,11 @@ T("uk_colors", () => ({ lo: keys(vgColorsFor(L.lo, new Map([["GB", G]]))), mid: 
   sct: [...vgColorsFor(L.mid, new Map([["GB-SCT", O]]))].map(([k, c]) => k + ":" + c), x: keys(vgColorsFor(L.mid, new Map([["X-CYN", G], ["-99", G]]))) }));
 T("parent_wins", () => [[["GB-SCT", O], ["GB", G]], [["GB", G], ["GB-SCT", O]], [["GB-WLS", O], ["GB-SCT", G]]].map((e) =>
   [...vgColorsFor(L.mid, new Map(e))].map(([k, c]) => k + ":" + c).sort()));
+// B1 fixer: a parent's overseas part drawn as its own unit (French Guiana, Svalbard: VG_FOLD) takes the parent's
+// mark unless it has one of its own
+T("fold", () => [L.lo, L.mid].map((lay) => [["GF", "SJ"].map((c) => lay.units.has(c)),
+  [...vgColorsFor(lay, new Map([["FR", G], ["NO", O]]))].map(([k, c]) => k + ":" + c).filter((x) => /^(FR|GF|NO|SJ):/.test(x)).sort(),
+  [...vgColorsFor(lay, new Map([["GF", O], ["FR", G]]))].map(([k, c]) => k + ":" + c).filter((x) => /^(FR|GF):/.test(x)).sort()]));
 T("memo", () => { const a = vgLayer("lo"), b = vgLayer("lo"); drainMicrotasks(); return [a === b, vgFetched.length]; });
 """
 
@@ -178,6 +183,12 @@ T("order", () => opSeq(paint(W, { colors: vgColorsFor(L.lo, new Map([["FR", [249
 T("outline", () => { const f = (o) => { const ops = paint(W, o); return [strokesOf(ops, "rgba(255,255,255,.45)"), strokesOf(ops, "#fff")].map((x) => x.map(([, st]) => css(st, 2))); };
   return [f({ highlight: new Set(["DE"]) }), f({ highlight: new Set(["DE"]), hlLine: 2 }), f({})]; });
 T("borders", () => [40, 100, 175, 300].map((r) => borderWidths(paint({ ...W, r }, {}))));
+// B1 fixer: lines "hair" (moving frames): a border or graticule line wider than 1 device px is drawn 1 device px
+// wide with its alpha scaled by its width (the same ink, Skia's cheap hairline); thinner ones and the highlight as before
+T("hair", () => { const f = (r, o) => { const ops = paint({ ...W, r }, o);
+    return [...new Set(ops.map((op, i) => [op, i]).filter(([op]) => /^stroke\(/.test(op)).map(([, i]) => { const st = vgStateAt(ops, i); return st.strokeStyle + "@" + css(st, 2); }))].sort(); };
+  const hl = new Set(["DE"]);
+  return { r100: f(100, { lines: "hair" }), r206: f(206.4, { lines: "hair", highlight: hl }), rest: f(206.4, { highlight: hl }) }; });
 T("no_seam_stroke", () => seamStrokes(paint({ ...W, lon: 179, lat: 66 }, {})));
 T("seam_facts", () => [seamFacts(paint(SV, {})), seamFacts(paint(SV, {}, L.mid))]);
 T("graticule", () => [hasGrat(paint(W, {})), hasGrat(paint(W, { graticule: false }))]);
@@ -204,6 +215,11 @@ T("shade_px", () => {
 });
 T("decor_cache", () => { const o = { scale: 2, slot: "t" }, a = vgDecor(W, o), b = vgDecor(W, o), c = vgDecor({ ...W, r: 300 }, { ...o, gloss: false, rimMax: 4 }), d = vgDecor(W, o);
   return [a === b, a.key !== c.key, d !== a, a.back.width === Math.round(a.rect.back.w), a.front.width === Math.round(a.rect.front.w * 2), hasGloss(c.front.ops), rimWidth(c.front.ops)]; });
+// B1 fixer: opts.glossA fades the gloss (0..1, in the key); 1 is the default look, 0 none
+T("decor_fade", () => { const gl = (e) => e.front.ops.map((op, i) => [op, i]).filter(([op]) => /^fill\(/.test(op)).map(([, i]) => vgStateAt(e.front.ops, i).fillStyle).filter((x) => /^rgba\(255,255,255,/.test(x));
+  const a = vgDecor(W, { scale: 2, slot: "f", glossA: 0.5 }), ak = a.key, aGl = gl(a), full = vgDecor(W, { scale: 2, slot: "g" }), fk = full.key, fGl = gl(full);
+  const one = vgDecor(W, { scale: 2, slot: "h", glossA: 1 }), z = vgDecor(W, { scale: 2, slot: "i", glossA: 0 });
+  return [aGl, fGl, ak !== fk, one.key === fk, hasGloss(z.front.ops), z.key === vgDecor(W, { scale: 2, slot: "j", gloss: false }).key]; });
 T("decor_look", () => { const a = vgDecor(W, { scale: 2, slot: "u" }), k8 = vgDecor({ ...W, r: 1651.2 }, { scale: 2, slot: "v" });
   return { gloss: hasGloss(a.front.ops), rim: rimWidth(a.front.ops), rect: a.rect, back: a.back.ops.filter((op) => op.startsWith("grad.") || op.startsWith("createRadial")),
            k8back: k8.back, k8front: [k8.front.width, k8.front.height], k8rect: k8.rect.front }; });
@@ -213,6 +229,7 @@ T("canvas_px", () => { const a = vgRecCanvas(10, 10), b = vgRecCanvas(5, 4), e =
 T("lod", () => [[5,false],[10,false],[54,true],[55,true],[12,true]].map(([D, m]) => vgLevel(D, m, newAd(), true)));
 T("pace", () => { const a = newAd(), b = newAd(); for (let i = 0; i < 8; i++) { vgPace(a, 30, "lo"); vgPace(b, 4, "lo"); }
   return [a.lockLo, vgLevel(60, true, a, false), b.fast, vgLevel(12, true, b, false), vgLevel(12, true, b, true)]; });
+T("pace_whole", () => { const a = newAd(); for (let i = 0; i < 8; i++) vgPace(a, 40, "lo", false); return [a.ms.length, a.loMs.length, a.lockLo]; });
 T("pace_keeps8", () => { const a = newAd(); for (let i = 0; i < 20; i++) vgPace(a, i, i % 2 ? "lo" : "mid"); return [a.ms.length, a.loMs.length, a.ms[7], a.loMs[7]]; });
 T("vgd", () => [vgD(206.4, 2), vgD(1651.2, 2)].map((x) => Math.round(x * 100) / 100));
 // B1 Task 5: thin lines join bevelled (borders, graticule; the highlight's outline stays round); opts.precision
@@ -288,6 +305,11 @@ ok(r.get("caps") is True, "every 'lo' unit has caps (big > 0) and Russia's caps 
 u = r.get("uk_colors") or {}
 ok(u.get("lo") == ["GB"] and u.get("mid") == NATIONS and sorted(u.get("sct") or []) == [n + ":249,115,22" for n in NATIONS] and u.get("x") == [],
    "uk_colors: GB on 'lo', the four nations on 'mid', Scotland marked colours the whole UK, -99/X-* never (%s)" % u)
+fo = r.get("fold")
+FOLD = [[True, True], ["FR:10,125,40", "GF:10,125,40", "NO:249,115,22", "SJ:249,115,22"], ["FR:10,125,40", "GF:249,115,22"]]
+ok(fo == [[[False, True], ["FR:10,125,40", "NO:249,115,22", "SJ:249,115,22"], ["FR:10,125,40"]], FOLD],
+   "B1 fixer: Svalbard (its own unit on 'lo' and 'mid') and French Guiana (its own on 'mid'; part of France on 'lo') take "
+   "Norway's and France's marks; French Guiana's own mark wins (%s)" % fo)
 pw = r.get("parent_wins")
 ok(pw == [[n + ":10,125,40" for n in NATIONS]] * 2 + [[n + ":249,115,22" for n in NATIONS]],
    "the parent's own entry wins in either order; among nations, the first (%s)" % pw)
@@ -306,6 +328,12 @@ ol = r.get("outline")
 ok(ol == [[[4], [2]], [[8], [4]], [[], []]], "the outline: white 2 x hlLine and the glow 4 x hlLine, centred on the edge and clipped outside it (%s)" % ol)
 b = r.get("borders")
 ok(b == [[], [0.3], [0.5], [0.6]], "borders: none under r 60, else clamp(r/350, 0.3, 0.6) CSS px (%s)" % b)
+hr = r.get("hair") or {}
+ok(hr == {"r100": ["rgba(0,0,0,0.1)@0.3", "rgba(255,255,255,0.28)@0.5"],
+          "r206": ["#fff@2", "rgba(0,0,0,0.118)@0.5", "rgba(255,255,255,.45)@4", "rgba(255,255,255,0.28)@0.5"],
+          "rest": ["#fff@2", "rgba(0,0,0,0.1)@0.59", "rgba(255,255,255,.14)@1", "rgba(255,255,255,.45)@4"]},
+   "B1 fixer: lines 'hair' draws a border/graticule line over 1 device px at 1 device px, alpha x its device width "
+   "(0.1 x 0.59 x 2, 0.14 x 1 x 2); a thinner border (r 100: 0.6 device px) and the highlight unchanged; at rest as before (%s)" % hr)
 ok(r.get("no_seam_stroke") == 0, "no_seam_stroke: no border drawn along the 180 degree cut (%s)" % r.get("no_seam_stroke"))
 sf = r.get("seam_facts")
 sf = sf if isinstance(sf, list) and all(isinstance(x, dict) for x in sf) else [{}, {}]
@@ -331,6 +359,9 @@ ok(sp.get("worst") is not None and sp["worst"] <= 1 and (sp.get("inside") or 0) 
    "the shade is the unit disc's grey min(1, 0.62 + 0.42 max(0, n.l)), alpha 0 outside (%s)" % sp)
 dc = r.get("decor_cache")
 ok(dc == [True, True, True, True, True, False, 4], "decor_cache: same key same entry, a new key replaces the slot, back 1x, front at scale, gloss off, rimMax 4 (%s)" % dc)
+df = r.get("decor_fade")
+ok(df == [["rgba(255,255,255,0.075)"], ["rgba(255,255,255,.15)"], True, True, False, True],
+   "B1 fixer: glossA 0.5 draws the gloss at half alpha under its own key; glossA 1 is the default look and key, glossA 0 is gloss false (%s)" % df)
 dl = r.get("decor_look") or {}
 ok(dl.get("gloss") is True and dl.get("rim") == round(206.4 / 26, 2) and dl.get("k8back") is None
    and dl.get("k8front") == [1368, 960] and dl.get("k8rect") == {"x": 0, "y": 0, "w": 684, "h": 480}
@@ -342,6 +373,8 @@ ok(isinstance(cp, list) and cp[0] == cp[1], "canvasPx counts the DOM, the slot's
 ok(r.get("lod") == ["lo", "mid", "lo", "mid", "lo"], "lod table (%s)" % r.get("lod"))
 ok(r.get("pace") == [True, "lo", True, "mid", "lo"], "pace: lockLo after a slow median, fast after quick 'lo' frames, never 'mid' moving whole (%s)" % r.get("pace"))
 ok(r.get("pace_keeps8") == [8, 8, 19, 19], "vgPace keeps the last 8 frames, 'lo' ones apart (%s)" % r.get("pace_keeps8"))
+ok(r.get("pace_whole") == [0, 8, False],
+   "B1 fixer: frames of the whole globe (lock false) never lock 'lo' for a zoom-in (they still count as 'lo' frames) (%s)" % r.get("pace_whole"))
 ok(r.get("vgd") == [7.2, 57.64], "vgD = r pi/180 dpr (%s)" % r.get("vgd"))
 fp = r.get("fast_parity")
 ok(fp == [[True, True, True]] * 3, "the fast path: at k 1 the land fill is d3's clipping path ring for ring ('lo' twice, 'mid'), fast: true (%s)" % fp)

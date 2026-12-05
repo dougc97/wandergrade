@@ -371,9 +371,9 @@ results.append(ok(WLS and re.search(r"^const WLG_K_MAX = 8;", WLS, re.M) and re.
 # small-globes section): its section names none of round 23's raster turn or the retired raster constants
 gone7 = [n for n in ("globeTurn", "globeRebase", "globeAt", "globeSettle", "WLG_DRAG_", "WLG_SHARP_PX", "WLG_MOVE_SCALE", "WLG_SPIN_STEP")
          if re.search(r"\b%s" % n, WLS)]
-results.append(ok(WLS and not gone7 and re.search(r"^const VG_DEAD_PX = 3, VG_LOCK_PX = 8;", SG, re.M)
+results.append(ok(WLS and not gone7 and re.search(r"^const VG_DEAD_PX = 3, VG_LOCK_PX = 8, VG_SLOP_PX = 16;", SG, re.M)
                   and re.search(r"^function vgDragStep\(c, dx, dy, r, latMax\) \{", SG, re.M) and re.search(r"^function vgDirLock\(dx, dy\) \{", SG, re.M),
-                  "B1 Task 7: vgDragStep, vgDirLock, VG_DEAD_PX 3 and VG_LOCK_PX 8 in the small-globes section; the Wander List "
+                  "B1 Task 7: vgDragStep, vgDirLock, VG_DEAD_PX 3, VG_LOCK_PX 8 and VG_SLOP_PX 16 in the small-globes section; the Wander List "
                   "section names none of globeTurn, globeRebase, globeAt, globeSettle, WLG_DRAG_, WLG_SHARP_PX, WLG_MOVE_SCALE, "
                   "WLG_SPIN_STEP %s" % gone7))
 # B1 Task 6: the zoom buttons' clicks, the wheel (non-passive: ⌘/Ctrl, and a plain wheel in full screen, zoom the
@@ -682,6 +682,19 @@ fresh(); T("open_once", () => { _wlg.opened = false; pings.length = 0;
   BOX.w = 684; wlgPaint(false); const first = pings.slice();
   wlgPaint(true); _wlg.ctr.lon += 5; wlgPaint(false); BOX.w = 360; BOX.h = 360; wlgPaint(false);
   return { hidden, first, after: pings.length, opened: _wlg.opened }; });
+// B1 fixer: as the globe outgrows the box (r from half the short side to 1.3 x that) the gloss fades out and the rim
+// narrows to 4 px (wlgDecorLook); the whole globe keeps vgDecor's own look
+fresh(); T("decor_look", () => { const q = (x) => Math.round(x * 1000) / 1000, seen = [], real = vgDecor;
+  const looks = [1, 1.16, 1.25, 1.5, 2].map((k) => { const o = wlgDecorLook({ ...wlgView(BOX.w, BOX.h), r: 0.43 * 480 * k }); const out = {};
+    for (const n in o) out[n] = typeof o[n] === "number" ? q(o[n]) : o[n]; return out; });
+  vgDecor = function (v, o) { seen.push([q(v.r), o.glossA == null ? null : q(o.glossA), o.gloss !== false, o.rimMax == null ? null : q(o.rimMax)]); return real.apply(this, arguments); };
+  try { for (const k of [1, 1.25, 2, 8]) { _wlg.k = k; wlgPaint(false); } } finally { vgDecor = real; }
+  return { looks, seen }; });
+// B1 fixer: a moving frame of the whole globe is paced for 'lo' frames but never locks 'lo' for the zoom-in (k 1 slow
+// frames: no lock; zoomed in past the box: the same frames lock it)
+fresh(); T("pace_whole", () => { const out = []; for (const k of [1, 1.3]) { _wlg.spin = false; _wlg.ad = { ms: [], loMs: [], lockLo: false, fast: false }; _wlg.k = k;
+    wlgPaint(false); for (let i = 0; i < 10; i++) { vgRunTimers(60); wlgPaint(true); } out.push([_wlg.ad.lockLo, _wlg.ad.ms.length, _wlg.ad.loMs.length]); }
+  vgRunTimers(300); return out; });
 T("errors", () => vgErrors.slice());
 """
 DRV5_SHOW = r"""
@@ -702,8 +715,9 @@ DRV5_FS = r"""
 wlgShow(); drainMicrotasks(); fresh();
 T("fs_mid", () => { window.devicePixelRatio = 3; wlgPaint(false); drainMicrotasks(); const inline = [geoAsks(), _wlg.midAsked, _wlg.lvl];
   window.devicePixelRatio = 2; BOX.w = 1280; BOX.h = 800; mapFs = { host }; wlgPaint(true); const fs = [_wlg.midAsked, _wlg.lvl];
-  drainMicrotasks(); const landed = [geoAsks(), _wlg.lvl]; wlgPaint(true); wlgPaint(false); mapFs = null;
-  return { inline, fs, landed, after: [geoAsks(), _wlg.lvl] }; });
+  drainMicrotasks(); const landed = [geoAsks(), _wlg.lvl]; vgRunTimers(150); const settled = [geoAsks(), _wlg.lvl];
+  wlgPaint(true); wlgPaint(false); mapFs = null;
+  return { inline, fs, landed, settled, after: [geoAsks(), _wlg.lvl] }; });
 """
 J5 = jsc_json("{" + PRE5 + LAYERS5 + HELP5 + DRV5 + "}", SUBS5, timeout=300)
 results.append(ok("error" not in J5 and not [k for k, v in J5.items() if isinstance(v, dict) and "error" in v],
@@ -756,10 +770,19 @@ results.append(ok(dm.get("inBox") is True and dm.get("kids") == ["back", "map", 
 dmv = G5("decor_moving")
 results.append(ok(dmv.get("up") == [0, True, ["77.625px", "-24.375px", "528.75px", "528.75px"]]
                   and dmv.get("rest", [None])[0] == 1 and dmv.get("rest", [None, None])[1] != dmv["up"][2]
-                  and dmv.get("down", [None])[0] == 2 and dmv.get("down", [None, None])[1] == ["130.5px", "28.5px", "423px", "423px"]
+                  and dmv.get("down", [None])[0] == 2 and dmv.get("down", [None, None])[1] == ["130px", "28px", "424px", "424px"]
                   and dmv.get("box") == [3, 4] and dmv.get("shade") == [["93.6px", "33.6px", "412.8px", "412.8px"], True],
                   "moving: a bigger globe shows the decor it has CSS-scaled about the centre (no build); at rest it is rebuilt "
-                  "sharp; a smaller globe or a new box size rebuilds it at once (the halo and rim never go missing) %s" % dmv))
+                  "sharp; a smaller globe or a new box size rebuilds it at once (the halo and rim never go missing), a smaller one "
+                  "while moving at 1x (whole px: the rest frame rebuilds it sharp) %s" % dmv))
+dlk = G5("decor_look")
+results.append(ok(dlk == {"looks": [{}, {}, {"glossA": 0.75, "rimMax": 8.442}, {"glossA": 0.033, "rimMax": 4.264}, {"gloss": False, "rimMax": 4}],
+                          "seen": [[206.4, None, True, None], [258, 0.75, True, 8.442], [412.8, None, False, 4], [1651.2, None, False, 4]]},
+                  "B1 fixer: past half the box's short side the gloss fades (k 1.25: 0.75, the rim 8.44 px) to none at 1.3 x that "
+                  "(k 1.51; rim 4 px); the whole globe as before; wlgPaint passes it to vgDecor %s" % dlk))
+results.append(ok(G5("pace_whole") == [[False, 0, 8], [True, 8, 8]],
+                  "B1 fixer: slow moving frames of the whole globe (k 1) never lock 'lo' (vgPace lock false); zoomed in past the "
+                  "box (k 1.3) the same frames lock it %s" % G5("pace_whole")))
 results.append(ok(G5("precision") == [[None, "none"], [1, "none"]],
                   "the map canvas is drawn unlit (the shade layer lights it); a moving frame resamples at VG_MOVE_PRECISION (1 CSS px), "
                   "the frame at rest at d3's default %s" % G5("precision")))
@@ -787,9 +810,10 @@ results.append(ok(wm == {"inline": [0, "lo"], "asking": True, "failed": [1, Fals
                   "retry, the layer landing repaints at 'mid'; loaded, never asked again %s" % (wm or J5m.get("error"))))
 J5f = jsc_json("{" + PRE5 + HELP5 + DRV5_FS + "}", SUBS5)
 fm = J5f.get("fs_mid") or {}
-results.append(ok(fm == {"inline": [0, False, "lo"], "fs": [True, "lo"], "landed": [1, "mid"], "after": [1, "mid"]},
-                  "full screen asks for 'mid' once its globe reaches D 10 at rest (1280x800@2), even from a moving frame, and "
-                  "repaints when it lands; inline 684x480@3 (D 10.8) waits for a zoom-in %s" % (fm or J5f.get("error"))))
+results.append(ok(fm == {"inline": [0, False, "lo"], "fs": [True, "lo"], "landed": [1, "lo"], "settled": [1, "mid"], "after": [1, "mid"]},
+                  "full screen asks for 'mid' once its globe reaches D 10 at rest (1280x800@2), even from a moving frame; landing "
+                  "while that frame's rest redraw is due, the redraw draws it (no second sharp paint); inline 684x480@3 (D 10.8) "
+                  "waits for a zoom-in %s" % (fm or J5f.get("error"))))
 wp5 = (re.search(r"^function wlgPaint\(moving\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
 ws5 = (re.search(r"^function wlgShow\(\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
 sp5 = (re.search(r"^function wlgSpin\(now\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
@@ -836,7 +860,18 @@ const canHold = (g, X, Y, r2) => { const x = (X - 342) / r2, y = (240 - Y) / r2;
   const z = Math.sqrt(1 - x * x - y * y); let lo = 9, hi = -9;
   for (let p = -90; p <= 90; p += 0.05) { const s = z * Math.sin(p * G_RAD) + y * Math.cos(p * G_RAD); if (s < lo) lo = s; if (s > hi) hi = s; }
   const sg = Math.sin(g[1] * G_RAD); return sg >= lo && sg <= hi; };
-const ZA = { n: 0, ins: 0, outs: 0, stops: 0, corners: 0 };
+const ZA = { n: 0, ins: 0, outs: 0, stops: 0, corners: 0, two: 0, rootBad: 0, otherHeld: 0 };
+// B1 fixer (review A7): where two north-up centres hold the place under the pointer, vgZoomAbout takes the one whose
+// latitude is nearer the view's (the other is a real one too: it also keeps the place under the pointer)
+const rootCheck = (v, X, Y, r2, g, c) => { const x = (X - v.cx) / r2, y = (v.cy - Y) / r2, d2 = x * x + y * y; if (!(d2 <= 1)) return;
+  const z = Math.sqrt(1 - d2), R = Math.hypot(y, z), s = Math.sin(g[1] * G_RAD) / R; if (!(Math.abs(s) <= 1)) return;
+  const a = Math.asin(s), cc = Math.atan2(y, z), wr = (t) => Math.atan2(Math.sin(t), Math.cos(t));
+  const roots = [wr(a - cc), wr(Math.PI - a - cc)].filter((t) => Math.abs(t) <= Math.PI / 2).map((t) => t / G_RAD);
+  if (roots.length < 2 || Math.abs(roots[0] - roots[1]) < 1e-6) return;
+  ZA.two++; const other = Math.abs(c.lat - roots[0]) < Math.abs(c.lat - roots[1]) ? roots[1] : roots[0];
+  if (Math.abs(c.lat - v.lat) > Math.abs(other - v.lat) + 1e-9) ZA.rootBad++;
+  const ol = g[0] - Math.atan2(x, z * Math.cos(other * G_RAD) - y * Math.sin(other * G_RAD)) / G_RAD, q = globeProject(g[0], g[1], { ...v, lon: ol, lat: other, r: r2 });
+  if (q[2] && Math.hypot(q[0] - X, q[1] - Y) <= 0.5) ZA.otherHeld++; };
 // the worst f(view, X, Y, r2) over 200 seeded cases: view lat within ±60, a point within 0.9 r of the centre and
 // within ±75° latitude; zoomed in from k 1 to 8 by x1.25, then out from 8 by x0.8 while a centre can hold it; and a
 // box corner at k 8 zoomed to 6.4 where one can
@@ -855,7 +890,7 @@ const worstPx200 = (f) => { let worst = 0;
     if (gc && canHold(gc, Xc, Yc, 0.43 * 480 * 6.4)) { worst = Math.max(worst, f(v8, Xc, Yc, 0.43 * 480 * 6.4)); ZA.n++; ZA.corners++; }
   }
   return worst; };
-T("zoom_about", () => worstPx200((v, X, Y, r2) => { const c = vgZoomAbout(v, X, Y, r2), g = globeInverse(X, Y, v), q = globeProject(g[0], g[1], { ...v, ...c, r: r2 });
+T("zoom_about", () => worstPx200((v, X, Y, r2) => { const c = vgZoomAbout(v, X, Y, r2), g = globeInverse(X, Y, v), q = globeProject(g[0], g[1], { ...v, ...c, r: r2 }); rootCheck(v, X, Y, r2, g, c);
   return q[2] && isFinite(q[0]) && isFinite(q[1]) ? Math.hypot(q[0] - X, q[1] - Y) : 1e9; }));
 T("zoom_about_n", () => ZA);
 T("zoom_off_disc", () => vgZoomAbout({ lon: 5, lat: 6, r: 100, cx: 100, cy: 100 }, 250, 100, 150));
@@ -868,6 +903,12 @@ T("wheel_factor", () => [[-100,0],[100,0],[-10,0],[-3,1],[3,1],[0.5,2]].map(([d,
 const kClamp = () => { fresh6(); _wlg.k = 7.9; for (let i = 0; i < 20; i++) wlgZoomBy(1.25, 342, 240, false); const a = r6(_wlg.k);
   fresh6(); const c0 = { ..._wlg.ctr }; wlgZoomBy(0.8, 100, 100, false); return [a, r6(_wlg.k), sameCentre(c0, _wlg.ctr)]; };
 T("k_clamp", () => kClamp());
+// B1 fixer (review A2): a wheel notch off the disc zooms about the centre, and so does the CSS preview between projections:
+// two notches at (20, 20), k 1: the disc's centre stays at the box's
+T("wheel_off_disc_preview", () => { fresh6(); const c0 = { ..._wlg.ctr }; wlgZoomBy(1.25, 20, 20, false); wlgZoomBy(1.25, 20, 20, false);
+  const tf = _wlg.stack.style.transform || "", m = /^translate\(([-\d.e]+)px, ([-\d.e]+)px\) scale\(([-\d.e]+)\)$/.exec(tf);
+  const out = { centre: m ? [r6(+m[1] + +m[3] * 342), r6(+m[2] + +m[3] * 240), r6(+m[3])] : tf, same: sameCentre(c0, _wlg.ctr), k: r6(_wlg.k) };
+  vgRunTimers(300); return out; });
 // a wheel notch (deltaY -100) over the box centre: on the page or in full screen (mapFs), with or without ctrl
 const wheelIn = (o) => { fresh6(); mapFs = o.fs ? { host } : null; let hints = 0; const real = mapWheelHint; mapWheelHint = () => { hints++; };
   const ev = evt({ type: "wheel", deltaY: -100, deltaX: 0, deltaMode: 0, ctrlKey: !!o.ctrl, metaKey: false, clientX: 342, clientY: 240, target: _wlg.cv });
@@ -967,6 +1008,13 @@ results.append(ok(isinstance(za, (int, float)) and za <= 0.5 and zn.get("n", 0) 
                   "vgZoomAbout keeps the place under the pointer under it: worst %s px over %s zooms (k 1 -> 8 by x1.25, back by x0.8 "
                   "where a centre exists, box corners k 8 -> 6.4) %s" % (za, zn.get("n"), zn)))
 results.append(ok(G6("zoom_off_disc") == {"lon": 5, "lat": 6}, "a point off the disc zooms about the centre %s" % G6("zoom_off_disc")))
+results.append(ok(zn.get("two", 0) >= 10 and zn.get("rootBad") == 0 and zn.get("otherHeld") == zn.get("two"),
+                  "B1 fixer: where two north-up centres hold the place (%s zooms; each also holds it: %s), vgZoomAbout takes the "
+                  "latitude nearer the view's (%s not) %s" % (zn.get("two"), zn.get("otherHeld"), zn.get("rootBad"), zn)))
+wod = G6("wheel_off_disc_preview")
+results.append(ok(wod == {"centre": [342, 240, 1.5625], "same": True, "k": 1.5625},
+                  "B1 fixer: two wheel notches off the disc (20, 20): k x1.25 twice about the centre, the CSS preview too (the "
+                  "disc's centre stays at 342, 240) %s" % wod))
 results.append(ok(G6("zoom_out_limb") == {"lon": 0, "lat": 0}, "zooming out near the rim (no centre can hold it): the view's own centre, finite %s" % G6("zoom_out_limb")))
 zs = G6("zoom_out_northup")
 results.append(ok(zs == [True, False, {"lon": 0, "lat": 85}], "zooming out about a point on the new disc that no north-up centre can hold: the "
@@ -1115,14 +1163,15 @@ T("touch_fs", () => { fresh7(); mapFs = { host }; const c0 = { ..._wlg.ctr }; do
   up("touch", 5, 300, 205); mapFs = null; return turned(c0); });
 T("mouse_any", () => mouseSeq([[0,5]]));
 T("mouse_dead", () => mouseSeq([[2,1]]));
-// a diagonal mouse drag: both axes move with each frame, by 1/r a px, the drawn frames one per animation frame; letting go
-// moves nothing, then one sharp paint
+// a diagonal mouse drag: both axes move with each frame (by 1/r a px up and down, 1/(r cos lat) sideways: the place under
+// the pointer keeps up with it), the drawn frames one per animation frame; letting go moves nothing, then one sharp paint
 T("mouse_live", () => { fresh7(); _wlg.spin = true; const r = wlgView(BOX.w, BOX.h).r, c0 = { ..._wlg.ctr }, rows = [], log = [], real = wlgPaint;
   wlgPaint = function (m) { log.push(m ? "m" : "r"); return real.apply(this, arguments); };
   try { down("mouse", 1, 300, 200); for (let k = 1; k <= 5; k++) { move("mouse", 1, 300 - 12 * k, 200 - 8 * k); move("mouse", 1, 300 - 12 * k, 200 - 8 * k);
       vgFrames(1, 16); rows.push([r6(_wlg.ctr.lon), r6(_wlg.ctr.lat)]); }
     const before = { ..._wlg.ctr }, nMoving = log.filter((x) => x === "m").length; up("mouse", 1, 240, 160);
-    return { rows, want: [r6(tgWrap(c0.lon + 60 / r / G_RAD)), r6(c0.lat - 40 / r / G_RAD)], spin: _wlg.spin, nMoving,
+    let w = { ...c0 }; for (let k = 1; k <= 5; k++) w = { lon: w.lon + 12 / (r * Math.cos(w.lat * G_RAD)) / G_RAD, lat: w.lat - 8 / r / G_RAD };
+    return { rows, want: [r6(tgWrap(w.lon)), r6(w.lat)], spin: _wlg.spin, nMoving,
              jump: r6(Math.abs(_wlg.ctr.lon - before.lon) + Math.abs(_wlg.ctr.lat - before.lat)), last: log.slice(nMoving), drag: _wlg.drag, lvl: _wlg.lvl }; }
   finally { wlgPaint = real; } });
 // latitude clamps at ±90 on the Wander List, the way back live at once
@@ -1163,13 +1212,16 @@ T("dbl_tap_dblclick", () => { const out = {}; fresh7(); _wlg.box.contains = (t) 
   wlgDblClick(s); finishTween(); out.caps = [r6(_wlg.k), s.stopped];
   const m = Object.assign({}, e, { stopped: false }); wlgDblClick(m); finishTween(); out.mouse = r6(_wlg.k); return out; });
 // the click after a drag or pinch is eaten (one, straight after it); after a tap it is not
-T("eat_click", () => { const ck = () => ({ type: "click", target: _wlg.cv, stopped: false, defaultPrevented: false, stopPropagation() { this.stopped = true; }, preventDefault() { this.defaultPrevented = true; } });
-  fresh7(); down("mouse", 1, 300, 200); move("mouse", 1, 340, 200); up("mouse", 1, 340, 200); const a = ck(), b = ck(); wlgEatClick(a); wlgEatClick(b);
-  fresh7(); down("mouse", 1, 300, 200); up("mouse", 1, 300, 200); const c = ck(); wlgEatClick(c);
-  fresh7(); down("touch", 1, 150, 150); down("touch", 2, 250, 150); move("touch", 2, 300, 150); up("touch", 2, 300, 150); up("touch", 1, 150, 150);
+T("eat_click", () => { const ck = (t) => ({ type: "click", target: t || _wlg.cv, stopped: false, defaultPrevented: false, stopPropagation() { this.stopped = true; }, preventDefault() { this.defaultPrevented = true; } });
+  const inBox = () => { _wlg.box.contains = (t) => t === _wlg.cv || t === _wlg.box; };
+  fresh7(); inBox(); down("mouse", 1, 300, 200); move("mouse", 1, 340, 200); up("mouse", 1, 340, 200); const a = ck(), b = ck(); wlgEatClick(a); wlgEatClick(b);
+  fresh7(); inBox(); down("mouse", 1, 300, 200); up("mouse", 1, 300, 200); const c = ck(); wlgEatClick(c);
+  fresh7(); inBox(); down("touch", 1, 150, 150); down("touch", 2, 250, 150); move("touch", 2, 300, 150); up("touch", 2, 300, 150); up("touch", 1, 150, 150);
   const d = ck(); wlgEatClick(d);
-  fresh7(); down("mouse", 1, 300, 200); move("mouse", 1, 340, 200); up("mouse", 1, 340, 200); vgRunTimers(1000); const e = ck(); wlgEatClick(e);
-  return [[a.stopped, a.defaultPrevented], b.stopped, c.stopped, d.stopped, e.stopped]; });
+  fresh7(); inBox(); down("mouse", 1, 300, 200); move("mouse", 1, 340, 200); up("mouse", 1, 340, 200); vgRunTimers(1000); const e = ck(); wlgEatClick(e);
+  // a drag let go off the box (a mouse's capture), then a click on a button or link elsewhere: never eaten
+  fresh7(); inBox(); down("mouse", 1, 300, 200); move("mouse", 1, 340, 200); up("mouse", 1, 340, 200); const f = ck({ id: "elsewhere" }); wlgEatClick(f);
+  return [[a.stopped, a.defaultPrevented], b.stopped, c.stopped, d.stopped, e.stopped, [f.stopped, f.defaultPrevented]]; });
 T("spin", () => { const out = [], S = { ms: 2000, frameMs: 16 };
   fresh7(); _wlg.spin = true; out.push(spinRun(S));
   fresh7(); _wlg.spin = true; wlgSpinGo(); down("mouse", 1, 300, 200); move("mouse", 1, 330, 200); vgFrames(1, 16); up("mouse", 1, 330, 200); vgRunTimers(300); out.push(spinRun(S));
@@ -1199,7 +1251,38 @@ T("resize_mid_pinch", () => { fresh7(); down("touch", 1, 150, 150); down("touch"
   // (the ResizeObserver's callback, as wlgShow gives it)
   BOX.w = 480; BOX.h = 684; if (_wlg.tw || _wlg.gest.s !== 1) wlgSnap(); else wlgPaint(true); const a = [t0 !== "", _wlg.stack.style.transform, _wlg.cv.width, !!_wlg.drag];
   move("touch", 2, 320, 150); up("touch", 2, 320, 150); up("touch", 1, 150, 150); vgRunTimers(300); return a.concat([_wlg.stack.style.transform, !!_wlg.drag]); });
+// B1 fixer (review B3): sideways the place under the pointer keeps up with it at any latitude: 20 px at 45N moves it
+// 20 px (to 0.5); near a pole the rate is capped (cos lat at least 0.2)
+T("drag_lat45", () => { const a = vgDragStep({ lon: 0, lat: 45 }, 20, 0, 150, 90), q = globeProject(0, 45, { lon: a.lon, lat: a.lat, r: 150, cx: 200, cy: 200 });
+  return [r6(q[0] - 200), a.lat, r6(vgDragStep({ lon: 0, lat: 89.9 }, 20, 0, 150, 90).lon)]; });
+// B1 fixer (review A2): a pinch whose fingers are off the disc (and stay off it) zooms about the centre, the preview with it
+T("pinch_off_disc", () => { fresh7(); const c0 = { ..._wlg.ctr }; down("touch", 1, 10, 10); down("touch", 2, 40, 10); move("touch", 1, 5, 10); move("touch", 2, 45, 10);
+  const tf = _wlg.stack.style.transform || "", m = /^translate\(([-\d.e]+)px, ([-\d.e]+)px\) scale\(([-\d.e]+)\)$/.exec(tf);
+  const out = { centre: m ? [r6(+m[1] + +m[3] * 342), r6(+m[2] + +m[3] * 240), r6(+m[3])] : tf, k: r6(_wlg.k), turned: turned(c0) };
+  up("touch", 2, 45, 10); up("touch", 1, 5, 10); vgRunTimers(300); return out; });
+// B1 fixer (review B7): a finger the page took at 8 px (mostly down) that the browser still gives the globe past its own
+// ~15 px slop, gone mostly sideways, turns it after all; one gone mostly down stays the page's
+T("touch_late_turn", () => { const out = {}; fresh7(); _wlg.spin = true; wlgSpinGo(); let c0 = { ..._wlg.ctr };
+  down("touch", 5, 300, 200); move("touch", 5, 301, 209); out.page = [_wlg.lock, turned(c0)];
+  move("touch", 5, 314, 212); vgFrames(1, 16); out.turn = [_wlg.lock, _wlg.spin, turned(c0).dLon < 0]; up("touch", 5, 314, 212);
+  fresh7(); c0 = { ..._wlg.ctr }; down("touch", 6, 300, 200); move("touch", 6, 301, 209); move("touch", 6, 315, 230); vgFrames(1, 16);
+  out.down = [_wlg.lock, turned(c0)]; up("touch", 6, 315, 230); return out; });
+// B1 fixer (review B5): paints that hold the main thread 40 ms (to the first task after their frame) space the spin's
+// paints to 3 x that, at the same 6 degrees a second; cheap ones keep 30 a second
+T("spin_costly", () => { const run = (cost) => { fresh7(); _wlg.spin = true; _wlg.spinCost = 0; let paints = 0; const real = wlgPaint, lon0 = _wlg.ctr.lon, t0 = vgClock.t;
+    wlgPaint = function (m) { if (m) { paints++; vgClock.t += cost; } return real.apply(this, arguments); };
+    try { wlgSpinGo(); while (vgClock.t - t0 < 2000) vgFrames(1, 16); } finally { wlgPaint = real; }
+    return { paints, dLon: r6(tgWrap(_wlg.ctr.lon - lon0)), cost: r6(_wlg.spinCost), ms: r6(vgClock.t - t0) }; };
+  return [run(40), run(5)]; });
 T("errors7", () => vgErrors.slice());
+"""
+DRV7_TW = r"""
+wlgShow(); drainMicrotasks(); fresh7();
+T("mid_tween", () => { vgHoldFetch("/geo/"); const log = [], real = wlgPaint, rests = () => log.filter((x) => x === "r").length;
+  wlgPaint = function (m) { log.push(m ? "m" : "r"); return real.apply(this, arguments); };
+  try { wlgZoomBy(2, 342, 240, true); vgFrames(5, 16); const asked = [_wlg.midAsked, !!vgLayerNow("mid")]; vgReleaseFetch("/geo/");
+    const during = [!!vgLayerNow("mid"), !!_wlg.tw, rests()]; finishTween(); const landed = [rests(), _wlg.lvl]; vgRunTimers(300);
+    return { asked, during, landed, after: [rests(), _wlg.lvl] }; } finally { wlgPaint = real; } });
 """
 DRV7_MID = r"""
 wlgShow(); drainMicrotasks(); fresh7();
@@ -1236,7 +1319,7 @@ mrows = ml.get("rows") or []
 results.append(ok(len(mrows) == 5 and all(mrows[i][0] > mrows[i - 1][0] and mrows[i][1] < mrows[i - 1][1] for i in range(1, 5))
                   and mrows[-1] == ml.get("want") and ml.get("nMoving") == 5 and ml.get("jump") == 0 and ml.get("last") == ["r"]
                   and ml.get("drag") is None and ml.get("spin") is False,
-                  "a diagonal mouse drag left and up: both axes live frame by frame (1/r a px: %s = %s), one moving paint a frame "
+                  "a diagonal mouse drag left and up: both axes live frame by frame (1/r a px up, 1/(r cos lat) sideways: %s = %s), one moving paint a frame "
                   "(%s for 10 moves), letting go moves nothing, then one sharp paint %s; the spin stopped"
                   % (mrows[-1] if mrows else None, ml.get("want"), ml.get("nMoving"), ml.get("last"))))
 results.append(ok(GV("clamp90") == [90, True], "the Wander List's latitude stops at 90, and the way back is live at once %s" % GV("clamp90")))
@@ -1266,8 +1349,9 @@ dtd = GV("dbl_tap_dblclick")
 results.append(ok(dtd == {"after": [2, True, True], "caps": [2, True], "mouse": 4},
                   "the dblclick a touch screen sends after a double-tap zooms nothing more (stopped, prevented), nor one marked "
                   "as from touch; a mouse's later does (x2) %s" % dtd))
-results.append(ok(GV("eat_click") == [[True, True], False, False, True, False],
-                  "the click straight after a drag or a pinch is eaten (one only); after a tap, or long after, it is not %s" % GV("eat_click")))
+results.append(ok(GV("eat_click") == [[True, True], False, False, True, False, [False, False]],
+                  "the click straight after a drag or a pinch is eaten (one only, on the box); after a tap, long after, or on "
+                  "something outside the box, it is not %s" % GV("eat_click")))
 sp7 = GV("spin")
 results.append(ok(isinstance(sp7, list) and len(sp7) == 6 and sp7[0].get("paints", 99) <= 61 and sp7[0].get("paints", 0) >= 30
                   and abs(sp7[0].get("dLon", 0) + 12) <= 0.6 and all(x == {"paints": 0, "dLon": 0} for x in sp7[1:]),
@@ -1285,6 +1369,35 @@ results.append(ok(rmp == [True, "", 960, True, "", False],
                   "a resize mid pinch: the gesture's transform goes, sharp at the new size (960 px wide at 2x), the pinch goes "
                   "on and ends clean %s" % rmp))
 results.append(ok(GV("errors7") == [], "no timer or frame callback threw %s" % GV("errors7")))
+dl45 = GV("drag_lat45")
+results.append(ok(isinstance(dl45, list) and len(dl45) == 3 and abs(dl45[0] - 20) <= 0.5 and dl45[1] == 45
+                  and abs(dl45[2] + 20 / (150 * 0.2) * 180 / math.pi) <= 1e-5,
+                  "B1 fixer: a sideways drag at 45N keeps the place under the pointer (20 px moves it %s px); near the pole "
+                  "the rate is capped at cos 0.2 (%s deg for 20 px at 89.9N) %s" % (dl45[0] if dl45 else None, dl45[2] if dl45 else None, dl45)))
+pod = GV("pinch_off_disc")
+results.append(ok(isinstance(pod, dict) and isinstance(pod.get("centre"), list) and abs(pod["centre"][0] - (342 + 2.5 * 40 / 35)) <= 1e-3
+                  and pod["centre"][1] == 240 and abs(pod.get("k", 0) - 40 / 30) <= 1e-6,
+                  "B1 fixer: a pinch off the disc (fingers 30 -> 40 px apart about (25, 10)) zooms about the centre: the preview "
+                  "keeps the disc where it is but for the midpoint's own 2.5 px x scale %s" % pod))
+tlt = GV("touch_late_turn")
+results.append(ok(tlt == {"page": ["page", {"dLon": 0, "dLat": 0}], "turn": ["turn", False, True], "down": ["page", {"dLon": 0, "dLat": 0}]},
+                  "B1 fixer: a finger the page took at 8 px that the globe still hears past 16 px, mostly sideways, turns it "
+                  "(the spin stopped); one gone mostly down stays the page's %s" % tlt))
+spc = GV("spin_costly")
+sc40, sc5 = (spc if isinstance(spc, list) and len(spc) == 2 else [{}, {}])
+results.append(ok(abs(sc40.get("cost", 0) - 40) <= 1 and 13 <= sc40.get("paints", 0) <= 18 and sc40.get("paints", 99) * 40 <= sc40.get("ms", 0) * 0.36
+                  and abs(sc40.get("dLon", 0) / sc40.get("ms", 1) * 1000 + 6) <= 0.4
+                  and sc5.get("cost") == 5 and 50 <= sc5.get("paints", 0) <= 62,
+                  "B1 fixer: paints holding the main thread 40 ms: the spin learns it (%s ms) and paints every ~3 x 40 ms (%s in "
+                  "%s ms: at most about a third of the time) at 6 deg a second (%s deg); 5 ms paints keep the 30 fps cap (%s: every "
+                  "other 16 ms frame, each paint's frame 5 ms late) %s"
+                  % (sc40.get("cost"), sc40.get("paints"), sc40.get("ms"), sc40.get("dLon"), sc5.get("paints"), spc)))
+J7t = jsc_json("{" + PRE5 + HELP5 + HELP7 + DRV7_TW + "}", SUBS5)
+mtw = J7t.get("mid_tween")
+results.append(ok(isinstance(mtw, dict) and mtw.get("asked") == [True, False] and mtw.get("during") == [True, True, 0]
+                  and (mtw.get("landed") or [None])[0] == 0 and mtw.get("after") == [1, "mid"],
+                  "B1 fixer (review B2): 'mid' landing mid tween paints nothing sharp (the tween's own frames go on, to the "
+                  "end); its rest redraw draws 'mid' %s" % (mtw or J7t.get("error"))))
 J7m = jsc_json("{" + PRE5 + HELP5 + HELP7 + DRV7_MID + "}", SUBS5)
 results.append(ok(J7m.get("pinch_mid") == [1, False], "a pinch that spreads asks for 'mid' once and stops the spin for good %s" % J7m.get("pinch_mid", J7m.get("error"))))
 results.append(ok(bvs.count('addEventListener("click", wlgEatClick, true)') == 1

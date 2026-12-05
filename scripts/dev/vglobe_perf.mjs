@@ -10,6 +10,8 @@
 //             UA); with VP_FS=1 it is the viewport itself (390x844@3, 1280x800@2) and ⛶ is opened first. lcp/requests: the
 //             viewport's width picks 390 (phone) or 1280.
 //   VP_K      the zoom k (1..8; default 1)          VP_CPU  CPU throttle for the timed part (default 4)
+//   VP_DY     zoom: the burst's wheel deltaY (default -4, zooming in; +4 zooms out: run it from VP_K 1.8, where a
+//             zoom-out's re-projections also rebuild the decoration)
 //   VP_REF    lcp: the base tree's local server (the same page, the same seed), compared median to median
 //   VP_PAGE   lcp/requests: landing | data | wander-map | wander-globe (default) | guide
 //   VP_SEED   JSON localStorage set before every load (strings stored as they are); default: 40 Been including RU, US, BR
@@ -19,8 +21,8 @@
 //   wander    G1: 30 moving frames (wlgPaint(true), both axes turned 1.2° and 0.4° a frame, one frame per animation
 //             frame) at k, each timed with a 1 px getImageData that flushes the canvas's deferred drawing; the level
 //             each drew: {box, k, fs, dpr, levels, med, p90}; gate p90 <= 33 ms
-//   zoom      G2: a 2 s ⌘-wheel burst (CDP ctrl+wheel, 16 ms apart, deltaY -4: x1.02 an event, so k is still under 8
-//             when it ends) at the box's centre once the page has wlgWheel (B1 Task 6); before that, the same burst
+//   zoom      G2: a 2 s ⌘-wheel burst (CDP ctrl+wheel, 16 ms apart, deltaY VP_DY, -4: x1.02 an event, so k is still under
+//             8 when it ends; +4: /1.02, down to k 1) at the box's centre once the page has wlgWheel (B1 Task 6); before that, the same burst
 //             driven through wlgGestureFrame (k x1.05 a frame, the wheel path's own calls). Each frame that changed k
 //             (wlgZoomBy's main-thread JS): rescale frames (no projection) and re-projection frames (wlgPaint,
 //             flushed): {p90Rescale, maxReproject, nReproject, n, how}; gates p90Rescale <= 2, maxReproject <= 33, at
@@ -41,6 +43,7 @@ const K = Math.max(1, Math.min(8, +process.env.VP_K || 1));
 const FS = process.env.VP_FS === '1';
 const PAGE = process.env.VP_PAGE || 'wander-globe';
 const N = Math.max(1, +process.env.VP_N || 5);
+const DY = +process.env.VP_DY || -4;
 const m = /^(\d+)x(\d+)@(\d+(?:\.\d+)?)$/.exec(process.env.VP_BOX || '684x480@2');
 const BEEN = ['RU', 'US', 'BR', 'AU', 'CA', 'CN', 'IN', 'AR', 'MX', 'FR', 'DE', 'IT', 'ES', 'PT', 'GB-ENG', 'JP', 'TH', 'VN', 'ID', 'ZA',
   'EG', 'MA', 'KE', 'PE', 'CL', 'CO', 'NZ', 'NO', 'SE', 'FI', 'PL', 'GR', 'TR', 'IS', 'IE', 'NL', 'CH', 'AT', 'CZ', 'HU'];
@@ -186,11 +189,11 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
     const g = await evaluate(`(function(){ const r = _wlg.box.getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; })()`);
     if (real) {
       const t0 = Date.now();
-      while (Date.now() - t0 < 2000) { await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: g[0], y: g[1], deltaX: 0, deltaY: -4, modifiers: 2 }); await sleep(16); }
+      while (Date.now() - t0 < 2000) { await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: g[0], y: g[1], deltaX: 0, deltaY: DY, modifiers: 2 }); await sleep(16); }
     } else {
       await evaluate(`(async function(){ const t0 = performance.now(), b = _wlg.box;
         while (performance.now() - t0 < 2000) { await new Promise((res) => setTimeout(res, 16));
-          const f = Math.min(1.05, 8 / _wlg.k); if (f <= 1) break; _wlg.k *= f; wlgGestureFrame(f, b.clientWidth / 2, b.clientHeight / 2); }
+          const f = ${DY} > 0 ? Math.max(1 / 1.05, 1 / _wlg.k) : Math.min(1.05, 8 / _wlg.k); if (f === 1) break; _wlg.k *= f; wlgGestureFrame(f, b.clientWidth / 2, b.clientHeight / 2); }
         return 1; })()`);
     }
     await sleep(400);
@@ -198,12 +201,12 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
     const fr = (await evaluate(`window.__vz.frames`)) || [];
     const resc = fr.filter((f) => !f.proj).map((f) => f.ms), proj = fr.filter((f) => f.proj);
     let tight = 0; for (let i = 1; i < proj.length; i++) if (proj[i].at - proj[i - 1].at < 200 - 1) tight++;
-    const res = { case: 'zoom', how: real ? 'ctrl+wheel' : 'wlgGestureFrame (no wheel zoom yet)', ...head, cpu: CPU, n: fr.length, nRescale: resc.length,
+    const res = { case: 'zoom', how: real ? 'ctrl+wheel' : 'wlgGestureFrame (no wheel zoom yet)', ...head, dy: DY, cpu: CPU, n: fr.length, nRescale: resc.length,
       p90Rescale: r1(p(resc, 0.9)), nReproject: proj.length, maxReproject: r1(proj.length ? Math.max(...proj.map((f) => f.ms)) : 0), tight,
       reproject: proj.map((f) => r1(f.ms)), kEnd: r1(await evaluate(`_wlg.k`)) };
     out(res);
     gate(res.n > 20 && res.p90Rescale <= 2 && res.maxReproject <= 33 && tight === 0,
-      `G2 zoom (${res.how}): ${head.box}@${setup.dpr}: rescale frames p90 ${res.p90Rescale} ms (<= 2) over ${res.nRescale}, ${res.nReproject} re-projections at most ${res.maxReproject} ms (<= 33), ${tight} closer than 200 ms`);
+      `G2 zoom (${res.how}, ${DY < 0 ? 'in' : 'out'} from k ${K}): ${head.box}@${setup.dpr}: rescale frames p90 ${res.p90Rescale} ms (<= 2) over ${res.nRescale}, ${res.nReproject} re-projections at most ${res.maxReproject} ms (<= 33), ${tight} closer than 200 ms`);
   } else {
     console.log('unknown VP_CASE ' + KASE);
   }

@@ -30,7 +30,8 @@
 //   marks_change_zoomed  (B1) k 4 on the UK at 'mid', Wales marked from a Top Picks map card: repainted at 'mid' only (no
 //                  'lo' frame), the whole UK green.
 //   drag           (B1 Task 7) a diagonal mouse drag (touch on a phone: sideways, then sideways-then-up) turns it both
-//                  ways while it moves, 1/r radians a px each way (vgDragStep, north up), a sideways drag never tilts
+//                  ways while it moves (vgDragStep, north up: 1/r radians a px up and down, 1/(r cos lat) sideways,
+//                  cos lat at least 0.2), a sideways drag never tilts
 //                  it, letting go moves nothing; the spin stops, the last frame sharp; the page doesn't scroll.
 //   drag_live_tilt (B1 Task 7) held, moved up then back down: every latitude reached is drawn while the pointer is
 //                  down (moving frames, the picture changing each step); let go, one sharp frame.
@@ -539,9 +540,11 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
          `the whole UK green at 'mid' (Wales, England, Scotland, Northern Ireland, lit: dE <= 12): ${JSON.stringify(px)}`);
       if (process.env.WG_SHOT === '1') console.log('  shot ' + await shot(`wg-globe-zoomed-uk-${W}-${dark ? 'dark' : 'light'}`));
     } else if (kase === 'drag') {
-      // (B1 Task 7: vgDragStep: both axes live, 1/r radians a px, north up; letting go moves nothing)
+      // (B1 Task 7: vgDragStep: both axes live, 1/r radians a px up and down, 1/(r cos lat) sideways, north up; letting
+      // go moves nothing)
       await load();
       const g00 = await evaluate(gst), x = g00.rect.cx, y = g00.rect.cy, r = await evaluate(rNow), deg = (px) => px / r * 180 / Math.PI;
+      const side = (px, lat) => deg(px) / Math.max(0.2, Math.cos(lat * Math.PI / 180));   // px sideways at lat (the step's own start)
       if (!phone) {
         await mouse('mouseMoved', x + 60, y, 0); await mouse('mousePressed', x + 60, y);
         await sleep(60);
@@ -553,9 +556,10 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
         await sleep(400);
         const g1 = await evaluate(gst);
         const dLon = wrapLon(mid.ctr.lon - g0.ctr.lon), dLat = mid.ctr.lat - g0.ctr.lat;
+        const wantLon = rows.reduce((a, v, i) => a + side(15, i ? rows[i - 1][1] : g0.ctr.lat), 0);
         ok(rows.every((v, i) => wrapLon(v[0] - (i ? rows[i - 1][0] : g0.ctr.lon)) > 0 && v[1] < (i ? rows[i - 1][1] : g0.ctr.lat) && v[2])
-           && Math.abs(dLon - deg(120)) < 0.01 && Math.abs(dLat + deg(40)) < 0.01,
-           `a mouse drag left and up turns it east and tilts it as it moves (lon +${dLon.toFixed(3)}° = 120/r, lat ${dLat.toFixed(3)}° = -40/r; lat ${rows.map((v) => v[1].toFixed(1)).join(' ')})`);
+           && Math.abs(dLon - wantLon) < 0.01 && Math.abs(dLat + deg(40)) < 0.01,
+           `a mouse drag left and up turns it east and tilts it as it moves (lon +${dLon.toFixed(3)}° = 8 x 15/(r cos lat) = ${wantLon.toFixed(3)}, lat ${dLat.toFixed(3)}° = -40/r; lat ${rows.map((v) => v[1].toFixed(1)).join(' ')})`);
         ok(mid.drag && !g1.drag && g1.ctr.lat === mid.ctr.lat && g1.ctr.lon === mid.ctr.lon, `letting go moves nothing (${JSON.stringify(mid.ctr)} -> ${JSON.stringify(g1.ctr)})`);
         ok(g1.rest && sizeOK(mid) && g1.spin === false && !g1.raf && !g1.transform, `sharp after (canvas ${g1.cv} = round(box ${g1.box} x ${g1.dpr})); the spin stopped`);
         ok(g1.y === g0.y && g1.visited === g0.visited && g1.wishlist === g0.wishlist, 'the page did not scroll; nothing marked');
@@ -565,10 +569,10 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
         for (let k = 1; k <= 10; k++) { await mouse('mouseMoved', x - 80 + 16 * k, y + 20); await sleep(20); sl.push((await evaluate(gst)).ctr.lat); }
         await mouse('mouseReleased', x + 80, y + 20, 0); await sleep(300);
         const s1 = await evaluate(gst);
-        ok(sl.every((v) => v === s0.ctr.lat) && s1.ctr.lat === s0.ctr.lat && Math.abs(wrapLon(s1.ctr.lon - s0.ctr.lon) + deg(160)) < 0.01,
-           `a straight sideways drag right turns it ${wrapLon(s1.ctr.lon - s0.ctr.lon).toFixed(2)}° (-160/r) and never tilts it (lat ${s0.ctr.lat} -> ${[...new Set(sl)].join(' ')})`);
+        ok(sl.every((v) => v === s0.ctr.lat) && s1.ctr.lat === s0.ctr.lat && Math.abs(wrapLon(s1.ctr.lon - s0.ctr.lon) + side(160, s0.ctr.lat)) < 0.01,
+           `a straight sideways drag right turns it ${wrapLon(s1.ctr.lon - s0.ctr.lon).toFixed(2)}° (-160/(r cos lat)) and never tilts it (lat ${s0.ctr.lat} -> ${[...new Set(sl)].join(' ')})`);
       } else {
-        // a sideways touch drag (Q1: its first 8 px are sideways, so the globe's): it turns by 120/r, never tilts
+        // a sideways touch drag (Q1: its first 8 px are sideways, so the globe's): it turns by 120/(r cos lat), never tilts
         await touch('touchStart', [[x + 60, y]]);
         await sleep(60);
         const g0 = await evaluate(gst);
@@ -576,8 +580,8 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
         await touch('touchEnd', []);
         await sleep(500);
         const g1 = await evaluate(gst), turned = wrapLon(g1.ctr.lon - g0.ctr.lon);
-        ok(Math.abs(turned - deg(120)) < 0.01 && g1.ctr.lat === g0.ctr.lat && !g1.drag && g1.spin === false && g1.rest,
-           `a sideways touch drag turns it ${turned.toFixed(3)}° (120/r), never tilts it (${g0.ctr.lat} -> ${g1.ctr.lat}), sharp after (${g1.cv}), spin stopped`);
+        ok(Math.abs(turned - side(120, g0.ctr.lat)) < 0.01 && g1.ctr.lat === g0.ctr.lat && !g1.drag && g1.spin === false && g1.rest,
+           `a sideways touch drag turns it ${turned.toFixed(3)}° (120/(r cos lat)), never tilts it (${g0.ctr.lat} -> ${g1.ctr.lat}), sharp after (${g1.cv}), spin stopped`);
         ok(Math.abs(g1.y - g0.y) <= 1 && g1.visited === g0.visited, `the page stays (${g0.y} -> ${g1.y}); nothing marked`);
         // sideways first, then up: once the drag is the globe's, its up/down tilts it as it goes (south comes up)
         await touch('touchStart', [[x + 40, y]]);
@@ -588,9 +592,9 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
         await touch('touchEnd', []);
         await sleep(500);
         const g2 = await evaluate(gst);
-        ok(lats.every((v, i) => !i || v < lats[i - 1]) && Math.abs(mid.ctr.lat - g1.ctr.lat + deg(72)) < 0.01 && Math.abs(wrapLon(mid.ctr.lon - g1.ctr.lon) - deg(60)) < 0.01
+        ok(lats.every((v, i) => !i || v < lats[i - 1]) && Math.abs(mid.ctr.lat - g1.ctr.lat + deg(72)) < 0.01 && Math.abs(wrapLon(mid.ctr.lon - g1.ctr.lon) - side(60, g1.ctr.lat)) < 0.01
            && g2.ctr.lat === mid.ctr.lat && Math.abs(g2.y - g1.y) <= 1 && !g2.drag,
-           `a sideways-then-up touch drag tilts it live (lat ${lats.map((v) => v.toFixed(2)).join(' ')}: -72/r, lon +60/r), nothing on release; the page stays (${g1.y} -> ${g2.y})`);
+           `a sideways-then-up touch drag tilts it live (lat ${lats.map((v) => v.toFixed(2)).join(' ')}: -72/r, lon +60/(r cos lat)), nothing on release; the page stays (${g1.y} -> ${g2.y})`);
       }
     } else if (kase === 'drag_live_tilt') {
       // (B1 Task 7) held, moved up and down: every frame is drawn at the latitude reached, while the pointer is down

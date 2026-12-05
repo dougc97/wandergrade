@@ -8285,8 +8285,12 @@ function vgBuildTopo(topo, name) {
 // four nations, GB's colour on all four (Doug's whole-UK rule: Been or Want
 // to go anywhere in the UK colours the UK, at every level of detail, so no
 // colour changes when detail loads). -99, X-* and codes the layer lacks are
-// dropped.
+// dropped. The places a detailed layer splits off from a site country that
+// world.geojson draws inside it (VG_FOLD: French Guiana in France, Svalbard
+// in Norway) take that country's colour unless they have their own, so a
+// Been France or Norway keeps them coloured when 'mid' loads.
 const VG_UK = ["GB-ENG", "GB-SCT", "GB-WLS", "GB-NIR"];
+const VG_FOLD = { FR: ["GF"], NO: ["SJ"] };
 function vgColorsFor(layer, colors) {
   const by = new Map();
   for (const [iso0, c] of colors || []) {
@@ -8300,6 +8304,10 @@ function vgColorsFor(layer, colors) {
     out.set(iso, c);
   }
   if (uk) for (const n of VG_UK) if (layer.units.has(n)) out.set(n, uk);
+  for (const p in VG_FOLD) {
+    const c = out.get(p);
+    if (c) for (const s of VG_FOLD[p]) if (layer.units.has(s) && !out.has(s)) out.set(s, c);
+  }
   return out;
 }
 // Highlighted places as a layer has them: the code itself, else its
@@ -8422,7 +8430,12 @@ function vgSplit(u, seen, fast, rot) {
 // "none", graticule (true), water (true), shade: "draw" | "none" (the
 // surface shades with a multiply canvas of its own), scale, precision (d3's
 // resampling, CSS px: a moving frame's coarser 1 against the default 0.71
-// took 4 ms off a 4x-CPU frame)}. Thin lines (borders, rivers, graticule)
+// took 4 ms off a 4x-CPU frame), lines: "hair" (a moving frame: the borders
+// and the graticule at most one device px wide, their alpha scaled by the
+// width they lost, so they keep their weight; a canvas draws a line of one
+// device px or less as a hairline, without stroking its outline: 8-9 ms off
+// a 4x-CPU frame at k 1-1.6, where moving frames sat at the 33 ms limit)}.
+// Thin lines (borders, rivers, graticule)
 // join bevelled: round joins on thousands of short segments cost 3-7 ms of
 // raster a frame for nothing visible at 1 px. Returns {drawn, culled} (units),
 // fast: true when the fast path drew any polygon.
@@ -8453,6 +8466,11 @@ function vgPaintMap(ctx, view, layer, opts) {
   }
   const draw = (g) => (g.flat ? flatPath : path)(g.f);
   const fill = (style, geos) => { ctx.fillStyle = style; ctx.beginPath(); for (const g of geos) draw(g); ctx.fill(); };
+  // a line w CSS px wide in rgba(rgb, a) (plain: that colour's constant), or a hairline (opts.lines)
+  const pen = (rgb, a, w, plain) => {
+    if (opts.lines === "hair" && w * s > 1) { ctx.lineWidth = 1 / s; ctx.strokeStyle = "rgba(" + rgb + "," + +Math.min(1, a * w * s).toFixed(3) + ")"; }
+    else { ctx.lineWidth = w; ctx.strokeStyle = plain; }
+  };
   ctx.save();
   ctx.setTransform(s, 0, 0, s, 0, 0);
   ctx.fillStyle = VG_OCEAN;
@@ -8474,7 +8492,7 @@ function vgPaintMap(ctx, view, layer, opts) {
   if (opts.borders !== "none" && R >= 60) {
     const all = layer.mesh.coordinates, lines = all.filter((ln, i) => seen(aux.lines[i]));
     if (lines.length) {
-      ctx.strokeStyle = VG_BORDER; ctx.lineWidth = Math.min(0.6, Math.max(0.3, R / 350)); ctx.lineJoin = "bevel";
+      pen("0,0,0", 0.1, Math.min(0.6, Math.max(0.3, R / 350)), VG_BORDER); ctx.lineJoin = "bevel";
       ctx.beginPath(); path(lines.length === all.length ? layer.mesh : { type: "MultiLineString", coordinates: lines }); ctx.stroke();
     }
   }
@@ -8495,7 +8513,7 @@ function vgPaintMap(ctx, view, layer, opts) {
     ctx.restore();
   }
   if (opts.graticule !== false) {
-    ctx.strokeStyle = VG_GRAT_C; ctx.lineWidth = 1; ctx.lineJoin = "bevel";
+    pen("255,255,255", 0.14, 1, VG_GRAT_C); ctx.lineJoin = "bevel";
     ctx.beginPath(); path(vgGrat()); ctx.stroke();
   }
   ctx.restore();
@@ -8589,7 +8607,8 @@ function vgShade() {
 // gradient, scaled when drawn), null once the box lies inside the disc (all
 // of the halo that shows is outside it); front at opts.scale = the limb
 // (radial r 0.55 -> r: 0, .06 at 0.8, .5), the gloss ellipse unless gloss
-// is false, the rim rgba(195,228,255,.7) min(rimMax, max(1, r/26)) wide.
+// is false (glossA, 0-1, fades it: a zoomed-in globe's), the rim
+// rgba(195,228,255,.7) min(rimMax, max(1, r/26)) wide.
 // Each canvas covers only its content within the box, at rect (CSS px,
 // snapped to its own pixels). Kept one per slot (default "x"), keyed by
 // (w, h, scale, r, cx, cy, gloss, rimMax): a new key replaces the slot's.
@@ -8598,8 +8617,9 @@ let vgDecorBuilds = 0;
 function vgDecor(view, opts) {
   opts = opts || {};
   const s = opts.scale || 1, slot = opts.slot || "x", W = view.w || view.cx * 2, H = view.h || view.cy * 2;
-  const R = view.r, cx = view.cx, cy = view.cy, gloss = opts.gloss !== false, rimMax = opts.rimMax == null ? Infinity : +opts.rimMax;
-  const key = [W, H, s, R, cx, cy].map((v) => (+v).toFixed(3)).join("|") + "|" + (gloss ? 1 : 0) + "|" + rimMax;
+  const R = view.r, cx = view.cx, cy = view.cy, rimMax = opts.rimMax == null ? Infinity : +opts.rimMax;
+  const ga = opts.gloss === false ? 0 : opts.glossA == null ? 1 : +Math.max(0, Math.min(1, opts.glossA)).toFixed(3), gloss = ga > 0;
+  const key = [W, H, s, R, cx, cy].map((v) => (+v).toFixed(3)).join("|") + "|" + ga + "|" + rimMax;
   const hit = _vgDecor.get(slot);
   if (hit && hit.key === key) return hit;
   vgDecorBuilds++;
@@ -8636,7 +8656,7 @@ function vgDecor(view, opts) {
   if (gloss) {
     x.beginPath();
     x.ellipse(cx - R * 0.38, cy - R * 0.48, R * 0.42, R * 0.2, -0.5, 0, TAU);
-    x.fillStyle = "rgba(255,255,255,.15)";
+    x.fillStyle = ga === 1 ? "rgba(255,255,255,.15)" : "rgba(255,255,255," + +(0.15 * ga).toFixed(4) + ")";
     x.fill();
   }
   x.beginPath(); x.arc(cx, cy, R, 0, TAU);
@@ -8666,7 +8686,10 @@ function canvasPx(sf) {
 // for the rest of the visit 'lo' once the median of the last 8 moving
 // frames is over 25 ms (ad.lockLo); the rest level while 'lo' moving frames
 // run under 6 ms (ad.fast), but never 'mid' on a moving whole globe.
-// ad = {ms: number[], loMs: number[], lockLo, fast}.
+// ad = {ms: number[], loMs: number[], lockLo, fast}. A frame paced with lock
+// false (a whole globe's: no level choice for it to make) counts toward
+// fast but never toward the lock, so slow whole-globe frames never keep a
+// zoomed-in globe's moving frames off 'mid' where it is the cheaper level.
 function vgD(r, dpr) { return r * G_RAD * dpr; }
 function vgLevel(D, moving, ad, whole) {
   const rest = D >= 10 ? "mid" : "lo";
@@ -8676,10 +8699,9 @@ function vgLevel(D, moving, ad, whole) {
   if (ad.fast && !whole) return rest;
   return "lo";
 }
-function vgPace(ad, ms, level) {
+function vgPace(ad, ms, level, lock = true) {
   const med = (a) => { const b = a.slice().sort((p, q) => p - q); return (b[3] + b[4]) / 2; };
-  ad.ms.push(ms);
-  if (ad.ms.length > 8) ad.ms.shift();
+  if (lock) { ad.ms.push(ms); if (ad.ms.length > 8) ad.ms.shift(); }
   if (level === "lo") { ad.loMs.push(ms); if (ad.loMs.length > 8) ad.loMs.shift(); }
   if (ad.ms.length === 8 && med(ad.ms) > 25) ad.lockLo = true;
   if (ad.loMs.length === 8 && med(ad.loMs) < 6) ad.fast = true;
@@ -8734,16 +8756,21 @@ function vgWheelFactor(deltaY, deltaMode) {
 // Turning an interactive globe by hand (B1, spec 8.2): a mouse (or a finger
 // once the globe owns the gesture) starts after VG_DEAD_PX; a finger on a
 // whole globe on the page is the globe's or the page's by the way its first
-// VG_LOCK_PX go (vgDirLock, Doug's Q1).
-const VG_DEAD_PX = 3, VG_LOCK_PX = 8;
-// One step of a drag: dx, dy (CSS px) turn the globe dx/r and dy/r radians,
+// VG_LOCK_PX go (vgDirLock, Doug's Q1). VG_SLOP_PX: about the browsers'
+// own touch slop (Chrome's 15 px), past which a page pan has started (and the
+// finger's pointer been cancelled) or never will.
+const VG_DEAD_PX = 3, VG_LOCK_PX = 8, VG_SLOP_PX = 16;
+// One step of a drag: dx, dy (CSS px) move the surface at the centre dx/r and
+// dy/r radians of arc, so the place under the pointer stays under it near the
+// centre: the latitude dy/r, the longitude dx/(r cos(lat)) (a parallel at
+// that latitude is r cos(lat) from the axis; held at 0.2 near the poles, 5x),
 // north still up: dragged right, the surface goes right (the centre's
 // longitude falls); dragged down, north comes into view. The longitude
 // wrapped into [-180, 180), the latitude held within ±latMax. No radius: no
 // turn.
 function vgDragStep(c, dx, dy, r, latMax) {
   if (!(r > 0)) return { lon: c.lon, lat: c.lat };
-  const lon = c.lon - dx / r / G_RAD, lat = c.lat + dy / r / G_RAD;
+  const lon = c.lon - dx / (r * Math.max(0.2, Math.cos(c.lat * G_RAD))) / G_RAD, lat = c.lat + dy / r / G_RAD;
   return { lon: (((lon % 360) + 540) % 360) - 180, lat: Math.max(-latMax, Math.min(latMax, lat)) };
 }
 // Whose a finger's gesture is, decided once (Doug's Q1): undecided (null)
@@ -15838,7 +15865,8 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_FPS = 30;
 // it); k: the zoom. marks/marksSig: wlgMarks() as drawn; lvl: the layer the
 // last frame drew ('lo' / 'mid', null before one is built); ad: the moving
 // frames' pacing (vgPace); settle: the pending rest redraw. raf/spinT: the
-// spin's next frame and the time of its last one; spin: false for good after
+// spin's next frame and the time of its last paint; spinCost: what its paints
+// cost the main thread, smoothed (wlgSpin's pacing); spin: false for good after
 // the first drag, pinch or zoom; lastLon: the longitude last painted.
 // ptrs: the pointers down on the globe (pointerId -> {x, y: client px last
 // seen, mouse, cap: the box took its capture}); drag: the gesture they
@@ -15860,7 +15888,8 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_FPS = 30;
 const _wlg = { ui: null, btns: null, uiPtr: null, box: null, stack: null, cv: null, back: null, front: null, decV: null,
                ro: null, io: null, vis: false, ctr: null, startCtr: null, k: 1, marks: null, marksSig: null, lvl: null,
                ad: { ms: [], loMs: [], lockLo: false, fast: false }, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, lastProj: null,
-               raf: 0, spinT: null, spin: true, lastLon: null, drag: null, dragRaf: 0, opened: false, midAsked: false, loWait: false,
+               raf: 0, spinT: null, spinCost: 0, spin: true, lastLon: null,
+               drag: null, dragRaf: 0, opened: false, midAsked: false, loWait: false,
                tw: null, gsc: 1, ptrs: new Map(), lock: null, lastTap: null, touchUp: null, eatClick: 0 };
 function wlView() { return document.documentElement.getAttribute("data-wlv") === "globe" ? "globe" : "map"; }
 const wlgDpr = () => Math.min(window.devicePixelRatio || 1, VG_DPR_MAX);
@@ -15950,7 +15979,8 @@ function wlgView(w, h) {
 }
 // One frame (moving: a drag, the spin, a zoom; else the sharp one at rest),
 // projected afresh at the current k and centre (a moving one with d3's
-// coarser VG_MOVE_PRECISION) and lit by the shade layer (wlgShadeAt): the
+// coarser VG_MOVE_PRECISION and hairline borders and graticule, vgPaintMap's
+// lines "hair") and lit by the shade layer (wlgShadeAt): the
 // map canvas at box x the screen's density (VG_DPR_MAX at most; a moving
 // full-screen frame over 2 MP at 1.5x), the level vgLevel picks (D = r
 // pi/180 dpr) drawn from that layer if it's in, else 'lo' (inline, 'mid'
@@ -15984,7 +16014,7 @@ function wlgPaint(moving) {
   wlgShadeAt(view);
   if (layer) {
     const colors = vgColorsFor(layer, _wlg.marks || new Map()), o = { colors, shade: "none" };
-    if (moving) o.precision = VG_MOVE_PRECISION;
+    if (moving) { o.precision = VG_MOVE_PRECISION; o.lines = "hair"; }
     vgPaintMap(x, view, layer, o);
     vgPaintTiny(x, view, layer, { tiny: "zoom", colors });
   } else {
@@ -16010,10 +16040,11 @@ function wlgPaint(moving) {
     // thread where JS timing can't see it (4x CPU, 'lo' at k 2.5: 5 ms of JS
     // in 20-28 ms frames, so the "fast" rule sent moving frames to 'mid', 46
     // ms). Only a device keeping up at 60 Hz can be "fast". The idle spin's
-    // frames (it paces itself) never count.
+    // frames (it paces itself) never count; a whole globe's never lock 'lo'
+    // (vgPace: they have no level to choose).
     if (layer && !_wlg.spin) {
       const gap = prev == null ? Infinity : t0 - prev, js = now - t0;
-      vgPace(_wlg.ad, gap <= 100 && gap > 18 ? Math.max(js, 6, gap - 1000 / 60) : js, layer.name);
+      vgPace(_wlg.ad, gap <= 100 && gap > 18 ? Math.max(js, 6, gap - 1000 / 60) : js, layer.name, !whole);
     }
     _wlg.settle = setTimeout(wlgRest, VG_SETTLE_MS);
   }
@@ -16054,12 +16085,15 @@ function wlgRest() { _wlg.settle = 0; wlgPaint(false); }
 // decoration it has, CSS-scaled to its r about the centre, so a drag, the
 // spin or a zoom-in builds nothing; a smaller globe or a new box size
 // rebuilds it at once (scaled down, a halo cut at the box would show its
-// cut). Tasks 6-7 build a tween's at the smaller r of its two ends.
+// cut): a smaller globe in the same box (a wheel or a pinch zooming out,
+// every re-projection) at 1x, a quarter of the pixels, until the rest frame
+// builds it sharp. A tween builds its at the smaller r of its two ends
+// (wlgTween). Its look: wlgDecorLook.
 function wlgDecor(view, moving, dpr) {
-  const d = _wlg.decV, st = _wlg.stack;
+  const d = _wlg.decV, st = _wlg.stack, same = !!d && d.w === view.w && d.h === view.h;
   let dv = d;
-  if (!(moving && d && _wlg.front && d.w === view.w && d.h === view.h && view.r >= d.r - 1e-9)) {
-    const e = vgDecor(view, { scale: dpr, slot: "wlg" });
+  if (!(moving && same && _wlg.front && view.r >= d.r - 1e-9)) {
+    const e = vgDecor(view, Object.assign({ scale: moving && same && _wlg.front ? 1 : dpr, slot: "wlg" }, wlgDecorLook(view)));
     dv = _wlg.decV = { r: view.r, cx: view.cx, cy: view.cy, w: view.w, h: view.h, rect: e.rect };
     if (e.back !== _wlg.back || e.front !== _wlg.front) {
       for (const c of [_wlg.back, _wlg.front]) if (c && c !== e.back && c !== e.front && c.parentNode === st) st.removeChild(c);
@@ -16082,6 +16116,17 @@ function wlgDecor(view, moving, dpr) {
   place(_wlg.back, dv.rect.back);
   place(_wlg.front, dv.rect.front);
 }
+// The decoration's look as the globe outgrows the box (spec 8.1: at country
+// zoom gloss off, rimMax 4, as round 17's): from r at half the box's short
+// side (k about 1.16) to 1.3 times that the gloss fades out and the rim
+// narrows to 4 px; the whole globe keeps vgDecor's own look.
+function wlgDecorLook(v) {
+  const m = Math.min(v.w, v.h) / 2, t = Math.max(0, Math.min(1, (v.r - m) / (0.3 * m)));
+  if (!(t > 0)) return {};
+  if (t >= 1) return { gloss: false, rimMax: 4 };
+  const rw = Math.max(1, v.r / 26);
+  return { glossA: 1 - t, rimMax: rw + (Math.min(rw, 4) - rw) * t };
+}
 // A zoom gesture's frame (a wheel notch, a pinch's move): k and the centre
 // are already where the gesture took them; what is on screen is moved by
 // (dx, dy) (a pinch's midpoint moving: near enough to its turn) and scaled
@@ -16102,12 +16147,16 @@ function wlgGestureFrame(f, X, Y, dx = 0, dy = 0) {
   _wlg.settle = setTimeout(wlgRest, VG_SETTLE_MS);
 }
 // The detail layer, asked for once at a time (the first zoom-in, or a full-
-// screen globe that needs it): its landing repaints the globe at rest; a
-// failure lets the next ask retry (vgLayer's slot is cleared).
+// screen globe that needs it): its landing repaints the globe at rest if
+// nothing moves it (mid tween, wheel, pinch, drag or spin, their own rest
+// frame draws it: a rest paint there is a 95 ms freeze the next frame
+// paints over); a failure lets the next ask retry (vgLayer's slot is cleared).
 function wlgWantMid() {
   if (_wlg.midAsked || vgLayerNow("mid")) return;
   _wlg.midAsked = true;
-  vgLayer("mid").then(() => wlgPaint(false), () => { _wlg.midAsked = false; });
+  vgLayer("mid").then(() => {
+    if (!_wlg.tw && !(_wlg.drag && (_wlg.drag.moved || _wlg.drag.pinch)) && !_wlg.settle && _wlg.gest.s === 1) wlgPaint(false);
+  }, () => { _wlg.midAsked = false; });
 }
 // Globe view on (the switch, or a remembered choice after each drawMap):
 // the box made once and put first in the map, the start centre fixed the
@@ -16187,16 +16236,26 @@ function wlgSpinGo() {
 // The spin's frame: westward at WLG_SPIN_DEG_PER_S, drawn smoothly (a moving
 // frame) but at most WLG_SPIN_FPS times a second: an animation frame within
 // 1000 / WLG_SPIN_FPS ms of the last drawn one (less 1 ms: a 60 Hz screen's
-// every other frame) draws nothing. A gap over 0.1 s counts as 0.1 s, so a
-// slow frame never jumps it.
+// every other frame) draws nothing. And it holds at most about a third of
+// the main thread: a paint's cost is the time from its start to the first
+// task after its frame (a timer: the page renders the frame, and rasterises
+// a software canvas, in the frame's own task, so this counts that too, which
+// the frame's JS time and the animation frames' times both miss), smoothed
+// (spinCost), and the next paint waits three times that (a 4x-CPU phone with
+// a software canvas: about 14 fps, not 30 at 75% busy; a GPU canvas's raster
+// is off the main thread, so a phone that draws fast keeps 30). A gap over
+// 0.1 s (or over that wait) counts as that much, so a slow frame never jumps it.
 function wlgSpin(now) {
   _wlg.raf = 0;
   if (!wlgSpinOK()) { wlgSpinGo(); return; }
+  const wait = Math.max(1000 / WLG_SPIN_FPS, 3 * _wlg.spinCost);
   if (_wlg.spinT == null) _wlg.spinT = now;
-  else if (now - _wlg.spinT >= 1000 / WLG_SPIN_FPS - 1) {
-    _wlg.ctr.lon = tgWrap(_wlg.ctr.lon - WLG_SPIN_DEG_PER_S * Math.min(100, now - _wlg.spinT) / 1000);
+  else if (now - _wlg.spinT >= wait - 1) {
+    _wlg.ctr.lon = tgWrap(_wlg.ctr.lon - WLG_SPIN_DEG_PER_S * Math.min(Math.max(100, wait + 20), now - _wlg.spinT) / 1000);
     _wlg.spinT = now;
+    const t0 = performance.now();
     wlgPaint(true);
+    setTimeout(() => { const c = performance.now() - t0; _wlg.spinCost = _wlg.spinCost ? 0.7 * _wlg.spinCost + 0.3 * c : c; }, 0);
   }
   _wlg.raf = requestAnimationFrame(wlgSpin);
 }
@@ -16255,6 +16314,9 @@ function wlgDragMove(ev) {
     if (st.free) { if (Math.hypot(dx, dy) < VG_DEAD_PX) return; }
     else {
       if (!_wlg.lock) _wlg.lock = vgDirLock(dx, dy);
+      // the page's, yet still ours past the browser's own slop and gone mostly sideways: the browser judged it a
+      // sideways gesture (pan-y: no scroll; a page pan would have cancelled this pointer), so it is the globe's after all
+      if (_wlg.lock === "page" && Math.hypot(dx, dy) >= VG_SLOP_PX && Math.abs(dx) > Math.abs(dy)) _wlg.lock = "turn";
       if (_wlg.lock !== "turn") return;     // undecided, or the page's: it scrolls, the globe stays
     }
     st.moved = true;
@@ -16292,16 +16354,19 @@ function wlgPinchMove() {
   if (f === 1 && X === X0 && Y === Y0) return;
   st.moved = true;
   _wlg.spin = false;
-  const v = wlgView(w, h);
-  let c = vgZoomAbout(v, X0, Y0, v.r * f, X, Y);
-  if (c.lon === v.lon && c.lat === v.lat && (X !== X0 || Y !== Y0)) {
-    const t = vgDragStep(v, X - X0, Y - Y0, v.r, 90);
+  const v = wlgView(w, h), own = (a, b) => a.lon === b.lon && a.lat === b.lat;
+  let c = vgZoomAbout(v, X0, Y0, v.r * f, X, Y), about = [X, Y];
+  if (own(c, v)) {
+    // no north-up centre holds it: the midpoint's movement turns it, and the zoom is about the new midpoint, or
+    // (off the disc there too) about the centre, the preview with it
+    const t = X !== X0 || Y !== Y0 ? vgDragStep(v, X - X0, Y - Y0, v.r, 90) : v;
     c = vgZoomAbout({ ...v, lon: t.lon, lat: t.lat }, X, Y, v.r * f);
+    if (own(c, t)) about = [v.cx, v.cy];
   }
   _wlg.ctr = c; _wlg.k = k;
   if (f > 1) wlgWantMid();
   wlgTouchMode();
-  wlgGestureFrame(f, X, Y, X - X0, Y - Y0);
+  wlgGestureFrame(f, about[0], about[1], X - X0, Y - Y0);
 }
 // A pointer up, cancelled or no longer held (ev; null: every pointer, or
 // only `gone`). A drag or pinch that moved ends where it is, drawn sharp at
@@ -16361,13 +16426,14 @@ function wlgTap(ev, st) {
 }
 // The click straight after a drag or pinch on the globe (capture phase on
 // #visitedMap; within 250 ms: a mouse's click follows its release at once,
-// and a finger's drag sends none): eaten, so a gesture never ends in a
-// click on the box, a button or the flat map. One only.
+// on the box that held its pointer): eaten, so a gesture never ends in a
+// click. One only, and only on the box: a finger's drag sends no click, so a
+// quick tap on ⛶, ＋ or the switch just after a flick is that button's.
 function wlgEatClick(e) {
-  const t = _wlg.eatClick;
+  const t = _wlg.eatClick, box = _wlg.box;
   if (!t) return;
   _wlg.eatClick = 0;
-  if (performance.now() - t > 250) return;
+  if (performance.now() - t > 250 || !box || !e.target || !box.contains(e.target)) return;
   e.stopPropagation();
   e.preventDefault();
 }
@@ -16431,9 +16497,11 @@ function wlgZoomBy(f, X, Y, animate) {
     wlgTweenStop();
     const k0 = _wlg.k, k1 = wlgKOf(k0 * f);
     if (k1 !== k0) {
-      _wlg.ctr = vgZoomAbout(v, X, Y, v.r * k1 / k0);
+      // about the pointer; one off the disc (or that north-up can't hold) zooms about the centre, and so does the preview
+      const c = vgZoomAbout(v, X, Y, v.r * k1 / k0), own = c.lon === v.lon && c.lat === v.lat;
+      _wlg.ctr = c;
       _wlg.k = k1;
-      wlgGestureFrame(k1 / k0, X, Y);
+      wlgGestureFrame(k1 / k0, own ? v.cx : X, own ? v.cy : Y);
     }
   }
   wlgTouchMode();

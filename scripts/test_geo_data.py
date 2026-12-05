@@ -79,6 +79,8 @@ ok("error" not in r, "the driver ran under jsc %s" % str(r.get("error", ""))[:60
 facts = {k: r.get(k) for k in ("maxArea", "seam", "ruOne", "ruEast")}
 ok(isinstance(r.get("maxArea"), float) and r["maxArea"] < 2 * math.pi and r.get("seam") == 0 and r.get("ruOne") is True and (r.get("ruEast") or 0) > 180,
    "winding; no border on |lon| = 180; Russia one feature past 180 (%s)" % facts)
+# the plan's floor of 40,000 is the recon's count of units AND lakes (41,250 today); the units alone hold 38,336, so
+# the bound is on allPts, not unitPts (review A9)
 ok((r.get("ruPts") or 0) >= 1000 and 40000 <= (r.get("allPts") or 0) <= 150000 and r.get("deLo") and abs(r["deArea"] / r["deLo"] - 1) < 0.03,
    "mid keeps its detail (simplified on the sphere): RU %s vertices, %s in all (%s in units), DE area %.4f of world.geojson's"
    % (r.get("ruPts"), r.get("allPts"), r.get("unitPts"), (r.get("deArea") or 0) / (r.get("deLo") or 1)))

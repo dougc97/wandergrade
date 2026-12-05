@@ -2313,8 +2313,9 @@ html[data-wlv="globe"] #visitedMap > svg { display: none; }
    compositor; isolated, so it never darkens the page) and the
    limb/gloss/rim, all but the map at the rects app.js gives them inline; a
    zoom gesture scales the stack by a CSS transform about its top left
-   corner, clipped to the box. */
-.wlglobe { display: none; position: absolute; inset: 0; cursor: grab; overflow: hidden; }
+   corner, clipped to the box and its rounded corners (a zoomed-in map fills
+   them). */
+.wlglobe { display: none; position: absolute; inset: 0; cursor: grab; overflow: hidden; border-radius: inherit; }
 html[data-wlv="globe"] .wlglobe { display: block; }
 .wlglobe.wlgdragging { cursor: grabbing; }
 .wlgstack { position: absolute; inset: 0; transform-origin: 0 0; isolation: isolate; }
