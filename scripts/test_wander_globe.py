@@ -1453,8 +1453,9 @@ results.append(ok(re.search(r"^const VG_TWEEN_MS = 520;", SG6, re.M)
 #   * vgDirLock: undecided under 8 px, then mostly sideways "turn", else "page";
 #   * Doug's Q1 on a phone at k 1 inline: a touch that starts up or down is the page's (the globe ignores the whole
 #     gesture), one that starts sideways turns it and then follows the finger both ways; zoomed in (or in full
-#     screen) a finger turns it any way after 3 px; a mouse any way after 3 px; one paint a frame; letting go
-#     moves nothing, then one sharp paint;
+#     screen) a finger turns it any way after 8 px (B1-1c review: a tap that rolls a few px is a tap), the first
+#     turn carrying the whole movement; a mouse any way after 3 px; one paint a frame; letting go moves nothing,
+#     then one sharp paint;
 #   * two fingers pinch about their midpoint (k by their spread, the place under the midpoint kept under it, the
 #     midpoint's movement turning it), a spread asks for 'mid' once (B1-1c: no double-tap zoom, a tap marks); a drag
 #     or pinch eats the click that follows;
@@ -1515,9 +1516,10 @@ T("touch_k1_lock", () => { const out = {}; touchSeq(1, [[0,4],[1,9]]); out.page 
   fresh7(); _wlg.spin = true; wlgSpinGo(); const c0 = { ..._wlg.ctr }; down("touch", 5, 300, 200); move("touch", 5, 304, 201); out.under = [_wlg.lock, turned(c0)];
   move("touch", 5, 290, 202); out.turn = [_wlg.lock, _wlg.spin, turned(c0).dLon > 0]; move("touch", 5, 290, 260); out.follows = turned(c0).dLat > 0;
   up("touch", 5, 290, 260); return out; });
-T("touch_zoomed", () => touchSeq(2, [[0,4]]));
-T("touch_fs", () => { fresh7(); mapFs = { host }; const c0 = { ..._wlg.ctr }; down("touch", 5, 300, 200); move("touch", 5, 300, 205); vgFrames(1, 16);
-  up("touch", 5, 300, 205); mapFs = null; return turned(c0); });
+T("touch_zoomed", () => [touchSeq(2, [[0,4]]), touchSeq(2, [[0,7]]), touchSeq(2, [[0,9]]), touchSeq(2, [[0,9]]).dLat === touchSeq(2, [[0,5],[0,9]]).dLat]);
+const fsSeq = (dy) => { fresh7(); mapFs = { host }; const c0 = { ..._wlg.ctr }; down("touch", 5, 300, 200); move("touch", 5, 300, 200 + dy); vgFrames(1, 16);
+  up("touch", 5, 300, 200 + dy); mapFs = null; return turned(c0); };
+T("touch_fs", () => [fsSeq(5), fsSeq(9)]);
 T("mouse_any", () => mouseSeq([[0,5]]));
 T("mouse_dead", () => mouseSeq([[2,1]]));
 // a diagonal mouse drag: both axes move with each frame (by 1/r a px up and down, 1/(r cos lat) sideways: the place under
@@ -1671,9 +1673,13 @@ results.append(ok(tl.get("page") == ["page", False] and tl.get("under") == [None
                   and tl.get("follows") is True,
                   "... decided once at 8 px (undecided before it, nothing turned); sideways: the spin stopped, then down tilts it %s" % tl))
 tz = GV("touch_zoomed")
-results.append(ok(isinstance(tz, dict) and tz.get("dLat", 0) > 0 and tz.get("dLon") == 0, "zoomed in (k 2) a finger turns it any way after 3 px: 4 px down tilts it %s" % tz))
+results.append(ok(isinstance(tz, list) and len(tz) == 4 and tz[0] == tz[1] == {"dLon": 0, "dLat": 0} and tz[2].get("dLat", 0) > 0 and tz[2].get("dLon") == 0
+                  and tz[3] is True,
+                  "zoomed in (k 2) a finger turns it any way after 8 px (B1-1c review: a tap that rolls 4 or 7 px is a tap, "
+                  "nothing turns); 9 px down tilts it, the first turn carrying the whole movement from the press %s" % tz))
 tf = GV("touch_fs")
-results.append(ok(isinstance(tf, dict) and tf.get("dLat", 0) > 0, "in full screen too (k 1): 5 px down tilts it %s" % tf))
+results.append(ok(isinstance(tf, list) and len(tf) == 2 and tf[0] == {"dLon": 0, "dLat": 0} and tf[1].get("dLat", 0) > 0,
+                  "in full screen too (k 1): 5 px down turns nothing, 9 px tilts it %s" % tf))
 ma = GV("mouse_any")
 results.append(ok(isinstance(ma, dict) and ma.get("dLat", 0) > 0 and ma.get("dLon") == 0 and GV("mouse_dead") == {"dLon": 0, "dLat": 0},
                   "a mouse turns it any way after the 3 px dead zone (5 px down %s; 2,1 px nothing %s)" % (ma, GV("mouse_dead"))))
@@ -1988,12 +1994,14 @@ results.append(ok(isinstance(sp1c, dict) and len(sp1c) == 4 and all(v[1] <= 0.25
 results.append(ok(G1c("errors1c") == [], "no timer or frame callback threw %s" % G1c("errors1c")))
 
 # --- B1-1c (2: the tap marks; 4: the view stays put) -----------------------------------------
-# What it holds the code to (plan ROUND B1-1c, 1, 4, 6):
-#   * a finger's tap (pressed and lifted without turning the globe; not a pinch's last finger, not a page scroll)
-#     marks on its pointerup, after the gesture's own clean-up: exactly one toggleMapMark (the place wlgHit finds)
-#     and one renderVisited, through wlTapMark, the flat map's own helper (the same scroll compensation); the
-#     click a touch screen sends after it (pointerType touch, sourceCapabilities.firesTouchEvents, or no
-#     pointerType within 800 ms of a finger lifting: iOS) marks nothing more;
+# What it holds the code to (plan ROUND B1-1c, 1, 4, 6; review pass 1):
+#   * a finger's or a pen's tap (pressed and lifted without turning the globe; not a pinch's last finger, not a page
+#     scroll) marks on the click the browser sends for it, never on its pointerup: exactly one toggleMapMark (the
+#     place wlgHit finds) and one renderVisited, through wlTapMark, the flat map's own helper (the same scroll
+#     compensation); a click from touch (its pointerType, sourceCapabilities.firesTouchEvents, or any within 800 ms
+#     of a finger lifting, "mouse" or none: iOS) marks only by using up that tap (within 800 ms and 24 px), so one
+#     tap is one toggle whatever the click says it is, and a tap the browser sends no click for (it stopped a
+#     fling) marks nothing; zoomed in or in full screen a finger that rolls under 8 px is still a tap;
 #   * a mouse marks on its click (wlgClick, bubble phase on #visitedMap, after wlgEatClick's capture), never on its
 #     pointerup; the click after a mouse drag is eaten, so it never marks; a click outside the box (⛶ ＋ － ⌂, the
 #     switch) or in Map view marks nothing;
@@ -2001,9 +2009,13 @@ results.append(ok(G1c("errors1c") == [], "no timer or frame callback threw %s" %
 #     tapped: every UK mark off, toggleMapMark's rule);
 #   * gestures never mark: a sideways finger drag, a vertical page scroll at k 1 (pointercancel, or a pointerup the
 #     page had), sideways-then-down, a flick, a pinch (and its last finger), a mouse drag and its click;
-#   * the view stays put: centre, k, level and the stack's transform unchanged; the frame repainted at once, sharp,
-#     in the same task (no blank frame: the canvas's ops are a whole map, the new colour in it); the idle spin goes
-#     on; a tap mid tween marks what is under the finger on the frame shown and the tween stops where it is.
+#   * the view stays put: centre, k, level and the stack's transform unchanged; the frame on screen repainted at
+#     once in the tap's own task, only where the mark changed it (wlgPaintMarks: no wlgPaint, no blank frame, the
+#     new colour in it, nothing scheduled), at full density in full screen too (no soft frame); inside the
+#     repainted rects it draws exactly what a full paint of that frame draws (every subpath that reaches them, in
+#     the same order and styles, nothing else), and they cover every changed place's outline and dot; the idle
+#     spin goes on; a tap mid tween marks what is under the finger on the frame shown and the tween stops where it
+#     is.
 HELP1T = r"""
 const inBox = () => { _wlg.box.contains = (t) => t === _wlg.cv || t === _wlg.box; };
 // toggleMapMark's and renderVisited's calls (the real ones still run), window.scrollBy's and wlgPaint's
@@ -2021,85 +2033,200 @@ const where = (lon, lat) => globeProject(lon, lat, _wlg.lastView);
 // (the switch made, as buildVisited makes it before its first render: wlgAttach puts the globe back only then)
 const tapFresh = (k, ctr) => { if (!_wlg.ui) wlgUI(); fresh7(); inBox(); visitMode = "visited"; visited = new Set(["FR", "DE", "JP"]); wishlist = new Set(["PE"]);
   saveVisited(); saveWishlist(); _wlg.marks = wlgMarks(); _wlg.marksSig = null; _wlg.spin = false; wlgSpinGo(); _wlg.k = k || 1; _wlg.hov = null; wlgHoverSet(null);
-  _wlg.ctr = ctr || { lon: 5, lat: 45 }; wlgPaint(false); vgRunTimers(300); };
+  _wlg.ctr = ctr || { lon: 5, lat: 45 }; wlgTouchMode(); wlgPaint(false); vgRunTimers(300); };
 const lists = () => [[...visited].sort(), [...wishlist].sort()];
+// a finger's (pen's, mouse's) tap as a browser sends it: pressed, moved by (dx, dy) if asked, lifted, then its click
+const tapAt = (type, id, x, y, dx = 0, dy = 0) => { down(type, id, x, y); if (dx || dy) move(type, id, x + dx, y + dy);
+  up(type, id, x + dx, y + dy); return clickBox(ck(x + dx, y + dy, { pointerType: type })); };
+// the drawing ops of a recorded canvas from op i0 (a path filled or stroked): kind, style, transform, line width
+// and the path's subpaths (each from a moveTo, or a lone arc or rect), as drawn
+const drawOps = (ops, i0) => { const out = [];
+  for (let i = i0 || 0; i < ops.length; i++) { const r = ops.refs && ops.refs[i]; if (!r || !r.path || !/^(fill|stroke)\(/.test(ops[i])) continue;
+    const st = r.st, kind = /^fill/.test(ops[i]) ? "fill" : "stroke", subs = []; let cur = null;
+    for (const c of r.path.cmds) { if (c[0] === "moveTo" || c[0] === "rect" || !cur || (c[0] === "arc" && cur.length && cur[cur.length - 1][0] === "closePath")) { cur = []; subs.push(cur); } cur.push(c); }
+    out.push({ i, kind, style: kind === "fill" ? st.fillStyle + "|" + st.globalCompositeOperation : st.strokeStyle + "|" + st.lineWidth, m: st.m, lw: st.lineWidth, subs }); }
+  return out; };
+// a subpath's box in device px (m: the op's transform), pad px wider
+const subBox = (sub, m, pad) => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const pt = (x, y, r = 0) => { const X = m[0] * x + m[4], Y = m[3] * y + m[5], R = Math.abs(m[0]) * r; x0 = Math.min(x0, X - R); x1 = Math.max(x1, X + R); y0 = Math.min(y0, Y - R); y1 = Math.max(y1, Y + R); };
+  for (const c of sub) { if (c[0] === "moveTo" || c[0] === "lineTo") pt(c[1], c[2]); else if (c[0] === "arc") pt(c[1], c[2], c[3]); else if (c[0] === "rect") { pt(c[1], c[2]); pt(c[1] + c[3], c[2] + c[4]); } }
+  return [x0 - pad, y0 - pad, x1 + pad, y1 + pad]; };
+const meetsAny = (b, rs) => rs.some((r) => b[0] < r[2] && b[2] > r[0] && b[1] < r[3] && b[3] > r[1]);
+const withinOne = (b, rs) => rs.some((r) => b[0] >= r[0] && b[2] <= r[2] && b[1] >= r[1] && b[3] <= r[3]);
+// the repaint's drawing ops C against a full paint's F of the same frame, inside the rects rs (device px): op by op
+// in order, the same style and transform, every one of C's subpaths one of F's, and every F subpath that reaches
+// the rects (a fill's box 1 px wider, a stroke's by its half width and 1 px) in C; an F op with none there may be
+// left out. [] when they draw the same pixels there.
+const sameIn = (C, F, rs) => { let j = 0; const bad = [];
+  for (const f of F) { const pad = f.kind === "fill" ? 1 : f.lw * Math.abs(f.m[0]) / 2 + 1;
+    const need = f.subs.filter((q) => meetsAny(subBox(q, f.m, pad), rs)).map((q) => JSON.stringify(q)), c = C[j];
+    if (c && c.kind === f.kind && c.style === f.style && c.m.join() === f.m.join()) {
+      const have = new Set(c.subs.map((q) => JSON.stringify(q))), all = new Set(f.subs.map((q) => JSON.stringify(q)));
+      const extra = [...have].filter((q) => !all.has(q)).length, missing = need.filter((q) => !have.has(q)).length;
+      if (extra || missing) bad.push([f.i, f.kind, f.style, "extra " + extra, "missing " + missing]); j++;
+    } else if (need.length) bad.push([f.i, f.kind, f.style, "op left out", need.length]); }
+  if (j < C.length) bad.push(["ops C has over F", C.length - j]); return bad; };
+// a frame's paint (wlgPaint's: the layer, then the dots) on a recording canvas of its size, with these colours
+const fullPaint = (f, colors) => { const c = vgRecCanvas(f.cw, f.ch), x = c.getContext("2d"); x.setTransform(1, 0, 0, 1, 0, 0);
+  vgPaintMap(x, f.view, f.layer, Object.assign({ colors, shade: "none" }, f.how)); vgPaintTiny(x, f.view, f.layer, { tiny: "zoom", colors }); return c.ops; };
+// a tap's repaint checked: the ops it appended to the frame's canvas from n0 (clearRects, then the clip, then the
+// drawing), the rects (device px) from the clip's path, sameIn against a full paint of the frame with the new
+// colours, and the changed places' outlines (each subpath, 1 px wider) and dots (old and new) inside one rect each
+const repaintCheck = (f, n0, before) => { const ops = f.cv.ops, after = f.colors, out = {};
+  const ci = ops.findIndex((o, i) => i >= n0 && o === "clip()"); out.clears = ops.slice(n0, ci < 0 ? ops.length : ci).filter((o) => /^clearRect/.test(o)).length;
+  const rs = ci < 0 ? [] : ops.refs[ci].path.cmds.filter((c) => c[0] === "rect").map((c) => [c[1], c[2], c[1] + c[3], c[2] + c[4]]);
+  out.rects = rs.length; out.whole = ops.slice(n0).some((o) => /^clearRect\(0,0,/.test(o) && rs.every((r) => r[2] - r[0] < f.cw));
+  const C = drawOps(ops, ci + 1), F = drawOps(fullPaint(f, after), 0); out.bad = ci < 0 ? ["no clip"] : sameIn(C, F, rs);
+  const key = (c) => (c ? c.join() : ""), codes = [...new Set([...before.keys(), ...after.keys()])].filter((c) => key(before.get(c)) !== key(after.get(c)));
+  out.codes = codes.sort(); const mark = new Map(codes.map((c) => [c, [1, 2, 3]])), U = drawOps(fullPaint(f, mark), 0);
+  const own = U.filter((o) => o.kind === "fill" && o.style === "rgb(1,2,3)|source-over").flatMap((o) => o.subs.map((q) => subBox(q, o.m, 1)));
+  const dots = [before, after].flatMap((cs) => vgTinyDots(f.view, f.layer, cs).filter((d) => codes.includes(d.code)))
+    .map((d) => { const s = f.cw / f.view.w; return [(d.x - d.rad - 0.6) * s - 1, (d.y - d.rad - 0.6) * s - 1, (d.x + d.rad + 0.6) * s + 1, (d.y + d.rad + 0.6) * s + 1]; });
+  const onCanvas = (b) => [Math.max(0, b[0]), Math.max(0, b[1]), Math.min(f.cw, b[2]), Math.min(f.ch, b[3])];
+  out.shapes = own.length; out.dots = dots.length;
+  out.outside = own.concat(dots).map(onCanvas).filter((b) => b[2] > b[0] && b[3] > b[1] && !withinOne(b, rs)).length;
+  out.drawnC = C.filter((o) => o.kind === "fill").reduce((n, o) => n + o.subs.length, 0); out.drawnF = F.filter((o) => o.kind === "fill").reduce((n, o) => n + o.subs.length, 0);
+  return out; };
 """
 DRV1C_TAP = r"""
 wlgShow(); drainMicrotasks();
 T("tap_touch", () => { tapFresh(); const out = {}; const q = where(2.5, 46.5);
-  out.tap = spyTap(() => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1]); }); out.after = lists();
-  out.compat = spyTap(() => { clickBox(ck(q[0], q[1], { pointerType: "touch" })); clickBox(ck(q[0], q[1])); vgRunTimers(300);
+  out.up = spyTap(() => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1]); }).mark;
+  out.tap = spyTap(() => clickBox(ck(q[0], q[1], { pointerType: "touch" }))); out.after = lists();
+  out.compat = spyTap(() => { clickBox(ck(q[0], q[1], { pointerType: "touch" })); clickBox(ck(q[0], q[1])); clickBox(ck(q[0], q[1], { pointerType: "mouse" })); vgRunTimers(300);
     clickBox(ck(q[0], q[1], { pointerType: "pen" })); clickBox(ck(q[0], q[1], { sourceCapabilities: { firesTouchEvents: true } })); }).mark;
   vgRunTimers(1000); out.mouseLater = spyTap(() => clickBox(ck(q[0], q[1], { pointerType: "mouse" }))).mark; out.end = lists(); return out; });
+// (review pass 1) the click a touch screen sends for a tap, whatever it says it is: "mouse" (iOS has said so) or
+// nothing, 30 ms after the lift: one toggle; a tap the browser sends no click for (it stopped a fling) marks nothing
+// and the next tap marks once; a touch click 900 ms after the lift, or 30 px from it, nothing
+T("tap_click_kinds", () => { const out = {}; let p;
+  tapFresh(); p = where(2.5, 46.5); out.mouseTyped = spyTap(() => { down("touch", 5, p[0], p[1]); up("touch", 5, p[0], p[1]); vgRunTimers(30);
+    clickBox(ck(p[0], p[1], { pointerType: "mouse" })); vgRunTimers(30); clickBox(ck(p[0], p[1], { pointerType: "mouse" })); }).mark;
+  tapFresh(); p = where(2.5, 46.5); out.untyped = spyTap(() => { down("touch", 5, p[0], p[1]); up("touch", 5, p[0], p[1]); vgRunTimers(30); clickBox(ck(p[0], p[1])); }).mark;
+  tapFresh(); p = where(2.5, 46.5); out.fling = spyTap(() => { down("touch", 5, p[0], p[1]); up("touch", 5, p[0], p[1]); vgRunTimers(200); }).mark;
+  out.next = spyTap(() => tapAt("touch", 6, p[0], p[1])).mark;
+  tapFresh(); p = where(2.5, 46.5); out.late = spyTap(() => { down("touch", 5, p[0], p[1]); up("touch", 5, p[0], p[1]); vgRunTimers(900); clickBox(ck(p[0], p[1], { pointerType: "touch" })); }).mark;
+  tapFresh(); p = where(2.5, 46.5); out.far = spyTap(() => { down("touch", 5, p[0], p[1]); up("touch", 5, p[0], p[1]); clickBox(ck(p[0] + 30, p[1], { pointerType: "touch" })); }).mark;
+  out.lists = lists(); return out; });
 T("tap_mouse", () => { tapFresh(); const q = where(2.5, 46.5), out = {};
   out.up = spyTap(() => { down("mouse", 1, q[0], q[1]); up("mouse", 1, q[0], q[1]); }).mark;
   out.click = spyTap(() => clickBox(ck(q[0], q[1], { pointerType: "mouse" }))); out.after = lists();
   // Safari's click has no pointerType
   out.plain = spyTap(() => { down("mouse", 1, q[0], q[1]); up("mouse", 1, q[0], q[1]); clickBox(ck(q[0], q[1])); }).mark; out.end = lists(); return out; });
-T("tap_pen", () => { tapFresh(); const q = where(2.5, 46.5); const n = spyTap(() => { down("pen", 3, q[0], q[1]); up("pen", 3, q[0], q[1]); clickBox(ck(q[0], q[1], { pointerType: "pen" })); });
-  return [n.mark, n.render, lists()]; });
+T("tap_pen", () => { tapFresh(); const q = where(2.5, 46.5); const a = spyTap(() => { down("pen", 3, q[0], q[1]); up("pen", 3, q[0], q[1]); }).mark;
+  const n = spyTap(() => { clickBox(ck(q[0], q[1], { pointerType: "pen" })); clickBox(ck(q[0], q[1], { pointerType: "pen" })); });
+  return [a, n.mark, n.render, lists()]; });
 T("tap_want", () => { tapFresh(); visitMode = "wishlist"; const q = where(-3.7, 40.4);
-  const n = spyTap(() => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1]); }); const r = [n.mark, lists()]; visitMode = "visited"; return r; });
+  const n = spyTap(() => tapAt("touch", 5, q[0], q[1])); const r = [n.mark, lists()]; visitMode = "visited"; return r; });
 T("tap_uk", () => { tapFresh(); visited = new Set(["GB-SCT", "FR"]); saveVisited(); renderVisited(); const q = where(-1.5, 52.5);
-  const n = spyTap(() => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1]); }); const a = [n.mark, lists()[0]]; vgRunTimers(1000);
-  const m = spyTap(() => { down("touch", 6, q[0], q[1]); up("touch", 6, q[0], q[1]); }); return a.concat([m.mark, lists()[0]]); });
-T("tap_sea", () => { tapFresh(); const q = where(-30, 40); const n = spyTap(() => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1]); vgRunTimers(1000);
+  const n = spyTap(() => tapAt("touch", 5, q[0], q[1])); const a = [n.mark, lists()[0]]; vgRunTimers(1000);
+  const m = spyTap(() => tapAt("touch", 6, q[0], q[1])); return a.concat([m.mark, lists()[0]]); });
+T("tap_sea", () => { tapFresh(); const q = where(-30, 40); const n = spyTap(() => { tapAt("touch", 5, q[0], q[1]); vgRunTimers(1000);
   clickBox(ck(q[0], q[1], { pointerType: "mouse" })); }); return [n.mark, n.render, lists()]; });
 // the "Save this map" line opens above the map: the page scrolls by what the map moved (40 px), as the flat map's tap
 T("tap_scroll", () => { tapFresh(); visited = new Set(); wishlist = new Set(); saveVisited(); saveWishlist(); renderVisited(); let top = 300;
   const gb = host.getBoundingClientRect; host.getBoundingClientRect = () => ({ top, left: 0, right: 684, bottom: top + 480, width: 684, height: 480 });
   const rv = renderVisited; renderVisited = function () { const r = rv.apply(this, arguments); top = visited.size || wishlist.size ? 340 : 300; return r; };
   const q = where(2.5, 46.5); let n;
-  try { n = spyTap(() => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1]); }); } finally { renderVisited = rv; host.getBoundingClientRect = gb; }
+  try { n = spyTap(() => tapAt("touch", 5, q[0], q[1])); } finally { renderVisited = rv; host.getBoundingClientRect = gb; }
   return [n.mark, n.scroll]; });
-T("no_gesture", () => { const out = {}, q0 = () => where(2.5, 46.5);
+// each gesture then a click as a touch screen would send it where the finger lifted (browsers send none after a
+// finger's drag, pinch or page scroll; one that did would still mark nothing: no tap was seen)
+T("no_gesture", () => { const out = {}, q0 = () => where(2.5, 46.5), tc = (x, y) => clickBox(ck(x, y, { pointerType: "touch" }));
   // a finger sideways at k 1 (it turns the globe)
-  tapFresh(); let q = q0(); out.side = spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0] + 12, q[1] + 1); vgFrames(1, 16); move("touch", 5, q[0] + 30, q[1] + 2); up("touch", 5, q[0] + 30, q[1] + 2); }).mark;
+  tapFresh(); let q = q0(); out.side = spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0] + 12, q[1] + 1); vgFrames(1, 16); move("touch", 5, q[0] + 30, q[1] + 2); up("touch", 5, q[0] + 30, q[1] + 2); tc(q[0] + 30, q[1] + 2); }).mark;
   // a vertical page scroll at k 1: the page takes it (the browser cancels the pointer), or a pointerup the page had
-  tapFresh(); q = q0(); out.page = spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0], q[1] + 10); move("touch", 5, q[0], q[1] + 30); up("touch", 5, q[0], q[1] + 30, true); }).mark;
+  tapFresh(); q = q0(); out.page = spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0], q[1] + 10); move("touch", 5, q[0], q[1] + 30); up("touch", 5, q[0], q[1] + 30, true); tc(q[0], q[1] + 30); }).mark;
   // a pointer the browser cancels where it pressed (a system gesture) is no tap
-  tapFresh(); q = q0(); out.cancel = spyTap(() => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1], true); }).mark;
-  tapFresh(); q = q0(); out.pageUp = spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0] + 1, q[1] + 10); up("touch", 5, q[0] + 1, q[1] + 10); }).mark;
+  tapFresh(); q = q0(); out.cancel = spyTap(() => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1], true); tc(q[0], q[1]); }).mark;
+  tapFresh(); q = q0(); out.pageUp = spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0] + 1, q[1] + 10); up("touch", 5, q[0] + 1, q[1] + 10); tc(q[0] + 1, q[1] + 10); }).mark;
   // sideways then down (the globe's from its first 8 px)
-  tapFresh(); q = q0(); out.sideDown = spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0] + 9, q[1]); move("touch", 5, q[0] + 10, q[1] + 40); up("touch", 5, q[0] + 10, q[1] + 40); }).mark;
+  tapFresh(); q = q0(); out.sideDown = spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0] + 9, q[1]); move("touch", 5, q[0] + 10, q[1] + 40); up("touch", 5, q[0] + 10, q[1] + 40); tc(q[0] + 10, q[1] + 40); }).mark;
   // a flick (two quick moves)
-  tapFresh(2); q = q0(); out.flick = spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0] + 25, q[1] + 5); move("touch", 5, q[0] + 80, q[1] + 12); up("touch", 5, q[0] + 80, q[1] + 12); }).mark;
+  tapFresh(2); q = q0(); out.flick = spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0] + 25, q[1] + 5); move("touch", 5, q[0] + 80, q[1] + 12); up("touch", 5, q[0] + 80, q[1] + 12); tc(q[0] + 80, q[1] + 12); }).mark;
   // a pinch, and the last finger of one lifted where it pressed
-  tapFresh(); q = q0(); out.pinch = spyTap(() => pinchSeq({ from: [[q[0] - 50, q[1]], [q[0] + 50, q[1]]], to: [[q[0] - 80, q[1]], [q[0] + 80, q[1]]] })).mark;
-  tapFresh(); q = q0(); out.pinchLast = spyTap(() => { down("touch", 1, q[0], q[1]); down("touch", 2, q[0] + 90, q[1]); up("touch", 2, q[0] + 90, q[1]); up("touch", 1, q[0], q[1]); }).mark;
+  tapFresh(); q = q0(); out.pinch = spyTap(() => { pinchSeq({ from: [[q[0] - 50, q[1]], [q[0] + 50, q[1]]], to: [[q[0] - 80, q[1]], [q[0] + 80, q[1]]] }); tc(q[0] - 80, q[1]); }).mark;
+  tapFresh(); q = q0(); out.pinchLast = spyTap(() => { down("touch", 1, q[0], q[1]); down("touch", 2, q[0] + 90, q[1]); up("touch", 2, q[0] + 90, q[1]); up("touch", 1, q[0], q[1]); tc(q[0], q[1]); }).mark;
   // a mouse drag and the click that follows it
   tapFresh(); q = q0(); out.mouseDrag = spyTap(() => { down("mouse", 1, q[0], q[1]); move("mouse", 1, q[0] + 20, q[1]); up("mouse", 1, q[0] + 20, q[1]); clickBox(ck(q[0] + 20, q[1], { pointerType: "mouse" })); }).mark;
   // clicks outside the box (a zoom button, the switch) and in Map view
   tapFresh(); q = q0(); out.outside = spyTap(() => { clickBox(ck(q[0], q[1], { pointerType: "mouse", target: { id: "zoombtn" } })); }).mark;
   de.removeAttribute("data-wlv"); out.mapView = spyTap(() => clickBox(ck(q[0], q[1], { pointerType: "mouse" }))).mark; de.setAttribute("data-wlv", "globe");
-  // a finger that moved under the dead zone zoomed in (k 2: 3 px) is still a tap
-  tapFresh(2); q = q0(); out.tiny = spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0] + 2, q[1] + 1); up("touch", 5, q[0] + 2, q[1] + 1); }).mark;
-  return out; });
-// the view stays put: what a tap changes on the globe, at k 1 ('lo') and k 4 ('mid'), inline and in full screen
+  // (review pass 1) zoomed in (k 2, .wlgzoom) or in full screen (both free: any way at once) a finger that rolls under
+  // 8 px is still a tap: (2, 1), 5 and 7 px mark once; 9 px down turns the globe and marks nothing; a mouse keeps its
+  // 3 px (spec 4): 4 px is a drag
+  tapFresh(2); q = q0(); out.tiny = spyTap(() => tapAt("touch", 5, q[0], q[1], 2, 1)).mark;
+  tapFresh(2); q = q0(); out.roll5 = spyTap(() => tapAt("touch", 5, q[0], q[1], 4, 3)).mark;
+  tapFresh(2); q = q0(); out.roll7 = spyTap(() => tapAt("touch", 5, q[0], q[1], 0, 7)).mark;
+  tapFresh(2); q = q0(); let c0 = { ..._wlg.ctr }; out.move9 = [spyTap(() => tapAt("touch", 5, q[0], q[1], 0, 9)).mark, turned(c0).dLat > 0];
+  tapFresh(1); mapFs = { host }; wlgPaint(false); q = q0(); c0 = { ..._wlg.ctr }; out.fsRoll5 = [spyTap(() => tapAt("touch", 5, q[0], q[1], 3, 4)).mark, turned(c0)];
+  tapFresh(1); mapFs = { host }; wlgPaint(false); q = q0(); c0 = { ..._wlg.ctr }; out.fsMove9 = [spyTap(() => tapAt("touch", 5, q[0], q[1], 0, 9)).mark, turned(c0).dLat > 0];
+  mapFs = null; tapFresh(2); q = q0(); c0 = { ..._wlg.ctr }; out.mouse4 = [spyTap(() => tapAt("mouse", 1, q[0], q[1], 4, 0)).mark, turned(c0).dLon !== 0];
+  tapFresh(); return out; });
+// the view stays put: what a tap changes on the globe, at k 1 ('lo') and k 4 ('mid'), inline and in full screen;
+// the frame on screen repainted where the mark changed it, in the tap's own task (no wlgPaint, nothing scheduled)
+const fillsFrom = (ops, n0) => { const out = {}; ops.forEach((op, i) => { if (i < n0) return; const m = /^fill\(path\[ids=([^\]]*)\]/.exec(op); if (!m) return;
+  const s = vgStateAt(ops, i).fillStyle; m[1].split(",").forEach((c) => { out[c] = s; }); }); return out; };
 const stays = (k, fs) => { tapFresh(k, { lon: 5, lat: 45 }); mapFs = fs ? { host } : null; if (fs) { BOX.w = 1248; BOX.h = 732; } wlgPaint(false); vgRunTimers(300);
-  const st = () => ({ ctr: [r6(_wlg.ctr.lon), r6(_wlg.ctr.lat)], k: r6(_wlg.k), lvl: _wlg.lvl, tf: _wlg.stack.style.transform, drawn: _wlg.box.getAttribute("data-drawn") });
-  const a = st(), q = where(2.5, 46.5); const ops0 = _wlg.cv.ops;
-  const n = spyTap(() => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1]); });
-  const ops = _wlg.cv.ops, fr = fillsBy(ops), b = st(); vgRunTimers(1000); const c = st(); mapFs = null; BOX.w = 684; BOX.h = 480;
-  return { same: JSON.stringify(a) === JSON.stringify(b) && JSON.stringify(b) === JSON.stringify(c), a, paints: n.paints, newOps: ops !== ops0,
-    whole: ops.some((o) => /^clearRect\(0,0,/.test(o)) && ops.some((o) => /^fill\(path\[ids=/.test(o)), frGreen: fr.FR || null, deGreen: fr.DE || null, mark: n.mark }; };
+  const cv0 = _wlg.cv, v0 = _wlg.lastView;
+  const st = () => ({ ctr: [r6(_wlg.ctr.lon), r6(_wlg.ctr.lat)], k: r6(_wlg.k), lvl: _wlg.lvl, tf: _wlg.stack.style.transform, drawn: _wlg.box.getAttribute("data-drawn"),
+    proj: _wlg.lastProj, view: _wlg.lastView === v0, cv: _wlg.cv === cv0, settle: !!_wlg.settle, low: !!_wlg.cvLow && _wlg.cv === _wlg.cvLow });
+  const a = st(), q = where(2.5, 46.5), ops0 = cv0.ops, n0 = ops0.length;
+  const n = spyTap(() => tapAt("touch", 5, q[0], q[1]));
+  const ops = _wlg.cv.ops, fr = fillsFrom(ops, n0), b = st(); vgRunTimers(1000); const c = st(); mapFs = null; BOX.w = 684; BOX.h = 480;
+  return { same: JSON.stringify(a) === JSON.stringify(b) && JSON.stringify(b) === JSON.stringify(c), a, paints: n.paints, sameOps: ops === ops0, added: ops.length - n0 > 0,
+    frLand: fr.FR === VG_LAND, deGreen: fr.DE || null, mark: n.mark }; };
 T("stays", () => { const r = { k1: stays(1, false), k4: stays(4, false), fs1: stays(1, true) }; wlgPaint(false); return r; });
-// (8: speed) full screen over 2 MP (wlgBig): a tap's frame first at VG_ZOOM_DPR on the low canvas, at the rest level with
-// the rest frame's lines (not a moving frame's hairlines), the sharp frame VG_SETTLE_MS later; inline: sharp at once
-const lineSig = (ops) => vgPaths(ops).filter((p) => /^stroke/.test(p.op)).map((p) => { const s = vgStateAt(ops, p.i); return s.strokeStyle + "@" + s.lineWidth; }).join(";");
-const softTap = (fs) => { tapFresh(1, { lon: 5, lat: 45 }); mapFs = fs ? { host } : null; if (fs) { BOX.w = 1248; BOX.h = 732; } wlgPaint(false); vgRunTimers(300);
-  const q = where(2.5, 46.5), n = spyTap(() => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1]); });
-  const now = (x) => Object.assign({ cv: [_wlg.cv.width, _wlg.cv.height], low: !!_wlg.cvLow && _wlg.cv === _wlg.cvLow, lvl: _wlg.lvl, settle: !!_wlg.settle,
-    fr: fillsBy(_wlg.cv.ops).FR || null, de: fillsBy(_wlg.cv.ops).DE || null, lines: lineSig(_wlg.cv.ops) }, x || {});
-  const a = now({ paints: n.paints, mark: n.mark, soft: !!_wlg.soft }); vgRunTimers(VG_SETTLE_MS + 10);
-  const b = now({ lowOff: !_wlg.cvLow || /wlgoff/.test(_wlg.cvLow.className) });
-  mapFs = null; BOX.w = 684; BOX.h = 480; wlgPaint(false);
-  const sameLines = a.lines === b.lines && a.lines.length > 0; delete a.lines; delete b.lines; return { a, b, sameLines }; };
-T("tap_soft", () => ({ fs: softTap(true), inline: softTap(false) }));
+// (review pass 1, 8: speed) a tap's repaint, checked against a full paint of the frame it lands on (repaintCheck):
+// inside the repainted rects exactly what a full paint draws there, every changed outline and dot inside them, the
+// ops appended to the frame's own (no clear of the whole canvas, no wlgPaint), far fewer shapes than a full paint
+const exact = (setup, act, after) => { setup(); const f = _wlg.frame; if (!f) return { error: "no frame" };
+  const ops0 = f.cv.ops, n0 = ops0.length, before = new Map(f.colors), proj = _wlg.lastProj, view = _wlg.lastView, cv = f.cv;
+  const n = spyTap(() => act()), r = repaintCheck(f, n0, before);
+  Object.assign(r, { mark: n.mark, paints: n.paints, sameOps: f.cv.ops === ops0, kept: _wlg.frame === f && _wlg.lastProj === proj && _wlg.lastView === view,
+    cv: [cv.width, cv.height], low: !!_wlg.cvLow && cv === _wlg.cvLow, lvl: f.layer.name, few: r.drawnC * 4 < r.drawnF, hair: f.how.lines === "hair" });
+  if (after) after(); return r; };
+const fsOn = () => { mapFs = { host }; BOX.w = 1248; BOX.h = 732; wlgPaint(false); vgRunTimers(300); };
+const fsOff = () => { _wlg.spin = false; wlgSpinGo(); vgRunTimers(1000); mapFs = null; BOX.w = 684; BOX.h = 480; wlgPaint(false); };
+const tapOn = (lon, lat, type) => () => { const q = where(lon, lat); tapAt(type || "touch", 5, q[0], q[1]); };
+T("tap_exact", () => { const out = {};
+  out.k1 = exact(() => tapFresh(1, { lon: 5, lat: 45 }), tapOn(2.5, 46.5));
+  out.k4 = exact(() => tapFresh(4, { lon: 5, lat: 45 }), tapOn(2.5, 46.5));
+  out.fs = exact(() => { tapFresh(1, { lon: 5, lat: 45 }); fsOn(); }, tapOn(10.5, 51), fsOff);
+  // the idle spin's moving frame in full screen: on the low canvas, its hairlines
+  out.spin = exact(() => { tapFresh(1, { lon: 5, lat: 45 }); fsOn(); _wlg.spin = true; _wlg.vis = true; wlgSpinGo(); vgFrames(3, 40); }, tapOn(2.5, 46.5), fsOff);
+  // a wheel zoom's gesture frame (the CSS transform): marked where it shows, the transform kept
+  out.wheel = exact(() => { tapFresh(2, { lon: 5, lat: 45 }); wlgZoomBy(1.25, 500, 380, false); },
+    () => { const g = _wlg.gest, p = globeProject(2.5, 46.5, _wlg.lastView); tapAt("mouse", 1, p[0] * g.s + g.tx, p[1] * g.s + g.ty); }, () => vgRunTimers(1000));
+  // Malta's dot (k 2), a Been Malta tapped off: the old dot repainted
+  out.dot = exact(() => { tapFresh(2, { lon: 14.4, lat: 38 }); visited.add("MT"); saveVisited(); renderVisited(); },
+    () => { const l = vgLayerNow(_wlg.lvl), d = vgTinyDots(_wlg.lastView, l, vgColorsFor(l, _wlg.marks)).find((x) => x.code === "MT"); tapAt("touch", 5, d.x, d.y); });
+  // the UK's nations (k 4): a Been Scotland, England tapped (the UK whole off), then again (all four on)
+  out.uk1 = exact(() => { tapFresh(4, { lon: -3, lat: 54.5 }); visited = new Set(["GB-SCT", "FR"]); saveVisited(); renderVisited(); }, tapOn(-1.5, 52.5));
+  out.uk2 = exact(() => vgRunTimers(1000), tapOn(-1.5, 52.5));
+  // ★ Want to go on, a Been place tapped: its colour stays (Been wins), nothing drawn
+  out.same = exact(() => { tapFresh(1, { lon: 5, lat: 45 }); visitMode = "wishlist"; }, tapOn(2.5, 46.5), () => { visitMode = "visited"; });
+  out.sameLists = lists(); tapFresh(); return out; });
+// (review pass 1) a colour keeps its place in clip mode when none of its units reach the rects: a far unit F before
+// X and Y in the layer's order, F and Y one colour, X another: a full paint fills F's colour (F, Y) then X's; so must
+// the clipped one (a clip that dropped F would fill X's first, then Y over it)
+T("clip_order", () => { tapFresh(1, { lon: 5, lat: 45 }); const v = _wlg.lastView, layer = L.lo, seen = vgSeen(v), box = vgCapBoxes(v);
+  const c = where(4.35, 50.85), rect = [c[0] - 12, c[1] - 12, c[0] + 12, c[1] + 12];
+  const meets = (u) => u.caps.some((k) => { const b = seen(k) && box(k, 3); return !!b && b[0] <= rect[2] && b[2] >= rect[0] && b[1] <= rect[3] && b[3] >= rect[1]; });
+  const us = [...layer.units.values()], ins = us.filter(meets);
+  if (ins.length < 2) return { error: "fewer than 2 units reach the rect" };
+  const X = ins[0], Y = ins[ins.length - 1], F = us.slice(0, us.indexOf(X)).find((u) => u.caps.some(seen) && !meets(u));
+  if (!F) return { error: "no far unit before " + X.code };
+  const colors = new Map([[F.code, [1, 1, 1]], [X.code, [2, 2, 2]], [Y.code, [1, 1, 1]]]), mine = ["rgb(1,1,1)", "rgb(2,2,2)"];
+  const seq = (ops) => ops.map((o, i) => (/^fill\(/.test(o) ? vgStateAt(ops, i).fillStyle : null)).filter((s) => mine.includes(s));
+  const full = vgRecCanvas(1368, 960), fx = full.getContext("2d"); vgPaintMap(fx, v, layer, { colors, shade: "none" });
+  const cut = vgRecCanvas(1368, 960), cx = cut.getContext("2d"); cx.save(); cx.beginPath(); cx.rect(rect[0] * 2, rect[1] * 2, 48, 48); cx.clip();
+  vgPaintMap(cx, v, layer, { colors, shade: "none", clip: [rect] }); cx.restore();
+  return { units: [F.code, X.code, Y.code], full: seq(full.ops), clip: seq(cut.ops) }; });
 // (8: speed) in Globe view a render leaves the hidden flat map as drawn (no drawMap); Map view draws it again, as the
 // marks stand, once; a render in Map view always draws it; the first render draws it in either view
 T("flat_lazy", () => { const out = {}; tapFresh(); renderVisited(); const q = where(2.5, 46.5);
-  out.tap = spyCount("drawMap", () => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1]); }); out.marks = lists()[0].join();
+  out.tap = spyCount("drawMap", () => tapAt("touch", 5, q[0], q[1])); out.marks = lists()[0].join();
   let seen = null; const d0 = drawMap; drawMap = function () { seen = visited.has("FR"); return d0.apply(this, arguments); };
   try { out.toMap = spyCount("drawMap", () => setWlView("map")); out.drewFR = seen;
     out.mapRender = spyCount("drawMap", () => renderVisited());
@@ -2110,21 +2237,31 @@ T("flat_lazy", () => { const out = {}; tapFresh(); renderVisited(); const q = wh
 // no double-tap or double-click zoom (B1-1c): two quick taps (200 ms, 4 px) on France toggle it twice, as on the flat
 // map; so do two clicks (a dblclick, after them, has no listener); quick taps on neighbours mark each; k stays 1
 T("quick_taps", () => { const out = {}, k0 = () => [r6(_wlg.k), !!_wlg.tw];
-  tapFresh(); let q = where(2.5, 46.5); out.twice = spyTap(() => { down("touch", 7, q[0], q[1]); up("touch", 7, q[0], q[1]); vgRunTimers(200);
-    down("touch", 8, q[0] + 4, q[1]); up("touch", 8, q[0] + 4, q[1]); finishTween(); }).mark.concat(k0(), [lists()[0].join()]);
+  tapFresh(); let q = where(2.5, 46.5); out.twice = spyTap(() => { tapAt("touch", 7, q[0], q[1]); vgRunTimers(200);
+    tapAt("touch", 8, q[0] + 4, q[1]); finishTween(); }).mark.concat(k0(), [lists()[0].join()]);
   tapFresh(); q = where(2.5, 46.5); out.clicks = spyTap(() => { for (let i = 0; i < 2; i++) { down("mouse", 1, q[0], q[1]); up("mouse", 1, q[0], q[1]);
       clickBox(ck(q[0], q[1], { pointerType: "mouse" })); vgRunTimers(120); } vgFire(host, "dblclick", ck(q[0], q[1], { type: "dblclick" })); finishTween(); }).mark.concat(k0());
-  tapFresh(); const a = where(2.5, 46.5), b = where(-3.7, 40.4); out.neighbours = spyTap(() => { down("touch", 7, a[0], a[1]); up("touch", 7, a[0], a[1]); vgRunTimers(150);
-    down("touch", 8, b[0], b[1]); up("touch", 8, b[0], b[1]); finishTween(); }).mark.concat(k0());
+  tapFresh(); const a = where(2.5, 46.5), b = where(-3.7, 40.4); out.neighbours = spyTap(() => { tapAt("touch", 7, a[0], a[1]); vgRunTimers(150);
+    tapAt("touch", 8, b[0], b[1]); finishTween(); }).mark.concat(k0());
   return out; });
 // the idle spin goes on after a tap
 T("tap_spin", () => { tapFresh(); _wlg.spin = true; _wlg.vis = true; wlgSpinGo(); vgFrames(3, 40); const q = where(2.5, 46.5);
-  const n = spyTap(() => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1]); }); const a = [n.mark, _wlg.spin, !!_wlg.raf];
+  const n = spyTap(() => tapAt("touch", 5, q[0], q[1])); const a = [n.mark, _wlg.spin, !!_wlg.raf];
   const lon0 = _wlg.ctr.lon; vgFrames(30, 16); return a.concat([_wlg.ctr.lon !== lon0]); });
 // mid tween: the press stops it where it is; the tap marks what is under the finger on the frame shown
 T("tap_tween", () => { tapFresh(); wlgZoomBy(2, 342, 240, true); vgFrames(4, 16); const k0 = _wlg.k, mid = !!_wlg.tw, q = where(2.5, 46.5);
-  const n = spyTap(() => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1]); }); vgRunTimers(1000);
+  const n = spyTap(() => tapAt("touch", 5, q[0], q[1])); vgRunTimers(1000);
   return [mid, k0 > 1 && k0 < 2, n.mark, r6(_wlg.k) === r6(k0), !!_wlg.tw]; });
+// (review pass 1, M22) a real wheel zoom (wlgZoomBy, not wlgGestureFrame alone: k and the centre change first, the
+// old frame shown scaled by CSS), then a click on Mallorca where it shows: ES, read off lastView under the transform;
+// a reading off the new view (wlgView) under the same transform finds another place there (Algeria: the case tells
+// them apart)
+T("gesture_real", () => { const m = [2.95, 39.6]; tapFresh(4, { lon: m[0], lat: m[1] }); const v0 = _wlg.lastView;
+  wlgZoomBy(1.25, BOX.w - 40, BOX.h - 40, false); const g = { ..._wlg.gest }, p = globeProject(m[0], m[1], v0), S = [p[0] * g.s + g.tx, p[1] * g.s + g.ty];
+  const nv = wlgView(BOX.w, BOX.h), q = globeInverse((S[0] - g.tx) / g.s, (S[1] - g.ty) / g.s, nv), u = q && vgUnitAt(vgLayerNow(_wlg.lvl), q);
+  const n = spyTap(() => tapAt("mouse", 1, S[0], S[1]));
+  const out = { mark: n.mark, view: _wlg.lastView === v0, s: r6(_wlg.gest.s), k: r6(_wlg.k), lvl: _wlg.lvl, viaNewView: u ? wlgFlatCode(u.code) : null };
+  vgRunTimers(1000); out.rest = [r6(_wlg.gest.s), _wlg.lastView !== v0]; return out; });
 // desktop hover (B1-1c, 5): a mouse over markable land: the pointer cursor (.wlghot) and the flat map's title for
 // it (wlMapLook, renderVisited's own colour callback); the sea: neither; at most one hit test an animation frame
 const hovMove = (x, y, o) => vgFire(_wlg.box, "pointermove", Object.assign({ pointerType: "mouse", buttons: 0, clientX: x, clientY: y, target: _wlg.cv }, o || {}));
@@ -2153,6 +2290,10 @@ T("hover_after", () => { tapFresh(); const out = {}, q = where(2.5, 46.5); hovMo
   let n = 0; const real = wlgHit; wlgHit = function () { n++; return real.apply(this, arguments); };
   try { wlgPaint(true); out.paint = n; vgFrames(1, 16); out.frame = n; } finally { wlgHit = real; }
   vgFire(_wlg.box, "pointerleave", { pointerType: "mouse", target: _wlg.box }); n = 0; wlgPaint(true); vgFrames(1, 16); out.left = n; vgRunTimers(300); return out; });
+// the ✓ Been / ★ Want switch under a still mouse: the title follows after a frame (wlgShow asks for it)
+T("hover_mode", () => { tapFresh(); const q = where(-3.7, 40.4); hovMove(q[0], q[1]); vgFrames(1, 16); const a = hovState()[1];
+  visitMode = "wishlist"; renderVisited(); vgFrames(1, 16); const b = hovState()[1]; visitMode = "visited"; renderVisited(); vgFrames(1, 16);
+  return [a, b, hovState()[1]]; });
 // the flat map's look, by your marks (renderVisited's colour callback, unchanged)
 T("map_look", () => { visited = new Set(["FR", "GB-ENG"]); wishlist = new Set(["FR", "PE"]); const f = (iso, name) => wlMapLook({ properties: { iso, name } });
   const out = [f("FR", "France"), f("GB", "United Kingdom"), f("PE", "Peru"), f("ES", "Spain")]; visitMode = "wishlist"; out.push(f("ES", "Spain").title); visitMode = "visited";
@@ -2164,17 +2305,23 @@ results.append(ok("error" not in J1t and not [k for k, v in J1t.items() if isins
                   "B1-1c: jsc ran every tap case %s" % ({k: v for k, v in J1t.items() if isinstance(v, dict) and "error" in v} or J1t.get("error", ""))))
 G1t = lambda k: J1t.get(k) if J1t.get(k) is not None else {}
 tt = G1t("tap_touch")
-results.append(ok(isinstance(tt, dict) and (tt.get("tap") or {}).get("mark") == ["FR"] and (tt.get("tap") or {}).get("render") == 1
+results.append(ok(isinstance(tt, dict) and tt.get("up") == [] and (tt.get("tap") or {}).get("mark") == ["FR"] and (tt.get("tap") or {}).get("render") == 1
                   and tt.get("after") == [["DE", "JP"], ["PE"]] and tt.get("compat") == [] and tt.get("mouseLater") == ["FR"]
                   and tt.get("end") == [["DE", "FR", "JP"], ["PE"]],
-                  "a finger's tap on France (Been on) marks on its pointerup: one toggleMapMark('FR'), one renderVisited, FR "
-                  "off; the click a touch screen sends after it (pointerType touch or pen, firesTouchEvents, or none within "
-                  "800 ms of the lift) marks nothing; a mouse's click later does %s" % tt))
+                  "a finger's tap on France (Been on) marks nothing on its pointerup and once on its click: one "
+                  "toggleMapMark('FR'), one renderVisited, FR off; more clicks after it (touch, none or \"mouse\" within 800 ms "
+                  "of the lift, pen, firesTouchEvents) find no tap and mark nothing; a mouse's click later does %s" % tt))
+tck = G1t("tap_click_kinds")
+results.append(ok(tck == {"mouseTyped": ["FR"], "untyped": ["FR"], "fling": [], "next": ["FR"], "late": [], "far": [], "lists": [["DE", "FR", "JP"], ["PE"]]},
+                  "review pass 1: one tap is one toggle whatever its click says it is (\"mouse\" twice, or no pointerType); a tap "
+                  "with no click (it stopped a fling) marks nothing and the next tap marks once; a touch click 900 ms after "
+                  "the lift or 30 px from it marks nothing %s" % tck))
 tmo = G1t("tap_mouse")
 results.append(ok(isinstance(tmo, dict) and tmo.get("up") == [] and (tmo.get("click") or {}).get("mark") == ["FR"] and (tmo.get("click") or {}).get("render") == 1
                   and tmo.get("after") == [["DE", "JP"], ["PE"]] and tmo.get("plain") == ["FR"] and tmo.get("end") == [["DE", "FR", "JP"], ["PE"]],
                   "a mouse marks on its click, never its pointerup; Safari's click (no pointerType) too %s" % tmo))
-results.append(ok(G1t("tap_pen") == [["FR"], 1, [["DE", "JP"], ["PE"]]], "a pen's tap marks on its pointerup, its click nothing more %s" % G1t("tap_pen")))
+results.append(ok(G1t("tap_pen") == [[], ["FR"], 1, [["DE", "JP"], ["PE"]]],
+                  "a pen's tap marks on its click (never its pointerup), once: a second pen click finds no tap %s" % G1t("tap_pen")))
 results.append(ok(G1t("tap_want") == [["ES"], [["DE", "FR", "JP"], ["ES", "PE"]]], "★ Want to go on: a tap on Spain adds it to the wishlist %s" % G1t("tap_want")))
 results.append(ok(G1t("tap_uk") == [["GB"], ["FR"], ["GB"], ["FR", "GB"]],
                   "a Been Scotland: a tap on England toggles the UK whole (every UK mark off, toggleMapMark's rule); again, GB on %s" % G1t("tap_uk")))
@@ -2184,30 +2331,51 @@ results.append(ok(G1t("tap_scroll") == [["FR"], [[0, 40]]],
                   "as the flat map's tap %s" % G1t("tap_scroll")))
 ng = G1t("no_gesture")
 results.append(ok(ng == {"side": [], "page": [], "cancel": [], "pageUp": [], "sideDown": [], "flick": [], "pinch": [], "pinchLast": [], "mouseDrag": [],
-                         "outside": [], "mapView": [], "tiny": ["FR"]},
-                  "gestures never mark: a sideways drag, a page scroll (cancelled, or lifted), a cancelled press, sideways-then-down, a flick, a pinch "
-                  "and its last finger, a mouse drag and its click, a click outside the box or in Map view; a finger moved under "
-                  "the dead zone (k 2) is still a tap %s" % ng))
+                         "outside": [], "mapView": [], "tiny": ["FR"], "roll5": ["FR"], "roll7": ["FR"], "move9": [[], True],
+                         "fsRoll5": [["FR"], {"dLon": 0, "dLat": 0}], "fsMove9": [[], True], "mouse4": [[], True]},
+                  "gestures never mark, a touch click after each included: a sideways drag, a page scroll (cancelled, or lifted), a "
+                  "cancelled press, sideways-then-down, a flick, a pinch and its last finger, a mouse drag and its click, a click "
+                  "outside the box or in Map view; review pass 1: zoomed in (k 2) a finger that rolls (2, 1), 5 or 7 px is a tap "
+                  "and marks once, 9 px turns the globe and marks nothing; in full screen 5 px marks (nothing turned), 9 px "
+                  "turns; a mouse's 4 px is a drag (3 px, spec 4) %s" % ng))
 sy = G1t("stays")
-results.append(ok(isinstance(sy, dict) and all(isinstance(sy.get(c), dict) and sy[c].get("same") is True and sy[c].get("paints") == ["r"] and sy[c].get("newOps") is True
-                                               and sy[c].get("whole") is True and sy[c].get("frGreen") is None and sy[c].get("deGreen") == "rgb(10,125,40)"
+results.append(ok(isinstance(sy, dict) and all(isinstance(sy.get(c), dict) and sy[c].get("same") is True and sy[c].get("paints") == [] and sy[c].get("sameOps") is True
+                                               and sy[c].get("added") is True and sy[c].get("frLand") is True and sy[c].get("deGreen") == "rgb(10,125,40)"
                                                and sy[c].get("mark") == ["FR"] for c in ("k1", "k4", "fs1"))
                   and [sy[c]["a"]["lvl"] for c in ("k1", "k4", "fs1")] == ["lo", "mid", "mid"],
-                  "the view stays put (k 1 'lo', k 4 'mid', full screen 1248x732 k 1 'mid'): centre, k, level, transform and data-drawn the same "
-                  "after the tap and after its timers; one sharp paint in the tap's own task, a whole map (no blank frame), FR's "
-                  "green gone and DE's kept %s" % sy))
-tsf = G1t("tap_soft")
-tsa, tsb = (tsf.get("fs") or {}).get("a") or {}, (tsf.get("fs") or {}).get("b") or {}
-tia, tib = (tsf.get("inline") or {}).get("a") or {}, (tsf.get("inline") or {}).get("b") or {}
-results.append(ok(tsa.get("cv") == [1560, 915] and tsa.get("low") is True and tsa.get("lvl") == "mid" and tsa.get("settle") is True and tsa.get("paints") == ["r"]
-                  and tsa.get("mark") == ["FR"] and tsa.get("fr") is None and tsa.get("de") == "rgb(10,125,40)" and tsa.get("soft") is False
-                  and tsb.get("cv") == [2496, 1464] and tsb.get("low") is False and tsb.get("lvl") == "mid" and tsb.get("settle") is False and tsb.get("lowOff") is True
-                  and tsb.get("fr") is None and tsb.get("de") == "rgb(10,125,40)" and (tsf.get("fs") or {}).get("sameLines") is True
-                  and tia.get("cv") == [1368, 960] and tia.get("low") is False and tia.get("settle") is False and tia.get("lvl") == "lo" and tia.get("fr") is None
-                  and tib.get("cv") == [1368, 960] and tib.get("settle") is False,
-                  "a tap's frame in full screen over 2 MP (1248x732@2): first at 1.25x on the low canvas (1560x915), 'mid' with the "
-                  "rest frame's lines, FR's green gone, DE's kept; VG_SETTLE_MS later the sharp frame (2496x1464), the low canvas "
-                  "off; inline (684x480@2) the tap's frame is sharp at once %s" % tsf))
+                  "the view stays put (k 1 'lo', k 4 'mid', full screen 1248x732 k 1 'mid'): centre, k, level, transform, data-drawn, "
+                  "the view and projection time, the canvas the same after the tap and after its timers, nothing scheduled; no "
+                  "wlgPaint: the frame on screen drawn on (its ops appended), France in the land colour, Germany's green "
+                  "kept %s" % sy))
+tx = G1t("tap_exact")
+EXACT = {"k1": (["FR"], "lo", [1368, 960], False), "k4": (["FR"], "mid", [1368, 960], False), "fs": (["DE"], "mid", [2496, 1464], False),
+         "spin": (["FR"], None, [1560, 915], True), "wheel": (["FR"], None, [1368, 960], False), "dot": (["MT"], None, [1368, 960], False),
+         "uk1": (["GB"], "mid", [1368, 960], False), "uk2": (["GB"], "mid", [1368, 960], False)}
+for c, (mk, lvl, cvs, low) in EXACT.items():
+    r = tx.get(c) if isinstance(tx, dict) else None
+    good = (isinstance(r, dict) and r.get("mark") == mk and r.get("paints") == [] and r.get("sameOps") is True and r.get("kept") is True
+            and r.get("bad") == [] and r.get("outside") == 0 and r.get("whole") is False and r.get("clears", 0) >= 1 and r.get("rects", 0) >= 1
+            and r.get("shapes", 0) + r.get("dots", 0) >= 1 and r.get("few") is True and r.get("cv") == cvs and r.get("low") is low
+            and (lvl is None or r.get("lvl") == lvl))
+    results.append(ok(good, "review pass 1 (8: speed): a tap's repaint (%s) exact: inside its rects every subpath a full paint of that "
+                            "frame draws there, in its order, styles and transform, nothing else; every changed outline and dot "
+                            "inside one rect; the frame's own ops appended (no whole clear, no wlgPaint, view and projection time "
+                            "kept); under a quarter of a full paint's shapes %s" % (c, r)))
+sp, wh = (tx.get("spin") or {}) if isinstance(tx, dict) else {}, (tx.get("wheel") or {}) if isinstance(tx, dict) else {}
+results.append(ok(sp.get("hair") is True and (tx.get("k1") or {}).get("hair") is False
+                  and (tx.get("uk1") or {}).get("codes") == NATIONS and (tx.get("uk2") or {}).get("codes") == NATIONS and (tx.get("dot") or {}).get("dots", 0) >= 1,
+                  "... the spin's moving frame (full screen: the low canvas) repainted with its own hairlines; a Been Scotland "
+                  "(the UK green whole) with England tapped repaints all four nations, again all four; Malta's old dot "
+                  "covered %s"
+                  % {c: (tx.get(c) or {}).get("codes") for c in ("spin", "uk1", "uk2", "dot")} if isinstance(tx, dict) else tx))
+sm = (tx.get("same") or {}) if isinstance(tx, dict) else {}
+results.append(ok(sm.get("mark") == ["FR"] and sm.get("paints") == [] and sm.get("sameOps") is True and sm.get("clears") == 0 and sm.get("rects") == 0
+                  and sm.get("codes") == [] and tx.get("sameLists") == [["DE", "FR", "JP"], ["FR", "PE"]],
+                  "★ Want to go on, a tap on a Been France: on the wishlist, its colour unchanged (Been wins), nothing drawn %s" % sm))
+co = G1t("clip_order")
+results.append(ok(isinstance(co, dict) and co.get("full") == ["rgb(1,1,1)", "rgb(2,2,2)"] and co.get("clip") == co.get("full"),
+                  "review pass 1: clip mode keeps a colour's place when none of its units reach the rects (a far unit first "
+                  "in its colour): the fills in the full paint's order %s" % co))
 fl = G1t("flat_lazy")
 results.append(ok(fl == {"tap": 0, "marks": "DE,JP", "toMap": 1, "drewFR": False, "mapRender": 1, "again": 0, "first": 1, "next": 0},
                   "in Globe view a tap's render leaves the hidden flat map as drawn (no drawMap); Map view draws it once, as the "
@@ -2222,6 +2390,12 @@ results.append(ok(ts == [["FR"], True, True, True], "the idle spin goes on after
 tw = G1t("tap_tween")
 results.append(ok(tw == [True, True, ["FR"], True, False],
                   "mid tween: the press stops it where it is (k kept), the tap marks France as the frame shows it %s" % tw))
+gr = G1t("gesture_real")
+results.append(ok(isinstance(gr, dict) and {k: v for k, v in gr.items() if k != "viaNewView"} == {"mark": ["ES"], "view": True, "s": 1.25, "k": 5, "lvl": "mid", "rest": [1, True]}
+                  and gr.get("viaNewView") != "ES",
+                  "review pass 1 (M22): a real wheel zoom (wlgZoomBy x1.25 at k 4: k and the centre change first, the old frame "
+                  "scaled by CSS), then a click on Mallorca where it shows: ES, the frame and its transform kept until the "
+                  "rest redraw; a reading off the new view under that transform finds somewhere else there %s" % gr))
 ht = G1t("hover_title")
 results.append(ok(isinstance(ht, dict) and ht.get("fr") == [[False, None], [True, "France — been ✓ and want to go again ★"]]
                   and ht.get("es") == [[True, "France — been ✓ and want to go again ★"], [True, "Spain — click to mark been"]]
@@ -2242,6 +2416,9 @@ ha = G1t("hover_after")
 results.append(ok(ha == {"before": "France — been ✓ (click to remove)", "after": "France — click to mark been", "paint": 0, "frame": 1, "left": 0},
                   "a click marks and the title follows at once; a paint under a still mouse updates it after its frame (one hit "
                   "test), none once the mouse left %s" % ha))
+hm = G1t("hover_mode")
+results.append(ok(hm == ["Spain — click to mark been", "Spain — click to mark want to go", "Spain — click to mark been"],
+                  "review pass 1: the ✓ Been / ★ Want switch under a still mouse: the title follows after a frame %s" % hm))
 ml = G1t("map_look")
 results.append(ok(ml == [{"fill": "#0a7d28", "cls": "been both", "title": "France — been ✓ and want to go again ★"},
                          {"fill": "#0a7d28", "cls": "been", "title": "United Kingdom — been ✓ (click to remove)"},

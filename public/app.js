@@ -8189,17 +8189,39 @@ function vgUnit(code, geo, c) {
   }
   return { code, geo, caps, big, c };
 }
-// Culling helpers kept beside a layer (its border lines' and lakes' caps),
-// out of the VgLayer shape.
+// Culling helpers kept beside a layer (its border lines', lakes' and
+// rivers' caps), out of the VgLayer shape.
 const _vgAux = new WeakMap();
 function vgAux(layer) {
   let a = _vgAux.get(layer);
   if (!a) {
+    const lines = (g) => (!g ? [] : g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : []);
     a = { lines: layer.mesh.coordinates.map((ln) => vgCap([ln])),
-          lakes: layer.lakes ? layer.lakes.features.map((f) => vgCap([].concat(...vgPolys(f.geometry)))) : [] };
+          lakes: layer.lakes ? layer.lakes.features.map((f) => vgCap([].concat(...vgPolys(f.geometry)))) : [],
+          rivers: layer.rivers ? layer.rivers.features.map((f) => vgCap(lines(f.geometry))) : [] };
     _vgAux.set(layer, a);
   }
   return a;
+}
+// Where a cap can be drawn in a view (B1-1c, a tap's repaint: vgPaintMap's
+// clip, wlgPaintMarks): a function of the cap and a margin m (CSS px) giving
+// its box [x0, y0, x1, y1], m wider each way, or null. Orthographic is a
+// parallel projection, so it never draws two points further apart than their
+// chord: a cap of radius a under a quarter turn lies within 2 r sin(a/2) of
+// its centre's point (behind the globe or not); all of it within the disc.
+// A wider cap: the disc's box.
+function vgCapBoxes(view) {
+  const R = view.r, cx = view.cx, cy = view.cy, l0 = view.lon * G_RAD, f0 = view.lat * G_RAD;
+  const sl = Math.sin(l0), cl = Math.cos(l0), sf = Math.sin(f0), cf = Math.cos(f0);
+  return (k, m) => {
+    let x0 = cx - R, x1 = cx + R, y0 = cy - R, y1 = cy + R;
+    if (k.a < Math.PI / 2) {
+      const v = k.v, e = 2 * R * Math.sin(k.a / 2);
+      const x = cx + R * (-sl * v[0] + cl * v[1]), y = cy - R * (-sf * cl * v[0] - sf * sl * v[1] + cf * v[2]);
+      x0 = Math.max(x0, x - e); x1 = Math.min(x1, x + e); y0 = Math.max(y0, y - e); y1 = Math.min(y1, y + e);
+    }
+    return x0 > x1 || y0 > y1 ? null : [x0 - m, y0 - m, x1 + m, y1 + m];
+  };
 }
 
 // 'lo' from world.geojson: a unit per site code (both -99 features in one
@@ -8472,6 +8494,15 @@ function vgSplit(u, seen, fast, rot) {
 // join bevelled: round joins on thousands of short segments cost 3-7 ms of
 // raster a frame for nothing visible at 1 px. Returns {drawn, culled} (units),
 // fast: true when the fast path drew any polygon.
+// opts.clip (B1-1c, a tap's repaint: wlgPaintMarks): [[x0, y0, x1, y1], ...]
+// CSS px, the rects the caller has clipped the context to: only what can
+// reach them (vgCapBoxes, with the widest line's half and a px of
+// antialiasing) is projected and drawn, in the full frame's order (a colour
+// keeps its place when none of its units reach them: an enclave stays over
+// its surround), the graticule whole; inside them it draws the shapes a full
+// paint draws there, in its order and styles (a browser may antialias an
+// edge pixel a few levels apart, as it does when a colour's path has one
+// country more).
 function vgPaintMap(ctx, view, layer, opts) {
   opts = opts || {};
   const W = view.w || view.cx * 2, H = view.h || view.cy * 2, cx = view.cx, cy = view.cy, R = view.r, TAU = Math.PI * 2;
@@ -8482,13 +8513,16 @@ function vgPaintMap(ctx, view, layer, opts) {
   const l0 = view.lon * G_RAD, f0 = view.lat * G_RAD, sl = Math.sin(l0), cl = Math.cos(l0), sf = Math.sin(f0), cf = Math.cos(f0);
   const rot = { c: vgVec([view.lon, view.lat]), cx, cy, r: R, ex: -sl, ey: cl, nx: -sf * cl, ny: -sf * sl, nz: cf };
   const cols = opts.colors, hl = opts.highlight ? vgCodesFor(layer, opts.highlight) : null;
+  const clip = opts.clip || null, box = clip && vgCapBoxes(view), edge = 1 + 2 * (opts.hlLine || 1);
+  const meets = clip ? (k) => { const b = box(k, edge); return !!b && clip.some((c) => b[0] <= c[2] && b[2] >= c[0] && b[1] <= c[3] && b[3] >= c[1]); } : null;
+  const shown = meets ? (k) => seen(k) && meets(k) : seen;
   const land = [], byCol = new Map(), hlGeo = [];
   let drawn = 0, culled = 0, flats = 0;
   for (const u of layer.units.values()) {
-    const g = vgSplit(u, seen, fast, rot);
-    if (!g.length) { culled++; continue; }
+    const g = vgSplit(u, shown, fast, rot);
+    if (!g.length && !(meets && u.caps.some(seen))) { culled++; continue; }
     drawn++;
-    if (g[0].flat) flats++;
+    if (g.length && g[0].flat) flats++;
     land.push(...g);
     if (hl && hl.has(u.code)) { hlGeo.push(...g); continue; }
     const c = cols && cols.get(u.code);
@@ -8498,7 +8532,7 @@ function vgPaintMap(ctx, view, layer, opts) {
     if (list) list.push(...g); else byCol.set(k, g.slice());
   }
   const draw = (g) => (g.flat ? flatPath : path)(g.f);
-  const fill = (style, geos) => { ctx.fillStyle = style; ctx.beginPath(); for (const g of geos) draw(g); ctx.fill(); };
+  const fill = (style, geos) => { if (clip && !geos.length) return; ctx.fillStyle = style; ctx.beginPath(); for (const g of geos) draw(g); ctx.fill(); };
   // a line w CSS px wide in rgba(rgb, a) (plain: that colour's constant), or a hairline (opts.lines)
   const pen = (rgb, a, w, plain) => {
     if (opts.lines === "hair" && w * s > 1) { ctx.lineWidth = 1 / s; ctx.strokeStyle = "rgba(" + rgb + "," + +Math.min(1, a * w * s).toFixed(3) + ")"; }
@@ -8515,16 +8549,17 @@ function vgPaintMap(ctx, view, layer, opts) {
   if (opts.water !== false) {
     if (layer.lakes) {
       // through d3's clipping path (fill() draws {flat, f} pieces: a bare Feature would draw nothing)
-      const lakes = layer.lakes.features.filter((f, i) => seen(aux.lakes[i])).map((f) => ({ flat: false, f }));
+      const lakes = layer.lakes.features.filter((f, i) => shown(aux.lakes[i])).map((f) => ({ flat: false, f }));
       if (lakes.length) fill(VG_OCEAN, lakes);
     }
-    if (layer.rivers && layer.rivers.features.length) {
+    const rv = layer.rivers && meets ? layer.rivers.features.filter((f, i) => meets(aux.rivers[i])) : null;
+    if (layer.rivers && layer.rivers.features.length && (!rv || rv.length)) {
       ctx.strokeStyle = VG_OCEAN; ctx.lineWidth = 1; ctx.lineJoin = "bevel";
-      ctx.beginPath(); path(layer.rivers); ctx.stroke();
+      ctx.beginPath(); path(rv ? { type: "FeatureCollection", features: rv } : layer.rivers); ctx.stroke();
     }
   }
   if (opts.borders !== "none" && R >= 60) {
-    const all = layer.mesh.coordinates, lines = all.filter((ln, i) => seen(aux.lines[i]));
+    const all = layer.mesh.coordinates, lines = all.filter((ln, i) => shown(aux.lines[i]));
     if (lines.length) {
       pen("0,0,0", 0.1, Math.min(0.6, Math.max(0.3, R / 350)), VG_BORDER); ctx.lineJoin = "bevel";
       ctx.beginPath(); path(lines.length === all.length ? layer.mesh : { type: "MultiLineString", coordinates: lines }); ctx.stroke();
@@ -8843,8 +8878,9 @@ function vgWheelFactor(deltaY, deltaMode) {
   const px = (+deltaY || 0) * (deltaMode === 1 ? 40 : deltaMode === 2 ? 800 : 1);
   return Math.max(0.8, Math.min(1.25, Math.exp(-px / 200)));
 }
-// Turning an interactive globe by hand (B1, spec 8.2): a mouse (or a finger
-// once the globe owns the gesture) starts after VG_DEAD_PX; a finger on a
+// Turning an interactive globe by hand (B1, spec 8.2): a mouse starts after
+// VG_DEAD_PX, a finger once the globe owns the gesture after VG_LOCK_PX (B1-1c:
+// a tap that rolls a few px is a tap); a finger on a
 // whole globe on the page is the globe's or the page's by the way its first
 // VG_LOCK_PX go (vgDirLock, Doug's Q1). VG_SLOP_PX: about the browsers'
 // own touch slop (Chrome's 15 px), past which a page pan has started (and the
@@ -15949,8 +15985,8 @@ function wlFlatDue() {
 // globe. Four canvases in one stack: back (the halo), the map, the light
 // (the page's shade canvas, CSS multiply), front (limb, gloss, rim; vgDecor,
 // built at rest only). A drag turns it both ways at once, 1/r radians a px
-// (vgDragStep: north stays up, no inertia). A mouse turns it after 3 px; so
-// does a finger once zoomed in or in full screen (the host is then touch-
+// (vgDragStep: north stays up, no inertia). A mouse turns it after 3 px; a
+// finger after 8 px once zoomed in or in full screen (the host is then touch-
 // action none: .wlgzoom, .mapfs). On a whole globe on the page (the host
 // touch-action pan-y, beating attachMapZoom's inline none; styles.css) a
 // finger's first 8 px decide (Doug's Q1, vgDirLock): sideways, the globe
@@ -16000,17 +16036,21 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_FPS = 30;
 // seen, mouse, cap: the box took its capture}); drag: the gesture they
 // make: one pointer's drag {id, mouse, x0, y0: where it pressed, lx, ly:
 // where it last turned the globe, moved, free: any direction after
-// VG_DEAD_PX (a mouse, zoomed in, full screen), t0: when it pressed,
+// VG_DEAD_PX for a mouse, VG_LOCK_PX for a finger or a pen (a mouse,
+// zoomed in, full screen), t0: when it pressed,
 // fromPinch} or two fingers' pinch {pinch: true, a, b: their ids, d: their
 // distance, mx, my: their midpoint, moved}; dragRaf:
 // its next paint; lock: a finger's direction on a whole globe on the page
-// (vgDirLock: null, "turn" or "page"); touchUp: when a finger last lifted
-// (the click a touch screen sends after a tap is the tap's: wlgClick); hov: a
+// (vgDirLock: null, "turn" or "page"); touchUp: when a finger or a pen last
+// lifted, tapOK: its lift if it was a tap {t, x, y: client px}, which the
+// click the browser sends for it uses up (wlgClick); hov: a
 // hovering mouse's last box px (wlgHover; null: none), hovRaf: its pending
 // frame; eatClick: when a
-// drag or pinch ended (the click that follows is eaten, wlgEatClick); soft:
-// a tap's render in progress (wlgMarkAt: its frame may come soft first,
-// wlgPaint).
+// drag or pinch ended (the click that follows is eaten, wlgEatClick);
+// tapping: a tap's render in progress (wlgMarkAt: wlgShow repaints only what
+// it changed, wlgPaintMarks); frame: the frame on screen as wlgPaint drew it
+// {cv, cw, ch: its canvas and size, view, layer, how: a moving frame's
+// precision and lines, colors: vgColorsFor's}, or null (the sea disc).
 // opened: the globe has been drawn on screen this page view (its one
 // globe_open count sent). midAsked: 'mid' asked for and not failed; loWait:
 // 'lo' asked for by wlgShow and not landed. tw: a camera tween in progress
@@ -16021,7 +16061,8 @@ const _wlg = { ui: null, btns: null, uiPtr: null, box: null, stack: null, cv: nu
                ad: { ms: [], loMs: [], lockLo: false, fast: false, D: 0 }, pm: null, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, lastProj: null, lastView: null, zg: null, ahead: 0,
                raf: 0, spinT: null, spinCost: 0, spin: true, lastLon: null,
                drag: null, dragRaf: 0, opened: false, midAsked: false, loWait: false,
-               tw: null, gsc: 1, ptrs: new Map(), lock: null, touchUp: null, eatClick: 0, hov: null, hovRaf: 0, soft: false };
+               tw: null, gsc: 1, ptrs: new Map(), lock: null, touchUp: null, tapOK: null, eatClick: 0, hov: null, hovRaf: 0, tapping: false,
+               frame: null };
 function wlView() { return document.documentElement.getAttribute("data-wlv") === "globe" ? "globe" : "map"; }
 const wlgDpr = () => Math.min(window.devicePixelRatio || 1, VG_DPR_MAX);
 // The Wander List's map is in full screen (openMapFullscreen).
@@ -16130,20 +16171,19 @@ function wlgView(w, h) {
 // gesture's own (zoom) ends it (_wlg.zg).
 // Nothing while the box has no width (Map view, a hidden tab) or is out of
 // the page.
-function wlgPaint(moving, zoom, soft) {
+function wlgPaint(moving, zoom) {
   const box = _wlg.box, stack = _wlg.stack;
   if (!box || !_wlg.cv || !stack || !box.isConnected) return;
   const w = box.clientWidth, h = box.clientHeight;
   if (!w || !h) return;
   const view = wlgView(w, h), fs = wlgFs(), dpr0 = wlgDpr(), whole = view.r <= Math.min(w, h) / 2;
-  const big = wlgBig(w, h, dpr0), quick = !moving && !!soft && big;
-  const low = quick || (!!moving && (big || (!!zoom && wlgLowFits(w, h, dpr0)))), dpr = low ? VG_ZOOM_DPR : dpr0;
+  const low = !!moving && (wlgBig(w, h, dpr0) || (!!zoom && wlgLowFits(w, h, dpr0))), dpr = low ? VG_ZOOM_DPR : dpr0;
   const D = vgD(view.r, dpr0);
   if (fs && !vgLayerNow("mid") && vgLevel(D, false, _wlg.ad, whole) === "mid") wlgWantMid();
   const t0 = performance.now();
   if (_wlg.pm) wlgPaced(t0);                // the last moving frame's cost ends where this paint starts, at the latest
   const layer = vgLayerNow(vgLevel(D, moving, _wlg.ad, whole)) || vgLayerNow("lo");
-  const cw = Math.round(w * dpr), ch = Math.round(h * dpr), cv = wlgMapCv(stack, low, !moving && !quick, w, h, dpr0);
+  const cw = Math.round(w * dpr), ch = Math.round(h * dpr), cv = wlgMapCv(stack, low, !moving, w, h, dpr0);
   if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
   const x = cv.getContext("2d");
   if (!x) return;
@@ -16151,11 +16191,13 @@ function wlgPaint(moving, zoom, soft) {
   x.clearRect(0, 0, cw, ch);
   wlgDecor(view, moving, dpr0, !!zoom);
   wlgShadeAt(view);
+  _wlg.frame = null;
   if (layer) {
-    const colors = vgColorsFor(layer, _wlg.marks || new Map()), o = { colors, shade: "none" };
-    if (moving) { o.precision = VG_MOVE_PRECISION; o.lines = "hair"; }
+    const colors = vgColorsFor(layer, _wlg.marks || new Map()), o = { colors, shade: "none" }, how = {};
+    if (moving) { how.precision = o.precision = VG_MOVE_PRECISION; how.lines = o.lines = "hair"; }
     vgPaintMap(x, view, layer, o);
     vgPaintTiny(x, view, layer, { tiny: "zoom", colors });
+    _wlg.frame = { cv, cw, ch, view, layer, how, colors };
   } else {
     const s = cw / w;
     x.setTransform(s, 0, 0, s, 0, 0);
@@ -16188,7 +16230,7 @@ function wlgPaint(moving, zoom, soft) {
       pm.id = setTimeout(() => { if (_wlg.pm === pm) wlgPaced(); }, 0);
     }
     _wlg.settle = setTimeout(wlgRest, VG_SETTLE_MS);
-  } else if (quick) _wlg.settle = setTimeout(wlgRest, VG_SETTLE_MS);
+  }
   const was = layer ? "globe" : "disc";
   if (box.getAttribute("data-drawn") !== was) box.setAttribute("data-drawn", was);
   if (_wlg.hov) wlgHoverSoon();             // the place under a still mouse may have changed
@@ -16561,13 +16603,64 @@ function wlgShow() {
   const m = wlgMarks(), sig = [...m].map(([k, c]) => k + (c === G_HL ? "+" : "*")).sort().join(",");
   const changed = sig !== _wlg.marksSig;
   _wlg.marks = m; _wlg.marksSig = sig;
-  if (changed || _wlg.lastProj == null) wlgPaint(!!_wlg.drag, false, _wlg.soft);
+  // a tap's mark: only what it changed, on the frame on screen (wlgPaintMarks); else the whole frame
+  if (_wlg.lastProj == null || (changed && !(_wlg.tapping && wlgPaintMarks()))) wlgPaint(!!_wlg.drag);
   if (!vgLayerNow("lo") && !_wlg.loWait) {   // one repaint when it lands, however many renders asked meanwhile
     _wlg.loWait = true;
     vgLayer("lo").then(() => { _wlg.loWait = false; wlgPaint(false); }, () => { _wlg.loWait = false; });
   }
+  if (_wlg.hov) wlgHoverSoon();             // the title under a still mouse (the ✓ Been / ★ Want switch changes it)
   wlgSpinGo();
   wlgShareSoon();
+}
+// A tap's mark repainted where it changed (B1-1c, review pass 1: spec 8's
+// full-screen speed): on the frame on screen as wlgPaint drew it (its
+// canvas, view, layer and lines; a moving frame's too, under any zoom
+// gesture's CSS transform, which it leaves to its own rest redraw), the
+// boxes of the places whose colour changed (each of their polygons that can
+// show, vgCapBoxes; a tiny place's dot, before or after; device-px aligned)
+// cleared and drawn again, clipped to them (vgPaintMap's clip: only what can
+// reach them, in the frame's own order; the dots on top), so inside them it
+// draws what a full paint draws there and outside them nothing changes. The
+// view, level, projection time and pending redraws are left as they were.
+// false (nothing drawn: wlgShow paints the whole frame): no frame (the sea
+// disc), or its canvas since swapped or resized.
+function wlgPaintMarks() {
+  const f = _wlg.frame, box = _wlg.box, cv = f && f.cv;
+  if (!f || cv !== _wlg.cv || cv.width !== f.cw || cv.height !== f.ch || !box || !box.isConnected) return false;
+  const x = cv.getContext("2d");
+  if (!x) return false;
+  if (_wlg.pm) wlgPaced(performance.now());  // a moving frame's cost ends here, at the latest
+  const v = f.view, layer = f.layer, s = f.cw / v.w, colors = vgColorsFor(layer, _wlg.marks || new Map());
+  const was = f.colors, codes = new Set(), key = (c) => (c ? c.join() : "");
+  for (const [c, col] of was) if (key(colors.get(c)) !== key(col)) codes.add(c);
+  for (const c of colors.keys()) if (!was.has(c)) codes.add(c);
+  f.colors = colors;
+  // the changed boxes in device px, 2 CSS px wider (antialiasing, a border's half), on the canvas; one touching or
+  // overlapping another joins it; past 24, one box round them all
+  let rs = [];
+  const add = (b) => {
+    if (!b) return;
+    const r = [Math.max(0, Math.floor((b[0] - 2) * s)), Math.max(0, Math.floor((b[1] - 2) * s)), Math.min(f.cw, Math.ceil((b[2] + 2) * s)), Math.min(f.ch, Math.ceil((b[3] + 2) * s))];
+    if (r[2] <= r[0] || r[3] <= r[1]) return;
+    const o = rs.find((q) => r[0] <= q[2] && r[2] >= q[0] && r[1] <= q[3] && r[3] >= q[1]);
+    if (o) { o[0] = Math.min(o[0], r[0]); o[1] = Math.min(o[1], r[1]); o[2] = Math.max(o[2], r[2]); o[3] = Math.max(o[3], r[3]); } else rs.push(r);
+  };
+  const capBox = vgCapBoxes(v), seen = vgSeen(v);
+  for (const c of codes) { const u = layer.units.get(c); if (u) for (const k of u.caps) if (seen(k)) add(capBox(k, 0)); }
+  for (const d of vgTinyDots(v, layer, was).concat(vgTinyDots(v, layer, colors))) if (codes.has(d.code)) add([d.x - d.rad - 1, d.y - d.rad - 1, d.x + d.rad + 1, d.y + d.rad + 1]);
+  if (!rs.length) return true;              // nothing on show changed (the far side, a place this level never draws)
+  if (rs.length > 24) rs = [rs.reduce((a, q) => [Math.min(a[0], q[0]), Math.min(a[1], q[1]), Math.max(a[2], q[2]), Math.max(a[3], q[3])])];
+  x.save();
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  for (const r of rs) x.clearRect(r[0], r[1], r[2] - r[0], r[3] - r[1]);
+  x.beginPath();
+  for (const r of rs) x.rect(r[0], r[1], r[2] - r[0], r[3] - r[1]);
+  x.clip();
+  vgPaintMap(x, v, layer, Object.assign({ colors, shade: "none", clip: rs.map((r) => r.map((n) => n / s)) }, f.how));
+  vgPaintTiny(x, v, layer, { tiny: "zoom", colors });
+  x.restore();
+  return true;
 }
 // The globe's name for a screen reader (its box is role img): your marks in
 // words. The chips under the map stay the list itself.
@@ -16644,6 +16737,9 @@ function wlgDragStart(e) {
   if (!_wlg.ctr) _wlg.ctr = { lon: 0, lat: 20 };
   wlgTweenStop();                           // a press takes over from a zoom's tween, where it is
   wlgTouchMode();
+  // a new press: an earlier tap whose click never came (a browser sends none for a tap that stopped a fling) and a
+  // gesture's click still to eat (a finger's drag sends none) are over
+  _wlg.tapOK = null; _wlg.eatClick = 0;
   P.set(e.pointerId, { x: e.clientX, y: e.clientY, mouse });
   if (P.size === 1) {
     _wlg.lock = null;
@@ -16660,7 +16756,10 @@ function wlgDragStart(e) {
 }
 // A pointer's move: the pinch's, or the drag's. A drag turns the globe by the
 // pointer's movement since it last turned it (vgDragStep, latitude to ±90),
-// once it has started: VG_DEAD_PX for a free one, else the finger's
+// once it has started: for a free one past VG_DEAD_PX for a mouse, and
+// VG_LOCK_PX for a finger or a pen (B1-1c review: a finger's tap rolls 3-8
+// px, and zoomed in or in full screen it is the tap that marks; the first
+// turn still carries the whole movement from the press), else the finger's
 // direction (vgDirLock: "turn" starts it from where it pressed, "page"
 // leaves the whole gesture to the page). The first turn stops the spin for
 // good; one paint a frame.
@@ -16674,7 +16773,7 @@ function wlgDragMove(ev) {
   if (ev.pointerId !== st.id) return;
   if (!st.moved) {
     const dx = p.x - st.x0, dy = p.y - st.y0;
-    if (st.free) { if (Math.hypot(dx, dy) < VG_DEAD_PX) return; }
+    if (st.free) { if (Math.hypot(dx, dy) < (st.mouse ? VG_DEAD_PX : VG_LOCK_PX)) return; }
     else {
       if (!_wlg.lock) _wlg.lock = vgDirLock(dx, dy);
       // the page's, yet still ours past the browser's own slop and gone mostly sideways: the browser judged it a
@@ -16734,10 +16833,12 @@ function wlgPinchMove() {
 // A pointer up, cancelled or no longer held (ev; null: every pointer, or
 // only `gone`). A drag or pinch that moved ends where it is, drawn sharp at
 // once (no transform left), and the click that follows is eaten
-// (wlgEatClick). A finger's press that never moved is a tap, which marks
-// (wlgTap; a mouse's click marks, wlgClick). A pinch with one finger left
-// goes on as that finger's drag, any way at once. The last pointer up takes
-// the box's handlers off and lets the spin go on (if nothing stopped it).
+// (wlgEatClick). A finger's or a pen's press that never moved is a tap
+// (tapOK): the click the browser sends for it marks (wlgClick), so a tap the
+// browser sends none for (one that stopped a fling, a long press) marks
+// nothing, as on the flat map. A pinch with one finger left goes on as that
+// finger's drag, any way at once. The last pointer up takes the box's
+// handlers off and lets the spin go on (if nothing stopped it).
 function wlgDragEnd(ev, gone) {
   const box = _wlg.box, P = _wlg.ptrs, st = _wlg.drag;
   if (!box) { P.clear(); _wlg.drag = null; return; }
@@ -16749,7 +16850,7 @@ function wlgDragEnd(ev, gone) {
     try { if (box.hasPointerCapture(id)) box.releasePointerCapture(id); } catch (x) {}
   }
   if (p && !p.mouse && ev.type === "pointerup") _wlg.touchUp = performance.now();
-  let done = null, tap = false;             // the gesture that ended; a finger's tap
+  let done = null;                          // the gesture that ended
   if (st && st.pinch) {
     if (P.size === 1) {
       const [id, q] = [...P.entries()][0];
@@ -16757,7 +16858,8 @@ function wlgDragEnd(ev, gone) {
     } else if (!P.size) done = st;
   } else if (st && ids.includes(st.id)) {
     done = st;
-    if (!st.moved && !st.mouse && !st.fromPinch && ev && ev.type === "pointerup" && _wlg.lock !== "page") tap = true;
+    if (!st.moved && !st.mouse && !st.fromPinch && ev && ev.type === "pointerup" && _wlg.lock !== "page")
+      _wlg.tapOK = { t: performance.now(), x: ev.clientX, y: ev.clientY };
   }
   if (done || !P.size) {
     _wlg.drag = null;
@@ -16772,7 +16874,6 @@ function wlgDragEnd(ev, gone) {
     box.removeEventListener("lostpointercapture", wlgDragEnd);
   }
   wlgSpinGo();                              // a press that never moved: the spin goes on
-  if (tap) wlgTap(ev);                      // last: its mark draws the whole list again
 }
 // A finger's move over the globe (touchmove, non-passive): once its first
 // VG_LOCK_PX made the gesture the globe's (Doug's Q1: a sideways start) or two
@@ -16785,12 +16886,6 @@ function wlgTouchMove(e) {
   const st = _wlg.drag;
   if (!e.cancelable || !st || st.mouse) return;
   if (st.pinch || (st.moved && !st.free && _wlg.lock === "turn")) e.preventDefault();
-}
-// A finger's tap on the globe (ev its pointerup): it marks the place under
-// it (wlgMarkAt). Two quick taps toggle it twice, as on the flat map.
-function wlgTap(ev) {
-  const p = wlgAt(ev);
-  wlgMarkAt(p[0], p[1]);
 }
 // The click straight after a drag or pinch on the globe (capture phase on
 // #visitedMap; within 250 ms: a mouse's click follows its release at once,
@@ -16861,30 +16956,41 @@ function wlgHit(X, Y) {
 }
 // A tap on the globe marks (B1-1c): the place under it (wlgHit) toggled as
 // the flat map's tap toggles it (wlTapMark: the active list, the UK whole,
-// the scroll by what the map moved). A finger's or a pen's tap marks on its
-// pointerup (wlgDragEnd: pressed and lifted without turning the globe, not a
-// pinch's last finger, not a page scroll); a mouse's on its click (wlgClick;
-// a drag's click is eaten first, wlgEatClick). The sea, and land the flat
-// map never marks, mark nothing and draw nothing. The view stays where it
-// is: the list's redraw repaints the globe at once (wlgShow), sharp, or in
-// full screen over 2 MP soft first (wlgPaint's soft: B1-1c's speed gate).
+// the scroll by what the map moved), on the click the browser sends for it
+// (wlgClick), as the flat map marks. The sea, and land the flat map never
+// marks, mark nothing and draw nothing. The view stays where it is: the
+// list's redraw repaints only what the mark changed, on the frame on screen
+// (wlgShow, wlgPaintMarks: B1-1c's speed gate).
 function wlgMarkAt(X, Y) {
   const iso = wlgHit(X, Y);
-  if (iso) { _wlg.soft = true; try { wlTapMark(iso); } finally { _wlg.soft = false; } }
+  if (iso) { _wlg.tapping = true; try { wlTapMark(iso); } finally { _wlg.tapping = false; } }
   return iso;
 }
-// A click on the globe (bubble phase on #visitedMap): a mouse's marks. The
-// click a touch screen sends after a tap is the tap's (it marked on its
-// pointerup): from touch or a pen (pointerType, or sourceCapabilities), or
-// with no pointerType within 800 ms of a finger lifting (iOS), it marks
-// nothing. One on ⛶ ＋ － ⌂ or the switch is theirs: they are outside the box.
+// A click on the globe (bubble phase on #visitedMap) marks: a mouse's (a
+// drag's click was eaten first, wlgEatClick), and a finger's or a pen's
+// tap's (B1-1c review: on the click, not on the pointerup, so one tap is
+// one toggle whatever the click's pointerType, and the browser's own rules
+// hold: no click, no mark, for a tap that stopped a fling or a long press).
+// A click from touch or a pen (its pointerType, sourceCapabilities, or any
+// within 800 ms of one lifting: iOS has given a tap's click no pointerType,
+// or "mouse") marks only by using up a tap the globe saw (tapOK: pressed and
+// lifted without turning it, not a pinch's last finger, not a page scroll)
+// within 800 ms and 24 px of it. One on ⛶ ＋ － ⌂ or the switch is theirs:
+// they are outside the box.
 function wlgClick(e) {
   const box = _wlg.box, t = e.target;
   if (wlView() !== "globe" || !box || !t || !box.contains(t) || e.button) return;
-  if ((e.pointerType && e.pointerType !== "mouse") || (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents)
-      || (!e.pointerType && _wlg.touchUp != null && performance.now() - _wlg.touchUp < 800)) return;
+  const now = performance.now();
+  const touch = (e.pointerType && e.pointerType !== "mouse") || (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents)
+    || (_wlg.touchUp != null && now - _wlg.touchUp < 800);
+  if (touch) {
+    const tap = _wlg.tapOK;
+    _wlg.tapOK = null;
+    if (!tap || now - tap.t > 800 || Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 24) return;
+  }
   const p = wlgAt(e);
   wlgMarkAt(p[0], p[1]);
+  if (touch) return;
   _wlg.hov = p;
   wlgHoverSet(p);                           // the title says what the click did
 }

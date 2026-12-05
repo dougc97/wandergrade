@@ -94,10 +94,18 @@
 //                  green (lit, dE <= 12); centre, k and level unchanged, the box where it was on screen; each frame
 //                  sampled at France (40 rAFs) opaque, old colour then new, never back; a second tap unmarks; the
 //                  Atlantic marks nothing; Wales marks GB (the flat map's code), England green; again unmarks;
-//                  France again, then Map: the flat map (not redrawn while hidden) drawn with it Been.
+//                  France again, then Map: the flat map (not redrawn while hidden) drawn with it Been. (Review pass 1)
+//                  the canvas after the tap (only where the mark changed it repainted: wlgPaintMarks) against a full
+//                  repaint of the same frame (getImageData): every differing pixel on an antialiased edge (none where
+//                  the full repaint is flat), <= 24 levels, and away from the repainted rects only where two full
+//                  paints that differ in that mark differ too (Skia antialiases each path whole).
 //                  WG_SHOT=1: wg-tap-before/after (Doug's 390@3 pair with WG_DPR=3).
 //   tap_mark_fs    ⛶: a tap on France marks it, still full screen, the view and canvas size unchanged, frames clean;
-//                  k 4 at 'mid' on Spain: a tap marks Spain, k and level kept; Esc keeps both marks.
+//                  k 4 at 'mid' on Spain: a tap marks Spain, k and level kept; Esc keeps both marks. After each tap
+//                  the canvas against a full repaint, as tap_mark (WG_DPR=2 at 1280: over 2 MP, spec 8's case).
+//   tap_jitter     (review pass 1) a finger's tap that rolls 5 px (as real ones do) marks France once at k 1, at k 4
+//                  and in full screen, nothing turned; one that goes 10 px sideways turns the globe and marks
+//                  nothing (1280: touch emulation on).
 //   tap_mark_want  ★ Want to go: a tap adds Italy to Want only (the warm colour); Germany (Been) gains Want, Been
 //                  kept; both off again; the view never moved.
 //   tap_no_gesture a drag, a flick, ＋ － ⌂, the switch, ⛶ and ✕ mark nothing; touch (1280: touch emulation on):
@@ -126,6 +134,7 @@
 //   counts         a cold Globe load sends one POST /api/count "globe_open" (no credentials, no referrer, 204);
 //                  Map and back, a drag, ⛶ in and out: no second one; a globe story image sends "globe_image",
 //                  Map view's image nothing; GET /api/count (no-store) shows today's two numbers up by one each.
+// WG_SWCANVAS=1 (a diagnostic): every 2D canvas willReadFrequently (drawn in software).
 // Prints PASS/FAIL lines; the cdp.mjs errors list must be empty too.
 const LIST = ["AR","AT","BS","BO","BA","BR","CA","CL","CN","CO","CZ","DO","GB-ENG","FR","DE","GR","GT","HU","IS","IT",
   "JP","MX","MA","PE","PL","PT","PR","SK","ES","SE","CH","TH","US","VN"];
@@ -137,7 +146,7 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
     'share_image', 'counts', 'marks_change_zoomed', 'zoom_wheel', 'zoom_buttons', 'no_dbl_zoom', 'fs_zoom', 'lod_requests', 'cont',
     'drag_live_tilt', 'touch_zoomed_turn', 'pinch', 'resize_mid_gesture'];
   // B1-1c: tap to mark (Globe view; France, Spain and Italy unmarked, Germany and Malta Been)
-  const TAP = ['tap_mark', 'tap_mark_fs', 'tap_mark_want', 'tap_no_gesture', 'tap_tiny', 'hover_title', 'share_enabled_after_tap'];
+  const TAP = ['tap_mark', 'tap_mark_fs', 'tap_mark_want', 'tap_no_gesture', 'tap_tiny', 'hover_title', 'share_enabled_after_tap', 'tap_jitter'];
   GLOBE.push(...TAP);
   const seedObj = process.env.WG_SEED ? JSON.parse(process.env.WG_SEED)
     : kase === 'draw' || kase === 'marks_change_zoomed' ? { fx_visited: ['FR', 'DE', 'JP'], fx_wishlist: ['PE'], wg_wlview: 'globe' }
@@ -158,6 +167,9 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
   const seedJs = Object.entries(seedObj).map(([k, v]) =>
     `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(typeof v === 'string' ? v : JSON.stringify(v))});`).join(' ');
   const cold = kase === 'prepaint';
+  // WG_SWCANVAS=1 (a diagnostic): every 2D canvas made willReadFrequently (Chrome draws it in software, not on the GPU)
+  if (process.env.WG_SWCANVAS === '1') await send('Page.addScriptToEvaluateOnNewDocument', { source: `(function () { const g0 = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (t, o) { return t === '2d' ? g0.call(this, t, Object.assign({}, o || {}, { willReadFrequently: true })) : g0.apply(this, arguments); }; })();` });
   await send('Page.addScriptToEvaluateOnNewDocument', { source: cold
     ? `try { localStorage.clear(); ${seedJs} } catch (e) {}`
     : `try { if (!sessionStorage.getItem('__wgseeded')) { localStorage.clear(); ${seedJs} sessionStorage.setItem('__wgseeded', '1'); } } catch (e) {}` });
@@ -931,6 +943,11 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
         return q[2] ? [+(r.left + q[0]).toFixed(1), +(r.top + q[1]).toFixed(1)] : null; })()`);
       // every toggleMapMark call, logged (one tap: exactly one)
       await evaluate(`(function(){ window.__tm = []; const t0 = toggleMapMark; window.toggleMapMark = function (iso) { window.__tm.push(iso); return t0.apply(this, arguments); }; return 1; })()`);
+      // (review pass 1) the map canvas's partial clears in device px since its last whole clear: a tap's repaint rects
+      await evaluate(`(function(){ window.__clr = []; const c0 = CanvasRenderingContext2D.prototype.clearRect;
+        CanvasRenderingContext2D.prototype.clearRect = function (x, y, w, h) { if (this.canvas === _wlg.cv) { const t = this.getTransform();
+          if (t.a === 1 && t.d === 1 && !t.e && !t.f) { if (x <= 0 && y <= 0 && x + w >= this.canvas.width && y + h >= this.canvas.height) window.__clr = []; else window.__clr.push([x, y, x + w, y + h]); } }
+          return c0.apply(this, arguments); }; return 1; })()`);
       const tm = async () => { const v = await evaluate(`window.__tm.splice(0)`); return Array.isArray(v) ? v : ['?']; };
       // the map canvas's own pixel (RGBA) at a place, each animation frame for 40 frames from now
       const sample = (ll) => evaluate(`(function(){ window.__fr = []; const b = _wlg.box; let n = 0;
@@ -945,6 +962,35 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
         return { n: fr.length, opaque: fr.every((p) => p[3] >= 250), two: fr.every((p) => near(p, a) || near(p, z)), back, from: a, to: z }; };
       const mapTop = `(function(){ return +document.getElementById('visitedMap').getBoundingClientRect().top.toFixed(1); })()`;
       const FR = [2.5, 46.5], ES = [-3.7, 40.2], IT = [12.5, 42.8], WALES = [-3.75, 52.3], SEA = [-30, 40];
+      // (review pass 1) the map canvas as a tap left it against a full repaint of the same frame (wlgPaint(false)):
+      // the pixels that differ (any channel), by how much at most, and where: outside the tap's repaint rects (a
+      // change it missed), on their 2 px rim, or inside; and the rects (__clr)
+      const exactPx = async (iso) => evaluate(`(function(){ const cv = _wlg.cv, x = cv.getContext('2d'), w = cv.width, h = cv.height, a = x.getImageData(0, 0, w, h).data;
+        const rs = window.__clr.slice(); wlgPaint(false); if (_wlg.cv !== cv || cv.width !== w || cv.height !== h) return { swapped: true };
+        const b = x.getImageData(0, 0, w, h).data, o = { w, h, rects: rs.length, area: 0, n: 0, max: 0, out: 0, outFar: 0, rim: 0, inner: 0, maxInner: 0, flat: 0 };
+        for (const r of rs) o.area += (r[2] - r[0]) * (r[3] - r[1]);
+        // flat: the full repaint's pixel the same as its 8 neighbours (no edge there to antialias)
+        const flatAt = (j) => { const X = j % w, Y = (j - X) / w; if (X < 1 || Y < 1 || X >= w - 1 || Y >= h - 1) return false;
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const k = 4 * (j + dy * w + dx); for (let c = 0; c < 4; c++) if (b[k + c] !== b[4 * j + c]) return false; } return true; };
+        for (let i = 0; i < a.length; i += 4) { const d = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]), Math.abs(a[i + 3] - b[i + 3]));
+          if (!d) continue; o.n++; o.max = Math.max(o.max, d); if (flatAt(i / 4)) o.flat++; const px = (i / 4) % w + 0.5, py = Math.floor(i / 4 / w) + 0.5;
+          const r = rs.find((q) => px > q[0] && px < q[2] && py > q[1] && py < q[3]);
+          if (!r) { o.out++; if (!rs.some((q) => px > q[0] - 3 && px < q[2] + 3 && py > q[1] - 3 && py < q[3] + 3)) o.outFar++; }
+          else if (Math.min(px - r[0], r[2] - px, py - r[1], r[3] - py) < 2) o.rim++; else { o.inner++; o.maxInner = Math.max(o.maxInner, d); } }
+        // the control: two full paints that differ only in the tapped place's mark, compared outside the rects (what
+        // Skia's per-path antialiasing alone changes there)
+        const m0 = _wlg.marks, m1 = new Map(m0); m1.delete(${JSON.stringify(iso || '')}); _wlg.marks = m1; wlgPaint(false);
+        const c = x.getImageData(0, 0, w, h).data; _wlg.marks = m0; wlgPaint(false); o.ctl = { n: 0, max: 0, flat: 0 };
+        for (let i = 0; i < c.length; i += 4) { const px = (i / 4) % w + 0.5, py = Math.floor(i / 4 / w) + 0.5;
+          if (rs.some((q) => px > q[0] - 3 && px < q[2] + 3 && py > q[1] - 3 && py < q[3] + 3)) continue;
+          const d = Math.max(Math.abs(c[i] - b[i]), Math.abs(c[i + 1] - b[i + 1]), Math.abs(c[i + 2] - b[i + 2]), Math.abs(c[i + 3] - b[i + 3]));
+          if (d) { o.ctl.n++; o.ctl.max = Math.max(o.ctl.max, d); if (flatAt(i / 4)) o.ctl.flat++; } }
+        return o; })()`);
+      // what holds: every pixel that differs is on an antialiased edge (none where the full repaint is flat: no wrong
+      // or missing colour), by 24 levels at most, and away from the rects only where two full paints that differ in
+      // that mark differ too (Skia antialiases a path as a whole: the clipped repaint's smaller paths, and a colour's
+      // path with one more country, shift an edge pixel by a few levels; jsc's tap_exact holds the geometry exactly)
+      const exactOK = (e) => !!e && !e.swapped && e.rects >= 1 && e.flat === 0 && e.max <= 24 && !!e.ctl && e.outFar === e.ctl.n;
 
       if (kase === 'tap_mark') {
         await toView(8, 46);
@@ -961,6 +1007,8 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
         ok(g1.ctr.lon === g0.ctr.lon && g1.ctr.lat === g0.ctr.lat && g1.k === g0.k && g1.lvl === g0.lvl && !g1.tw && !g1.transform && sizeOK(g1) && Math.abs(t1 - t0) <= 1,
            `the view stays put: centre ${JSON.stringify(g1.ctr)}, k ${g1.k}, level ${g1.lvl}, sharp (${g1.cv}); the box on screen at ${t0} -> ${t1}`);
         ok(f1.n >= 20 && f1.opaque && f1.two && !f1.back, `no blank or half-drawn frame: ${f1.n} frames at France, each opaque, ${JSON.stringify(f1.from)} then ${JSON.stringify(f1.to)}, never back`);
+        const e1 = await exactPx('FR');
+        ok(exactOK(e1), `the canvas the tap left (France repainted where it changed) is a full repaint's but for antialiasing: edges only, <= 24 levels (${JSON.stringify(e1)})`);
         // again: unmarked (two taps toggle twice, as on the flat map)
         await press(p[0], p[1]);
         const g2 = await evaluate(gst), n2 = await tm();
@@ -997,6 +1045,8 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
         ok(g0.fs && g1.fs && n1.length === 1 && n1[0] === 'FR' && g1.visited.split(',').includes('FR'), `full screen (box ${g1.box}): a ${phone ? 'tap' : 'click'} marks France (${JSON.stringify(n1)}), still full screen`);
         ok(g1.ctr.lon === g0.ctr.lon && g1.ctr.lat === g0.ctr.lat && g1.k === 1 && g1.lvl === g0.lvl && sizeOK(g1) && f1.opaque && f1.two && !f1.back,
            `the view stays put (level ${g1.lvl}, canvas ${g1.cv}), every frame opaque, old colour then new (${f1.n} frames)`);
+        const e1 = await exactPx('FR');
+        ok(exactOK(e1), `full screen: the canvas the tap left is a full repaint's but for antialiasing: edges only, <= 24 levels (${JSON.stringify(e1)})`);
         await toView(ES[0], ES[1], 4);
         const g2 = await evaluate(gst), s = await at([-4.5, 41]);
         await press(s[0], s[1]);
@@ -1005,6 +1055,8 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
         ok(g2.k === 4 && g2.lvl === 'mid' && n3.length === 1 && n3[0] === 'ES' && isBeen(es && es.c) && g3.k === 4 && g3.lvl === 'mid'
            && g3.ctr.lon === g2.ctr.lon && g3.ctr.lat === g2.ctr.lat && sizeOK(g3),
            `k 4 at 'mid': a ${phone ? 'tap' : 'click'} marks Spain (${JSON.stringify(n3)}), green ${JSON.stringify(es)}; k ${g3.k}, level ${g3.lvl}, centre unchanged`);
+        const e3 = await exactPx('ES');
+        ok(exactOK(e3), `k 4: the canvas the tap left is a full repaint's but for antialiasing: edges only, <= 24 levels (${JSON.stringify(e3)})`);
         await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
         await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
         await sleep(600);
@@ -1128,6 +1180,34 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
           ok(d.title === null && !d.hot && d.cursor === 'grabbing' && (await tm()).length === 0, `during a drag: no title, cursor ${d.cursor}; the drag marks nothing`);
           await evaluate(`(function(){ toggleMapMark('FR'); renderVisited(); window.__tm.splice(0); return 1; })()`);
         }
+      } else if (kase === 'tap_jitter') {
+        // (review pass 1) a finger's tap rolls a few px: 5 px marks once at k 1, k 4 and in full screen; 10 px sideways
+        // turns the globe and marks nothing
+        if (!phone) await touchOn();
+        const wob = async (p, ds) => { await touch('touchStart', [p]); for (const d of ds) { await sleep(16); await touch('touchMove', [[p[0] + d[0], p[1] + d[1]]]); }
+          await sleep(30); await touch('touchEnd', []); await sleep(450); };
+        const ROLL = [[2, 1], [4, 3], [5, 1], [3, -2]], GO = [[4, 0], [7, 0], [10, 0]];
+        const off = () => evaluate(`(function(){ if (visited.has('FR')) toggleMapMark('FR'); renderVisited(); window.__tm.splice(0); return 1; })()`);
+        const both = async (name, setup) => {
+          await setup(); const g0 = await evaluate(gst), p = await at(FR);
+          await wob(p, ROLL);
+          const n1 = await tm(), g1 = await evaluate(gst);
+          ok(n1.length === 1 && n1[0] === 'FR' && g1.visited.split(',').includes('FR') && g1.ctr.lon === g0.ctr.lon && g1.ctr.lat === g0.ctr.lat,
+             `${name}: a tap that rolls 5 px marks France once (${JSON.stringify(n1)}), nothing turned (${JSON.stringify(g0.ctr)} -> ${JSON.stringify(g1.ctr)})`);
+          await off(); await setup();
+          const g2 = await evaluate(gst), q = await at(FR);
+          await wob(q, GO);
+          const n2 = await tm(), g3 = await evaluate(gst);
+          ok(n2.length === 0 && g3.visited === g2.visited && g3.ctr.lon !== g2.ctr.lon,
+             `${name}: one that goes 10 px sideways turns the globe (${g2.ctr.lon} -> ${g3.ctr.lon}) and marks nothing (${JSON.stringify(n2)})`);
+        };
+        await both('k 1', () => toView(8, 46));
+        await both('k 4', () => toView(2.5, 46.5, 4));
+        await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
+        await sleep(800);
+        const gf = await evaluate(gst);
+        ok(gf.fs, `full screen open (box ${gf.box})`);
+        await both('full screen', () => toView(8, 46));
       } else if (kase === 'share_enabled_after_tap') {
         // nothing marked: 📸 off, no "Save this map"; a tap on the globe marks the first and turns it on (the flat map's renderVisited)
         await toView(8, 46);
