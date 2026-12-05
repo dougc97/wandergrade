@@ -615,9 +615,11 @@ de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2;
 const pings = [], __f0 = fetch;
 fetch = function (u, o) { if (String(u) === "/api/count") pings.push(o && o.body); return __f0.apply(this, arguments); };
 const newAd = () => ({ ms: [], loMs: [], lockLo: false, fast: false });
-const fresh = () => { BOX.w = 684; BOX.h = 480; window.devicePixelRatio = 2; mapFs = null; clearTimeout(_wlg.settle); clearTimeout(_wlg.ahead);
-  Object.assign(_wlg, { k: 1, ad: newAd(), ctr: { lon: 10, lat: 45 }, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, drag: null, spin: false, zg: null, ahead: 0, lowKeep: false });
+const fresh = () => { BOX.w = 684; BOX.h = 480; window.devicePixelRatio = 2; mapFs = null; clearTimeout(_wlg.settle); wlgAfterCancel("ahead"); wlgLowDrop();
+  Object.assign(_wlg, { k: 1, ad: newAd(), ctr: { lon: 10, lat: 45 }, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, drag: null, spin: false, zg: null });
   if (_wlg.stack) _wlg.stack.style.transform = ""; };
+// B1-1b: work done after a frame (wlgAfterFrame: an animation frame, then a timer) runs
+const afterFrame = () => { vgFrames(1, 0); vgRunTimers(0); };
 const geoAsks = () => vgFetched.filter((u) => u.startsWith("/geo/world-50m")).length;
 visited = new Set(["FR", "DE", "JP"]); wishlist = new Set(["PE"]);
 """
@@ -681,35 +683,80 @@ fresh(); T("gesture_settle", () => { wlgPaint(false); wlgGestureFrame(1.25, 100,
   const n = spyCount("vgPaintMap", () => vgRunTimers(150)); return a.concat([n, _wlg.stack.style.transform, _wlg.gest.s]); });
 fresh(); T("gesture_reproject", () => { wlgPaint(false); wlgGestureFrame(1.25, 100, 100); _wlg.lastProj -= 200; _wlg.zg.t0 -= 200; _wlg.k = 1.25;
   const n = spyCount("vgPaintMap", () => wlgGestureFrame(1.25, 100, 100)); return [n, _wlg.stack.style.transform, _wlg.gest.s, vgLastTimeout().ms]; });
-// B1-1b fixer (G2): a zoom gesture's first frame only scales (CSS), however long ago the last projection was; a task
-// of its own then makes the low canvas (inline 684x480@2: 855x600, hidden) and, zooming out, builds the decoration
-// ahead (1x, for a globe 1.3 times smaller, placed for the view the stack shows); the next re-projection comes 200 ms
-// into the gesture (wheel frames 16 ms apart, /1.015 each), on the low canvas, building nothing; another ahead task
-// follows it; the rest frame draws on the main canvas at 2x, the low one kept hidden
-fresh(); T("gesture_first", () => { const out = {}, r2 = (x) => Math.round(x * 100) / 100; _wlg.k = 2; wlgPaint(false); vgRunTimers(1000);
-  const b0 = vgDecorBuilds, f0 = sty(_wlg.front), n0 = spyCount("vgPaintMap", () => { _wlg.k = 2 / 1.015; wlgGestureFrame(1 / 1.015, 342, 240); });
-  out.first = [n0, !!_wlg.zg, _wlg.stack.style.transform !== "", !!_wlg.ahead, vgDecorBuilds - b0];
-  vgRunTimers(0);
-  const lo = _wlg.cvLow;
-  out.ahead = [lo && [lo.width, lo.height], lo && lo.className, lo && lo.parentNode === _wlg.stack, vgDecorBuilds - b0, r2(_wlg.decV.r), _wlg.cv === _wlg.cvMain,
-    JSON.stringify(f0) === JSON.stringify(sty(_wlg.front))];
+// B1-1b (G2; review pass 1): a rest frame at k > 1 has the low canvas made after it (inline 684x480@2: 855x600, hidden;
+// wlgLowWant). A zoom-out's first frame on a zoomed-in globe re-projects at once (the browser review: scaled, it left
+// empty margins), on that canvas, building no decoration (the one it had, CSS-scaled); its work ahead waits for the
+// frame (wlgAfterFrame: not on a timer alone), then builds the decoration ahead (1x, for a globe 1.3 times smaller,
+// placed for the view on screen); the next re-projection comes 200 ms on (wheel frames 16 ms apart, /1.015 each), on
+// the low canvas, building nothing; another ahead follows it; the rest frame draws on the main canvas at 2x, the low
+// one kept hidden
+fresh(); T("gesture_first", () => { const out = {}, r2 = (x) => Math.round(x * 100) / 100; _wlg.k = 2; wlgPaint(false);
+  const lo0 = _wlg.cvLow, pend = !!_wlg.lowT; afterFrame(); vgRunTimers(1000); const low = _wlg.cvLow;
+  out.rest0 = [lo0, pend, low && [low.width, low.height], low && low.className, !!low && low.parentNode === _wlg.stack];
+  const b0 = vgDecorBuilds, n0 = spyCount("vgPaintMap", () => { _wlg.k = 2 / 1.015; wlgGestureFrame(1 / 1.015, 342, 240); });
+  out.first = [n0, !!_wlg.zg, _wlg.stack.style.transform, _wlg.cv === low, _wlg.cv.width, vgDecorBuilds - b0, !!_wlg.ahead];
+  vgRunTimers(0); out.notYet = [vgDecorBuilds - b0, !!_wlg.ahead];
+  afterFrame(); out.ahead = [vgDecorBuilds - b0, r2(_wlg.decV.r), r2(_wlg.lastView.r / 1.3), _wlg.cvLow === low, !!_wlg.ahead];
   const b1 = vgDecorBuilds; let n = 0, t = 0;
   while (!n && t < 400) { vgClock.t += 16; t += 16; _wlg.k /= 1.015; n = spyCount("vgPaintMap", () => wlgGestureFrame(1 / 1.015, 342, 240)); }
-  out.reproj = [t, _wlg.cv === lo, _wlg.cv.width, vgDecorBuilds - b1, _wlg.stack.style.transform, !!_wlg.zg, !!_wlg.ahead];
-  vgRunTimers(0); out.ahead2 = [vgDecorBuilds - b1, r2(_wlg.decV.r), r2(_wlg.lastView.r / 1.3)];
-  vgRunTimers(150); out.rest = [_wlg.cv === _wlg.cvMain, _wlg.cvMain.width, lo.className, _wlg.cvLow === lo, _wlg.zg];
+  out.reproj = [t, _wlg.cv === low, _wlg.cv.width, vgDecorBuilds - b1, _wlg.stack.style.transform, !!_wlg.zg, !!_wlg.ahead];
+  afterFrame(); out.ahead2 = [vgDecorBuilds - b1, r2(_wlg.decV.r), r2(_wlg.lastView.r / 1.3)];
+  vgRunTimers(150); out.rest = [_wlg.cv === _wlg.cvMain, _wlg.cvMain.width, low.className, _wlg.cvLow === low, _wlg.zg];
   return out; });
-// ... a zoom-in's ahead makes the low canvas only (no decoration: the one it has is CSS-scaled up); a pinch's first
-// frame only scales too; Map view drops the low canvas
-fresh(); T("gesture_first_in", () => { _wlg.k = 1.5; wlgPaint(false); vgRunTimers(1000); const b0 = vgDecorBuilds;
-  _wlg.k = 1.5 * 1.02; wlgGestureFrame(1.02, 342, 240); vgRunTimers(0); const a = [vgDecorBuilds - b0, !!_wlg.cvLow, _wlg.lowKeep];
-  vgRunTimers(300); setWlView("map"); const b = [_wlg.cvLow, _wlg.lowKeep, _wlg.cv === _wlg.cvMain, _wlg.cvMain.className]; setWlView("globe");
+// ... at k 1 no low canvas; a zoom-in's first frame only scales (the scaled frame fills the box), and its ahead,
+// after the frame, makes the low canvas only (no decoration: the one it has is CSS-scaled up); Map view drops it
+fresh(); T("gesture_first_in", () => { wlgPaint(false); afterFrame(); vgRunTimers(1000); const a = [_wlg.cvLow];
+  const b0 = vgDecorBuilds, n0 = spyCount("vgPaintMap", () => { _wlg.k = 1.02; wlgGestureFrame(1.02, 342, 240); });
+  vgRunTimers(0); a.push(n0, _wlg.stack.style.transform !== "", !!_wlg.cvLow);
+  afterFrame(); a.push(vgDecorBuilds - b0, _wlg.cvLow && [_wlg.cvLow.width, _wlg.cvLow.height]);
+  vgRunTimers(300); setWlView("map"); const b = [_wlg.cvLow, _wlg.cv === _wlg.cvMain, _wlg.cvMain.className]; setWlView("globe");
   return a.concat([b]); });
-// ... G10 with the low canvas: after a zoom-out gesture's ahead (the 1x decoration) and after its rest frame (low kept)
-fresh(); T("mem_zoomed", () => [[684,480,2,1.25],[684,480,2,4],[684,480,2,8],[360,360,3,1.25],[1280,800,2,1.25]].map(([w, h, d, k]) => {
-  BOX.w = w; BOX.h = h; window.devicePixelRatio = d; _wlg.k = k; wlgPaint(false); vgRunTimers(300);
-  _wlg.k = k / 1.02; wlgGestureFrame(1 / 1.02, w / 2, h / 2); vgRunTimers(0);
-  const px = () => +(canvasPx({ dom: [..._wlg.stack.children], slot: "wlg" }) / (w * h * d * d)).toFixed(3), a = px(); vgRunTimers(300); return [a, px()]; }));
+// B1-1b (browser review): one ⌘-wheel notch out (x0.8) at k 4, 300 ms after a rest frame, projects once, on the low
+// canvas the rest frame had made, and leaves no transform (no shrunken map with empty margins), building no
+// decoration in its frame; a whole globe's (k 1.1) only scales; a 2x phone's box (384x384: no low canvas, G10)
+// re-projects on the map canvas at 2x
+const notch = () => { const b0 = vgDecorBuilds, n = spyCount("vgPaintMap", () => wlgZoomBy(0.8, BOX.w / 2, BOX.h / 2, false));
+  return [n, _wlg.stack.style.transform !== "", _wlg.cv === _wlg.cvLow && !!_wlg.cvLow, _wlg.cv.width, vgDecorBuilds - b0, Math.round(_wlg.k * 100) / 100]; };
+fresh(); T("notch_out", () => { const out = {};
+  _wlg.k = 4; wlgPaint(false); afterFrame(); vgRunTimers(300); out.k4 = notch(); vgRunTimers(300);
+  fresh(); _wlg.k = 1.1; wlgPaint(false); afterFrame(); vgRunTimers(300); out.whole = notch(); vgRunTimers(300);
+  fresh(); BOX.w = 384; BOX.h = 384; _wlg.k = 4; wlgPaint(false); afterFrame(); vgRunTimers(300); out.phone2x = notch().concat([_wlg.cvLow]); vgRunTimers(300);
+  return out; });
+// B1-1b: G10 (3 x box x dpr^2) with the low canvas where it is made (wlgLowFits) and none where it would not fit, at
+// rest, mid-gesture and after: a rest frame at k / 1.1 (the low canvas made after it), a zoom-in's first frame and its
+// ahead, a re-projection 200 ms on, its rest frame (and what follows it), a zoom-out's first frame (re-projected at
+// once) and its ahead (the 1x decoration), its rest frame. Boxes: 684x480@2 k 1.25/4/8, 360x360@3, full screen
+// 1280x800@2, a 2x phone's 384x384 and 345x345 (k 1.2), 684x480@1.5 and @1.3 at k 1.25/1.5/4, full screen 1280x800
+// at 1.3 and 1.5; then full screen 1280x800@2 zoomed (k 2.04) left for 684x480@2: the full screen's low canvas goes
+// at the first frame on the page and the page's is made after it
+const memRun = (w, h, d, k, fs) => { fresh(); BOX.w = w; BOX.h = h; window.devicePixelRatio = d; mapFs = fs ? { host } : null;
+  const px = () => +(canvasPx({ dom: [..._wlg.stack.children], slot: "wlg" }) / (w * h * d * d)).toFixed(3), v = [];
+  _wlg.k = k / 1.1; wlgPaint(false); afterFrame(); vgRunTimers(300); v.push(px());
+  _wlg.k = k; wlgGestureFrame(1.1, w / 2, h / 2); afterFrame(); v.push(px());
+  vgClock.t += 200; _wlg.k = k * 1.02; wlgGestureFrame(1.02, w / 2, h / 2); v.push(px()); vgRunTimers(300); afterFrame(); v.push(px());
+  _wlg.k = k; wlgGestureFrame(1 / 1.02, w / 2, h / 2); v.push(px()); afterFrame(); v.push(px()); vgRunTimers(300); afterFrame(); v.push(px());
+  const r = [Math.max(...v), !!_wlg.cvLow]; mapFs = null; return r; };
+const memLeave = () => { fresh(); BOX.w = 1280; BOX.h = 800; mapFs = { host }; _wlg.k = 2; wlgPaint(false); afterFrame(); vgRunTimers(300);
+  _wlg.k = 2.04; wlgGestureFrame(1.02, 640, 400); afterFrame(); vgRunTimers(300); afterFrame(); const fsLow = _wlg.cvLow && _wlg.cvLow.width;
+  mapFs = null; BOX.w = 684; BOX.h = 480; wlgPaint(false);
+  const px = () => +(canvasPx({ dom: [..._wlg.stack.children], slot: "wlg" }) / (684 * 480 * 4)).toFixed(3), a = [px(), _wlg.cvLow];
+  afterFrame(); return [fsLow, a[0], a[1], px(), _wlg.cvLow && _wlg.cvLow.width]; };
+fresh(); T("mem_zoomed", () => ({ cases: [[684,480,2,1.25,0],[684,480,2,4,0],[684,480,2,8,0],[360,360,3,1.25,0],[1280,800,2,1.25,1],[384,384,2,1.2,0],
+  [345,345,2,1.2,0],[684,480,1.5,1.25,0],[684,480,1.5,1.5,0],[684,480,1.5,4,0],[684,480,1.3,1.25,0],[684,480,1.3,1.5,0],[684,480,1.3,4,0],
+  [1280,800,1.3,1.25,1],[1280,800,1.5,1.25,1]].map(([w, h, d, k, fs]) => [w + "x" + h + "@" + d + " k" + k + (fs ? " fs" : "")].concat(memRun(w, h, d, k, fs))),
+  leave: memLeave() }));
+// B1-1b (both reviews): the level is the zoom's at the screen's density, whatever the frame's: at k 8 a zoom
+// re-projection (684x480@2, 360x360@3: drawn at 1.25x) draws 'mid', and so do a full-screen moving frame and
+// re-projection over 2 MP (1280x800@2, 1.25x; D 96.1 there, 54.9 at the frame's density)
+fresh(); T("level_k8", () => [[684, 480, 2, 0, true], [360, 360, 3, 0, true], [1280, 800, 2, 1, false], [1280, 800, 2, 1, true]].map(([w, h, d, fs, zoom]) => {
+  fresh(); BOX.w = w; BOX.h = h; window.devicePixelRatio = d; mapFs = fs ? { host } : null; _wlg.k = 8; wlgPaint(false); afterFrame();
+  wlgPaint(true, zoom); const r = [_wlg.lvl, _wlg.cv.width, Math.round(vgD(wlgView(w, h).r, d) * 10) / 10]; vgRunTimers(300); mapFs = null; return r; }));
+// B1-1b (code review): the 'lo' lock keyed by the zoom, not the frame's density: on a 3x phone at k 8, a pinch's
+// re-projections (1.25x) and drags (3x) alternating, all 40 ms, lock 'lo' after 8 frames and keep it (D 64.8 for both)
+fresh(); T("lock_mixed_3x", () => { BOX.w = 360; BOX.h = 360; window.devicePixelRatio = 3; _wlg.k = 8; wlgPaint(false); afterFrame(); vgRunTimers(300);
+  const out = []; for (let i = 0; i < 16; i++) { paintCost(40, () => wlgPaint(true, !(i % 2))); vgRunTimers(1);
+    out.push((_wlg.lvl === "mid" ? "m" : "l") + (_wlg.ad.lockLo ? "L" : "")); vgClock.t += 39; }
+  vgRunTimers(300); return [out.join(","), Math.round(_wlg.ad.D * 10) / 10]; });
 // B1-1b fixer: the 'lo' lock is the zoom's it was learned at. (a) 30 ms moving frames at k 1.3 (the whole globe's
 // never lock) lock 'lo' there; (b) at k 8 (D 57.6, past twice the lock's 9.4) cheap 12 ms frames draw 'mid', every
 // one, and the lock is gone; (c) a device slow at every zoom: the lock from k 1.3, then 40 ms frames at k 8: 'mid'
@@ -771,7 +818,7 @@ fresh(); T("fs_low_canvas", () => { const out = {}, st = _wlg.stack, main = _wlg
   mapFs = null; wlgPaint(false); out.left = [kids(), _wlg.cvLow, low0.parentNode === st, low0.width, _wlg.cv === main, main.width, vis()];
   wlgPaint(true); out.inline = [kids(), _wlg.cv === main, main.width, !!_wlg.lowT];
   mapFs = { host }; wlgPaint(false); out.rest0 = [kids(), _wlg.cv === main, main.width, vis(), !!_wlg.lowT];
-  vgRunTimers(1); const low = _wlg.cvLow;                                                     // made in a task of its own
+  afterFrame(); const low = _wlg.cvLow;                                                       // made in a task of its own, after the frame
   out.warm = [kids(), low && [low.width, low.height], vis(), _wlg.cv === main, !!_wlg.lowT, low !== low0];
   const mOps = main.ops, n0 = main.ops.length, w0 = low.ops; wlgPaint(true);
   out.move = [_wlg.cvLow === low, _wlg.cv === low, [main.width, low.width, low.height], main.ops === mOps && main.ops.length === n0, low.getAttribute("aria-hidden"), vis()];
@@ -779,7 +826,7 @@ fresh(); T("fs_low_canvas", () => { const out = {}, st = _wlg.stack, main = _wlg
   out.rest = [_wlg.cv === main, main.width, low.ops === lOps && low.ops.length === n1, low.width, vis(), !!_wlg.lowT];
   out.mem = +(canvasPx({ dom: [...st.children], slot: "wlg" }) / (1280 * 800 * 4)).toFixed(3);
   wlgPaint(true); out.again = [_wlg.cvLow === low, _wlg.cv === low, low.width, main.width, kids()];
-  mapFs = null; wlgPaint(false); mapFs = { host }; wlgPaint(false); const pend = !!_wlg.lowT; mapFs = null; wlgPaint(false); vgRunTimers(1);
+  mapFs = null; wlgPaint(false); mapFs = { host }; wlgPaint(false); const pend = !!_wlg.lowT; mapFs = null; wlgPaint(false); afterFrame();
   out.late = [pend, _wlg.cvLow, kids(), vis()];                                                // left before its making: none made
   return out; });
 fresh(); T("open_once", () => { _wlg.opened = false; pings.length = 0;
@@ -873,22 +920,46 @@ gr = G5("gesture_reproject")
 results.append(ok(gr == [1, "", 1, 150], "200 ms after the last projection (and the gesture's first frame) a gesture frame re-projects "
                   "(moving) instead, the transform reset %s" % gr))
 gf = G5("gesture_first") or {}
-results.append(ok(gf == {"first": [0, True, True, True, 0],
-                         "ahead": [[855, 600], "wlgmap wlgoff", True, 1, 317.54, True, False],
+_r14 = round(412.8 / 1.015 ** 14 / 1.3, 2)
+results.append(ok(gf == {"rest0": [None, True, [855, 600], "wlgmap wlgoff", True],
+                         "first": [1, True, "", True, 855, 0, True],
+                         "notYet": [0, True],
+                         "ahead": [1, round(412.8 / 1.015 / 1.3, 2), round(412.8 / 1.015 / 1.3, 2), True, False],
                          "reproj": [208, True, 855, 0, "", True, True],
-                         "ahead2": [1, round(412.8 / 1.015 ** 14 / 1.3, 2), round(412.8 / 1.015 ** 14 / 1.3, 2)],
+                         "ahead2": [1, _r14, _r14],
                          "rest": [True, 1368, "wlgmap wlgoff", True, None]},
-                  "B1-1b (G2): a zoom gesture's first frame only scales, however long since the last projection; its work ahead "
-                  "(a task of its own) makes the low canvas (855x600 at 1.25x, hidden) and builds a zoom-out's decoration ahead "
-                  "(1x, r 412.8 / 1.3, placed for the view on screen); the first re-projection comes 200 ms into the gesture, "
-                  "on the low canvas, building nothing, and another ahead follows; the rest frame on the main canvas at 2x %s" % gf))
+                  "B1-1b (G2, review pass 1): a rest frame at k 2 has the low canvas made after it (855x600 at 1.25x, hidden); "
+                  "a zoom-out's first frame re-projects at once on it, no transform left, no decoration built in its frame; "
+                  "its work ahead waits for the frame (not a timer alone), then builds the decoration ahead (1x, r / 1.3, "
+                  "placed for the view on screen); the next re-projection comes 200 ms on, on the low canvas, building nothing, "
+                  "and another ahead follows; the rest frame on the main canvas at 2x, the low one kept %s" % gf))
 gfi = G5("gesture_first_in")
-results.append(ok(gfi == [0, True, True, [None, False, True, "wlgmap"]],
-                  "B1-1b: a zoom-in's ahead makes the low canvas only (no decoration built); Map view drops it %s" % gfi))
-mz = G5("mem_zoomed")
-results.append(ok(isinstance(mz, list) and len(mz) == 5 and all(isinstance(x, list) and len(x) == 2 and max(x) <= 2.8 for x in mz),
-                  "B1-1b: G10 with a zoom gesture's low canvas (after its ahead, and kept after its rest frame) <= 2.8 x box x "
-                  "dpr^2 at 684x480@2 k 1.25/4/8, 360x360@3, 1280x800@2 %s" % mz))
+results.append(ok(gfi == [None, 0, True, False, 0, [855, 600], [None, True, "wlgmap"]],
+                  "B1-1b: no low canvas at k 1; a zoom-in's first frame only scales; its ahead, after the frame, makes the low "
+                  "canvas only (no decoration built); Map view drops it %s" % gfi))
+no = G5("notch_out") or {}
+results.append(ok(no == {"k4": [1, False, True, 855, 0, 3.2], "whole": [0, True, False, 1368, 0, 1], "phone2x": [1, False, False, 768, 0, 3.2, None]},
+                  "B1-1b (browser review): one ⌘-wheel notch out at k 4, 300 ms after a rest frame, projects once on the low "
+                  "canvas (no transform: no shrunken map with empty margins), building no decoration in its frame; a whole "
+                  "globe's notch out only scales; a 2x phone's 384px box (no low canvas: G10) re-projects at 2x %s" % no))
+mz = G5("mem_zoomed") or {}
+_mzc = mz.get("cases") or []
+_mzlow = [True, True, True, True, True, False, False, False, False, False, False, False, False, False, False]
+results.append(ok(len(_mzc) == 15 and all(isinstance(x, list) and len(x) == 3 and x[1] <= 3 for x in _mzc) and [x[2] for x in _mzc] == _mzlow
+                  and isinstance(mz.get("leave"), list) and mz["leave"][0] == 1600 and mz["leave"][1] <= 3 and mz["leave"][2] is None
+                  and mz["leave"][3] <= 3 and mz["leave"][4] == 855,
+                  "B1-1b (G10, code review): every surface <= 3 x box x dpr^2 at rest, mid-gesture and after it, the low canvas "
+                  "only where it fits (684x480@2, 360x360@3, full screen 1280x800@2; not a 2x phone's box, nor at 1.5x or "
+                  "1.3x); leaving a zoomed full screen drops its low canvas at the first frame on the page, the page's made "
+                  "after it %s" % mz))
+lk8 = G5("level_k8")
+results.append(ok(lk8 == [["mid", 855, 57.6], ["mid", 450, 64.8], ["mid", 1600, 96.1], ["mid", 1600, 96.1]],
+                  "B1-1b (both reviews): at k 8 a zoom re-projection (684x480@2, 360x360@3, at 1.25x) and a full-screen moving "
+                  "frame and re-projection (1280x800@2, 1.25x) draw 'mid': the level is the zoom's at the screen's density %s" % lk8))
+lm3 = G5("lock_mixed_3x")
+results.append(ok(lm3 == [",".join(["m"] * 7 + ["mL"] + ["lL"] * 8), 64.8],
+                  "B1-1b (code review): a 3x phone at k 8, pinch re-projections and drags alternating at 40 ms: 'lo' locked "
+                  "after 8 frames and kept (one D, 64.8, for both) %s" % lm3))
 lz = G5("lock_zoom") or {}
 results.append(ok(lz == {"a": [True, 9.37, "lo"], "b": [",".join(["mid"] * 10), False, 57.64],
                          "c": [True, ",".join(["mid"] * 8 + ["lo"] * 2), True, 57.64]},

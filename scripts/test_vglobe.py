@@ -122,6 +122,11 @@ const northOf = (u, lat) => polysOf(u.geo.geometry).filter((p) => { const r = p[
 T("fold", () => [L.lo, L.mid].map((lay) => [["GF", "SJ"].map((c) => lay.units.has(c)),
   markCols(lay, [["FR", G], ["NO", O]], /^(FR|GF|NO|SJ):/), markCols(lay, [["GF", O], ["FR", G]], /^(FR|GF):/),
   markCols(lay, [["NO", O], ["SJ", G]], /^(NO|SJ):/), northOf(lay.units.get("NO"), 74), northOf(lay.units.get("SJ"), 74)]));
+// B1-1b (Appendix B 15): France's other overseas regions, Guadeloupe, Martinique, Reunion and Mayotte, fold into a
+// Been France on 'mid' as French Guiana does ('lo' draws none of them); a region's own mark wins
+const FRO = /^(FR|GF|GP|MQ|RE|YT):/;
+T("fold_overseas", () => [L.lo, L.mid].map((lay) => [["GP", "MQ", "RE", "YT"].map((c) => lay.units.has(c)),
+  markCols(lay, [["FR", G]], FRO), markCols(lay, [["RE", O], ["FR", G]], FRO), markCols(lay, [["FR", O], ["YT", G]], FRO)]));
 T("lo_repeats", () => [...vgLoRepeats(worldGeo)].sort().map((k) => k + ":" + worldGeo.features[+k.split(":")[0]].properties.iso));
 T("memo", () => { const a = vgLayer("lo"), b = vgLayer("lo"); drainMicrotasks(); return [a === b, vgFetched.length]; });
 """
@@ -276,6 +281,10 @@ T("pace_zoom", () => { const a = newAd(); for (let i = 0; i < 8; i++) vgPace(a, 
   out.push(lv.join(","), b.lockLo, b.D);
   const c = newAd(); for (let i = 0; i < 8; i++) vgPace(c, 30, "lo"); out.push(c.lockLo, vgLevel(57.6, true, c, false));
   return out; });
+// B1-1b (code review): vgFar's 2x boundary on both sides: a lock learned at D 7.2 holds for frames at D 14.3 and 3.7
+// (inside twice and half) and is cleared by frames at 14.5 and 3.5 (outside), whose window starts again (one frame)
+T("pace_far_edge", () => [14.3, 14.5, 3.7, 3.5].map((D) => { const a = newAd(); for (let i = 0; i < 8; i++) vgPace(a, 30, "lo", true, 7.2);
+  vgPace(a, 12, "lo", true, D); return [a.lockLo, a.ms.length]; }));
 // B1 Task 5: thin lines join bevelled (borders, graticule; the highlight's outline stays round); opts.precision
 // reaches d3's projection (resampling, CSS px): at 1 the Natural Earth layers draw the same paths as at d3's
 // default 0.71 (their segments are short), only fewer segments are tested for resampling
@@ -357,6 +366,14 @@ ok(isinstance(fo, list) and len(fo) == 2 and all(isinstance(x, list) and len(x) 
    "B1 fixer: French Guiana (its own on 'mid'; part of France on 'lo') takes France's mark, its own mark wins; Svalbard "
    "is its own place on 'lo' and 'mid' (Norway's unit holds no polygon north of 74N): a Want Norway leaves it alone, "
    "and its own Been colours it at both levels (%s)" % fo)
+fov = r.get("fold_overseas")
+_g, _o = "10,125,40", "249,115,22"
+ok(fov == [[[False] * 4, ["FR:" + _g], ["FR:" + _g], ["FR:" + _o]],
+           [[True] * 4, [c + ":" + _g for c in ("FR", "GF", "GP", "MQ", "RE", "YT")],
+            ["FR:" + _g, "GF:" + _g, "GP:" + _g, "MQ:" + _g, "RE:" + _o, "YT:" + _g],
+            ["FR:" + _o, "GF:" + _o, "GP:" + _o, "MQ:" + _o, "RE:" + _o, "YT:" + _g]]],
+   "B1-1b (Appendix B 15): on 'mid' French Guiana, Guadeloupe, Martinique, Reunion and Mayotte take a marked France's "
+   "colour ('lo' draws none of the four islands), each one's own mark winning (%s)" % fov)
 ok(r.get("lo_repeats") == ["21:0:NO", "21:2:NO", "21:3:NO"],
    "pass 2: world.geojson's only repeated polygons are Norway's three copies of Svalbard's, dropped from 'lo' (the later "
    "feature wins, as on the 2D map) (%s)" % r.get("lo_repeats"))
@@ -440,6 +457,8 @@ ok(r.get("pace_zoom") == [True, 7.2, "lo", "lo", "mid", "lo", False, 1, 57.6, Fa
    "B1-1b: the 'lo' lock belongs to the zoom it was learned at (D 7.2: 'lo' there and within 2x; at D 57.6 'mid', its "
    "first frame restarting the window); a device slow at every zoom locks again after 8 frames there; with no D a lock "
    "holds at every zoom (%s)" % r.get("pace_zoom"))
+ok(r.get("pace_far_edge") == [[True, 8], [False, 1], [True, 8], [False, 1]],
+   "B1-1b: vgFar's boundary pinned on both sides: a lock from D 7.2 holds at 14.3 and 3.7, clears at 14.5 and 3.5 (%s)" % r.get("pace_far_edge"))
 fp = r.get("fast_parity")
 ok(fp == [[True, True, True]] * 3, "the fast path: at k 1 the land fill is d3's clipping path ring for ring ('lo' twice, 'mid'), fast: true (%s)" % fp)
 ok(r.get("joins") == [["lineJoin=bevel", "lineJoin=bevel"], ["lineJoin=bevel", "lineJoin=round", "lineJoin=bevel"]],
