@@ -21,6 +21,9 @@ What it holds the code to:
     FX_STRIP_COMMENTS off (STRIP_COMMENTS False) it is the file as written;
     the homepage has no <!-- -->, a guide keeps its <!--tN--> word marks and
     restores them all (every N in #shellText), /privacy keeps email_off;
+  * the vector globes' files: /geo/*.json?v= and /vendor/d3geo.js?v= go out
+    immutable for a year, /geo/ without v= ten minutes like other .json
+    (stay-coords.json?v= too), /ppp.json?v= not immutable, world.geojson a day;
   * _static_bytes: a text file is read once and gzipped once while its
     mtime and size hold, read again when either changes; an image is never
     kept; the font files go out immutable, jakarta.css and og.png not.
@@ -208,6 +211,24 @@ try:
     results.append(ok(os.path.join(PUBLIC, "og.png") not in server._static_memo
                       and os.path.join(PUBLIC, "fonts/jakarta.css") in server._static_memo,
                       "images are read per request, never kept; text is kept"))
+
+    # the vector globes' files (B1): /geo/*.json?v= and /vendor/d3geo.js?v= cache for a year (the URL carries
+    # GEO_DATA_V / GEO_LIB_V); /geo/ without v=, other .json and .geojson keep their own windows
+    imm = "public, max-age=31536000, immutable"
+    st1, h1, b1 = get("/geo/world-50m.json?v=x")
+    st2, h2, _ = get("/geo/world-50m.json")
+    _, h3, _ = get("/ppp.json?v=1")
+    _, h3b, _ = get("/stay-coords.json?v=1")
+    _, h4, _ = get("/world.geojson?v=9")
+    st5, h5, _ = get("/vendor/d3geo.js?v=x")
+    results.append(ok(st1 == 200 and h1.get("Cache-Control") == imm and (h1.get("Content-Type") or "").startswith("application/json")
+                      and b1[:1] == b"{" and st2 == 200 and h2.get("Cache-Control") == "public, max-age=600"
+                      and h3.get("Cache-Control") != imm and h3b.get("Cache-Control") == "public, max-age=600"
+                      and h4.get("Cache-Control") == "public, max-age=86400"
+                      and st5 == 200 and h5.get("Cache-Control") == imm and (h5.get("Content-Type") or "").startswith("application/javascript"),
+                      "/geo/world-50m.json?v= immutable (application/json), 10 minutes without v; /ppp.json?v= not immutable,"
+                      " /stay-coords.json?v= 10 minutes, /world.geojson?v=9 a day; /vendor/d3geo.js?v= immutable"
+                      " (application/javascript) (%s)" % [h.get("Cache-Control") for h in (h1, h2, h3, h3b, h4, h5)]))
 
     _, _, home = get("/")
     home = home.decode("utf-8")

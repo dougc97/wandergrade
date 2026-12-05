@@ -4308,8 +4308,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if name == "app.js":
             safe = _app_js_file()
+        # ?v=-stamped code and styles, and the vector globes' map files under
+        # /geo/ (their ?v= is app.js's GEO_DATA_V, which changes with any of
+        # them), are immutable; .geojson keeps its day, other .json 10 minutes.
+        ext = os.path.splitext(safe)[1]
         versioned = "v=" in (self.path.split("?", 1)[1] if "?" in self.path else "") \
-            and os.path.splitext(safe)[1] in (".js", ".css")
+            and (ext in (".js", ".css") or (ext == ".json" and name.replace(os.sep, "/").startswith("geo/")))
         self._send_file(safe, versioned=versioned)
 
     def do_POST(self):

@@ -8002,6 +8002,10 @@ const G_LAND = [96, 212, 138], G_OCEAN = [38, 122, 202], G_HL = [10, 125, 40];  
 // by scripts/build_vendor_geo.py. GEO_LIB_V is the first 8 hex of that file's
 // sha256 (scripts/test_vendor_geo.py pins it): its ?v= is immutable for a year.
 const GEO_LIB_V = "007e54e9";
+// The map files under /geo/ (scripts/build_geo.py, Natural Earth v5.1.2): the
+// first 8 hex of scripts/geo/manifest.json's hash, rewritten by build_geo.py
+// --manifest (never by hand), so every /geo/...?v= changes with any file.
+const GEO_DATA_V = "16720d6a";
 let _gMask = null;
 // The country under each pixel centre of a 1024x512 lon/lat grid: feature
 // index + 1 (0 = sea), isoAt[id] its iso (the UK's feature covers Northern

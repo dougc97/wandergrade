@@ -1,0 +1,8 @@
+{
+ "files": {
+  "public/geo/world-50m.json": "266c37bc97a93d9b74ade4c0cab4ae4b411557530424463a428035c42d641230"
+ },
+ "hash": "16720d6aa49149498ed382ba85236735d34723766216e35a966059f41e248e50",
+ "mapshaper": "0.7.101",
+ "ne": "v5.1.2"
+}
