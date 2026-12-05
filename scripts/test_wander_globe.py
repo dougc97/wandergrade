@@ -170,6 +170,19 @@ results.append(ok(not hide_g and decls(zsel, "display") == ["block"] and len(z_a
                   "B1: ＋/－ shown in Globe view at every width (nothing hides them there %s; the override comes after the "
                   "phone rule and outranks it %r > %r)" % (hide_g, spec('html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"]'),
                                                            spec('.map .mapzoom [data-z="in"]'))))
+# B1-1b: up to 760px, inline in Globe view, ⛶ and ⌂ keep origin/main's place (top right, ⌂ under ⛶) and － ＋ sit in a
+# row in the bottom-right corner (6px up, 4px apart), the column spanning the box but only its buttons taking touches;
+# full screen (html.mapfs-open), Map view and desktop keep the column (wander_globe_check switch/zoom_buttons measure it)
+pz = 'html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom'
+pzr = {s: (m, b) for m, s, b in RULES if s.startswith(pz)}
+pzd = lambda s, prop: re.findall(r"(?:^|;)\s*%s:\s*([^;]+?)\s*(?=;|$)" % re.escape(prop), (pzr.get(s) or ("", ""))[1])
+results.append(ok(all("max-width: 760px" in m for m, b in pzr.values()) and len(pzr) == 6
+                  and pzd(pz, "display") == ["grid"] and pzd(pz, "bottom") == ["6px"] and pzd(pz, "gap") == ["6px 4px"]
+                  and pzd(pz, "grid-template-columns") == ["32px 32px"] and pzd(pz, "grid-template-rows") == ["32px 32px 1fr 32px"]
+                  and pzd(pz, "pointer-events") == ["none"] and pzd(pz + " button", "pointer-events") == ["auto"]
+                  and [pzd(pz + ' [data-z="%s"]' % z, "grid-area") for z in ("fs", "reset", "out", "in")] == [["1 / 2"], ["2 / 2"], ["4 / 1"], ["4 / 2"]],
+                  "B1-1b: phones, inline Globe view: ⛶ ⌂ top right as origin/main, － ＋ a row in the bottom-right corner, only the "
+                  "buttons take touches; not in full screen %s" % sorted(pzr)))
 tsel = 'html[data-wlv="globe"] #visitedMap.wlgzoom, html[data-wlv="globe"] .mapfs #visitedMap'
 results.append(ok(decls(tsel, "touch-action") == ["none !important"]
                   and spec('html[data-wlv="globe"] #visitedMap.wlgzoom') > spec('html[data-wlv="globe"] #visitedMap')

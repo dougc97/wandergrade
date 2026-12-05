@@ -12,7 +12,8 @@
 //          reloads (seeded once per tab), except in prepaint, which is cold every load.
 // WG_CASE
 //   switch         press Globe: the box is min(width, 480) tall, the flat svg hidden, ⛶ and "Save this map" where
-//                  they were, ＋/－ shown at every width (B1) with ⌂ under them, the stack inside the box,
+//                  they were, ＋/－ shown at every width (B1) with ⌂ under them (up to 760, B1-1b: ⌂ under ⛶ as in Map
+//                  view, － ＋ a row in the bottom-right corner, off the disc), the stack inside the box,
 //                  html[data-wlv] and wg_wlview set; reload: still Globe; press Map: today's box back, attribute and
 //                  key gone.
 //   switch_zoomed  a continent chip zooms the map, then Globe and Map are pressed with 4px of pointer
@@ -63,7 +64,8 @@
 //                  of small deltas (a trackpad pinch) smoothly, every event the page received counted (CDP's
 //                  deltaY reaches a 2x phone halved), out to k 1 and never under; never the page (no scroll, no
 //                  page zoom, no hint); a plain wheel then scrolls the page and shows the hint.
-//   zoom_buttons   ＋/－ shown and named at 390 and 1280 inside the box (⛶ ＋ － ⌂, 38 px apart); ＋ k 1.6 about the
+//   zoom_buttons   ＋/－ shown and named at 390 and 1280 inside the box (1280: ⛶ ＋ － ⌂, 38 px apart; up to 760: ⛶ ⌂ 38 px
+//                  apart, － ＋ a row in the bottom-right corner, B1-1b); ＋ k 1.6 about the
 //                  centre (tweened, sharp after, touch-action none while zoomed), － back to 1 and no further, eight
 //                  ＋ cap at 8; after a drag ⌂ flies back to the start view; the flat map's zoom never touched.
 //   dblclick       a mouse double-click on the globe zooms x2 toward it (tweened; the place held within 1 px),
@@ -146,7 +148,7 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
     const ui = map && map.querySelector('.wlview'), bs = ui ? [...ui.querySelectorAll('[role="radio"]')] : [];
     let key = null; try { key = localStorage.getItem('wg_wlview'); } catch (e) {}
     return { map: r(map), svgDisp: svg && getComputedStyle(svg).display, zin: z('in') && getComputedStyle(z('in')).display,
-      zout: z('out') && getComputedStyle(z('out')).display, fs: r(z('fs')), reset: r(z('reset')), zoom: r(map && map.querySelector('.mapzoom')),
+      zout: z('out') && getComputedStyle(z('out')).display, fs: r(z('fs')), reset: r(z('reset')), zinR: r(z('in')), zoutR: r(z('out')), zoom: r(map && map.querySelector('.mapzoom')),
       vsave: (function(){ const s = document.getElementById('visitedSaveRow'); return s && getComputedStyle(s).display !== 'none' ? r(s) : null; })(),
       wl: r(ui), inMap: !!ui && ui.parentElement === map, btns: bs.map((b) => ({ v: b.dataset.v, checked: b.getAttribute('aria-checked'), tab: b.getAttribute('tabindex'), r: r(b) })),
       attr: document.documentElement.getAttribute('data-wlv'), key, zoomed: !!map && map.classList.contains('zoomed'),
@@ -229,11 +231,20 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
     ok(b.svgDisp === 'none' && b.zin === 'block' && b.zout === 'block', `the flat svg hidden, ＋/－ shown: they zoom the globe (${b.svgDisp}, ${b.zin}, ${b.zout})`);
     ok(same(a.fs, b.fs) && same(a.vsave, b.vsave) && Math.abs(a.map.t - b.map.t) < 0.6,
        `⛶ and "Save this map" where they were (fs ${JSON.stringify(a.fs)} -> ${JSON.stringify(b.fs)}, vsave ${JSON.stringify(a.vsave)} -> ${JSON.stringify(b.vsave)})`);
-    // B1: ⌂ under ＋ and － (32px buttons, 6px gaps: 3 x 38 below ⛶) at every width, where it already was from 761px
-    // (below 760 Map view hides ＋/－ and ⌂ sits right under ⛶); the whole stack inside the globe box
-    ok(b.reset && Math.abs(b.reset.t - b.fs.t - 114) < 0.6 && Math.abs(b.reset.l - b.fs.l) < 0.6 && (W <= 760 || same(a.reset, b.reset))
-       && b.reset.b <= b.map.b,
-       `⌂ under ＋/－ (+${b.reset && (b.reset.t - b.fs.t).toFixed(1)}px; Map view +${a.reset && (a.reset.t - a.fs.t).toFixed(1)}px), the stack inside the box (⌂ ends ${b.reset && b.reset.b}, box ${b.map.b})`);
+    // B1: from 761px ⌂ under ＋ and － (32px buttons, 6px gaps: 3 x 38 below ⛶), where it already was; up to 760
+    // (B1-1b: the column ran over a phone's globe) ⌂ stays right under ⛶ as in Map view, and － ＋ sit in a row in the
+    // box's bottom-right corner (＋ in ⛶'s column, 6px up; － 36px left of it), off the disc (0.43 x the box from its
+    // middle); everything inside the globe box
+    const offDisc = (q) => { const cx = b.map.l + b.map.w / 2, cy = b.map.t + b.map.h / 2, R = 0.43 * Math.min(b.map.w, b.map.h);
+      return !!q && Math.hypot(Math.max(q.l, Math.min(cx, q.r)) - cx, Math.max(q.t, Math.min(cy, q.b)) - cy) >= R - 0.5; };
+    const inBox = (q) => !!q && q.t >= b.map.t - 0.5 && q.b <= b.map.b + 0.5 && q.l >= b.map.l - 0.5 && q.r <= b.map.r + 0.5;
+    ok(b.reset && Math.abs(b.reset.l - b.fs.l) < 0.6 && [b.fs, b.reset, b.zinR, b.zoutR].every(inBox)
+       && (W <= 760 ? same(a.reset, b.reset) && Math.abs(b.reset.t - b.fs.t - 38) < 0.6 && Math.abs(b.zinR.l - b.fs.l) < 0.6
+           && Math.abs(b.map.b - b.zinR.b - 6) < 0.6 && Math.abs(b.zinR.t - b.zoutR.t) < 0.6 && Math.abs(b.zinR.l - b.zoutR.l - 36) < 0.6
+           && offDisc(b.zinR) && offDisc(b.zoutR)
+         : same(a.reset, b.reset) && Math.abs(b.reset.t - b.fs.t - 114) < 0.6),
+       W <= 760 ? `⌂ right under ⛶ as in Map view (+${b.reset && (b.reset.t - b.fs.t).toFixed(1)}px; Map view +${a.reset && (a.reset.t - a.fs.t).toFixed(1)}px); － ＋ in a row in the bottom-right corner, off the disc (＋ ${JSON.stringify(b.zinR)}, － ${JSON.stringify(b.zoutR)}, box ${JSON.stringify(b.map)})`
+         : `⌂ under ＋/－ (+${b.reset && (b.reset.t - b.fs.t).toFixed(1)}px; Map view +${a.reset && (a.reset.t - a.fs.t).toFixed(1)}px), the stack inside the box (⌂ ends ${b.reset && b.reset.b}, box ${b.map.b})`);
     ok(same(a.wl, b.wl) && clear(b), `the switch where it was, under the pointer that pressed it (${JSON.stringify(a.wl)} -> ${JSON.stringify(b.wl)})`);
     await nav(url(), 2500);
     ok(await ready(), 'reloaded');
@@ -925,8 +936,10 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
               inside: r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5 && r.left >= box.left - 0.5 && r.right <= box.right + 0.5 }; }
           return out; })()`);
         ok(zb.in.disp === 'block' && zb.out.disp === 'block' && ['fs', 'in', 'out', 'reset'].every((k) => zb[k].inside && zb[k].w >= 24 && zb[k].h >= 24)
-           && zb.in.name === 'Zoom in' && zb.out.name === 'Zoom out' && Math.abs(zb.in.t - zb.fs.t - 38) < 0.6 && Math.abs(zb.reset.t - zb.fs.t - 114) < 0.6,
-           `＋/－ shown at ${W}px ("${zb.in.name}", "${zb.out.name}"), ⛶ ＋ － ⌂ 38 px apart, all inside the box ${JSON.stringify(Object.fromEntries(Object.entries(zb).map(([k, v]) => [k, [v.disp, v.t, v.inside]])))}`);
+           && zb.in.name === 'Zoom in' && zb.out.name === 'Zoom out'
+           && (W <= 760 ? Math.abs(zb.reset.t - zb.fs.t - 38) < 0.6 && Math.abs(zb.in.t - zb.out.t) < 0.6 && zb.in.t > zb.reset.t + 38
+             : Math.abs(zb.in.t - zb.fs.t - 38) < 0.6 && Math.abs(zb.reset.t - zb.fs.t - 114) < 0.6),
+           `＋/－ shown at ${W}px ("${zb.in.name}", "${zb.out.name}"), ${W <= 760 ? '⛶ ⌂ 38 px apart, － ＋ a row at the bottom' : '⛶ ＋ － ⌂ 38 px apart'}, all inside the box ${JSON.stringify(Object.fromEntries(Object.entries(zb).map(([k, v]) => [k, [v.disp, v.t, v.inside]])))}`);
         let b = await btn('in');
         await press(b[0], b[1]);
         await sleep(300);

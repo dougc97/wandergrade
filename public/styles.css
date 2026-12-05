@@ -2582,6 +2582,23 @@ button.chip2 { border: 0; }
    above that hides them on every map is undone here; the globe box is 360px
    tall at its smallest, room for the 146px stack. */
 html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"], html[data-wlv="globe"] #visitedMap .mapzoom [data-z="out"] { display: block; }
+/* On a phone the four-button column ran down over the globe's right edge
+   (⌂ covered 107-681 px² of the disc at 430-320 wide, where origin/main's ⛶
+   and ⌂ cover 0-9). Inline in Globe view ⛶ and ⌂ keep origin/main's place,
+   top right, and － ＋ sit in a row in the bottom-right corner, 6px up and
+   4px apart: outside the disc (0.43 x the box from its middle) down to a
+   290px box (320 wide). The column now spans the box, and only its buttons
+   take touches. Full screen (html.mapfs-open), Map view and desktop keep the
+   column. B1-1b. */
+@media (max-width: 760px) {
+  html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom { bottom: 6px; display: grid; gap: 6px 4px;
+    grid-template-columns: 32px 32px; grid-template-rows: 32px 32px 1fr 32px; pointer-events: none; }
+  html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom button { pointer-events: auto; }
+  html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom [data-z="fs"] { grid-area: 1 / 2; }
+  html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom [data-z="reset"] { grid-area: 2 / 2; }
+  html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom [data-z="out"] { grid-area: 4 / 1; }
+  html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom [data-z="in"] { grid-area: 4 / 2; }
+}
 /* Zoomed in (app.js wlgTouchMode: .wlgzoom while k > 1) or in full screen, a
    finger on the globe is the globe's, never the page's: no scroll and no page
    pinch under it. Both !important, this one more specific than the Globe
