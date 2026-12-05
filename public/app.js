@@ -7998,6 +7998,10 @@ function distKm(a, b) {
 const GM_W = 1024, GM_H = 512;            // GM_W stays a power of two (wrap via &)
 const G_RAD = Math.PI / 180;
 const G_LAND = [96, 212, 138], G_OCEAN = [38, 122, 202], G_HL = [10, 125, 40];   // G_HL: the site green
+// The vector globes (B1) draw with a self-hosted d3-geo, /vendor/d3geo.js, built
+// by scripts/build_vendor_geo.py. GEO_LIB_V is the first 8 hex of that file's
+// sha256 (scripts/test_vendor_geo.py pins it): its ?v= is immutable for a year.
+const GEO_LIB_V = "007e54e9";
 let _gMask = null;
 // The country under each pixel centre of a 1024x512 lon/lat grid: feature
 // index + 1 (0 = sea), isoAt[id] its iso (the UK's feature covers Northern
