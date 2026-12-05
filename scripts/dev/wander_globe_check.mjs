@@ -93,7 +93,8 @@
 //   tap_mark       k 1 on Europe, spin off: a tap/click on France marks it Been through one toggleMapMark, painted
 //                  green (lit, dE <= 12); centre, k and level unchanged, the box where it was on screen; each frame
 //                  sampled at France (40 rAFs) opaque, old colour then new, never back; a second tap unmarks; the
-//                  Atlantic marks nothing; Wales marks GB (the flat map's code), England green; again unmarks.
+//                  Atlantic marks nothing; Wales marks GB (the flat map's code), England green; again unmarks;
+//                  France again, then Map: the flat map (not redrawn while hidden) drawn with it Been.
 //                  WG_SHOT=1: wg-tap-before/after (Doug's 390@3 pair with WG_DPR=3).
 //   tap_mark_fs    ⛶: a tap on France marks it, still full screen, the view and canvas size unchanged, frames clean;
 //                  k 4 at 'mid' on Spain: a tap marks Spain, k and level kept; Esc keeps both marks.
@@ -976,6 +977,14 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
         await press(w[0], w[1]);
         const g5 = await evaluate(gst);
         ok((await tm()).length === 1 && g5.visited === g0.visited, 'and unmarks it');
+        // France marked again, then Map: the hidden flat map (left as drawn while Globe showed) drawn again as the marks stand
+        await press(p[0], p[1]);
+        const mb = await evaluate(`(function(){ const b = document.querySelector('#visitedMap .wlview [data-v="map"]').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
+        await press(mb[0], mb[1]);
+        const fl = await evaluate(`(function(){ const q = document.querySelector('#visitedMap > svg path[data-iso="FR"]'), d = document.querySelector('#visitedMap > svg path[data-iso="DE"]');
+          return { view: wlView(), fr: q && q.getAttribute('fill'), de: d && d.getAttribute('fill'), been: VISITED_COLOR, focus: wlgBtnOf(document.activeElement) }; })()`);
+        ok((await tm()).length === 1 && fl.view === 'map' && fl.fr === fl.been && fl.de === fl.been,
+           `France marked on the globe, then Map: the flat map shows it Been (FR ${fl.fr}, DE ${fl.de}; focus on ${fl.focus})`);
       } else if (kase === 'tap_mark_fs') {
         await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
         await sleep(800);

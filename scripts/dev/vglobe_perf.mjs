@@ -5,7 +5,8 @@
 // request the page makes to any other host; Wikipedia/Wikimedia come from scripts/dev/wikicache.mjs).
 // Env:
 //   VP_BASE   the local server
-//   VP_CASE   wander (G1) | zoomtween (G1, tweens) | zoom (G2) | rest (G3) | mem (G10) | lcp (G8) | requests (G8)
+//   VP_CASE   wander (G1) | zoomtween (G1, tweens) | zoom (G2) | rest (G3) | mem (G10) | lcp (G8) | requests (G8) | hit | tap |
+//             flattap (B1-1c)
 //             (stay, badge, share: later rounds)
 //   VP_BOX    WxH@dpr. The Wander List box: 684x480 (a 1280x900 desktop viewport) or 360x360 (a 390x844 phone: touch, a phone
 //             UA); with VP_FS=1 it is the viewport itself (390x844@3, 1280x800@2) and ⛶ is opened first. lcp/requests: the
@@ -45,6 +46,14 @@
 //   lcp       G8: LCP of VP_N cold loads of VP_PAGE here and at VP_REF: {tip, ref}; gate tip median <= ref median + 50 ms
 //   requests  G8: every /vendor/ and /geo/ request of a cold VP_PAGE load against loadEventEnd: {reqs, loadEnd}; gate: none
 //             on the landing, data, wander-map and guide pages; on wander-globe the first starts after loadEventEnd
+//   hit       B1-1c: wlgHit (a tap's hit test) at a 10 x 10 grid over the box, Europe in the middle, at k; the page's first
+//             call timed on its own, 300 ms after the frame: {cold, med, p90, max}; gate max <= 2 ms at VP_CPU (cold on file:
+//             it holds V8 compiling the functions on their first use, 1.4-2.2 ms at 4x)
+//   tap       B1-1c: tap -> painted: 10 real presses on Germany (CDP touch on a phone box, else the mouse), 700 ms apart, each a
+//             toggle: from the press's pointerup timeStamp to the second animation frame after toggleMapMark (the frame
+//             showing it), sync = to the end of renderVisited: {med, p90, syncMed}; gate median <= 100 ms (VP_REFMS: and
+//             <= that + 20, the flat map's median)
+//   flattap   B1-1c: the same presses on the flat map's Germany (Map view; VP_FS: the flat map's own ⛶): the reference
 import { enableWikiCache } from './wikicache.mjs';
 
 const BASE = process.env.VP_BASE || 'http://127.0.0.1:12500';
@@ -274,6 +283,72 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
     out(res);
     gate(res.n > 20 && res.p90Rescale <= 2 && res.maxFrame <= 33 && tight === 0,
       `G2 zoom (${res.how}, ${DY < 0 ? 'in' : 'out'} from k ${K}): ${head.box}@${setup.dpr}: rescale frames p90 ${res.p90Rescale} ms (<= 2) over ${res.nRescale}, ${res.nReproject} re-projections at most ${res.maxReproject} ms, with the work ahead in their frames ${res.maxFrame} (<= 33), ${tight} closer than 200 ms`);
+  } else if (KASE === 'hit') {
+    // B1-1c: wlgHit (a tap's hit test) at 100 points of a 10 x 10 grid over the box, Europe in the middle, at k; the first
+    // call on the page timed on its own (cold: 300 ms after the frame, as a first tap comes after it), then each point
+    const r = await evaluate(`(async function(){ _wlg.ctr = { lon: 8, lat: 46 }; wlgPaint(false); await new Promise((res) => setTimeout(res, 300)); const b = _wlg.box, w = b.clientWidth, h = b.clientHeight, pts = [];
+      for (let i = 0; i < 10; i++) for (let j = 0; j < 10; j++) pts.push([w * (i + 0.5) / 10, h * (j + 0.5) / 10]);
+      let t = performance.now(); wlgHit(w / 2, h / 2); const cold = performance.now() - t;
+      const ts = [], hits = new Set(); let land = 0;
+      for (const q of pts) { t = performance.now(); const c = wlgHit(q[0], q[1]); ts.push(performance.now() - t); if (c) { hits.add(c); land++; } }
+      return { cold, ts, codes: hits.size, land, lvl: _wlg.lvl }; })()`);
+    await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    if (!r || r.EXC) { console.log('run failed ' + JSON.stringify(r)); return; }
+    const res = { case: 'hit', ...head, cpu: CPU, lvl: r.lvl, cold: r1(r.cold), med: +p(r.ts, 0.5).toFixed(2), p90: +p(r.ts, 0.9).toFixed(2), max: +Math.max(...r.ts).toFixed(2), n: r.ts.length, land: r.land, codes: r.codes };
+    out(res);
+    gate(res.n === 100 && res.max <= 2, `B1-1c hit test: ${head.box}@${setup.dpr} k ${K}${FS ? ' full screen' : ''} (level ${res.lvl}): max ${res.max} ms over 100 points (${res.land} on markable land, ${res.codes} codes) at ${CPU}x (<= 2); on file: the page's first call ${res.cold} ms (V8 compiling the functions it runs on their first use)`);
+  } else if (KASE === 'tap' || KASE === 'flattap') {
+    // B1-1c: tap -> painted. 10 real presses (CDP touch on a phone, else the mouse) on Germany, 700 ms apart (each one toggles
+    // it): from the press's pointerup (its event timeStamp) to the second animation frame after the mark (the frame that
+    // shows it, presented); sync = to the end of renderVisited. tap: Globe view at k (Europe in the middle); flattap: the
+    // flat map's own click, the reference (Map view; VP_FS: its own ⛶)
+    const flat = KASE === 'flattap';
+    if (flat) {
+      if (FS) { await evaluate(`(function(){ const c = document.querySelector('.mapfs-close'); if (c) c.click(); return 1; })()`); await sleep(1500); }
+      await evaluate(`(function(){ setWlView('map'); return 1; })()`);
+      await sleep(1500);
+      if (FS) { await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`); await sleep(2000); }
+    } else {
+      await evaluate(`(function(){ _wlg.ctr = { lon: 8, lat: 46 }; wlgPaint(false); return 1; })()`);
+      await sleep(600);
+    }
+    const pt = await evaluate(flat
+      ? `(function(){ const ps = [...document.querySelectorAll('svg path[data-iso="DE"]')].filter((q) => q.getBoundingClientRect().width > 0);
+          const q = ps[ps.length - 1]; if (!q) return null; const b = q.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2;
+          return { x, y, hit: document.elementFromPoint(x, y) === q, w: +b.width.toFixed(1) }; })()`
+      : `(function(){ const b = _wlg.box, r = b.getBoundingClientRect(), q = globeProject(10.4, 51.1, wlgView(b.clientWidth, b.clientHeight));
+          return { x: r.left + q[0], y: r.top + q[1], hit: wlgHit(q[0], q[1]) === 'DE', view: wlView() }; })()`);
+    if (!pt || !pt.hit) { console.log('Germany not under the point ' + JSON.stringify(pt)); return; }
+    await evaluate(`(function(){ const R = window.__tp = { t0: null, done: [], sync: [], n: 0 };
+      window.addEventListener('pointerup', (e) => { R.t0 = e.timeStamp; }, true);
+      const tm0 = window.toggleMapMark, rv0 = window.renderVisited;
+      window.toggleMapMark = function () { R.n++; R.pending = R.t0; const t0 = R.t0;
+        requestAnimationFrame(() => requestAnimationFrame(() => R.done.push(performance.now() - t0))); return tm0.apply(this, arguments); };
+      window.renderVisited = function () { const r = rv0.apply(this, arguments); if (R.pending != null) { R.sync.push(performance.now() - R.pending); R.pending = null; } return r; };
+      return 1; })()`);
+    for (let i = 0; i < 10; i++) {
+      if (phone) {
+        await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: pt.x, y: pt.y }] });
+        await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } else {
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y });
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: 'left', buttons: 1, clickCount: 1 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x, y: pt.y, button: 'left', buttons: 0, clickCount: 1 });
+      }
+      await sleep(700);
+    }
+    await sleep(300);
+    await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    const R = await evaluate(`(function(){ const R = window.__tp; return { n: R.n, done: R.done, sync: R.sync, view: wlView(), fs: !!document.querySelector('.mapfs'),
+      box: (function(){ const m = document.getElementById('visitedMap').getBoundingClientRect(); return [Math.round(m.width), Math.round(m.height)]; })(), lvl: _wlg.lvl, k: _wlg.k }; })()`);
+    if (!R || R.EXC) { console.log('run failed ' + JSON.stringify(R)); return; }
+    const res = { case: KASE, ...head, input: phone ? 'touch' : 'mouse', view: R.view, fs: R.fs, mapBox: R.box.join('x'), lvl: flat ? null : R.lvl, cpu: CPU, n: R.n,
+      med: r1(p(R.done, 0.5)), p90: r1(p(R.done, 0.9)), max: r1(R.done.length ? Math.max(...R.done) : null), syncMed: r1(p(R.sync, 0.5)), syncMax: r1(R.sync.length ? Math.max(...R.sync) : null),
+      all: R.done.map(r1) };
+    out(res);
+    const ref = process.env.VP_REFMS ? +process.env.VP_REFMS : null;
+    gate(R.n === 10 && R.done.length === 10 && (flat || (res.med <= 100 && (ref == null || res.med <= ref + 20))),
+      `B1-1c ${flat ? 'flat map click' : 'globe tap'} -> painted: ${head.box}@${setup.dpr}${FS ? ' full screen' : ''} (${res.input}, ${R.view}${flat ? '' : ', level ' + R.lvl}): median ${res.med} ms of ${R.done.length} (sync ${res.syncMed}), p90 ${res.p90}, at ${CPU}x${flat ? ' (the reference)' : ' (<= 100' + (ref != null ? '; flat map ' + ref + ' + 20' : '') + ')'}; ${R.n} toggles`);
   } else {
     console.log('unknown VP_CASE ' + KASE);
   }

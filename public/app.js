@@ -15923,6 +15923,17 @@ function wlTapMark(iso) {
   if (dy) window.scrollBy(0, dy);
 }
 
+// The flat map is hidden in Globe view (B1-1c, the tap's speed gate): a
+// render there leaves it as it was drawn, noted as behind (_wlFlatDirty),
+// and Map view draws it again, the marks and its zoom as they stand
+// (setWlView). The first render draws it in either view.
+let _wlFlatDrawn = false, _wlFlatDirty = false;
+function wlFlatDue() {
+  if (wlView() === "globe" && _wlFlatDrawn) { _wlFlatDirty = true; return false; }
+  _wlFlatDrawn = true; _wlFlatDirty = false;
+  return true;
+}
+
 // ---- Wander List: Map | 🌍 Globe (round 20) ---------------------------------
 // html[data-wlv="globe"] is the one source of truth for the view: index.html's
 // head script sets it before first paint from localStorage wg_wlview (only the
@@ -15997,7 +16008,9 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_FPS = 30;
 // (the click a touch screen sends after a tap is the tap's: wlgClick); hov: a
 // hovering mouse's last box px (wlgHover; null: none), hovRaf: its pending
 // frame; eatClick: when a
-// drag or pinch ended (the click that follows is eaten, wlgEatClick).
+// drag or pinch ended (the click that follows is eaten, wlgEatClick); soft:
+// a tap's render in progress (wlgMarkAt: its frame may come soft first,
+// wlgPaint).
 // opened: the globe has been drawn on screen this page view (its one
 // globe_open count sent). midAsked: 'mid' asked for and not failed; loWait:
 // 'lo' asked for by wlgShow and not landed. tw: a camera tween in progress
@@ -16008,7 +16021,7 @@ const _wlg = { ui: null, btns: null, uiPtr: null, box: null, stack: null, cv: nu
                ad: { ms: [], loMs: [], lockLo: false, fast: false, D: 0 }, pm: null, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, lastProj: null, lastView: null, zg: null, ahead: 0,
                raf: 0, spinT: null, spinCost: 0, spin: true, lastLon: null,
                drag: null, dragRaf: 0, opened: false, midAsked: false, loWait: false,
-               tw: null, gsc: 1, ptrs: new Map(), lock: null, touchUp: null, eatClick: 0, hov: null, hovRaf: 0 };
+               tw: null, gsc: 1, ptrs: new Map(), lock: null, touchUp: null, eatClick: 0, hov: null, hovRaf: 0, soft: false };
 function wlView() { return document.documentElement.getAttribute("data-wlv") === "globe" ? "globe" : "map"; }
 const wlgDpr = () => Math.min(window.devicePixelRatio || 1, VG_DPR_MAX);
 // The Wander List's map is in full screen (openMapFullscreen).
@@ -16117,19 +16130,20 @@ function wlgView(w, h) {
 // gesture's own (zoom) ends it (_wlg.zg).
 // Nothing while the box has no width (Map view, a hidden tab) or is out of
 // the page.
-function wlgPaint(moving, zoom) {
+function wlgPaint(moving, zoom, soft) {
   const box = _wlg.box, stack = _wlg.stack;
   if (!box || !_wlg.cv || !stack || !box.isConnected) return;
   const w = box.clientWidth, h = box.clientHeight;
   if (!w || !h) return;
   const view = wlgView(w, h), fs = wlgFs(), dpr0 = wlgDpr(), whole = view.r <= Math.min(w, h) / 2;
-  const big = wlgBig(w, h, dpr0), low = !!moving && (big || (!!zoom && wlgLowFits(w, h, dpr0))), dpr = low ? VG_ZOOM_DPR : dpr0;
+  const big = wlgBig(w, h, dpr0), quick = !moving && !!soft && big;
+  const low = quick || (!!moving && (big || (!!zoom && wlgLowFits(w, h, dpr0)))), dpr = low ? VG_ZOOM_DPR : dpr0;
   const D = vgD(view.r, dpr0);
   if (fs && !vgLayerNow("mid") && vgLevel(D, false, _wlg.ad, whole) === "mid") wlgWantMid();
   const t0 = performance.now();
   if (_wlg.pm) wlgPaced(t0);                // the last moving frame's cost ends where this paint starts, at the latest
   const layer = vgLayerNow(vgLevel(D, moving, _wlg.ad, whole)) || vgLayerNow("lo");
-  const cw = Math.round(w * dpr), ch = Math.round(h * dpr), cv = wlgMapCv(stack, low, !moving, w, h, dpr0);
+  const cw = Math.round(w * dpr), ch = Math.round(h * dpr), cv = wlgMapCv(stack, low, !moving && !quick, w, h, dpr0);
   if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
   const x = cv.getContext("2d");
   if (!x) return;
@@ -16174,7 +16188,7 @@ function wlgPaint(moving, zoom) {
       pm.id = setTimeout(() => { if (_wlg.pm === pm) wlgPaced(); }, 0);
     }
     _wlg.settle = setTimeout(wlgRest, VG_SETTLE_MS);
-  }
+  } else if (quick) _wlg.settle = setTimeout(wlgRest, VG_SETTLE_MS);
   const was = layer ? "globe" : "disc";
   if (box.getAttribute("data-drawn") !== was) box.setAttribute("data-drawn", was);
   if (_wlg.hov) wlgHoverSoon();             // the place under a still mouse may have changed
@@ -16539,6 +16553,7 @@ function wlgShow() {
   }
   if (_wlg.box.parentNode !== host) host.insertBefore(_wlg.box, host.firstChild);
   wlgName();
+  wlgFlatSet();
   if (!_wlg.startCtr && worldGeo) {
     _wlg.startCtr = wlgCentre([...(visited || [])], travelOrigin());
     if (!_wlg.ctr) _wlg.ctr = { lon: _wlg.startCtr.lon, lat: _wlg.startCtr.lat };
@@ -16546,7 +16561,7 @@ function wlgShow() {
   const m = wlgMarks(), sig = [...m].map(([k, c]) => k + (c === G_HL ? "+" : "*")).sort().join(",");
   const changed = sig !== _wlg.marksSig;
   _wlg.marks = m; _wlg.marksSig = sig;
-  if (changed || _wlg.lastProj == null) wlgPaint(!!_wlg.drag);
+  if (changed || _wlg.lastProj == null) wlgPaint(!!_wlg.drag, false, _wlg.soft);
   if (!vgLayerNow("lo") && !_wlg.loWait) {   // one repaint when it lands, however many renders asked meanwhile
     _wlg.loWait = true;
     vgLayer("lo").then(() => { _wlg.loWait = false; wlgPaint(false); }, () => { _wlg.loWait = false; });
@@ -16804,14 +16819,20 @@ function wlgAt(e) {
 // its dot) itself; anything else null, never marked: X-* (X-KAS, X-CYN,
 // X-SOL), -99, and the places the flat map has no shape for (American
 // Samoa, the Cocos Islands, Tokelau, ...).
+// wlgFlatSet: the codes the flat map draws, made once per worldGeo (wlgShow
+// makes it, so the first tap doesn't).
 let _wlgFlat = null;
+function wlgFlatSet() {
+  if (!worldGeo) return null;
+  if (!_wlgFlat || _wlgFlat.geo !== worldGeo) _wlgFlat = { geo: worldGeo, set: new Set(worldGeo.features.map((f) => f.properties.iso).concat("BQ")) };
+  return _wlgFlat.set;
+}
 function wlgFlatCode(code) {
   if (!code || code === "-99") return null;
   if (VG_UK.includes(code)) return "GB";
   for (const p in VG_FOLD) if (VG_FOLD[p].includes(code)) return p;
-  if (!worldGeo) return null;
-  if (!_wlgFlat || _wlgFlat.geo !== worldGeo) _wlgFlat = { geo: worldGeo, set: new Set(worldGeo.features.map((f) => f.properties.iso).concat("BQ")) };
-  return _wlgFlat.set.has(code) ? code : null;
+  const set = wlgFlatSet();
+  return set && set.has(code) ? code : null;
 }
 // A tap's place on the Wander List globe (X, Y: box px), as the flat map
 // would mark it (wlgFlatCode), or null. The frame on screen read back: its
@@ -16845,10 +16866,11 @@ function wlgHit(X, Y) {
 // pinch's last finger, not a page scroll); a mouse's on its click (wlgClick;
 // a drag's click is eaten first, wlgEatClick). The sea, and land the flat
 // map never marks, mark nothing and draw nothing. The view stays where it
-// is: the list's redraw repaints the globe sharp at once (wlgShow).
+// is: the list's redraw repaints the globe at once (wlgShow), sharp, or in
+// full screen over 2 MP soft first (wlgPaint's soft: B1-1c's speed gate).
 function wlgMarkAt(X, Y) {
   const iso = wlgHit(X, Y);
-  if (iso) wlTapMark(iso);
+  if (iso) { _wlg.soft = true; try { wlTapMark(iso); } finally { _wlg.soft = false; } }
   return iso;
 }
 // A click on the globe (bubble phase on #visitedMap): a mouse's marks. The
@@ -17156,7 +17178,7 @@ function setWlView(v) {
   try { if (v === "globe") localStorage.setItem("wg_wlview", "globe"); else localStorage.removeItem("wg_wlview"); } catch (e) {}
   wlgSync();
   if (_wlg.tw || _wlg.gest.s !== 1) wlgSnap();   // a tween or zoom gesture lands on its target (each view keeps its camera)
-  if (v === "globe") wlgShow(); else wlgLowDrop();
+  if (v === "globe") wlgShow(); else { wlgLowDrop(); if (_wlFlatDirty) renderVisited(); }
 }
 // Capture phase on #visitedMap, so it runs before attachMapZoom's handlers:
 // a press on the switch never starts a pan (once a continent chip has zoomed
@@ -17227,7 +17249,7 @@ function renderVisited() {
   // drawMap rewrites the map, the switch with it: note which of its buttons
   // has focus, for wlgAttach to give it back
   const wlFocus = wlgBtnOf(document.activeElement);
-  drawMap("visitedMap", wlMapLook, "Your travel map");
+  if (wlFlatDue()) drawMap("visitedMap", wlMapLook, "Your travel map");
   wlgAttach($("visitedMap"), wlFocus);
   // an active continent filter (click a % chip) narrows the country chips too
   const inFilter = (iso) => !contFilter || continentOf(iso) === contFilter;

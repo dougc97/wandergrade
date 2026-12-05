@@ -1173,7 +1173,7 @@ results.append(ok(fm == {"inline": [0, False, "lo"], "fs": [True, "lo"], "landed
                   "full screen asks for 'mid' once its globe reaches D 10 at rest (1280x800@2), even from a moving frame; landing "
                   "while that frame's rest redraw is due, the redraw draws it (no second sharp paint); inline 684x480@3 (D 10.8) "
                   "waits for a zoom-in %s" % (fm or J5f.get("error"))))
-wp5 = (re.search(r"^function wlgPaint\(moving(?:, zoom)?\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+wp5 = (re.search(r"^function wlgPaint\(moving(?:, zoom(?:, soft)?)?\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
 ws5 = (re.search(r"^function wlgShow\(\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
 sp5 = (re.search(r"^function wlgSpin\(now\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
 results.append(ok("vgPaintTiny(" in wp5 and 'tiny: "zoom"' in wp5 and "vgColorsFor(" in wp5 and "wlgDots(" not in wp5 and "globeDraw(" not in wp5
@@ -2083,6 +2083,29 @@ const stays = (k, fs) => { tapFresh(k, { lon: 5, lat: 45 }); mapFs = fs ? { host
   return { same: JSON.stringify(a) === JSON.stringify(b) && JSON.stringify(b) === JSON.stringify(c), a, paints: n.paints, newOps: ops !== ops0,
     whole: ops.some((o) => /^clearRect\(0,0,/.test(o)) && ops.some((o) => /^fill\(path\[ids=/.test(o)), frGreen: fr.FR || null, deGreen: fr.DE || null, mark: n.mark }; };
 T("stays", () => { const r = { k1: stays(1, false), k4: stays(4, false), fs1: stays(1, true) }; wlgPaint(false); return r; });
+// (8: speed) full screen over 2 MP (wlgBig): a tap's frame first at VG_ZOOM_DPR on the low canvas, at the rest level with
+// the rest frame's lines (not a moving frame's hairlines), the sharp frame VG_SETTLE_MS later; inline: sharp at once
+const lineSig = (ops) => vgPaths(ops).filter((p) => /^stroke/.test(p.op)).map((p) => { const s = vgStateAt(ops, p.i); return s.strokeStyle + "@" + s.lineWidth; }).join(";");
+const softTap = (fs) => { tapFresh(1, { lon: 5, lat: 45 }); mapFs = fs ? { host } : null; if (fs) { BOX.w = 1248; BOX.h = 732; } wlgPaint(false); vgRunTimers(300);
+  const q = where(2.5, 46.5), n = spyTap(() => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1]); });
+  const now = (x) => Object.assign({ cv: [_wlg.cv.width, _wlg.cv.height], low: !!_wlg.cvLow && _wlg.cv === _wlg.cvLow, lvl: _wlg.lvl, settle: !!_wlg.settle,
+    fr: fillsBy(_wlg.cv.ops).FR || null, de: fillsBy(_wlg.cv.ops).DE || null, lines: lineSig(_wlg.cv.ops) }, x || {});
+  const a = now({ paints: n.paints, mark: n.mark, soft: !!_wlg.soft }); vgRunTimers(VG_SETTLE_MS + 10);
+  const b = now({ lowOff: !_wlg.cvLow || /wlgoff/.test(_wlg.cvLow.className) });
+  mapFs = null; BOX.w = 684; BOX.h = 480; wlgPaint(false);
+  const sameLines = a.lines === b.lines && a.lines.length > 0; delete a.lines; delete b.lines; return { a, b, sameLines }; };
+T("tap_soft", () => ({ fs: softTap(true), inline: softTap(false) }));
+// (8: speed) in Globe view a render leaves the hidden flat map as drawn (no drawMap); Map view draws it again, as the
+// marks stand, once; a render in Map view always draws it; the first render draws it in either view
+T("flat_lazy", () => { const out = {}; tapFresh(); renderVisited(); const q = where(2.5, 46.5);
+  out.tap = spyCount("drawMap", () => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1]); }); out.marks = lists()[0].join();
+  let seen = null; const d0 = drawMap; drawMap = function () { seen = visited.has("FR"); return d0.apply(this, arguments); };
+  try { out.toMap = spyCount("drawMap", () => setWlView("map")); out.drewFR = seen;
+    out.mapRender = spyCount("drawMap", () => renderVisited());
+    out.again = spyCount("drawMap", () => { setWlView("globe"); setWlView("map"); });
+    setWlView("globe"); _wlFlatDrawn = false; out.first = spyCount("drawMap", () => renderVisited()); out.next = spyCount("drawMap", () => renderVisited());
+  } finally { drawMap = d0; setWlView("globe"); }
+  return out; });
 // no double-tap or double-click zoom (B1-1c): two quick taps (200 ms, 4 px) on France toggle it twice, as on the flat
 // map; so do two clicks (a dblclick, after them, has no listener); quick taps on neighbours mark each; k stays 1
 T("quick_taps", () => { const out = {}, k0 = () => [r6(_wlg.k), !!_wlg.tw];
@@ -2172,6 +2195,23 @@ results.append(ok(isinstance(sy, dict) and all(isinstance(sy.get(c), dict) and s
                   "the view stays put (k 1 'lo', k 4 'mid', full screen 1248x732 k 1 'mid'): centre, k, level, transform and data-drawn the same "
                   "after the tap and after its timers; one sharp paint in the tap's own task, a whole map (no blank frame), FR's "
                   "green gone and DE's kept %s" % sy))
+tsf = G1t("tap_soft")
+tsa, tsb = (tsf.get("fs") or {}).get("a") or {}, (tsf.get("fs") or {}).get("b") or {}
+tia, tib = (tsf.get("inline") or {}).get("a") or {}, (tsf.get("inline") or {}).get("b") or {}
+results.append(ok(tsa.get("cv") == [1560, 915] and tsa.get("low") is True and tsa.get("lvl") == "mid" and tsa.get("settle") is True and tsa.get("paints") == ["r"]
+                  and tsa.get("mark") == ["FR"] and tsa.get("fr") is None and tsa.get("de") == "rgb(10,125,40)" and tsa.get("soft") is False
+                  and tsb.get("cv") == [2496, 1464] and tsb.get("low") is False and tsb.get("lvl") == "mid" and tsb.get("settle") is False and tsb.get("lowOff") is True
+                  and tsb.get("fr") is None and tsb.get("de") == "rgb(10,125,40)" and (tsf.get("fs") or {}).get("sameLines") is True
+                  and tia.get("cv") == [1368, 960] and tia.get("low") is False and tia.get("settle") is False and tia.get("lvl") == "lo" and tia.get("fr") is None
+                  and tib.get("cv") == [1368, 960] and tib.get("settle") is False,
+                  "a tap's frame in full screen over 2 MP (1248x732@2): first at 1.25x on the low canvas (1560x915), 'mid' with the "
+                  "rest frame's lines, FR's green gone, DE's kept; VG_SETTLE_MS later the sharp frame (2496x1464), the low canvas "
+                  "off; inline (684x480@2) the tap's frame is sharp at once %s" % tsf))
+fl = G1t("flat_lazy")
+results.append(ok(fl == {"tap": 0, "marks": "DE,JP", "toMap": 1, "drewFR": False, "mapRender": 1, "again": 0, "first": 1, "next": 0},
+                  "in Globe view a tap's render leaves the hidden flat map as drawn (no drawMap); Map view draws it once, as the "
+                  "marks stand (FR off); a render in Map view always draws it; Map again with nothing changed draws nothing; "
+                  "the first render draws it, in Globe view too %s" % fl))
 qt = G1t("quick_taps")
 results.append(ok(qt == {"twice": ["FR", "FR", 1, False, "DE,FR,JP"], "clicks": ["FR", "FR", 1, False], "neighbours": ["FR", "ES", 1, False]},
                   "no double-tap or double-click zoom: two quick taps on France (200 ms, 4 px) toggle it twice; two clicks and the "
@@ -2210,6 +2250,10 @@ results.append(ok(ml == [{"fill": "#0a7d28", "cls": "been both", "title": "Franc
 rv1c = (re.search(r"^function renderVisited\(\).*?^\}", APP, re.M | re.S) or [""])[0]
 results.append(ok('drawMap("visitedMap", wlMapLook, "Your travel map");' in rv1c and "f.properties.name" not in rv1c,
                   "renderVisited draws the flat map with wlMapLook (its colour callback, moved out word for word; drawMap untouched)"))
+ws1c = (re.search(r"^function wlgShow\(\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+fc1c = (re.search(r"^function wlgFlatCode\(code\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+results.append(ok("wlgFlatSet();" in ws1c and "wlgFlatSet()" in fc1c and "new Set(" not in fc1c,
+                  "the flat map's code set (wlgFlatSet) is made when the globe is shown, not on the first tap"))
 results.append(ok(re.search(r"\.wlglobe\.wlghot \{ cursor: pointer; \}\n\.wlglobe\.wlgdragging \{ cursor: grabbing; \}", CSS),
                   "styles.css: .wlglobe.wlghot is the pointer cursor, just before the drag's grabbing (a drag wins)"))
 results.append(ok(G1t("errors1t") == [], "no timer or frame callback threw %s" % G1t("errors1t")))
@@ -2817,7 +2861,7 @@ results.append(ok(wc and 'fetch("/api/count", {' in wc and 'method: "POST"' in w
                   "errors swallowed"))
 pings = re.findall(r'\bwlCount\("([^"]*)"\)', APP)
 results.append(ok(sorted(pings) == ["globe_image", "globe_open"], "two pings in all of app.js, one per event %s" % pings))
-wp = (re.search(r"^function wlgPaint\(moving(?:, zoom)?\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+wp = (re.search(r"^function wlgPaint\(moving(?:, zoom(?:, soft)?)?\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
 results.append(ok(re.search(r'if \(!_wlg\.opened\) \{ _wlg\.opened = true; wlCount\("globe_open"\); \}', wp)
                   and "vgPaintMap(" in wp and wp.index("wlCount(") > wp.rindex("vgPaintMap(") and wp.index("wlCount(") > wp.rindex("VG_OCEAN"),
                   "globe_open: once per page view, at the globe's first visible paint (the switch or the remembered "
