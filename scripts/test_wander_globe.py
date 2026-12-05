@@ -1797,6 +1797,220 @@ results.append(ok(bvs.count('addEventListener("click", wlgEatClick, true)') == 1
 wa7 = (re.search(r"^function wlgAttach\(host, focusBtn\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
 results.append(ok("_wlg.ptrs" in wa7 and "setPointerCapture(" in wa7, "wlgAttach gives the box back every pointer of a gesture in progress"))
 
+# --- B1-1c: tap a country on the globe to mark it (1: the hit test) -------------------------
+# What it holds the code to (plan ROUND B1-1c, 2-3; Appendix B 22):
+#   * wlgHit(X, Y) (box px) reads the frame on screen back to [lon, lat]: lastView, under any zoom gesture's
+#     CSS transform (gest: screen = canvas x s + t), through globeInverse; off the disc, nothing;
+#   * the drawn layer's unit there (vgUnitAt: d3's spherical geoContains, the smallest polygon holding it; a lake
+#     is its country's, as on the flat map, which has no lakes), mapped to the flat map's code (wlgFlatCode): the
+#     UK's four nations GB, France's folded overseas regions FR, any world.geojson code (not -99) or BQ itself,
+#     anything else (X-KAS, X-CYN, X-SOL, -99, AS, CC, ...: places the flat map never marks) nothing;
+#   * real geometry: England, Scotland, Wales, Northern Ireland -> GB at k 1 ('lo') and k 4 ('mid'); French Guiana
+#     -> FR; Western Sahara EH, Morocco MA (and the Saharan coast strip world.geojson gives Morocco, MA on both);
+#     Antarctica AQ; the Siachen point (X-KAS's centre) the flat map's PK on 'lo' and nothing on 'mid'; the
+#     Atlantic nothing; where the coasts disagree the drawn one wins: Cardigan Bay GB on 'lo', sea on 'mid' at
+#     k 8; Mallorca and Skye nothing on 'lo' (110m has neither), ES and GB on 'mid'; San Marino SM (inside Italy
+#     on 'lo': the smaller polygon wins, as the flat map's later path does); Svalbard SJ; Lesotho LS;
+#   * the parity sweep: the deepest point of each flat-map feature's largest polygon (a 16 x 16 grid, geoContains-
+#     verified, farthest from its edges) hits what the flat map's topmost path there marks, at k 1 on 'lo' (every
+#     one) and at k 4 on 'mid' (every miss listed and justified: MID_OK);
+#   * tiny marked places (vgTinyDots, the dots vgPaintTiny draws, read back from the canvas): a tap on a dot's
+#     drawn radius (+ half its 1.2 px edge) is that place, the last drawn on top (a Been over a Want); else the
+#     land under it; else the nearest dot within its radius + 6 screen px (the gesture's scale counted); an
+#     unmarked tiny place has no dot, so the sea beside it marks nothing;
+#   * the hit test is quick: at most 0.5 ms a tap under jsc at 1x (the browser gate is 2 ms at 4x CPU).
+HELP1C = r"""
+// the frame drawn at k with [lon, lat] off-centre (the view's centre 6/k degrees east and 4/k north of it): what
+// a tap there hits, and the level drawn
+const hitLL = (p, k) => { fresh7(); _wlg.spin = false; wlgSpinGo(); _wlg.k = k;
+  _wlg.ctr = { lon: tgWrap(p[0] + 6 / k), lat: Math.max(-89, Math.min(89, p[1] + 4 / k)) }; wlgPaint(false);
+  const q = globeProject(p[0], p[1], _wlg.lastView); return [q[2] ? wlgHit(q[0], q[1]) : "hidden", _wlg.lvl]; };
+// the dots drawn on the map canvas, in drawing order: {x, y, rad} in CSS px and their colour
+const drawnDots = () => { const ops = _wlg.cv.ops, out = [];
+  ops.forEach((op, i) => { const r = ops.refs && ops.refs[i]; if (op !== "fill()" || !r || !r.path || r.path.geo || r.path.cmds.length !== 1) return;
+    const a = r.path.cmds[0]; if (a[0] === "arc" && a[3] <= 4) out.push({ x: a[1], y: a[2], rad: a[3], c: r.st.fillStyle }); });
+  return out; };
+// the deepest point of a polygon: a 16 x 16 grid over its outer ring's box, the contained point farthest from
+// its edges (longitude scaled by cos lat)
+const deepIn = (poly) => { let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const p of poly[0]) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+  const P = { type: "Polygon", coordinates: poly }, N = 16; let best = null, bd = -1;
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+    const p = [x0 + (x1 - x0) * (i + 0.5) / N, y0 + (y1 - y0) * (j + 0.5) / N];
+    if (!d3g.geoContains(P, p)) continue;
+    const c = Math.cos(p[1] * Math.PI / 180); let d = Infinity;
+    for (const ring of poly) for (let k = 0; k + 1 < ring.length; k++) {
+      const ax = (ring[k][0] - p[0]) * c, ay = ring[k][1] - p[1], bx = (ring[k + 1][0] - p[0]) * c, by = ring[k + 1][1] - p[1];
+      const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy, t = L2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L2)) : 0;
+      d = Math.min(d, Math.hypot(ax + t * dx, ay + t * dy)); }
+    if (d > bd) { bd = d; best = p; } }
+  return best ? [best, bd] : null; };
+// the polygon with the largest area (shoelace, longitude scaled by cos of its mean latitude)
+const biggest = (g) => { let best = null, ba = -1;
+  for (const poly of (g.type === "MultiPolygon" ? g.coordinates : [g.coordinates])) { const r = poly[0], n = r.length - 1; let a = 0, my = 0;
+    for (let i = 0; i < n; i++) { a += r[i][0] * r[i + 1][1] - r[i + 1][0] * r[i][1]; my += r[i][1]; }
+    a = Math.abs(a / 2) * Math.cos(my / Math.max(1, n) * Math.PI / 180); if (a > ba) { ba = a; best = poly; } }
+  return best; };
+// the flat map's mark at [lon, lat]: its topmost path there (the last world.geojson feature holding it); -99 none
+const flatAt = (p) => { let code = null; for (const f of worldGeo.features) if (f.geometry && d3g.geoContains(f, p)) code = f.properties.iso;
+  return code === "-99" ? null : code; };
+// a tap at [lon, lat] on the frame wlgPaint leaves at k on level lvl, set as it sets it (the view's centre off the point)
+const frameHit = (p, k, lvl) => { _wlg.k = k; _wlg.ctr = { lon: tgWrap(p[0] + 6 / k), lat: Math.max(-89, Math.min(89, p[1] + 4 / k)) };
+  _wlg.lastView = wlgView(BOX.w, BOX.h); _wlg.lvl = lvl; _wlg.gest = { s: 1, tx: 0, ty: 0 };
+  const q = globeProject(p[0], p[1], _wlg.lastView); return q[2] ? wlgHit(q[0], q[1]) : "hidden"; };
+"""
+DRV1C = r"""
+wlgShow(); drainMicrotasks(); fresh7();
+const NAMED = { england: [-1.5, 52.5], scotland: [-4, 57], wales: [-3.7, 52.3], nireland: [-6.7, 54.6], fguiana: [-53, 4],
+  wsahara: [-12.5, 23.8], wsahara2: [-10, 26.4], morocco: [-6, 32], saharacoast: [-15.5, 22.5], antarctica: [0, -80],
+  atlantic: [-30, 40], sanmarino: [12.46, 43.94], svalbard: [16, 78.5], lesotho: [28.2, -29.6] };
+T("named", () => { const o = {}; for (const n in NAMED) o[n] = [hitLL(NAMED[n], 1), hitLL(NAMED[n], 4)]; return o; });
+T("kashmir", () => { const c = L.mid.units.get("X-KAS").c; return { inKas: d3g.geoContains(L.mid.units.get("X-KAS").geo, c), flat: flatAt(c), lo: hitLL(c, 1), mid: hitLL(c, 4) }; });
+T("coast_k8", () => ({ cardigan: [hitLL([-4.4, 52.5], 1), hitLL([-4.4, 52.5], 8)], mallorca: [hitLL([2.95, 39.6], 1), hitLL([2.95, 39.6], 8)],
+  skye: [hitLL([-6.2, 57.3], 1), hitLL([-6.2, 57.3], 8)],
+  precond: [flatAt([-4.4, 52.5]), !!vgUnitAt(L.mid, [-4.4, 52.5]), flatAt([2.95, 39.6]), flatAt([-6.2, 57.3])] }));
+// a lake drawn on 'mid' (Lake Superior, Lake Victoria): the country under it, as the flat map marks there
+T("lakes", () => [[-87.5, 47.6], [33.3, -1.2]].map((p) => [flatAt(p), d3g.geoContains(L.mid.lakes, p), hitLL(p, 1)[0], hitLL(p, 4)[0]]));
+T("off_disc", () => { fresh7(); _wlg.k = 1; wlgPaint(false); const v = _wlg.lastView; return [wlgHit(v.cx + v.r + 2, v.cy), wlgHit(2, 2)]; });
+T("flat_code", () => ["GB-ENG", "GB-SCT", "GB-WLS", "GB-NIR", "GF", "GP", "MQ", "RE", "YT", "FR", "BQ", "EH", "SJ", "XK", "AQ",
+  "X-KAS", "X-CYN", "X-SOL", "-99", "AS", "CC", "CX", "HM", "IO", "TK", "PM", "WF", "BL", "MF", "NOT_SITE", "", null].map((c) => wlgFlatCode(c)));
+// a zoom gesture's CSS transform: Mallorca drawn at k 8, then scaled 1.25 about the box's far corner (only scaled, no
+// re-projection): a tap where it now shows is Spain; a tap at its unscaled place is the sea
+T("gesture", () => { const p = [2.95, 39.6]; fresh7(); _wlg.spin = false; _wlg.k = 8; _wlg.ctr = { lon: p[0], lat: p[1] }; wlgPaint(false);
+  const q = globeProject(p[0], p[1], _wlg.lastView), n0 = _wlg.lastProj; wlgGestureFrame(1.25, BOX.w, BOX.h); const g = _wlg.gest;
+  return [_wlg.lastProj === n0, g.s, wlgHit(q[0] * g.s + g.tx, q[1] * g.s + g.ty), wlgHit(q[0], q[1])]; });
+// Malta marked (a dot at k 2: 2 big r < 4), the box centred 1 degree east of it
+const maltaFrame = (k, been) => { fresh7(); _wlg.spin = false; visited = new Set(been ? ["MT"] : []); wishlist = new Set(); _wlg.marks = wlgMarks();
+  _wlg.k = k; _wlg.ctr = { lon: 15.4, lat: 35.9 }; wlgPaint(false); };
+T("tiny_malta", () => { maltaFrame(2, true); const v = _wlg.lastView, d = drawnDots(), u = vgLayerNow(_wlg.lvl).units.get("MT");
+  const m = d[0], east = (px) => wlgHit(m.x + px, m.y), out = { dots: d.length, lvl: _wlg.lvl, big: 2 * u.big * v.r < 4, rad: m && m.rad };
+  const at = globeProject(u.c[0], u.c[1], v); out.drawnAtC = !!m && Math.hypot(m.x - at[0], m.y - at[1]) < 1e-6;
+  out.centre = wlgHit(m.x, m.y); out.edge = east(m.rad + 0.5); out.slop = [east(m.rad + 5.9), east(m.rad + 6.2), east(-(m.rad + 5.9))];
+  const sic = globeProject(14.4, 37.2, v); out.sicily = [Math.hypot(sic[0] - m.x, sic[1] - m.y) < m.rad + 6, flatAt([14.4, 37.2]), wlgHit(sic[0], sic[1])];
+  // the same, under a zoom gesture's scale 2 about the box's centre: its radius and the 6 px slop on screen
+  const s = 2, tx = (1 - s) * v.cx, ty = (1 - s) * v.cy; _wlg.gest = { s, tx, ty }; const sx = m.x * s + tx, sy = m.y * s + ty;
+  out.scaled = [wlgHit(sx + s * m.rad + 5.8, sy), wlgHit(sx + s * m.rad + 6.3, sy)]; _wlg.gest = { s: 1, tx: 0, ty: 0 };
+  maltaFrame(2, false); out.unmarked = [drawnDots().length, wlgHit(m.x + m.rad + 3, m.y)];
+  maltaFrame(8, true); out.k8 = [drawnDots().length, hitLL(u.c, 8)[0]];
+  visited = new Set(["FR", "DE", "JP"]); _wlg.marks = wlgMarks(); return out; });
+// two overlapping dots (Grenada and St Vincent at k 1): the one drawn last (a Been over a Want) takes their overlap
+const caribFrame = (been, want) => { fresh7(); _wlg.spin = false; visited = new Set(been); wishlist = new Set(want); _wlg.marks = wlgMarks();
+  _wlg.k = 1; _wlg.ctr = { lon: -61.5, lat: 13 }; wlgPaint(false); };
+T("tiny_overlap", () => { const out = {};
+  for (const [name, been, want] of [["vcBeen", ["VC"], ["GD"]], ["gdBeen", ["GD"], ["VC"]]]) {
+    caribFrame(been, want); const d = drawnDots(), [a, b] = d, mid = [(a.x + b.x) / 2, (a.y + b.y) / 2];
+    const far = (p, q) => { const n = Math.hypot(p.x - q.x, p.y - q.y); return [p.x + (p.x - q.x) / n * 3, p.y + (p.y - q.y) / n * 3]; };
+    out[name] = { n: d.length, apart: Math.round(Math.hypot(a.x - b.x, a.y - b.y) * 100) / 100, last: d[1].c, mid: wlgHit(mid[0], mid[1]),
+      farA: wlgHit(...far(a, b)), farB: wlgHit(...far(b, a)) }; }
+  visited = new Set(["FR", "DE", "JP"]); wishlist = new Set(["PE"]); _wlg.marks = wlgMarks(); return out; });
+// Caribbean Netherlands (BQ: no shape on the flat map, a dot there once marked) marked: its 'mid' dot is BQ
+T("tiny_bq", () => { fresh7(); _wlg.spin = false; visited = new Set(["BQ"]); wishlist = new Set(); _wlg.marks = wlgMarks(); _wlg.k = 2;
+  const c = L.mid.units.get("BQ").c; _wlg.ctr = { lon: c[0] + 1, lat: c[1] }; wlgPaint(false); const d = drawnDots();
+  const r = [d.length, _wlg.lvl, d.length ? wlgHit(d[0].x, d[0].y) : null]; visited = new Set(["FR", "DE", "JP"]); _wlg.marks = wlgMarks(); return r; });
+// the parity sweep (frames set as wlgPaint sets them; no marks, so no dots)
+T("sweep", () => { _wlg.marks = new Map(); const out = { n: 0, none: [], lo: [], mid: [] };
+  for (const f of worldGeo.features) { const code = f.properties.iso; if (code === "-99" || !f.geometry) continue;
+    const dp = deepIn(biggest(f.geometry)); if (!dp) { out.none.push(code); continue; }
+    const p = dp[0], want = flatAt(p); out.n++;
+    const lo = frameHit(p, 1, "lo"), mid = frameHit(p, 4, "mid");
+    if (lo !== want) out.lo.push([code, want, lo, p.map((x) => +x.toFixed(3))]);
+    if (mid !== want) { const u = vgUnitAt(L.mid, p); out.mid.push([code, want, mid, u ? u.code : null, p.map((x) => +x.toFixed(3)), +dp[1].toFixed(3)]); } }
+  _wlg.marks = wlgMarks(); return out; });
+// ... and the other way: the deepest point of each 'mid' unit's largest polygon hits its country as the flat map
+// has it (the four nations GB, France's folded regions FR, a flat-map code itself), or nothing for land the flat
+// map never marks (X-*, and places it has no shape for)
+T("sweep_mid", () => { _wlg.marks = new Map(); const flat = new Set(worldGeo.features.map((f) => f.properties.iso).concat("BQ")), out = { n: 0, none: [], miss: [] };
+  const as = (c) => (/^GB-/.test(c) ? "GB" : ["GF", "GP", "MQ", "RE", "YT"].includes(c) ? "FR" : c !== "-99" && flat.has(c) ? c : null);
+  for (const u of L.mid.units.values()) { const dp = deepIn(biggest(u.geo.geometry)); if (!dp) { out.none.push(u.code); continue; }
+    out.n++; const got = frameHit(dp[0], 4, "mid"); if (got !== as(u.code)) out.miss.push([u.code, as(u.code), got, dp[0].map((x) => +x.toFixed(3))]); }
+  _wlg.marks = wlgMarks(); return out; });
+// speed: 200 taps over the disc at k 1 ('lo') and k 8 ('mid'), ms each (preciseTime: the harness's Date is its clock)
+T("speed", () => { const out = {};
+  for (const [k, ctr] of [[1, { lon: 10, lat: 45 }], [8, { lon: 10, lat: 50 }], [8, { lon: -100, lat: 55 }], [8, { lon: 90, lat: 60 }]]) {
+    fresh7(); _wlg.spin = false; _wlg.k = k; _wlg.ctr = ctr; wlgPaint(false); const v = _wlg.lastView, ts = []; let seed = 7;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let i = 0; i < 200; i++) { const X = rnd() * v.w, Y = rnd() * v.h, t = preciseTime(); wlgHit(X, Y); ts.push((preciseTime() - t) * 1000); }
+    ts.sort((a, b) => a - b); out["k" + k + "_" + ctr.lon] = [_wlg.lvl, +ts[100].toFixed(3), +ts[199].toFixed(3)]; }
+  return out; });
+T("errors1c", () => vgErrors.slice());
+"""
+# 'mid' misses of the parity sweep, each justified (the deepest point of the flat map's polygon falls where 'mid'
+# draws something else): filled in from the first run, see Appendix B 22
+MID_OK = {
+    # Brunei's 110m outline is one crude polygon; 50m draws its two parts with Malaysia's Limbang between them,
+    # where the 110m polygon's deepest point falls
+    "BN": "MY",
+    # specks whose 110m polygons sit a few km off the 50m coast (the point is under 0.05 deg from the 110m edge):
+    # 'mid' draws sea there; each island is the country's own on 'mid' (sweep_mid)
+    "KY": None, "VG": None, "KI": None, "TV": None,
+}
+J1c = jsc_json("{" + PRE5 + LAYERS5 + HELP5 + HELP7 + HELP1C + DRV1C + "}", SUBS5, timeout=400)
+results.append(ok("error" not in J1c and not [k for k, v in J1c.items() if isinstance(v, dict) and "error" in v],
+                  "B1-1c: jsc ran every hit-test case %s" % ({k: v for k, v in J1c.items() if isinstance(v, dict) and "error" in v} or J1c.get("error", ""))))
+G1c = lambda k: J1c.get(k) if J1c.get(k) is not None else {}
+nm = G1c("named")
+want_named = {"england": "GB", "scotland": "GB", "wales": "GB", "nireland": "GB", "fguiana": "FR", "wsahara": "EH", "wsahara2": "EH",
+              "morocco": "MA", "saharacoast": "MA", "antarctica": "AQ", "atlantic": None, "sanmarino": "SM", "svalbard": "SJ", "lesotho": "LS"}
+results.append(ok(isinstance(nm, dict) and all(nm.get(n) == [[c, "lo"], [c, "mid"]] for n, c in want_named.items()),
+                  "a tap on real geometry marks the flat map's code at k 1 ('lo') and k 4 ('mid'): England, Scotland, Wales, "
+                  "Northern Ireland GB; French Guiana FR; Western Sahara EH, Morocco and the coast strip world.geojson gives it "
+                  "MA; Antarctica AQ; the Atlantic nothing; San Marino SM (the smaller polygon inside Italy); Svalbard SJ; "
+                  "Lesotho LS %s" % {n: v for n, v in (nm or {}).items() if v != [[want_named.get(n), "lo"], [want_named.get(n), "mid"]]}))
+ks = G1c("kashmir")
+results.append(ok(ks == {"inKas": True, "flat": "PK", "lo": ["PK", "lo"], "mid": [None, "mid"]},
+                  "the Siachen point (X-KAS's centre on 'mid'): the flat map's PK on 'lo', nothing on 'mid' (X-* is never marked) %s" % ks))
+c8 = G1c("coast_k8")
+results.append(ok(c8 == {"cardigan": [["GB", "lo"], [None, "mid"]], "mallorca": [[None, "lo"], ["ES", "mid"]], "skye": [[None, "lo"], ["GB", "mid"]],
+                         "precond": ["GB", False, None, None]},
+                  "where the coasts disagree the drawn one wins: Cardigan Bay (110m land, 50m sea) GB at k 1, nothing at k 8; "
+                  "Mallorca and Skye (none on 110m) nothing at k 1, ES and GB at k 8 %s" % c8))
+lk = G1c("lakes")
+results.append(ok(isinstance(lk, list) and len(lk) == 2 and all(r[0] and r[1] is True and r[2] == r[0] and r[3] for r in lk),
+                  "a lake 'mid' draws (Lake Superior, Lake Victoria) is its country's, as the flat map marks there (it has no "
+                  "lakes): [flat, in a 'mid' lake, k 1, k 4] %s" % lk))
+results.append(ok(G1c("off_disc") == [None, None], "off the disc (beside it, a box corner) nothing %s" % G1c("off_disc")))
+fc = G1c("flat_code")
+results.append(ok(fc == ["GB", "GB", "GB", "GB", "FR", "FR", "FR", "FR", "FR", "FR", "BQ", "EH", "SJ", "XK", "AQ"] + [None] * 17,
+                  "wlgFlatCode: the four nations GB, France's folded regions FR, world.geojson's codes and BQ themselves, X-*, "
+                  "-99 and places the flat map has no shape for (AS CC CX HM IO TK PM WF BL MF) nothing %s" % fc))
+gs = G1c("gesture")
+results.append(ok(gs == [True, 1.25, "ES", None],
+                  "under a zoom gesture's CSS transform (scaled x1.25, not re-projected) a tap reads the frame as it shows: "
+                  "Mallorca where it now is ES, its unscaled place the sea %s" % gs))
+tm = G1c("tiny_malta")
+results.append(ok(isinstance(tm, dict) and tm.get("dots") == 1 and tm.get("big") is True and tm.get("rad") == 4 and tm.get("drawnAtC") is True
+                  and tm.get("centre") == "MT" and tm.get("edge") == "MT" and tm.get("slop") == ["MT", None, "MT"]
+                  and tm.get("sicily") == [True, "IT", "IT"] and tm.get("scaled") == ["MT", None]
+                  and tm.get("unmarked") == [0, None] and tm.get("k8") == [0, "MT"] and tm.get("lvl") == "mid",
+                  "a marked Malta at k 2 is a dot (radius 4) at its centre: its middle and edge are MT; the sea within radius "
+                  "+ 6 px is MT, past it nothing; Sicily within that reach is IT (land beats the reach); under a scale-2 "
+                  "gesture the reach is 6 screen px past the scaled dot; unmarked: no dot, the sea beside it nothing; at "
+                  "k 8 its shape, MT %s" % tm))
+to = G1c("tiny_overlap")
+results.append(ok(isinstance(to, dict) and (to.get("vcBeen") or {}).get("n") == 2 and (to.get("vcBeen") or {}).get("apart", 99) < 8
+                  and {k: v for k, v in (to.get("vcBeen") or {}).items() if k in ("last", "mid", "farA", "farB")} == {"last": "rgb(10,125,40)", "mid": "VC", "farA": "GD", "farB": "VC"}
+                  and {k: v for k, v in (to.get("gdBeen") or {}).items() if k in ("last", "mid", "farA", "farB")} == {"last": "rgb(10,125,40)", "mid": "GD", "farA": "VC", "farB": "GD"},
+                  "two overlapping dots (Grenada, St Vincent at k 1): their overlap is the one drawn last (the Been, over the "
+                  "Want); each one's far side is its own %s" % to))
+tb = G1c("tiny_bq")
+results.append(ok(tb == [1, "mid", "BQ"], "a marked Caribbean Netherlands (no flat-map shape, its dot there) is BQ on 'mid' %s" % tb))
+sw = G1c("sweep")
+mid_bad = [m for m in (sw.get("mid") or []) if m[0] not in MID_OK or MID_OK[m[0]] != m[2] or m[5] > (0.6 if m[0] == "BN" else 0.05)]
+results.append(ok(isinstance(sw, dict) and sw.get("n", 0) >= 220 and sw.get("none") == [] and sw.get("lo") == [] and not mid_bad,
+                  "the parity sweep: the deepest point of each of %s flat-map features (no feature without one: %s) hits the flat "
+                  "map's mark there on 'lo' at k 1 (misses %s) and on 'mid' at k 4 but for the justified MID_OK (%d; unexplained %s)"
+                  % (sw.get("n"), sw.get("none"), sw.get("lo"), len(sw.get("mid") or []), mid_bad)))
+swm = G1c("sweep_mid")
+results.append(ok(isinstance(swm, dict) and swm.get("n", 0) >= 240 and swm.get("none") == [] and swm.get("miss") == [],
+                  "drawn land always marks its country: the deepest point of each of %s 'mid' units hits its flat-map code "
+                  "(GB for the nations, FR for the folded regions) or, for land the flat map never marks, nothing (misses "
+                  "%s, none found %s)" % (swm.get("n"), swm.get("miss"), swm.get("none"))))
+sp1c = G1c("speed")
+results.append(ok(isinstance(sp1c, dict) and len(sp1c) == 4 and all(v[2] <= 0.5 for v in sp1c.values()),
+                  "the hit test is quick: [level, median, max] ms over 200 taps under jsc at 1x (<= 0.5; the browser gate is "
+                  "2 ms at 4x) %s" % sp1c))
+results.append(ok(G1c("errors1c") == [], "no timer or frame callback threw %s" % G1c("errors1c")))
+
 # --- Task 8: the share image with one or two globes ---------------------------------------
 dv = (re.search(r"^async function downloadVisitedImage\(.*?^\}", APP, re.M | re.S) or [""])[0]
 results.append(ok(re.search(r"const SHARE_GLOBE_SCALE = 2;", APP)

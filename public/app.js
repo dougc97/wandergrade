@@ -8553,6 +8553,42 @@ function vgPaintMap(ctx, view, layer, opts) {
   ctx.restore();
   return flats ? { drawn, culled, fast: true } : { drawn, culled };
 }
+// The "zoom" dots (vgPaintTiny) a view shows, in drawing order (the last on
+// top): {code, x, y (CSS px), rad, c}. The Wander List globe's tap reads
+// them here too (wlgHit), so it hits what is drawn.
+function vgTinyDots(view, layer, colors, highlight) {
+  const R = view.r, rad = Math.min(4, Math.max(2.5, R * 0.04)), cols = new Map(colors || []), out = [];
+  for (const code of vgCodesFor(layer, highlight)) cols.set(code, G_HL);
+  for (const [code, c] of cols) {
+    const u = layer.units.get(code);
+    if (!u || 2 * u.big * R >= 4) continue;
+    const q = globeProject(u.c[0], u.c[1], view);
+    if (q[2]) out.push({ code, x: q[0], y: q[1], rad, c });
+  }
+  return out;
+}
+// The unit a layer draws at p ([lon, lat]), or null over the sea: d3's
+// geoContains on the polygons whose caps can hold p (vgCap's v and a; a cap
+// of a quarter turn or more is always tried), smallest cap first, the first
+// that holds it winning: an enclave a layer draws over its surround with no
+// hole for it (San Marino, Vatican City, Monaco on 'lo') is the enclave's,
+// as on the 2D map, which lists them later, on top. A lake inside a country
+// is that country's (the 2D map has no lakes). The Wander List globe's tap
+// (wlgHit) asks it of the layer its frame drew.
+function vgUnitAt(layer, p) {
+  const d3 = window.d3g, q = vgVec(p), H = Math.PI / 2, cand = [];
+  if (!d3 || !layer) return null;
+  for (const u of layer.units.values()) {
+    for (let i = 0; i < u.caps.length; i++) {
+      const k = u.caps[i];
+      if (k.a < H && q[0] * k.v[0] + q[1] * k.v[1] + q[2] * k.v[2] < Math.cos(k.a) - 1e-9) continue;
+      cand.push({ a: k.a, u, i });
+    }
+  }
+  cand.sort((x, y) => x.a - y.a);
+  for (const c of cand) if (d3.geoContains({ type: "Polygon", coordinates: vgPolys(c.u.geo.geometry)[c.i] }, p)) return c.u;
+  return null;
+}
 // Places too small to see, drawn after the front decoration (or last on a
 // map canvas). "zoom" (the zoomable Wander List): a coloured unit whose
 // largest polygon is under 4 CSS px across (2 big r < 4) gets a dot in its
@@ -8574,14 +8610,7 @@ function vgPaintTiny(ctx, view, layer, opts) {
   ctx.save();
   ctx.setTransform(s, 0, 0, s, 0, 0);
   if (mode === "zoom") {
-    const rad = Math.min(4, Math.max(2.5, R * 0.04)), cols = new Map(opts.colors || []);
-    for (const code of vgCodesFor(layer, opts.highlight)) cols.set(code, G_HL);
-    for (const [code, c] of cols) {
-      const u = layer.units.get(code);
-      if (!u || 2 * u.big * R >= 4) continue;
-      const q = globeProject(u.c[0], u.c[1], view);
-      if (q[2]) dot(q, rad, c);
-    }
+    for (const d of vgTinyDots(view, layer, opts.colors, opts.highlight)) dot([d.x, d.y], d.rad, d.c);
   } else {
     const spans = placeSpans(), C = countryCentroids();
     for (const iso0 of opts.highlight || []) {
@@ -16751,6 +16780,47 @@ function wlgAt(e) {
   const b = _wlg.box, r = b.getBoundingClientRect();
   if (!e || typeof e.clientX !== "number" || typeof e.clientY !== "number") return [b.clientWidth / 2, b.clientHeight / 2];
   return [e.clientX - r.left, e.clientY - r.top];
+}
+// The flat map's code for a unit a globe layer draws (Appendix B 22): the
+// UK's four nations are the UK (the flat map has it whole: toggleMapMark's
+// whole-UK rule), France's folded overseas regions France (VG_FOLD: drawn
+// in its colour), a code the flat map draws (world.geojson's, but -99; BQ,
+// its dot) itself; anything else null, never marked: X-* (X-KAS, X-CYN,
+// X-SOL), -99, and the places the flat map has no shape for (American
+// Samoa, the Cocos Islands, Tokelau, ...).
+let _wlgFlat = null;
+function wlgFlatCode(code) {
+  if (!code || code === "-99") return null;
+  if (VG_UK.includes(code)) return "GB";
+  for (const p in VG_FOLD) if (VG_FOLD[p].includes(code)) return p;
+  if (!worldGeo) return null;
+  if (!_wlgFlat || _wlgFlat.geo !== worldGeo) _wlgFlat = { geo: worldGeo, set: new Set(worldGeo.features.map((f) => f.properties.iso).concat("BQ")) };
+  return _wlgFlat.set.has(code) ? code : null;
+}
+// A tap's place on the Wander List globe (X, Y: box px), as the flat map
+// would mark it (wlgFlatCode), or null. The frame on screen read back: its
+// view (lastView) under any zoom gesture's CSS transform (gest: screen =
+// canvas x s + t), on the level it drew (lvl). A marked tiny place's dot
+// first (vgTinyDots, as vgPaintTiny drew them: within its radius and half
+// its 1.2 px edge, the last drawn on top); else the unit drawn there
+// (vgUnitAt; the sea, and land the flat map never marks, nothing); else the
+// nearest dot within VG_TAP_SLOP screen px of its edge. An unmarked tiny
+// place has no dot: search finds it, as on the flat map.
+const VG_TAP_SLOP = 6;
+function wlgHit(X, Y) {
+  const v = _wlg.lastView, layer = _wlg.lvl ? vgLayerNow(_wlg.lvl) : null, g = _wlg.gest;
+  if (!v || !layer || !(g.s > 0)) return null;
+  const x = (X - g.tx) / g.s, y = (Y - g.ty) / g.s;
+  const dots = vgTinyDots(v, layer, vgColorsFor(layer, _wlg.marks || new Map()));
+  for (let i = dots.length - 1; i >= 0; i--) if (Math.hypot(x - dots[i].x, y - dots[i].y) <= dots[i].rad + 0.6) return wlgFlatCode(dots[i].code);
+  const p = globeInverse(x, y, v), u = p && vgUnitAt(layer, p), code = u && wlgFlatCode(u.code);
+  if (code) return code;
+  let best = null, bd = Infinity;
+  for (const d of dots) {
+    const e = Math.hypot(x - d.x, y - d.y) - d.rad;
+    if (e <= VG_TAP_SLOP / g.s && e < bd) { best = d; bd = e; }
+  }
+  return best ? wlgFlatCode(best.code) : null;
 }
 // Where ⌂ goes, and a chip turned off: the middle of your Been countries
 // now (as today's ⌂, recomputed at each press; startCtr stays where the
