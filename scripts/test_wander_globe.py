@@ -668,6 +668,28 @@ fresh(); T("gesture_settle", () => { wlgPaint(false); wlgGestureFrame(1.25, 100,
   const n = spyCount("vgPaintMap", () => vgRunTimers(150)); return a.concat([n, _wlg.stack.style.transform, _wlg.gest.s]); });
 fresh(); T("gesture_reproject", () => { wlgPaint(false); wlgGestureFrame(1.25, 100, 100); _wlg.lastProj -= 200; _wlg.k = 1.25;
   const n = spyCount("vgPaintMap", () => wlgGestureFrame(1.25, 100, 100)); return [n, _wlg.stack.style.transform, _wlg.gest.s, vgLastTimeout().ms]; });
+// B1-1b fixer: the 'lo' lock is the zoom's it was learned at. (a) 30 ms moving frames at k 1.3 (the whole globe's
+// never lock) lock 'lo' there; (b) at k 8 (D 57.6, past twice the lock's 9.4) cheap 12 ms frames draw 'mid', every
+// one, and the lock is gone; (c) a device slow at every zoom: the lock from k 1.3, then 40 ms frames at k 8: 'mid'
+// for 8 frames, then 'lo' again (locked at k 8's D)
+const lockRun = (k, js, n) => { _wlg.k = k; const lv = []; for (let i = 0; i < n; i++) { paintCost(js, () => wlgPaint(true)); lv.push(_wlg.lvl); vgRunTimers(50); } return lv; };
+fresh(); T("lock_zoom", () => { const out = {}, r2 = (x) => Math.round(x * 100) / 100;
+  lockRun(1.3, 30, 8); out.a = [_wlg.ad.lockLo, r2(_wlg.ad.D), lockRun(1.3, 30, 1)[0]];
+  out.b = [lockRun(8, 12, 10).join(","), _wlg.ad.lockLo, r2(_wlg.ad.D)];
+  _wlg.ad = newAd(); lockRun(1.3, 30, 8); const c0 = _wlg.ad.lockLo;
+  out.c = [c0, lockRun(8, 40, 10).join(","), _wlg.ad.lockLo, r2(_wlg.ad.D)];
+  return out; });
+// ... and the browser review's case: ＋ ＋ － － on a slow device (4x: 'lo' tween frames 28 ms, 5 of JS), then a ⌘-wheel
+// to k 8 and a drag there with frames of 12 ms: whatever the tweens locked, k 8's moving frames draw 'mid'
+fresh(); T("tween_then_k8", () => { _wlg.k = 1; wlgPaint(false); vgRunTimers(300);
+  const real = vgPaintMap; vgPaintMap = function () { vgClock.t += 5; return real.apply(this, arguments); };
+  let tweenLock = false;
+  try { for (const f of [1.6, 1.6, 1 / 1.6, 1 / 1.6]) { wlgZoomBy(f, 342, 240, true);
+      for (let i = 0; i < 80 && _wlg.tw; i++) { vgFrames(1, 2); vgClock.t += 23; vgRunTimers(0); tweenLock = tweenLock || _wlg.ad.lockLo; } vgRunTimers(200); } }
+  finally { vgPaintMap = real; }
+  for (let i = 0; i < 10; i++) { wlgZoomBy(1.25, 342, 240, false); vgRunTimers(16); }
+  vgRunTimers(300); const k = _wlg.k;
+  return [tweenLock, Math.round(k * 100) / 100, lockRun(8, 12, 10).join(",")]; });
 fresh(); T("no_specks", () => spyCount("wlgDots", () => wlgPaint(false)));
 fresh(); T("tiny_dot", () => { wishlist = new Set(["TO"]); return [tongaDot(1), tongaDot(8)]; });
 fresh(); T("mem", () => [[684,480,2,1],[684,480,2,4],[684,480,2,8],[360,360,3,1],[1280,800,2,1]].map(([w, h, d, k]) => canvasPx(wlgSurface(w, h, d, k)) / (w * h * d * d)));
@@ -808,6 +830,16 @@ results.append(ok(gs == [True, 150, 1, "", 1], "a gesture frame schedules the re
 gr = G5("gesture_reproject")
 results.append(ok(gr == [1, "", 1, 150], "200 ms after the last projection a gesture frame re-projects (moving) instead, the transform "
                   "reset %s" % gr))
+lz = G5("lock_zoom") or {}
+results.append(ok(lz == {"a": [True, 9.37, "lo"], "b": [",".join(["mid"] * 10), False, 57.64],
+                         "c": [True, ",".join(["mid"] * 8 + ["lo"] * 2), True, 57.64]},
+                  "B1-1b: the 'lo' lock is its zoom's: (a) 30 ms frames at k 1.3 lock 'lo' there (D 9.37); (b) at k 8 (D 57.6, "
+                  "past twice that) 12 ms frames all draw 'mid' and the lock is gone; (c) a device slow at every zoom draws 'mid' "
+                  "8 frames at k 8, then 'lo' (locked again at its D) %s" % lz))
+tk8 = G5("tween_then_k8")
+results.append(ok(isinstance(tk8, list) and len(tk8) == 3 and tk8[1] == 8 and tk8[2] == ",".join(["mid"] * 10),
+                  "B1-1b: ＋ ＋ － － on a slow device (28 ms 'lo' tween frames; locked: %s), then a wheel to k 8 and a drag of "
+                  "12 ms frames: every moving frame at k 8 draws 'mid' %s" % (tk8[0] if isinstance(tk8, list) and tk8 else None, tk8)))
 results.append(ok(G5("no_specks") == 0, "the live globe never draws wlgDots' archipelago specks %s" % G5("no_specks")))
 results.append(ok(G5("tiny_dot") == [1, 0], "Tonga (Want) a dot at k 1, its own shape at k 8 %s" % G5("tiny_dot")))
 mm = G5("mem")

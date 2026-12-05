@@ -27,7 +27,9 @@
 //             at VP_CPU with 'mid' in and the pacing fresh, every moving frame flushed: {moving, levels, med, p90, max,
 //             midMax, ad}; gate p90 <= 33 ms and no 'mid' frame over 33 ms (a slow device is never taken for a fast one:
 //             its zoom-out frames stay 'lo'). lockLo is on file, no gate: 4x 'lo' tween frames past 25 ms latch it, as
-//             vgPace means them to
+//             vgPace means them to. Then (B1-1b) ten ⌘-wheel notches (CDP ctrl+wheel, deltaY -100) to k 8 and, the pacing
+//             kept, 30 moving frames there as in wander: {then8: {k, levels, p90}}; gate: every one 'mid' (a lock the tweens
+//             learned is not k 8's) and p90 <= 33 ms
 //   zoom      G2: a 2 s ⌘-wheel burst (CDP ctrl+wheel, 16 ms apart, deltaY VP_DY, -4: x1.02 an event, so k is still under
 //             8 when it ends; +4: /1.02, down to k 1) at the box's centre once the page has wlgWheel (B1 Task 6); before that, the same burst
 //             driven through wlgGestureFrame (k x1.05 a frame, the wheel path's own calls). Each frame that changed k
@@ -174,7 +176,7 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
     gate(res.n === 30 && res.p90 <= 33, `G1 wander: ${head.box}@${setup.dpr} k ${K}${FS ? ' full screen' : ''}: p90 ${res.p90} ms over ${res.n} moving frames at ${CPU}x (<= 33; levels ${res.levels})`);
   } else if (KASE === 'zoomtween') {
     // ＋ ＋ － － through the buttons (wlgZoomBtn), every paint flushed (its raster forced) and timed
-    await evaluate(`(function(){ const R = window.__zt = []; const p0 = window.wlgPaint;
+    await evaluate(`(function(){ const R = window.__zt = []; const p0 = window.__zp0 = window.wlgPaint;
       window.wlgPaint = function (m) { const t = performance.now(), r = p0.apply(this, arguments); ${flush} R.push([m ? 1 : 0, _wlg.lvl, performance.now() - t]); return r; };
       _wlg.ad = { ms: [], loMs: [], lockLo: false, fast: false }; return 1; })()`);
     const steps = [];
@@ -186,10 +188,28 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
     await send('Emulation.setCPUThrottlingRate', { rate: 1 });
     const P = (await evaluate(`window.__zt`)) || [], mv = P.filter((x) => x[0]), ms = mv.map((x) => x[2]);
     const ad = await evaluate(`(function(){ const a = _wlg.ad; return { fast: a.fast, lockLo: a.lockLo, ms: a.ms.map((x) => +x.toFixed(1)), loMs: a.loMs.map((x) => +x.toFixed(1)) }; })()`);
+    // then the wheel to k 8 (the pacing kept) and a drag there
+    await send('Emulation.setCPUThrottlingRate', { rate: CPU });
+    const g8 = await evaluate(`(function(){ const r = _wlg.box.getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; })()`);
+    for (let i = 0; i < 10; i++) { await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: g8[0], y: g8[1], deltaX: 0, deltaY: -100, modifiers: 2 }); await sleep(120); }
+    await sleep(700);
+    const t8 = await evaluate(`(async function(){ window.wlgPaint = window.__zp0 || window.wlgPaint; const ts = [], lv = [], k = _wlg.k, lock0 = _wlg.ad.lockLo;
+      for (let i = 0; i < 32; i++) {
+        await new Promise((res) => requestAnimationFrame(res));
+        _wlg.ctr.lon += 0.15; _wlg.ctr.lat = Math.max(-60, Math.min(60, _wlg.ctr.lat + 0.05));
+        const t = performance.now(); wlgPaint(true); ${flush} const dt = performance.now() - t;
+        if (i >= 2) { ts.push(dt); lv.push(_wlg.lvl); }
+      }
+      await new Promise((res) => setTimeout(res, 0));
+      return { k: +k.toFixed(3), lock0, lockLo: _wlg.ad.lockLo, ts, lv }; })()`);
+    await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    const then8 = t8 && !t8.EXC ? { k: t8.k, lockBefore: t8.lock0, lockLo: t8.lockLo, levels: [...new Set(t8.lv)], nMid: t8.lv.filter((x) => x === 'mid').length, n: t8.ts.length,
+      med: r1(p(t8.ts, 0.5)), p90: r1(p(t8.ts, 0.9)) } : { error: JSON.stringify(t8) };
     const res = { case: 'zoomtween', ...head, cpu: CPU, moving: mv.length, levels: [...new Set(mv.map((x) => x[1]))], nMid: mv.filter((x) => x[1] === 'mid').length,
-      med: r1(p(ms, 0.5)), p90: r1(p(ms, 0.9)), max: r1(ms.length ? Math.max(...ms) : 0), midMax: r1(Math.max(0, ...mv.filter((x) => x[1] === 'mid').map((x) => x[2]))), steps, ad };
+      med: r1(p(ms, 0.5)), p90: r1(p(ms, 0.9)), max: r1(ms.length ? Math.max(...ms) : 0), midMax: r1(Math.max(0, ...mv.filter((x) => x[1] === 'mid').map((x) => x[2]))), steps, ad, then8 };
     out(res);
     gate(mv.length >= 20 && res.p90 <= 33 && res.midMax <= 33, `G1 zoomtween: ${head.box}@${setup.dpr}${FS ? ' full screen' : ''} ＋ ＋ － － from k ${K} at ${CPU}x: tween frames p90 ${res.p90} ms (<= 33) over ${res.moving}, levels ${res.levels} (${res.nMid} 'mid', at most ${res.midMax} ms: <= 33), lockLo ${ad && ad.lockLo}`);
+    gate(then8.n === 30 && then8.k === 8 && then8.nMid === 30 && then8.p90 <= 33, `G1 zoomtween then k 8: a ⌘-wheel to k ${then8.k} and 30 moving frames there: ${then8.nMid} 'mid' (all 30), p90 ${then8.p90} ms (<= 33); lockLo before ${then8.lockBefore}, after ${then8.lockLo}`);
   } else if (KASE === 'rest') {
     const r = await evaluate(`(function(){ const ts = [];
       for (let i = 0; i < 6; i++) { _wlg.ctr.lon += 3; const t = performance.now(); wlgPaint(false); ${flush} if (i) ts.push(performance.now() - t); }

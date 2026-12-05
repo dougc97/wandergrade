@@ -8715,29 +8715,40 @@ function canvasPx(sf) {
 // Level of detail. D = device px per degree. At rest: 'lo' under 10,
 // 'mid' from 10 (a coastline looks smooth at segments of about 5 device px).
 // Moving: 'lo' unless D >= 55 (about k 7, where 'mid' is culled enough);
-// for the rest of the visit 'lo' once the median of the last 8 moving
-// frames is over 25 ms (ad.lockLo); the rest level while 'lo' moving frames
+// 'lo' at about this zoom once the median of the last 8 moving frames here
+// is over 25 ms (ad.lockLo); the rest level while 'lo' moving frames
 // run under 6 ms (ad.fast), but never 'mid' on a moving whole globe.
-// ad = {ms: number[], loMs: number[], lockLo, fast}. A frame paced with lock
+// ad = {ms: number[], loMs: number[], lockLo, fast, D}. A frame paced with lock
 // false (a whole globe's: no level choice for it to make) counts toward
 // fast but never toward the lock, so slow whole-globe frames never keep a
 // zoomed-in globe's moving frames off 'mid' where it is the cheaper level.
 // While fast, a moving frame above 'lo' slower than 16 ms ends it (vgPace).
+// The lock is the zoom's it was learned at (B1-1b): ad.D is the D of the
+// first frame its window counted; a frame at twice or half that D, or
+// further (vgFar), starts the window again (vgPace), and a lock from there
+// is not this zoom's (vgLevel), so it is learned afresh from the next 8
+// moving frames. A slow device's 'lo' frames near k 2 (25-30 ms at 4x
+// CPU, a ＋＋－－) once kept k 8's moving frames 'lo' for the visit, where
+// 'mid' costs 12 ms; a device slow at every zoom locks again 8 frames
+// later. Paced with no D, the lock holds at every zoom. fast stays the
+// page's (its own rule ends it).
 function vgD(r, dpr) { return r * G_RAD * dpr; }
+const vgFar = (ad, D) => ad.D > 0 && D > 0 && (D >= 2 * ad.D || D <= ad.D / 2);
 function vgLevel(D, moving, ad, whole) {
   const rest = D >= 10 ? "mid" : "lo";
   if (!moving) return rest;
-  if (ad.lockLo) return "lo";
+  if (ad.lockLo && !vgFar(ad, D)) return "lo";
   if (D >= 55) return "mid";
   if (ad.fast && !whole) return rest;
   return "lo";
 }
-function vgPace(ad, ms, level, lock = true) {
+function vgPace(ad, ms, level, lock = true, D = 0) {
   const med = (a) => { const b = a.slice().sort((p, q) => p - q); return (b[3] + b[4]) / 2; };
+  if (vgFar(ad, D)) { ad.ms.length = 0; ad.lockLo = false; ad.D = 0; }
   // "fast" proved wrong: a moving frame above 'lo' that took over a 60 Hz frame ends it (its 'lo' record starts
   // again), and that frame counts toward nothing, so one wrong guess never latches the lock
   if (ad.fast && level !== "lo" && ms > 16) { ad.fast = false; ad.loMs.length = 0; return; }
-  if (lock) { ad.ms.push(ms); if (ad.ms.length > 8) ad.ms.shift(); }
+  if (lock) { if (!(ad.D > 0) && D > 0) ad.D = D; ad.ms.push(ms); if (ad.ms.length > 8) ad.ms.shift(); }
   if (level === "lo") { ad.loMs.push(ms); if (ad.loMs.length > 8) ad.loMs.shift(); }
   if (ad.ms.length === 8 && med(ad.ms) > 25) ad.lockLo = true;
   if (ad.loMs.length === 8 && med(ad.loMs) < 6) ad.fast = true;
@@ -15926,7 +15937,7 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_FPS = 30;
 // scale last seen (wlgGesture).
 const _wlg = { ui: null, btns: null, uiPtr: null, box: null, stack: null, cv: null, cvMain: null, cvLow: null, lowT: 0, back: null, front: null, decV: null,
                ro: null, io: null, vis: false, ctr: null, startCtr: null, k: 1, marks: null, marksSig: null, lvl: null,
-               ad: { ms: [], loMs: [], lockLo: false, fast: false }, pm: null, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, lastProj: null,
+               ad: { ms: [], loMs: [], lockLo: false, fast: false, D: 0 }, pm: null, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, lastProj: null,
                raf: 0, spinT: null, spinCost: 0, spin: true, lastLon: null,
                drag: null, dragRaf: 0, opened: false, midAsked: false, loWait: false,
                tw: null, gsc: 1, ptrs: new Map(), lock: null, lastTap: null, touchUp: null, eatClick: 0 };
@@ -16043,7 +16054,7 @@ function wlgPaint(moving) {
   if (fs && !vgLayerNow("mid") && vgLevel(vgD(view.r, dpr0), false, _wlg.ad, whole) === "mid") wlgWantMid();
   const t0 = performance.now();
   if (_wlg.pm) wlgPaced(t0);                // the last moving frame's cost ends where this paint starts, at the latest
-  const layer = vgLayerNow(vgLevel(vgD(view.r, dpr), moving, _wlg.ad, whole)) || vgLayerNow("lo");
+  const D = vgD(view.r, dpr), layer = vgLayerNow(vgLevel(D, moving, _wlg.ad, whole)) || vgLayerNow("lo");
   const cw = Math.round(w * dpr), ch = Math.round(h * dpr), cv = wlgMapCv(stack, moving && big, big);
   if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
   const x = cv.getContext("2d");
@@ -16083,7 +16094,7 @@ function wlgPaint(moving) {
     // frames (it paces itself) never count; a whole globe's never lock 'lo'
     // (vgPace: they have no level to choose).
     if (layer && !_wlg.spin) {
-      const pm = _wlg.pm = { t0, lvl: layer.name, lock: !whole, ad: _wlg.ad, id: 0 };
+      const pm = _wlg.pm = { t0, lvl: layer.name, lock: !whole, D, ad: _wlg.ad, id: 0 };
       pm.id = setTimeout(() => { if (_wlg.pm === pm) wlgPaced(); }, 0);
     }
     _wlg.settle = setTimeout(wlgRest, VG_SETTLE_MS);
@@ -16169,7 +16180,7 @@ function wlgPaced(end) {
   if (!m) return;
   _wlg.pm = null;
   clearTimeout(m.id);
-  if (m.ad === _wlg.ad) vgPace(m.ad, (typeof end === "number" ? end : performance.now()) - m.t0, m.lvl, m.lock);
+  if (m.ad === _wlg.ad) vgPace(m.ad, (typeof end === "number" ? end : performance.now()) - m.t0, m.lvl, m.lock, m.D);
 }
 // The decoration round this view (vgDecor slot "wlg", in the stack round the
 // map canvas, at its rect: inline left/top/width/height, CSS px). Built at

@@ -259,6 +259,19 @@ T("pace_unfast", () => { const b = newAd(); for (let i = 0; i < 8; i++) vgPace(b
   const c = newAd(); for (let i = 0; i < 8; i++) vgPace(c, 4, "lo"); vgPace(c, 12, "mid"); a.push(c.fast, c.ms[7]); return a; });
 T("pace_keeps8", () => { const a = newAd(); for (let i = 0; i < 20; i++) vgPace(a, i, i % 2 ? "lo" : "mid"); return [a.ms.length, a.loMs.length, a.ms[7], a.loMs[7]]; });
 T("vgd", () => [vgD(206.4, 2), vgD(1651.2, 2)].map((x) => Math.round(x * 100) / 100));
+// B1-1b fixer: the lock is the zoom's it was learned at (ad.D, the first counted frame's D). 8 x 30 ms at D 7.2 (k 1)
+// lock 'lo' there and within twice and half that D; at D 57.6 (k 8) the lock is not this zoom's: 'mid', and the first
+// frame paced there restarts the window (lock off, D 57.6); cheap frames there stay 'mid'. A device slow at every zoom:
+// 'mid' 8 frames at D 57.6, then 'lo' (locked at its D). Paced with no D (the plan's tests), a lock holds everywhere.
+T("pace_zoom", () => { const a = newAd(); for (let i = 0; i < 8; i++) vgPace(a, 30, "lo", true, 7.2);
+  const out = [a.lockLo, a.D, vgLevel(7.2, true, a, false), vgLevel(14.3, true, a, false), vgLevel(57.6, true, a, false), vgLevel(3.7, true, a, false)];
+  vgPace(a, 12, "mid", true, 57.6); out.push(a.lockLo, a.ms.length, a.D);
+  for (let i = 0; i < 7; i++) vgPace(a, 12, vgLevel(57.6, true, a, false), true, 57.6); out.push(a.lockLo, vgLevel(57.6, true, a, false));
+  const b = newAd(); for (let i = 0; i < 8; i++) vgPace(b, 30, "lo", true, 7.2); const lv = [];
+  for (let i = 0; i < 9; i++) { const l = vgLevel(57.6, true, b, false); lv.push(l); vgPace(b, 40, l, true, 57.6); }
+  out.push(lv.join(","), b.lockLo, b.D);
+  const c = newAd(); for (let i = 0; i < 8; i++) vgPace(c, 30, "lo"); out.push(c.lockLo, vgLevel(57.6, true, c, false));
+  return out; });
 // B1 Task 5: thin lines join bevelled (borders, graticule; the highlight's outline stays round); opts.precision
 // reaches d3's projection (resampling, CSS px): at 1 the Natural Earth layers draw the same paths as at d3's
 // default 0.71 (their segments are short), only fewer segments are tested for resampling
@@ -418,6 +431,11 @@ ok(r.get("pace_keeps8") == [8, 8, 19, 19], "vgPace keeps the last 8 frames, 'lo'
 ok(r.get("pace_whole") == [0, 8, False],
    "B1 fixer: frames of the whole globe (lock false) never lock 'lo' for a zoom-in (they still count as 'lo' frames) (%s)" % r.get("pace_whole"))
 ok(r.get("vgd") == [7.2, 57.64], "vgD = r pi/180 dpr (%s)" % r.get("vgd"))
+ok(r.get("pace_zoom") == [True, 7.2, "lo", "lo", "mid", "lo", False, 1, 57.6, False, "mid",
+                          ",".join(["mid"] * 8 + ["lo"]), True, 57.6, True, "lo"],
+   "B1-1b: the 'lo' lock belongs to the zoom it was learned at (D 7.2: 'lo' there and within 2x; at D 57.6 'mid', its "
+   "first frame restarting the window); a device slow at every zoom locks again after 8 frames there; with no D a lock "
+   "holds at every zoom (%s)" % r.get("pace_zoom"))
 fp = r.get("fast_parity")
 ok(fp == [[True, True, True]] * 3, "the fast path: at k 1 the land fill is d3's clipping path ring for ring ('lo' twice, 'mid'), fast: true (%s)" % fp)
 ok(r.get("joins") == [["lineJoin=bevel", "lineJoin=bevel"], ["lineJoin=bevel", "lineJoin=round", "lineJoin=bevel"]],
