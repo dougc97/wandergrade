@@ -15893,6 +15893,22 @@ function toggleMapMark(iso) {
   for (const k of ["GB", "GB-ENG", "GB-SCT", "GB-WLS"]) on.delete(k);
   if (on === visited) saveVisited(); else saveWishlist();
 }
+// The Wander List map's look for a place (drawMap's colour callback, from
+// renderVisited): its fill, class and hover title by your marks. The globe's
+// hover title is this title too (wlgHoverSet).
+function wlMapLook(f) {
+  const iso = f.properties.iso, par = f.properties.sub;
+  // England, Scotland or Wales paint the UK; so does the whole-UK mark
+  const been = markedIn(visited, iso, par);
+  const want = markedIn(wishlist, iso, par);
+  if (been && want)
+    return { fill: VISITED_COLOR, cls: "been both",
+             title: f.properties.name + " — been ✓ and want to go again ★" };
+  if (been) return { fill: VISITED_COLOR, cls: "been", title: f.properties.name + " — been ✓ (click to remove)" };
+  if (want) return { fill: WISH_COLOR, cls: "want", title: f.properties.name + " — want to go ★ (click to remove)" };
+  return { fill: "#e0e4e8",
+    title: f.properties.name + " — click to mark " + (visitMode === "visited" ? "been" : "want to go") };
+}
 // A mark from the Wander List's map or its globe (wlgMarkAt): toggled in the
 // active list, the list drawn again. On phones the "Save this map" line above
 // the map (styles.css .vsave) comes with the first mark and goes with the
@@ -15942,7 +15958,7 @@ function wlTapMark(iso) {
 // the whole map (the globe re-sizes with it, k and rotation kept). Its
 // presses, wheels, pinches and buttons never reach the flat map's zoom. A
 // tap or a click marks the country under it, as the flat map's does
-// (wlgMarkAt, B1-1c); nothing has a hover title.
+// (wlgMarkAt, B1-1c); a mouse over it gets the flat map's title (wlgHover).
 // Zoom: k from 1 to the 2D map's 8x.
 const WLG_K_MAX = 8;
 // The idle spin: 6°/s westward, a frame at most WLG_SPIN_FPS times a second (battery).
@@ -15978,7 +15994,9 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_FPS = 30;
 // distance, mx, my: their midpoint, moved}; dragRaf:
 // its next paint; lock: a finger's direction on a whole globe on the page
 // (vgDirLock: null, "turn" or "page"); touchUp: when a finger last lifted
-// (the click a touch screen sends after a tap is the tap's: wlgClick); eatClick: when a
+// (the click a touch screen sends after a tap is the tap's: wlgClick); hov: a
+// hovering mouse's last box px (wlgHover; null: none), hovRaf: its pending
+// frame; eatClick: when a
 // drag or pinch ended (the click that follows is eaten, wlgEatClick).
 // opened: the globe has been drawn on screen this page view (its one
 // globe_open count sent). midAsked: 'mid' asked for and not failed; loWait:
@@ -15990,7 +16008,7 @@ const _wlg = { ui: null, btns: null, uiPtr: null, box: null, stack: null, cv: nu
                ad: { ms: [], loMs: [], lockLo: false, fast: false, D: 0 }, pm: null, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, lastProj: null, lastView: null, zg: null, ahead: 0,
                raf: 0, spinT: null, spinCost: 0, spin: true, lastLon: null,
                drag: null, dragRaf: 0, opened: false, midAsked: false, loWait: false,
-               tw: null, gsc: 1, ptrs: new Map(), lock: null, touchUp: null, eatClick: 0 };
+               tw: null, gsc: 1, ptrs: new Map(), lock: null, touchUp: null, eatClick: 0, hov: null, hovRaf: 0 };
 function wlView() { return document.documentElement.getAttribute("data-wlv") === "globe" ? "globe" : "map"; }
 const wlgDpr = () => Math.min(window.devicePixelRatio || 1, VG_DPR_MAX);
 // The Wander List's map is in full screen (openMapFullscreen).
@@ -16159,6 +16177,7 @@ function wlgPaint(moving, zoom) {
   }
   const was = layer ? "globe" : "disc";
   if (box.getAttribute("data-drawn") !== was) box.setAttribute("data-drawn", was);
+  if (_wlg.hov) wlgHoverSoon();             // the place under a still mouse may have changed
   // the first globe on screen this page view (by the switch or the remembered
   // choice; a build behind another tab has no width and waits for its paint)
   if (!_wlg.opened) { _wlg.opened = true; wlCount("globe_open"); }
@@ -16504,6 +16523,8 @@ function wlgShow() {
     box.appendChild(stack);
     _wlg.box = box; _wlg.stack = stack; _wlg.cv = _wlg.cvMain = cv;
     box.addEventListener("touchmove", wlgTouchMove, { passive: false });
+    box.addEventListener("pointermove", wlgHover);
+    box.addEventListener("pointerleave", wlgHover);
     _wlg.vis = !window.IntersectionObserver;
     if (window.ResizeObserver) {
       // a new size (⛶ in or out, a rotated phone) lands a tween or a zoom gesture on its target, sharp at the new size
@@ -16842,6 +16863,37 @@ function wlgClick(e) {
       || (!e.pointerType && _wlg.touchUp != null && performance.now() - _wlg.touchUp < 800)) return;
   const p = wlgAt(e);
   wlgMarkAt(p[0], p[1]);
+  _wlg.hov = p;
+  wlgHoverSet(p);                           // the title says what the click did
+}
+// Desktop hover (B1-1c): over land a click would mark, a mouse that isn't
+// dragging gets the pointer cursor (.wlghot) and the flat map's title for
+// that place (wlMapLook: "France — click to mark been", "… — been ✓ (click
+// to remove)"); over the sea or land the flat map never marks, the drag
+// cursor and no title. At most one hit test an animation frame: the last
+// position (hov) read after the frame, and again after each frame the globe
+// paints under a still mouse (the spin). Never during a drag (off at its
+// first move with a button down) or for a finger or a pen.
+function wlgHover(e) {
+  if (e.pointerType !== "mouse") return;
+  if (e.type === "pointerleave" || e.buttons || _wlg.drag) { _wlg.hov = null; wlgHoverSet(null); return; }
+  _wlg.hov = wlgAt(e);
+  wlgHoverSoon();
+}
+function wlgHoverSoon() {
+  if (!_wlg.hovRaf) _wlg.hovRaf = requestAnimationFrame(() => { _wlg.hovRaf = 0; wlgHoverSet(_wlg.hov); });
+}
+function wlgHoverSet(p) {
+  const box = _wlg.box;
+  if (!box) return;
+  if (!p && _wlg.hovRaf) { cancelAnimationFrame(_wlg.hovRaf); _wlg.hovRaf = 0; }
+  const iso = p && !_wlg.drag && wlView() === "globe" ? wlgHit(p[0], p[1]) : null;
+  const f = iso && (worldGeo.features.find((x) => x.properties.iso === iso && !x.properties.sub)
+    || (iso === "BQ" ? { properties: { iso: "BQ", name: "Caribbean Netherlands" } } : null));
+  const title = f ? wlMapLook(f).title : null;
+  box.classList.toggle("wlghot", !!title);
+  if (title) { if (box.getAttribute("title") !== title) box.setAttribute("title", title); }
+  else if (box.hasAttribute("title")) box.removeAttribute("title");
 }
 // Where ⌂ goes, and a chip turned off: the middle of your Been countries
 // now (as today's ⌂, recomputed at each press; startCtr stays where the
@@ -17175,19 +17227,7 @@ function renderVisited() {
   // drawMap rewrites the map, the switch with it: note which of its buttons
   // has focus, for wlgAttach to give it back
   const wlFocus = wlgBtnOf(document.activeElement);
-  drawMap("visitedMap", (f) => {
-    const iso = f.properties.iso, par = f.properties.sub;
-    // England, Scotland or Wales paint the UK; so does the whole-UK mark
-    const been = markedIn(visited, iso, par);
-    const want = markedIn(wishlist, iso, par);
-    if (been && want)
-      return { fill: VISITED_COLOR, cls: "been both",
-               title: f.properties.name + " — been ✓ and want to go again ★" };
-    if (been) return { fill: VISITED_COLOR, cls: "been", title: f.properties.name + " — been ✓ (click to remove)" };
-    if (want) return { fill: WISH_COLOR, cls: "want", title: f.properties.name + " — want to go ★ (click to remove)" };
-    return { fill: "#e0e4e8",
-      title: f.properties.name + " — click to mark " + (visitMode === "visited" ? "been" : "want to go") };
-  }, "Your travel map");
+  drawMap("visitedMap", wlMapLook, "Your travel map");
   wlgAttach($("visitedMap"), wlFocus);
   // an active continent filter (click a % chip) narrows the country chips too
   const inFilter = (iso) => !contFilter || continentOf(iso) === contFilter;

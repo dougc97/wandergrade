@@ -239,7 +239,7 @@ results.append(ok(OURS and "wlview" in OURS and not [c for c in OURS if re.match
 
 # app.js wiring: the switch is put back right after every drawMap; one capture-phase press listener
 rv = re.search(r"^function renderVisited\(\).*?^\}", APP, re.M | re.S)
-results.append(ok(rv and re.search(r'\}, "Your travel map"\);\s*wlgAttach\(\$\("visitedMap"\)(, wlFocus)?\);', rv.group(0)),
+results.append(ok(rv and re.search(r'(\}|wlMapLook), "Your travel map"\);\s*wlgAttach\(\$\("visitedMap"\)(, wlFocus)?\);', rv.group(0)),
                   "renderVisited calls wlgAttach($(\"visitedMap\")) right after drawMap"))
 bv = re.search(r"^function buildVisited\(\).*?^\}", APP, re.M | re.S)
 bvs = bv.group(0) if bv else ""
@@ -2019,7 +2019,7 @@ const clickBox = (e) => { wlgEatClick(e); if (!e.stopped) wlgClick(e); return e;
 const where = (lon, lat) => globeProject(lon, lat, _wlg.lastView);
 // (the switch made, as buildVisited makes it before its first render: wlgAttach puts the globe back only then)
 const tapFresh = (k, ctr) => { if (!_wlg.ui) wlgUI(); fresh7(); inBox(); visitMode = "visited"; visited = new Set(["FR", "DE", "JP"]); wishlist = new Set(["PE"]);
-  saveVisited(); saveWishlist(); _wlg.marks = wlgMarks(); _wlg.marksSig = null; _wlg.spin = false; wlgSpinGo(); _wlg.k = k || 1;
+  saveVisited(); saveWishlist(); _wlg.marks = wlgMarks(); _wlg.marksSig = null; _wlg.spin = false; wlgSpinGo(); _wlg.k = k || 1; _wlg.hov = null; wlgHoverSet(null);
   _wlg.ctr = ctr || { lon: 5, lat: 45 }; wlgPaint(false); vgRunTimers(300); };
 const lists = () => [[...visited].sort(), [...wishlist].sort()];
 """
@@ -2101,6 +2101,38 @@ T("tap_spin", () => { tapFresh(); _wlg.spin = true; _wlg.vis = true; wlgSpinGo()
 T("tap_tween", () => { tapFresh(); wlgZoomBy(2, 342, 240, true); vgFrames(4, 16); const k0 = _wlg.k, mid = !!_wlg.tw, q = where(2.5, 46.5);
   const n = spyTap(() => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1]); }); vgRunTimers(1000);
   return [mid, k0 > 1 && k0 < 2, n.mark, r6(_wlg.k) === r6(k0), !!_wlg.tw]; });
+// desktop hover (B1-1c, 5): a mouse over markable land: the pointer cursor (.wlghot) and the flat map's title for
+// it (wlMapLook, renderVisited's own colour callback); the sea: neither; at most one hit test an animation frame
+const hovMove = (x, y, o) => vgFire(_wlg.box, "pointermove", Object.assign({ pointerType: "mouse", buttons: 0, clientX: x, clientY: y, target: _wlg.cv }, o || {}));
+const hovState = () => [_wlg.box.classList.contains("wlghot"), _wlg.box.getAttribute("title")];
+T("hover_title", () => { tapFresh(); const out = {}, at = (lon, lat) => { const q = where(lon, lat); hovMove(q[0], q[1]); const a = hovState(); vgFrames(1, 16); return [a, hovState()]; };
+  wishlist.add("FR"); saveWishlist(); renderVisited();
+  out.fr = at(2.5, 46.5); out.es = at(-3.7, 40.4); out.pe = at(-75, -10); out.de = at(10.5, 51); out.sea = at(-30, 40);
+  visitMode = "wishlist"; out.esWant = at(-3.7, 40.4)[1]; visitMode = "visited";
+  visited = new Set(["GB-SCT"]); saveVisited(); renderVisited(); out.uk = at(-1.5, 52.5)[1];
+  out.leave = (vgFire(_wlg.box, "pointerleave", { pointerType: "mouse", target: _wlg.box }), hovState()); return out; });
+T("hover_raf", () => { tapFresh(); let n = 0; const real = wlgHit; wlgHit = function () { n++; return real.apply(this, arguments); };
+  try { const q = where(2.5, 46.5); for (let i = 0; i < 5; i++) hovMove(q[0] + i, q[1]); const before = n; vgFrames(1, 16); const one = n; vgFrames(3, 16); return [before, one, n, hovState()[0]]; }
+  finally { wlgHit = real; } });
+T("hover_never", () => { tapFresh(); const out = {}, q = where(2.5, 46.5); let n = 0; const real = wlgHit; wlgHit = function () { n++; return real.apply(this, arguments); };
+  try { hovMove(q[0], q[1]); vgFrames(1, 16); out.on = hovState()[0];
+    // a mouse drag: off at its first move with a button down, no hit test while it lasts
+    down("mouse", 1, q[0], q[1]); n = 0; hovMove(q[0] + 5, q[1], { buttons: 1 }); move("mouse", 1, q[0] + 5, q[1]); vgFrames(2, 16); out.drag = [hovState(), n];
+    up("mouse", 1, q[0] + 5, q[1]); vgRunTimers(300);
+    // a finger or a pen (hovering) never
+    tapFresh(); n = 0; hovMove(q[0], q[1], { pointerType: "touch" }); hovMove(q[0], q[1], { pointerType: "pen" }); vgFrames(2, 16); out.touch = [hovState(), n];
+  } finally { wlgHit = real; } return out; });
+// a click marks and the title says so at once (no move needed); the spin turning the globe under a still mouse
+// updates it after the frame it paints
+T("hover_after", () => { tapFresh(); const out = {}, q = where(2.5, 46.5); hovMove(q[0], q[1]); vgFrames(1, 16); out.before = hovState()[1];
+  clickBox(ck(q[0], q[1], { pointerType: "mouse" })); out.after = hovState()[1];
+  let n = 0; const real = wlgHit; wlgHit = function () { n++; return real.apply(this, arguments); };
+  try { wlgPaint(true); out.paint = n; vgFrames(1, 16); out.frame = n; } finally { wlgHit = real; }
+  vgFire(_wlg.box, "pointerleave", { pointerType: "mouse", target: _wlg.box }); n = 0; wlgPaint(true); vgFrames(1, 16); out.left = n; vgRunTimers(300); return out; });
+// the flat map's look, by your marks (renderVisited's colour callback, unchanged)
+T("map_look", () => { visited = new Set(["FR", "GB-ENG"]); wishlist = new Set(["FR", "PE"]); const f = (iso, name) => wlMapLook({ properties: { iso, name } });
+  const out = [f("FR", "France"), f("GB", "United Kingdom"), f("PE", "Peru"), f("ES", "Spain")]; visitMode = "wishlist"; out.push(f("ES", "Spain").title); visitMode = "visited";
+  return out; });
 T("errors1t", () => vgErrors.slice());
 """
 J1t = jsc_json("{" + PRE5 + LAYERS5 + HELP5 + HELP7 + HELP1C + HELP1T + DRV1C_TAP + "}", SUBS5, timeout=300)
@@ -2149,6 +2181,37 @@ results.append(ok(ts == [["FR"], True, True, True], "the idle spin goes on after
 tw = G1t("tap_tween")
 results.append(ok(tw == [True, True, ["FR"], True, False],
                   "mid tween: the press stops it where it is (k kept), the tap marks France as the frame shows it %s" % tw))
+ht = G1t("hover_title")
+results.append(ok(isinstance(ht, dict) and ht.get("fr") == [[False, None], [True, "France — been ✓ and want to go again ★"]]
+                  and ht.get("es") == [[True, "France — been ✓ and want to go again ★"], [True, "Spain — click to mark been"]]
+                  and (ht.get("pe") or [0, 0])[1] == [True, "Peru — want to go ★ (click to remove)"]
+                  and (ht.get("de") or [0, 0])[1] == [True, "Germany — been ✓ (click to remove)"]
+                  and (ht.get("sea") or [0, 0])[1] == [False, None] and ht.get("esWant") == [True, "Spain — click to mark want to go"]
+                  and ht.get("uk") == [True, "United Kingdom — been ✓ (click to remove)"] and ht.get("leave") == [False, None],
+                  "desktop hover: over markable land after the frame (not before), the pointer cursor (.wlghot) and the flat map's "
+                  "title (both, been, want, click to mark been / want to go; a Been Scotland makes the UK's 'been'); the sea and "
+                  "leaving the box: neither %s" % ht))
+hr = G1t("hover_raf")
+results.append(ok(hr == [0, 1, 1, True], "five moves in a frame: one hit test, after the frame, none in the frames after %s" % hr))
+hn = G1t("hover_never")
+results.append(ok(hn == {"on": True, "drag": [[False, None], 0], "touch": [[False, None], 0]},
+                  "never during a mouse drag (off at its first move with a button down, no hit test), never for a finger or "
+                  "a pen %s" % hn))
+ha = G1t("hover_after")
+results.append(ok(ha == {"before": "France — been ✓ (click to remove)", "after": "France — click to mark been", "paint": 0, "frame": 1, "left": 0},
+                  "a click marks and the title follows at once; a paint under a still mouse updates it after its frame (one hit "
+                  "test), none once the mouse left %s" % ha))
+ml = G1t("map_look")
+results.append(ok(ml == [{"fill": "#0a7d28", "cls": "been both", "title": "France — been ✓ and want to go again ★"},
+                         {"fill": "#0a7d28", "cls": "been", "title": "United Kingdom — been ✓ (click to remove)"},
+                         {"fill": "#d9480f", "cls": "want", "title": "Peru — want to go ★ (click to remove)"},
+                         {"fill": "#e0e4e8", "title": "Spain — click to mark been"}, "Spain — click to mark want to go"],
+                  "wlMapLook: the flat map's colours, classes and titles by your marks, word for word as before %s" % ml))
+rv1c = (re.search(r"^function renderVisited\(\).*?^\}", APP, re.M | re.S) or [""])[0]
+results.append(ok('drawMap("visitedMap", wlMapLook, "Your travel map");' in rv1c and "f.properties.name" not in rv1c,
+                  "renderVisited draws the flat map with wlMapLook (its colour callback, moved out word for word; drawMap untouched)"))
+results.append(ok(re.search(r"\.wlglobe\.wlghot \{ cursor: pointer; \}\n\.wlglobe\.wlgdragging \{ cursor: grabbing; \}", CSS),
+                  "styles.css: .wlglobe.wlghot is the pointer cursor, just before the drag's grabbing (a drag wins)"))
 results.append(ok(G1t("errors1t") == [], "no timer or frame callback threw %s" % G1t("errors1t")))
 fl = (re.search(r'\$\("visitedMap"\)\.addEventListener\("click", \(e\) => \{.*?\n  \}\);', bvs, re.S) or [""])[0]
 wtm = (re.search(r"^function wlTapMark\(iso\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
@@ -2855,7 +2918,7 @@ results.append(ok(G9("focused_btn") == ["map", "globe", None, None, None, None],
 rvs = rv.group(0) if rv else ""
 results.append(ok("const wlFocus = wlgBtnOf(document.activeElement);" in rvs
                   and rvs.index("const wlFocus = wlgBtnOf(document.activeElement);") < rvs.index('drawMap("visitedMap"')
-                  and re.search(r'\}, "Your travel map"\);\s*wlgAttach\(\$\("visitedMap"\), wlFocus\);', rvs),
+                  and re.search(r'(\}|wlMapLook), "Your travel map"\);\s*wlgAttach\(\$\("visitedMap"\), wlFocus\);', rvs),
                   "renderVisited notes the focused switch button before drawMap rewrites the map, and hands it to wlgAttach"))
 results.append(ok(APP.count('"Your travel map on a globe') == 1 and "Your travel map on a globe\")" not in APP,
                   "the globe's name comes from wlgLabel alone (the interim fixed label is gone)"))

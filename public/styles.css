@@ -2318,6 +2318,7 @@ html[data-wlv="globe"] #visitedMap > svg { display: none; }
    them). */
 .wlglobe { display: none; position: absolute; inset: 0; cursor: grab; overflow: hidden; border-radius: inherit; }
 html[data-wlv="globe"] .wlglobe { display: block; }
+.wlglobe.wlghot { cursor: pointer; }
 .wlglobe.wlgdragging { cursor: grabbing; }
 .wlgstack { position: absolute; inset: 0; transform-origin: 0 0; isolation: isolate; }
 .wlgstack > canvas { position: absolute; display: block; }
