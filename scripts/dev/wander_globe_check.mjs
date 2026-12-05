@@ -57,8 +57,8 @@
 //   fs             ⛶ in Globe view: a bigger canvas at round(box x min(dpr, 3)) (round(box x 1.25) while the spin runs over
 //                  2 MP), a round disc, canvas memory within 3 x box x dpr^2 (G10); ✕ and Esc back to the box.
 //   isolation      (B1) a plain wheel over the globe scrolls the page and shows the "⌘ + scroll to zoom" hint, the
-//                  globe unzoomed; after a continent chip, a drag on the globe leaves the flat map's zoom alone; a
-//                  click / tap marks nothing.
+//                  globe unzoomed; after a continent chip, a drag on the globe leaves the flat map's zoom alone and
+//                  marks nothing (B1-1c: a tap or click marks: the tap_* cases).
 //  Zoom (B1 Task 6; the spin stopped first, so it moves nothing that is measured, except in lod_requests):
 //   zoom_wheel     ⌘/Ctrl + wheel zooms x1.25 a notch toward the pointer (the place under it within 1 px), a burst
 //                  of small deltas (a trackpad pinch) smoothly, every event the page received counted (CDP's
@@ -68,9 +68,9 @@
 //                  apart, － ＋ a row in the bottom-right corner, B1-1b); ＋ k 1.6 about the
 //                  centre (tweened, sharp after, touch-action none while zoomed), － back to 1 and no further, eight
 //                  ＋ cap at 8; after a drag ⌂ flies back to the start view; the flat map's zoom never touched.
-//   dblclick       a mouse double-click on the globe zooms x2 toward it (tweened; the place held within 1 px),
-//                  marks and scrolls nothing; capped at 8; a double-click on ＋ is its two clicks (x1.6 twice);
-//                  under reduced motion it jumps. (Mouse events at both widths; the touch double-tap is Task 7's.)
+//   no_dbl_zoom    (B1-1c) a mouse double-click on France (and at 390 a touch double-tap) never zooms (no tween, k 1,
+//                  the view unchanged) and toggles it twice, as on the flat map; a double-click on ＋ is its two clicks
+//                  (x1.6 twice); no dblclick listener anywhere in #visitedMap (DOMDebugger), wlgDbl/wlgDblClick gone.
 //   fs_zoom        ⛶: a plain wheel zooms toward the pointer (no hint, touch-action none); zoomed and turned,
 //                  ✕ carries k and rotation back to the page (canvas round(box x min(dpr, 3))), ⛶ again too.
 //   lod_requests   /geo/world-50m.json: none on a Globe load at k 1, the spin or a drag, nor for the flat map's
@@ -88,6 +88,29 @@
 //                  over 2 MP), no transform left, the disc round, the drag ends clean.
 //   heavy_traveller  120 Been (20 tiny islands, England, Scotland), 4x CPU: p90 drag frame <= 33 ms (WG_DPR=2: a 2x
 //                  desktop screen).
+//  Tap to mark (B1-1c; Globe view, France, Spain and Italy unmarked, Germany and Malta Been; every toggleMapMark
+//  call logged; 390 = CDP touch, 1280 = mouse; WG_DPR=3/2 sets the screen's density, WG_SHOT=1 the shots):
+//   tap_mark       k 1 on Europe, spin off: a tap/click on France marks it Been through one toggleMapMark, painted
+//                  green (lit, dE <= 12); centre, k and level unchanged, the box where it was on screen; each frame
+//                  sampled at France (40 rAFs) opaque, old colour then new, never back; a second tap unmarks; the
+//                  Atlantic marks nothing; Wales marks GB (the flat map's code), England green; again unmarks.
+//                  WG_SHOT=1: wg-tap-before/after (Doug's 390@3 pair with WG_DPR=3).
+//   tap_mark_fs    ⛶: a tap on France marks it, still full screen, the view and canvas size unchanged, frames clean;
+//                  k 4 at 'mid' on Spain: a tap marks Spain, k and level kept; Esc keeps both marks.
+//   tap_mark_want  ★ Want to go: a tap adds Italy to Want only (the warm colour); Germany (Been) gains Want, Been
+//                  kept; both off again; the view never moved.
+//   tap_no_gesture a drag, a flick, ＋ － ⌂, the switch, ⛶ and ✕ mark nothing; touch (1280: touch emulation on):
+//                  a vertical swipe at k 1 scrolls the page and marks nothing, sideways-then-down nothing, a pinch
+//                  whose fingers lift one at a time nothing.
+//   tap_tiny       Malta Been: a tap 5 px off its middle (inside its dot's radius + 6 px) takes it off; unmarked,
+//                  the same tap marks nothing (search-only); marked again, a tap on the dot's middle toggles once.
+//   hover_title    1280: the mouse at rest over France: the box's title is the flat map's (wlMapLook), cursor
+//                  pointer; ocean: no title, grab; a click updates the title at once; a drag: no title, grabbing,
+//                  marks nothing. WG_SHOT=1 (with WG_DPR=2): wg-hover-title, the title drawn by the test (headless
+//                  Chrome draws no native tooltip). 390: a tap marks and sets no title or pointer class.
+//   share_enabled_after_tap  both lists empty: 📸 off, no "Save this map"; a tap on France marks it and turns 📸 on,
+//                  the box staying where it was on screen (on phones "Save this map" appears on its own line above
+//                  the box: the scroll compensated, as the flat map's click does); unmarked, both off again.
 //  The share image (Task 8):
 //   share_image    Globe view: 📸 saves wandergrade-wander-list-story-globe.png, 4320x7680, globe pixels (sea, land,
 //                  Been, Want) in the band y 3320-5400 at each globe's centre, the flags band as full as Map view's;
@@ -110,10 +133,15 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
   const base = process.env.WG_BASE || 'http://127.0.0.1:8950', W = +(process.env.WG_W || 1280), phone = W <= 560;
   const kase = process.env.WG_CASE || 'switch', dark = process.env.WG_DARK === '1';
   const GLOBE = ['draw', 'drag', 'touch_scroll', 'spin', 'home', 'fs', 'isolation', 'marks_change_elsewhere', 'resize_mid_drag', 'heavy_traveller',
-    'share_image', 'counts', 'marks_change_zoomed', 'zoom_wheel', 'zoom_buttons', 'dblclick', 'fs_zoom', 'lod_requests', 'cont',
+    'share_image', 'counts', 'marks_change_zoomed', 'zoom_wheel', 'zoom_buttons', 'no_dbl_zoom', 'fs_zoom', 'lod_requests', 'cont',
     'drag_live_tilt', 'touch_zoomed_turn', 'pinch', 'resize_mid_gesture'];
+  // B1-1c: tap to mark (Globe view; France, Spain and Italy unmarked, Germany and Malta Been)
+  const TAP = ['tap_mark', 'tap_mark_fs', 'tap_mark_want', 'tap_no_gesture', 'tap_tiny', 'hover_title', 'share_enabled_after_tap'];
+  GLOBE.push(...TAP);
   const seedObj = process.env.WG_SEED ? JSON.parse(process.env.WG_SEED)
     : kase === 'draw' || kase === 'marks_change_zoomed' ? { fx_visited: ['FR', 'DE', 'JP'], fx_wishlist: ['PE'], wg_wlview: 'globe' }
+    : kase === 'share_enabled_after_tap' ? { fx_visited: [], fx_wishlist: [], wg_wlview: 'globe' }
+    : TAP.includes(kase) ? { fx_visited: ['DE', 'JP', 'MT'], fx_wishlist: ['PE'], wg_wlview: 'globe' }
     : Object.assign({ fx_visited: LIST, fx_wishlist: WANT }, GLOBE.includes(kase) || kase === 'prepaint' ? { wg_wlview: 'globe' } : {});
   const rm = process.env.WG_RM === '1';
   const results = [];
@@ -884,11 +912,230 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
       const g3 = await evaluate(gst);
       ok(g2.zoomed && g3.zoom === g2.zoom && Math.abs(wrapLon(g3.ctr.lon - g2.ctr.lon)) > 5,
          `after a continent chip, a ${phone ? 'touch' : 'mouse'} drag on the globe turns it (${g2.ctr.lon} -> ${g3.ctr.lon}) and leaves the flat map's zoom (${g3.zoom === g2.zoom})`);
-      await press(g3.rect.cx, g3.rect.cy);
-      await press(g3.rect.cx - 40, g3.rect.cy + 20);
-      const g4 = await evaluate(gst);
-      ok(g4.visited === g0.visited && g4.wishlist === g0.wishlist, `a ${phone ? 'tap' : 'click'} on the globe marks nothing`);
-    } else if (['zoom_wheel', 'zoom_buttons', 'dblclick', 'fs_zoom', 'cont'].includes(kase)) {
+      ok(g3.visited === g0.visited && g3.wishlist === g0.wishlist, `the drag marks nothing (B1-1c: a tap or click marks, see tap_mark)`);
+    } else if (TAP.includes(kase)) {
+      // ---- tap to mark (B1-1c) ----
+      // WG_DPR: the screen's density (3: Doug's 390@3 shots; 2: the 1280@2 hover shot)
+      if (process.env.WG_DPR) await send('Emulation.setDeviceMetricsOverride', { width: W, height: phone ? 844 : 900, deviceScaleFactor: +process.env.WG_DPR, mobile: phone });
+      await load();
+      const th = dark ? 'dark' : 'light', SHOT = process.env.WG_SHOT === '1';
+      // the spin off, turned to (lon, lat) at k, painted at rest (k > 1: 'mid' waited for where the box reaches D 10)
+      const toView = async (lon, lat, k = 1) => {
+        await evaluate(`(function(){ _wlg.spin = false; wlgSpinGo(); _wlg.k = ${k}; _wlg.ctr = { lon: ${lon}, lat: ${lat} }; ${k > 1 ? 'wlgWantMid();' : ''} wlgPaint(false); wlgTouchMode(); return 1; })()`);
+        if (k > 1) for (let i = 0; i < 40 && (await evaluate(`_wlg.lvl`)) !== 'mid'; i++) await sleep(150);
+        await sleep(150);
+      };
+      // a place's point on screen (client px) on the view drawn now, or null on the far side
+      const at = (ll) => evaluate(`(function(){ const b = _wlg.box, r = b.getBoundingClientRect(), q = globeProject(${ll[0]}, ${ll[1]}, wlgView(b.clientWidth, b.clientHeight));
+        return q[2] ? [+(r.left + q[0]).toFixed(1), +(r.top + q[1]).toFixed(1)] : null; })()`);
+      // every toggleMapMark call, logged (one tap: exactly one)
+      await evaluate(`(function(){ window.__tm = []; const t0 = toggleMapMark; window.toggleMapMark = function (iso) { window.__tm.push(iso); return t0.apply(this, arguments); }; return 1; })()`);
+      const tm = async () => { const v = await evaluate(`window.__tm.splice(0)`); return Array.isArray(v) ? v : ['?']; };
+      // the map canvas's own pixel (RGBA) at a place, each animation frame for 40 frames from now
+      const sample = (ll) => evaluate(`(function(){ window.__fr = []; const b = _wlg.box; let n = 0;
+        const f = () => { const cv = _wlg.cv, q = globeProject(${ll[0]}, ${ll[1]}, wlgView(b.clientWidth, b.clientHeight)), s = cv.width / b.clientWidth;
+          const d = cv.getContext('2d').getImageData(Math.round(q[0] * s), Math.round(q[1] * s), 1, 1).data;
+          window.__fr.push([d[0], d[1], d[2], d[3]]); if (++n < 40) requestAnimationFrame(f); };
+        requestAnimationFrame(f); return 1; })()`);
+      // the frames: opaque land each one, the old colour then the new, never anything else and never back
+      const frames = async () => { const fr = await evaluate(`window.__fr.slice()`) || [], near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 2);
+        const a = fr[0], z = fr[fr.length - 1]; let back = false, seenNew = false;
+        for (const p of fr) { if (near(p, z)) seenNew = true; else if (seenNew) back = true; }
+        return { n: fr.length, opaque: fr.every((p) => p[3] >= 250), two: fr.every((p) => near(p, a) || near(p, z)), back, from: a, to: z }; };
+      const mapTop = `(function(){ return +document.getElementById('visitedMap').getBoundingClientRect().top.toFixed(1); })()`;
+      const FR = [2.5, 46.5], ES = [-3.7, 40.2], IT = [12.5, 42.8], WALES = [-3.75, 52.3], SEA = [-30, 40];
+
+      if (kase === 'tap_mark') {
+        await toView(8, 46);
+        const g0 = await evaluate(gst), p = await at(FR), b0 = await pxAt(FR), t0 = await evaluate(mapTop);
+        if (SHOT) console.log('  shot ' + await shot(`wg-tap-before-${W}-${th}`));
+        await sample(FR);
+        await press(p[0], p[1]);
+        await sleep(300);
+        const g1 = await evaluate(gst), n1 = await tm(), b1 = await pxAt(FR, [10, 125, 40]), f1 = await frames(), t1 = await evaluate(mapTop);
+        if (SHOT) console.log('  shot ' + await shot(`wg-tap-after-${W}-${th}`));
+        ok(n1.length === 1 && n1[0] === 'FR' && g1.visited === g0.visited.split(',').concat('FR').filter(Boolean).sort().join(',') && g1.wishlist === g0.wishlist,
+           `a ${phone ? 'tap' : 'click'} on France marks it Been, through toggleMapMark once (${JSON.stringify(n1)}); Want untouched`);
+        ok(!isBeen(b0 && b0.c) && isBeen(b1 && b1.c) && b1.dE <= 12, `France painted in the site green, lit (${JSON.stringify(b0)} -> ${JSON.stringify(b1)})`);
+        ok(g1.ctr.lon === g0.ctr.lon && g1.ctr.lat === g0.ctr.lat && g1.k === g0.k && g1.lvl === g0.lvl && !g1.tw && !g1.transform && sizeOK(g1) && Math.abs(t1 - t0) <= 1,
+           `the view stays put: centre ${JSON.stringify(g1.ctr)}, k ${g1.k}, level ${g1.lvl}, sharp (${g1.cv}); the box on screen at ${t0} -> ${t1}`);
+        ok(f1.n >= 20 && f1.opaque && f1.two && !f1.back, `no blank or half-drawn frame: ${f1.n} frames at France, each opaque, ${JSON.stringify(f1.from)} then ${JSON.stringify(f1.to)}, never back`);
+        // again: unmarked (two taps toggle twice, as on the flat map)
+        await press(p[0], p[1]);
+        const g2 = await evaluate(gst), n2 = await tm();
+        ok(n2.length === 1 && g2.visited === g0.visited && g2.ctr.lon === g0.ctr.lon, `a second ${phone ? 'tap' : 'click'} unmarks it (${JSON.stringify(n2)})`);
+        // ocean as drawn never marks; Wales marks the UK as the flat map's GB
+        const q = await at(SEA);
+        await press(q[0], q[1]);
+        const g3 = await evaluate(gst), n3 = await tm();
+        ok(n3.length === 0 && g3.visited === g0.visited && g3.wishlist === g0.wishlist, `the Atlantic marks nothing (${JSON.stringify(n3)})`);
+        const w = await at(WALES);
+        await press(w[0], w[1]);
+        const g4 = await evaluate(gst), n4 = await tm(), uk = await pxAt([-1.5, 52.8], [10, 125, 40]);
+        ok(n4.length === 1 && n4[0] === 'GB' && g4.visited.split(',').includes('GB') && isBeen(uk && uk.c), `Wales marks the UK as the flat map does (${JSON.stringify(n4)}; England green ${JSON.stringify(uk)})`);
+        await press(w[0], w[1]);
+        const g5 = await evaluate(gst);
+        ok((await tm()).length === 1 && g5.visited === g0.visited, 'and unmarks it');
+      } else if (kase === 'tap_mark_fs') {
+        await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
+        await sleep(800);
+        await toView(8, 46);
+        const g0 = await evaluate(gst), p = await at(FR);
+        await sample(FR);
+        await press(p[0], p[1]);
+        await sleep(300);
+        const g1 = await evaluate(gst), n1 = await tm(), f1 = await frames();
+        ok(g0.fs && g1.fs && n1.length === 1 && n1[0] === 'FR' && g1.visited.split(',').includes('FR'), `full screen (box ${g1.box}): a ${phone ? 'tap' : 'click'} marks France (${JSON.stringify(n1)}), still full screen`);
+        ok(g1.ctr.lon === g0.ctr.lon && g1.ctr.lat === g0.ctr.lat && g1.k === 1 && g1.lvl === g0.lvl && sizeOK(g1) && f1.opaque && f1.two && !f1.back,
+           `the view stays put (level ${g1.lvl}, canvas ${g1.cv}), every frame opaque, old colour then new (${f1.n} frames)`);
+        await toView(ES[0], ES[1], 4);
+        const g2 = await evaluate(gst), s = await at([-4.5, 41]);
+        await press(s[0], s[1]);
+        await sleep(300);
+        const g3 = await evaluate(gst), n3 = await tm(), es = await pxAt([-4.5, 41], [10, 125, 40]);
+        ok(g2.k === 4 && g2.lvl === 'mid' && n3.length === 1 && n3[0] === 'ES' && isBeen(es && es.c) && g3.k === 4 && g3.lvl === 'mid'
+           && g3.ctr.lon === g2.ctr.lon && g3.ctr.lat === g2.ctr.lat && sizeOK(g3),
+           `k 4 at 'mid': a ${phone ? 'tap' : 'click'} marks Spain (${JSON.stringify(n3)}), green ${JSON.stringify(es)}; k ${g3.k}, level ${g3.lvl}, centre unchanged`);
+        await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await sleep(600);
+        const g4 = await evaluate(gst);
+        ok(!g4.fs && ['FR', 'ES'].every((i) => g4.visited.split(',').includes(i)) && sizeOK(g4), `Esc: back on the page, France and Spain still Been (${g4.visited})`);
+      } else if (kase === 'tap_mark_want') {
+        await evaluate(`(function(){ document.querySelector('#visitedMode [data-vm="wishlist"]').click(); return 1; })()`);
+        await sleep(300);
+        await mapInView();
+        await toView(8, 46);
+        const g0 = await evaluate(gst), p = await at(IT), d = await at([10.4, 51.1]);
+        await press(p[0], p[1]);
+        const g1 = await evaluate(gst), n1 = await tm(), it = await pxAt(IT, [249, 115, 22]);
+        ok(n1.length === 1 && n1[0] === 'IT' && g1.wishlist.split(',').includes('IT') && g1.visited === g0.visited && isWant(it && it.c) && it.dE <= 12,
+           `★ Want to go on: a ${phone ? 'tap' : 'click'} adds Italy to Want only (${JSON.stringify(n1)}), in the warm colour ${JSON.stringify(it)}`);
+        await press(d[0], d[1]);
+        const g2 = await evaluate(gst), n2 = await tm();
+        ok(n2.length === 1 && n2[0] === 'DE' && g2.wishlist.split(',').includes('DE') && g2.visited === g0.visited, `Germany (Been) added to Want, Been kept (${JSON.stringify(n2)})`);
+        await press(p[0], p[1]); await press(d[0], d[1]);
+        const g3 = await evaluate(gst);
+        ok((await tm()).length === 2 && g3.wishlist === g0.wishlist && g3.visited === g0.visited && g3.ctr.lon === g0.ctr.lon && g3.k === g0.k,
+           `and both taken off Want again; the view never moved`);
+      } else if (kase === 'tap_no_gesture') {
+        await toView(8, 46);
+        const g0 = await evaluate(gst), p = await at(FR), y0 = g0.y;
+        const none = async (what) => { const n = await tm(), g = await evaluate(gst);
+          ok(n.length === 0 && g.visited === g0.visited && g.wishlist === g0.wishlist, `${what} marks nothing (${JSON.stringify(n)})`); return g; };
+        await drag(p[0], p[1], -80);
+        await none(`a ${phone ? 'touch' : 'mouse'} drag from France`);
+        // a flick: 3 fast moves of 40 px, let go at once
+        await toView(8, 46);
+        if (phone) { await touch('touchStart', [p]); for (let k = 1; k <= 3; k++) await touch('touchMove', [[p[0] - 40 * k, p[1]]]); await touch('touchEnd', []); }
+        else { await mouse('mouseMoved', p[0], p[1], 0); await mouse('mousePressed', p[0], p[1]); for (let k = 1; k <= 3; k++) await mouse('mouseMoved', p[0] - 40 * k, p[1]); await mouse('mouseReleased', p[0] - 120, p[1], 0); }
+        await sleep(500);
+        await none('a flick');
+        // ＋ － ⌂ ⛶ ✕ and the switch
+        await toView(8, 46);
+        for (const z of ['in', 'out', 'reset']) { const b = await evaluate(`(function(){ const b = document.querySelector('#visitedMap .mapzoom [data-z="${z}"]').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`); await press(b[0], b[1]); }
+        const sw = await evaluate(`(function(){ const b = document.querySelector('#visitedMap .wlview [data-v="globe"]').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
+        await press(sw[0], sw[1]);
+        const fsb = await evaluate(`(function(){ const b = document.querySelector('#visitedMap .mapzoom [data-z="fs"]').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
+        await press(fsb[0], fsb[1]); await sleep(500);
+        const cl = await evaluate(`(function(){ const c = document.querySelector('.mapfs-close'); if (!c) return null; const b = c.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
+        if (cl) { await press(cl[0], cl[1]); await sleep(500); }
+        await none(`＋, －, ⌂, the switch, ⛶ and ✕ (full screen ${cl ? 'opened and closed' : 'NOT OPENED'})`);
+        await mapInView();
+        // touch from here on (1280: a touch screen at a desktop width)
+        if (!phone) await touchOn();
+        await toView(8, 46);
+        const q = await at(FR);
+        // a vertical swipe at k 1 on the page: the page's scroll
+        const yA = (await evaluate(gst)).y, vs = []; for (let k = 0; k <= 10; k++) vs.push([q[0], q[1] + 50 - 10 * k]);
+        await swipe(vs);
+        const gv = await none('a vertical swipe starting on France at k 1');
+        ok(gv.y > yA + 20, `(it scrolled the page: ${yA} -> ${gv.y})`);
+        await mapInView(); await toView(8, 46);
+        const q2 = await at(FR), sd = [];
+        for (let k = 0; k <= 4; k++) sd.push([q2[0] + 40 - 10 * k, q2[1]]);
+        for (let k = 1; k <= 5; k++) sd.push([q2[0], q2[1] + 12 * k]);
+        await swipe(sd);
+        await none('a sideways-then-down swipe');
+        // a pinch (100 -> 180 px), the fingers lifted one at a time (the last lift is no tap)
+        await toView(8, 46);
+        const q3 = await at(FR);
+        await touch('touchStart', [[q3[0] - 50, q3[1]], [q3[0] + 50, q3[1]]]);
+        for (let i = 1; i <= 8; i++) { await touch('touchMove', [[q3[0] - 50 - 5 * i, q3[1]], [q3[0] + 50 + 5 * i, q3[1]]]); await sleep(16); }
+        await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: q3[0] + 90, y: q3[1], id: 1 }] });   // finger 0 lifts (CDP: a point left out is released)
+        await sleep(120);
+        await touch('touchEnd', []);
+        await sleep(500);
+        const gp = await none('a pinch, its fingers lifted one at a time');
+        ok(gp.k > 1.3, `(it zoomed: k ${gp.k})`);
+      } else if (kase === 'tap_tiny') {
+        // Malta, Been: its dot (vgPaintTiny) taken off by a tap 5 px from its middle; unmarked, the same tap marks nothing
+        await toView(14.4, 35.9);
+        const g0 = await evaluate(gst), mt = await evaluate(`(function(){ const c = countryCentroids().MT; return c; })()`), c = await at(mt);
+        const dot0 = await pxAt(mt);
+        await press(c[0] + 5, c[1]);
+        const g1 = await evaluate(gst), n1 = await tm(), dot1 = await pxAt(mt);
+        ok(g0.visited.split(',').includes('MT') && isBeen(dot0 && dot0.c) && n1.length === 1 && n1[0] === 'MT' && !g1.visited.split(',').includes('MT') && !isBeen(dot1 && dot1.c),
+           `a ${phone ? 'tap' : 'click'} 5 px off Malta's middle takes its Been dot off (${JSON.stringify(n1)}; ${JSON.stringify(dot0)} -> ${JSON.stringify(dot1)})`);
+        await press(c[0] + 5, c[1]);
+        const g2 = await evaluate(gst), n2 = await tm();
+        ok(n2.length === 0 && g2.visited === g1.visited, `unmarked, no dot: the same ${phone ? 'tap' : 'click'} marks nothing (search-only, as on the flat map) (${JSON.stringify(n2)})`);
+        await evaluate(`(function(){ toggleMapMark('MT'); renderVisited(); window.__tm.splice(0); return 1; })()`);
+        await sleep(300);
+        await press(c[0], c[1]);
+        const n3 = await tm(), g3 = await evaluate(gst);
+        ok(n3.length === 1 && n3[0] === 'MT' && !g3.visited.split(',').includes('MT'), `marked again: a ${phone ? 'tap' : 'click'} on the dot's middle toggles it once (${JSON.stringify(n3)})`);
+      } else if (kase === 'hover_title') {
+        await toView(8, 46);
+        const p = await at(FR), s = await at(SEA);
+        const look = `(function(){ const b = _wlg.box; return { title: b.getAttribute('title'), hot: b.classList.contains('wlghot'), cursor: getComputedStyle(b).cursor,
+          want: wlMapLook(worldGeo.features.find((f) => f.properties.iso === 'FR')).title }; })()`;
+        if (phone) {
+          await press(p[0], p[1]);
+          const a = await evaluate(look), n = await tm();
+          ok(n.length === 1 && a.title === null && !a.hot, `touch: a tap marks (${JSON.stringify(n)}) and never sets a title or the pointer class (${JSON.stringify(a)})`);
+          await press(p[0], p[1]); await tm();
+        } else {
+          await mouse('mouseMoved', p[0], p[1], 0); await sleep(120);
+          const a = await evaluate(look);
+          ok(a.title === a.want && /^France/.test(a.title || '') && a.hot && a.cursor === 'pointer', `the mouse at rest over France: the flat map's title "${a.title}", cursor ${a.cursor}`);
+          if (SHOT) {
+            await evaluate(`(function(){ const d = document.createElement('div'); d.id = '__tip'; d.textContent = _wlg.box.getAttribute('title');
+              d.style.cssText = 'position:fixed;left:${p[0] + 12}px;top:${p[1] + 18}px;z-index:99999;font:12px system-ui;background:#ffffe1;color:#000;border:1px solid #767676;padding:2px 5px;pointer-events:none;';
+              document.body.appendChild(d); return 1; })()`);
+            console.log('  shot ' + await shot(`wg-hover-title-${W}-${th}`) + ' (the title drawn by the test: headless Chrome draws no native tooltip; cursor ' + a.cursor + ')');
+            await evaluate(`(function(){ const d = document.getElementById('__tip'); if (d) d.remove(); return 1; })()`);
+          }
+          await mouse('mouseMoved', s[0], s[1], 0); await sleep(120);
+          const b = await evaluate(look);
+          ok(b.title === null && !b.hot && b.cursor === 'grab', `over the ocean: no title, the drag cursor (${b.cursor})`);
+          await mouse('mouseMoved', p[0], p[1], 0); await sleep(120);
+          await mouse('mousePressed', p[0], p[1]); await mouse('mouseReleased', p[0], p[1], 0); await sleep(200);
+          const c = await evaluate(look), n = await tm();
+          ok(n.length === 1 && c.title === c.want && /been/.test(c.title) && c.title !== a.title && c.hot, `a click marks France and the title follows at once: "${c.title}"`);
+          await mouse('mousePressed', p[0], p[1]); await mouse('mouseMoved', p[0] - 20, p[1]); await sleep(60); await mouse('mouseMoved', p[0] - 40, p[1]); await sleep(120);
+          const d = await evaluate(look);
+          await mouse('mouseReleased', p[0] - 40, p[1], 0); await sleep(300);
+          ok(d.title === null && !d.hot && d.cursor === 'grabbing' && (await tm()).length === 0, `during a drag: no title, cursor ${d.cursor}; the drag marks nothing`);
+          await evaluate(`(function(){ toggleMapMark('FR'); renderVisited(); window.__tm.splice(0); return 1; })()`);
+        }
+      } else if (kase === 'share_enabled_after_tap') {
+        // nothing marked: 📸 off, no "Save this map"; a tap on the globe marks the first and turns it on (the flat map's renderVisited)
+        await toView(8, 46);
+        const sh = `(function(){ const b = document.getElementById('visitedImage'), s = document.getElementById('visitedSaveRow');
+          return { dis: b.disabled, title: b.title, save: !!s && getComputedStyle(s).display !== 'none' && s.getBoundingClientRect().height > 0 }; })()`;
+        const s0 = await evaluate(sh), g0 = await evaluate(gst), p = await at(FR), t0 = await evaluate(mapTop);
+        await press(p[0], p[1]);
+        const s1 = await evaluate(sh), g1 = await evaluate(gst), t1 = await evaluate(mapTop), n1 = await tm();
+        ok(g0.visited === '' && s0.dis && n1.length === 1 && g1.visited === 'FR' && !s1.dis,
+           `no Been: 📸 off ("${s0.title}"); a ${phone ? 'tap' : 'click'} on France marks it and 📸 is on (${s0.dis} -> ${s1.dis})`);
+        ok(Math.abs(t1 - t0) <= 1 && g1.ctr.lon === g0.ctr.lon && g1.k === g0.k && !s0.save && s1.save && (!phone || g1.y > g0.y),
+           `the globe stays under the finger: box top ${t0} -> ${t1}, "Save this map" ${s0.save} -> ${s1.save}${phone ? ` on its own line above it, the page scrolled ${g0.y} -> ${g1.y} to compensate` : ' (over the box\'s corner)'}`);
+        await press(p[0], p[1]);
+        const s2 = await evaluate(sh), t2 = await evaluate(mapTop);
+        ok((await tm()).length === 1 && s2.dis && !s2.save && Math.abs(t2 - t0) <= 1, `unmarked: 📸 off and "Save this map" gone again, the box still at ${t2}`);
+      }
+    } else if (['zoom_wheel', 'zoom_buttons', 'no_dbl_zoom', 'fs_zoom', 'cont'].includes(kase)) {
       // ---- zoom (B1 Task 6) ----
       await load();
       // the spin stopped (as any zoom does), so it moves nothing measured; every wheel event the page receives, logged
@@ -978,35 +1225,40 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
         ok(g5.k === 1 && g5.ctr.lon === want.lon && g5.ctr.lat === want.lat && !g5.moving && !g5.zoomcls && g5.zoom === g0.zoom && g5.visited === g0.visited,
            `⌂ after a drag at k 8: the start view (k ${g5.k}, ${JSON.stringify(g5.ctr)} = ${JSON.stringify(want)}); the flat map's zoom untouched; nothing marked`);
         if (process.env.WG_SHOT === '1') console.log('  shot ' + await shot(`wg-zoom-buttons-${W}-${dark ? 'dark' : 'light'}`));
-      } else if (kase === 'dblclick') {
-        const px = g0.rect.cx - Math.round(g0.rect.w * 0.1), py = g0.rect.cy + Math.round(g0.rect.h * 0.08);
-        await mark(px, py);
-        await dbl(px, py);
+      } else if (kase === 'no_dbl_zoom') {
+        // B1-1c: no double-click or double-tap zoom on the globe (a tap marks): two quick clicks or taps on a country
+        // toggle it twice, as on the flat map, and never zoom; no dblclick listener anywhere in #visitedMap
+        await evaluate(`(function(){ _wlg.ctr = { lon: 8, lat: 46 }; wlgPaint(false); window.__tm = []; const t0 = toggleMapMark;
+          window.toggleMapMark = function (iso) { window.__tm.push(iso); return t0.apply(this, arguments); }; return 1; })()`);
+        const fr = await evaluate(`(function(){ const b = _wlg.box, r = b.getBoundingClientRect(), q = globeProject(2.5, 46.5, wlgView(b.clientWidth, b.clientHeight)); return [r.left + q[0], r.top + q[1]]; })()`);
+        const a0 = await evaluate(gst);
+        await dbl(fr[0], fr[1]);
         await sleep(150);
         const mid = await evaluate(gst);
-        await sleep(700);
-        const g1 = await evaluate(gst), h1 = await evaluate(held);
-        ok(mid.tw && mid.k > 1 && mid.k < 2 && Math.abs(g1.k - 2) < 1e-9 && h1 <= 1 && !g1.moving && !g1.transform && sizeOK(g1),
-           `a double-click zooms x2 toward it, tweened (k ${mid.k.toFixed(2)} on the way, then ${g1.k}), the place within ${h1} px, sharp after`);
-        ok(g1.visited === g0.visited && g1.wishlist === g0.wishlist && g1.y === g0.y, `its clicks marked nothing, the page stayed (${g0.y} -> ${g1.y})`);
-        await evaluate(`(function(){ _wlg.k = 6; wlgPaint(false); return 1; })()`);
-        await dbl(g0.rect.cx, g0.rect.cy);
-        await sleep(800);
-        const g2 = await evaluate(gst);
-        ok(g2.k === 8, `capped at 8 (a double-click at k 6: ${g2.k})`);
-        await evaluate(`(function(){ _wlg.k = 1; wlgPaint(false); return 1; })()`);
+        await sleep(650);
+        const g1 = await evaluate(gst), n1 = await evaluate(`window.__tm.splice(0)`);
+        ok(!mid.tw && mid.k === 1 && g1.k === 1 && g1.ctr.lon === a0.ctr.lon && g1.ctr.lat === a0.ctr.lat && !g1.transform && sizeOK(g1),
+           `a mouse double-click on France never zooms (k ${mid.k} at 150 ms, ${g1.k} after, no tween), the view unchanged`);
+        ok(JSON.stringify(n1) === '["FR","FR"]' && g1.visited === a0.visited && g1.y === a0.y, `its two clicks toggle France twice, as on the flat map (${JSON.stringify(n1)}): back as it was`);
+        if (phone) {
+          await tap(fr[0], fr[1]); await sleep(90); await tap(fr[0], fr[1]);
+          await sleep(150);
+          const tmid = await evaluate(gst);
+          await sleep(650);
+          const g2 = await evaluate(gst), n2 = await evaluate(`window.__tm.splice(0)`);
+          ok(!tmid.tw && tmid.k === 1 && g2.k === 1 && JSON.stringify(n2) === '["FR","FR"]' && g2.visited === a0.visited && g2.ctr.lon === a0.ctr.lon,
+             `a double-tap: k ${g2.k}, no tween; France toggled twice (${JSON.stringify(n2)})`);
+        }
         const b = await btn('in');
         await dbl(b[0], b[1]);
         await sleep(900);
         const g3 = await evaluate(gst);
-        ok(Math.abs(g3.k - 2.56) < 1e-9, `a double-click on ＋ is its two clicks: k ${g3.k.toFixed(4)} (1.6 x 1.6), not x2 more`);
-        await media(true);
-        await evaluate(`(function(){ _wlg.k = 1; wlgPaint(false); return 1; })()`);
-        await dbl(px, py);
-        await sleep(60);
-        const g4 = await evaluate(gst);
-        ok(Math.abs(g4.k - 2) < 1e-9 && !g4.tw, `under reduced motion a double-click jumps: k ${g4.k} at once, no tween (${g4.tw})`);
-        await media(false);
+        ok(Math.abs(g3.k - 2.56) < 1e-9 && (await evaluate(`window.__tm.length`)) === 0, `a double-click on ＋ is its two clicks: k ${g3.k.toFixed(4)} (1.6 x 1.6); nothing marked`);
+        const root = await send('Runtime.evaluate', { expression: `document.getElementById('visitedMap')` });
+        const ls = await send('DOMDebugger.getEventListeners', { objectId: root.result.result.objectId, depth: -1, pierce: true });
+        const types = ((ls.result && ls.result.listeners) || []).map((l) => l.type);
+        ok(types.length > 0 && !types.includes('dblclick') && (await evaluate(`typeof wlgDbl + typeof wlgDblClick`)) === 'undefinedundefined',
+           `no dblclick listener in #visitedMap (${types.length} listeners: ${[...new Set(types)].sort().join(' ')}); wlgDbl and wlgDblClick gone`);
       } else if (kase === 'fs_zoom') {
         await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
         await sleep(800);
