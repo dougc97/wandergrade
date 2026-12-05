@@ -329,9 +329,15 @@ results.append(ok(a == {"map": {"has": True, "shown": 0}, "globe": {"has": True,
                   "wlgAttach puts the switch in the host and draws the globe only in Globe view; setWlView(\"globe\") draws it %s" % a))
 
 # --- Task 7: the globe view ------------------------------------------------------------
-results.append(ok(decls('html[data-wlv="globe"] #visitedMap', "touch-action") == ["pan-y pinch-zoom !important"],
-                  "Globe view: touch-action pan-y pinch-zoom !important on the host (beats attachMapZoom's inline none; "
-                  "a child can't loosen it; two fingers zoom the page) %r" % decls('html[data-wlv="globe"] #visitedMap', "touch-action")))
+# B1 Task 7 (Doug's Q1): at k 1 inline the host is pan-y !important (a swipe that starts up or down scrolls the
+# page; two fingers pinch the globe, not the page), beating attachMapZoom's inline none; zoomed in (.wlgzoom) or in
+# full screen the more specific touch-action none !important rule (Task 6) takes over
+results.append(ok(decls('html[data-wlv="globe"] #visitedMap', "touch-action") == ["pan-y !important"]
+                  and spec('html[data-wlv="globe"] #visitedMap.wlgzoom') > spec('html[data-wlv="globe"] #visitedMap')
+                  and spec('html[data-wlv="globe"] .mapfs #visitedMap') > spec('html[data-wlv="globe"] #visitedMap'),
+                  "Globe view: touch-action pan-y !important on the host (beats attachMapZoom's inline none; a child can't "
+                  "loosen it; no page pinch over the globe), the .wlgzoom/.mapfs none rule more specific %r"
+                  % decls('html[data-wlv="globe"] #visitedMap', "touch-action")))
 wl_rules = [(m, s, b) for m, s, b in RULES if ".wlglobe" in s]
 results.append(ok(wl_rules and not [s for m, s, b in wl_rules if "touch-action" in b],
                   "no touch-action in any .wlglobe rule %s" % [s for m, s, b in wl_rules]))
@@ -358,9 +364,18 @@ SG = APP[APP.find("// ---- small globes"):APP.find("// ---- end of small globes"
 gone = [n for n in ("WLG_MOVE_SCALE", "WLG_SPIN_SHARP", "WLG_SHARP_PX", "WLG_DRAG_MS", "WLG_DRAG_K", "WLG_DRAG_LAT_Q",
                     "wlgSharp", "function wlgPace(", "_wlg.scale", "_wlg.sharp", "_wlg.base", "dragKFor") if n in APP]
 results.append(ok(WLS and re.search(r"^const WLG_K_MAX = 8;", WLS, re.M) and re.search(r"^const VG_SETTLE_MS = 150, VG_DPR_MAX = 3\b", SG, re.M)
-                  and re.search(r"const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;", WLS) and not gone,
-                  "B1: WLG_K_MAX 8 (Wander List), VG_SETTLE_MS 150 and VG_DPR_MAX 3 (small globes); the raster move scale, "
-                  "sharp cap, drag steps and their pacing gone %s; the spin's step stays until Task 7" % gone))
+                  and re.search(r"^const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_FPS = 30;", WLS, re.M) and not gone,
+                  "B1: WLG_K_MAX 8 and the spin's WLG_SPIN_FPS 30 (Wander List), VG_SETTLE_MS 150 and VG_DPR_MAX 3 (small "
+                  "globes); the raster move scale, sharp cap, drag steps and their pacing gone %s" % gone))
+# B1 Task 7: the Wander List's drag is the vector one (vgDragStep, vgDirLock, VG_DEAD_PX 3, VG_LOCK_PX 8 in the
+# small-globes section): its section names none of round 23's raster turn or the retired raster constants
+gone7 = [n for n in ("globeTurn", "globeRebase", "globeAt", "globeSettle", "WLG_DRAG_", "WLG_SHARP_PX", "WLG_MOVE_SCALE", "WLG_SPIN_STEP")
+         if re.search(r"\b%s" % n, WLS)]
+results.append(ok(WLS and not gone7 and re.search(r"^const VG_DEAD_PX = 3, VG_LOCK_PX = 8;", SG, re.M)
+                  and re.search(r"^function vgDragStep\(c, dx, dy, r, latMax\) \{", SG, re.M) and re.search(r"^function vgDirLock\(dx, dy\) \{", SG, re.M),
+                  "B1 Task 7: vgDragStep, vgDirLock, VG_DEAD_PX 3 and VG_LOCK_PX 8 in the small-globes section; the Wander List "
+                  "section names none of globeTurn, globeRebase, globeAt, globeSettle, WLG_DRAG_, WLG_SHARP_PX, WLG_MOVE_SCALE, "
+                  "WLG_SPIN_STEP %s" % gone7))
 # B1 Task 6: the zoom buttons' clicks, the wheel (non-passive: ⌘/Ctrl, and a plain wheel in full screen, zoom the
 # globe), Safari's pinch and the double-click, all capture phase on #visitedMap, before attachMapZoom's own
 results.append(ok(bvs.count('addEventListener("click", wlgZoomBtn, true)') == 1
@@ -449,46 +464,6 @@ T("press7", () => { de.setAttribute("data-wlv", "globe"); fresh(726, 480);
   const o = ev(other, 5); wlgPress(o); const ou = ev(other, 5); host._dragJustHappened = true; wlgRelease(ou); const onOther = [started, o.sp, ou.sp, host._dragJustHappened];
   de.removeAttribute("data-wlv"); const m = ev(cv, 6); wlgPress(m); const inMap = [started, m.sp];
   wlgDragStart = realStart; return { onGlobe, onZoom, onOther, inMap }; });
-const pe = (type, id, x, y, extra) => Object.assign({ pointerId: id, pointerType: type, button: 0, buttons: 1, clientX: x, clientY: y, sp: 0,
-  stopPropagation() { this.sp++; } }, extra || {});
-T("drag", () => { const out = {}; de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480);
-  _wlg.ctr = { lon: 10, lat: 20 }; const paints = [], realPaint = wlgPaint; wlgPaint = (m) => paints.push(m);
-  wlgDragStart(pe("mouse", 1, 100, 100)); out.started = [!!_wlg.drag, !!_wlg.box.cap[1]];
-  const m0 = pe("mouse", 1, 102, 101); wlgDragMove(m0); out.small = [r2(_wlg.ctr.lon), _wlg.spin, m0.sp];
-  const m1 = pe("mouse", 1, 160, 130); wlgDragMove(m1); out.moved = [r2(_wlg.ctr.lon), r2(_wlg.ctr.lat), _wlg.spin, m1.sp];
-  const m2 = pe("mouse", 2, 400, 400); wlgDragMove(m2); out.otherPtr = [r2(_wlg.ctr.lon), m2.sp];
-  const s2 = pe("touch", 9, 50, 50); wlgDragStart(s2); out.second = _wlg.drag && _wlg.drag.id;
-  out.beforeEnd = r2(_wlg.ctr.lat); const u = pe("mouse", 1, 160, 130, { buttons: 0 }); wlgDragEnd(u);
-  out.end = [r2(_wlg.ctr.lat), _wlg.drag, u.sp, paints[paints.length - 1], !_wlg.box.cap[1]];
-  // touch: a vertical move turns nothing (the page scrolls), a sideways one turns it, and then its up/down tilts it live
-  _wlg.spin = true; wlgDragStart(pe("touch", 5, 100, 100));
-  wlgDragMove(pe("touch", 5, 101, 160)); out.tVert = [r2(_wlg.ctr.lon), _wlg.spin];
-  wlgDragMove(pe("touch", 5, 140, 160)); const lonT = r2(_wlg.ctr.lon); out.touchLive = r2(_wlg.ctr.lat);
-  wlgDragEnd(pe("touch", 5, 140, 160, { type: "pointercancel" })); out.touch = [lonT, r2(_wlg.ctr.lat), _wlg.drag, _wlg.spin];
-  // a press that never moves leaves the spin on; a right button never drags
-  _wlg.spin = true; wlgDragStart(pe("mouse", 7, 10, 10)); wlgDragEnd(pe("mouse", 7, 10, 10)); out.tap = [_wlg.spin, _wlg.drag];
-  wlgDragStart(pe("mouse", 8, 10, 10, { button: 2 })); out.right = _wlg.drag;
-  // a mouse released where the box never saw it: the next move (no buttons) ends the drag
-  wlgDragStart(pe("mouse", 11, 10, 10)); wlgDragMove(pe("mouse", 11, 40, 10, { buttons: 0 })); out.lost = _wlg.drag;
-  // a drag left without its pointer capture (the box re-inserted) gives way to the next press
-  wlgDragStart(pe("touch", 12, 10, 10)); delete _wlg.box.cap[12]; wlgDragStart(pe("touch", 13, 10, 10)); out.stale = _wlg.drag && _wlg.drag.id;
-  wlgDragEnd(pe("touch", 13, 10, 10));
-  wlgPaint = realPaint; return out; });
-T("spin", () => { const out = {}; de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480);
-  // B1: each spin frame is a moving paint (the rest redraw follows VG_SETTLE_MS after the last, in the B1 driver's "settle")
-  const paints = [], realPaint = wlgPaint; wlgPaint = (m) => { paints.push(m ? "move" : "rest"); _wlg.lastLon = _wlg.ctr.lon; };
-  const last = () => paints[paints.length - 1];
-  wlgPaint(false); out.first = [last(), _wlg.lastLon];
-  wlgSpin(1000); out.f0 = r2(_wlg.ctr.lon);
-  wlgSpin(1050); out.f1 = [r2(_wlg.ctr.lon), _wlg.lastLon];
-  wlgSpin(1100); out.f2 = [r2(_wlg.ctr.lon), r2(_wlg.lastLon), last()];
-  wlgSpin(3000); out.clamp = r2(_wlg.ctr.lon);
-  let n0 = paints.length; _wlg.vis = false; wlgSpin(3100); out.off = [r2(_wlg.ctr.lon), paints.length - n0];
-  _wlg.vis = true; _wlg.spinT = null; const mm = window.matchMedia;
-  window.matchMedia = (q) => ({ matches: /reduce/.test(q), addEventListener() {}, addListener() {} });
-  n0 = paints.length; wlgSpin(4000); wlgSpin(4500); out.reduced = [r2(_wlg.ctr.lon), paints.length - n0]; window.matchMedia = mm;
-  _wlg.spin = false; _wlg.spinT = null; wlgSpin(5000); wlgSpin(5500); out.stopped = r2(_wlg.ctr.lon);
-  wlgPaint = realPaint; return out; });
 T("marks_order", () => { visited = new Set(["FR", "JP"]); wishlist = new Set(["PE", "FR", "KE"]);
   return [...wlgMarks()].map(([k, c]) => k + (c === G_HL ? "+" : "*")); });
 T("specks", () => { const sp = wlgSpecks(); return ["TO", "PW", "KI", "MH", "FM", "KY", "CV", "FR", "MT", "SG", "GB", "JP", "BS"].map((i) => i + ":" + (sp && sp.has(i) ? 1 : 0)); });
@@ -567,35 +542,6 @@ p7 = G7("press7")
 results.append(ok(p7 == {"onGlobe": [1, 1], "onZoom": [1, 0], "onOther": [1, 1, 1, False], "inMap": [1, 0]},
                   "Globe view: a press on the globe starts a drag and stops there; ⌂/⛶ pass; anything else stopped "
                   "with its release; Map view never drags %s" % p7))
-dg = G7("drag")
-want_lon = round(10 - 60 / 206.4 / (math.pi / 180), 2)
-want_lat = round(20 + 30 / 206.4 / (math.pi / 180), 2)
-results.append(ok(dg.get("started") == [True, True] and dg.get("small") == [10, True, 1]
-                  and dg.get("moved") == [want_lon, want_lat, False, 1] and dg.get("otherPtr") == [want_lon, 0]
-                  and dg.get("second") == 1,
-                  "a mouse drag pressed beside the disc: sideways and up/down follow the pointer's movement at once (lon %s, "
-                  "lat %s), a 3px dead zone, another pointer ignored, a second finger can't take over; the first move stops "
-                  "the spin %s" % (want_lon, want_lat, dg)))
-results.append(ok(dg.get("beforeEnd") == want_lat and dg.get("end") == [want_lat, None, 1, False, True],
-                  "the drag ends where it is (lat %s before and after letting go: no tilt held for the release), sharp "
-                  "repaint, capture released %s" % (want_lat, dg.get("end"))))
-want_lat_t = round(20 + 30 / 206.4 / (math.pi / 180) + 60 / 206.4 / (math.pi / 180), 2)
-results.append(ok(dg.get("tVert") == [want_lon, True] and isinstance(dg.get("touch"), list) and dg["touch"][0] != want_lon
-                  and dg.get("touchLive") == want_lat_t and dg["touch"][1:] == [want_lat_t, None, False],
-                  "touch: a vertical move turns nothing and leaves the spin; once it has gone sideways it turns, and "
-                  "its up/down tilts it at once (lat %s, so a phone reaches far-south marks); pointercancel ends it there %s %s"
-                  % (want_lat_t, dg.get("tVert"), dg.get("touch"))))
-results.append(ok(dg.get("tap") == [True, None] and dg.get("right") is None and dg.get("lost") is None and dg.get("stale") == 13,
-                  "a press that never moves keeps the spin; a right button never drags; a mouse released unseen ends "
-                  "it; a drag without its capture gives way %s" % {k: dg.get(k) for k in ("tap", "right", "lost", "stale")}))
-sp = G7("spin")
-results.append(ok(sp.get("first") == ["rest", 0] and sp.get("f0") == 0 and sp.get("f1") == [-0.3, 0]
-                  and sp.get("f2") == [-0.6, -0.6, "move"] and sp.get("clamp") == -1.2,
-                  "idle spin: 6°/s westward from the first frame, repainted (a moving frame) only after 360/GM_W degrees; "
-                  "a long gap counts as 0.1 s %s" % sp))
-results.append(ok(sp.get("off") == [-1.2, 0] and sp.get("reduced") == [-1.2, 0] and sp.get("stopped") == -1.2,
-                  "offscreen it pauses (no paint: the rest redraw VG_SETTLE_MS after the last frame sharpens it, B1 "
-                  "\"settle\"); never under reduced motion; never again once stopped %s" % sp))
 results.append(ok(G7("marks_order") == ["PE*", "KE*", "FR+", "JP+"],
                   "wlgMarks: Want first, Been last, so a Been dot is drawn over a neighbour's Want dot %s" % G7("marks_order")))
 results.append(ok(G7("specks") == ["TO:1", "PW:1", "KI:1", "MH:1", "FM:1", "KY:1", "CV:1", "FR:0", "MT:0", "SG:0", "GB:0", "JP:0", "BS:0"],
@@ -1087,10 +1033,265 @@ results.append(ok(J6k.get("mid_never_k1") == 0, "the spin, zooming out at k 1, a
 SG6 = APP[APP.find("// ---- small globes"):APP.find("// ---- end of small globes")]
 sc6 = (re.search(r"^function setContFilter\(c\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
 results.append(ok(re.search(r"^const VG_TWEEN_MS = 520, VG_DBL_MS = 300, VG_DBL_PX = 24;", SG6, re.M)
-                  and re.search(r"^function vgZoomAbout\(view, X, Y, r2\) \{", SG6, re.M) and re.search(r"^function vgWheelFactor\(deltaY, deltaMode\) \{", SG6, re.M)
+                  and re.search(r"^function vgZoomAbout\(view, X, Y, r2(, X2 = X, Y2 = Y)?\) \{", SG6, re.M) and re.search(r"^function vgWheelFactor\(deltaY, deltaMode\) \{", SG6, re.M)
                   and "wlgFlyTo(contFilter ? wlgContView(contFilter, " in sc6 and "wlgStartView())" in sc6 and "map._zoomTo(" in sc6,
                   "VG_TWEEN_MS 520, VG_DBL_MS 300, VG_DBL_PX 24, vgZoomAbout and vgWheelFactor in the small-globes section; "
                   "setContFilter still moves the flat map and, in Globe view, flies the globe"))
+
+# --- B1 Task 7: drag, touch, pinch and the idle spin ---------------------------------------------------------------
+# Under the Task 5 prelude (684x480 box, dpr 2, both layers in unless a run says otherwise), pointer events driven
+# straight into wlgDragStart / wlgDragMove / wlgDragEnd (the stub box sits at 0, 0: box px are client px):
+#   * vgDragStep: 1 px turns the globe 1/r radians on each axis, north up (dragged right, the surface goes right;
+#     dragged down, north comes into view), the latitude held within ±latMax, the longitude wrapped into [-180, 180);
+#   * vgDirLock: undecided under 8 px, then mostly sideways "turn", else "page";
+#   * Doug's Q1 on a phone at k 1 inline: a touch that starts up or down is the page's (the globe ignores the whole
+#     gesture), one that starts sideways turns it and then follows the finger both ways; zoomed in (or in full
+#     screen) a finger turns it any way after 3 px; a mouse any way after 3 px; one paint a frame; letting go
+#     moves nothing, then one sharp paint;
+#   * two fingers pinch about their midpoint (k by their spread, the place under the midpoint kept under it, the
+#     midpoint's movement turning it), a spread asks for 'mid' once; a double-tap (300 ms, 24 px) zooms x2 there
+#     (the dblclick a touch screen sends after it zooms nothing more); a drag or pinch eats the click that follows;
+#   * the idle spin: 6°/s at k 1, a frame only every 1000/30 ms; none after a drag, a chip or a pinch, at k 2, or
+#     under reduced motion; paused offscreen, in a hidden tab and in Map view;
+#   * a Map/Globe switch mid tween lands it: no transform left, k kept, the last paint sharp.
+HELP7 = r"""
+const r6 = (v) => Math.round(v * 1e6) / 1e6;
+const finishTween = () => { for (let i = 0; i < 200 && _wlg.tw; i++) vgFrames(1, 16); };
+// the box holds pointers as the DOM's would (pointer capture)
+const capBox = (b) => { b.cap = {}; b.setPointerCapture = (id) => { b.cap[id] = 1; }; b.hasPointerCapture = (id) => !!b.cap[id];
+  b.releasePointerCapture = (id) => { delete b.cap[id]; }; };
+const fresh7 = () => { if (_wlg.drag || _wlg.ptrs.size) wlgDragEnd(null); fresh(); wlgTweenStop(); wlgSpinGo(); host.classList.remove("wlgzoom");
+  de.setAttribute("data-wlv", "globe"); mapFs = null; navigator.maxTouchPoints = 5; Object.assign(_wlg, { lastTap: null, touchUp: null, eatClick: 0, lock: null, vis: true });
+  capBox(_wlg.box); wlgPaint(false); vgRunTimers(300); };
+const pe = (type, id, x, y, extra) => Object.assign({ type: "pointermove", pointerId: id, pointerType: type, button: 0, buttons: 1, clientX: x, clientY: y,
+  target: _wlg.cv, stopped: false, defaultPrevented: false, stopPropagation() { this.stopped = true; }, preventDefault() { this.defaultPrevented = true; } }, extra || {});
+const down = (type, id, x, y, extra) => { const e = pe(type, id, x, y, Object.assign({ type: "pointerdown" }, extra || {})); wlgDragStart(e); return e; };
+const move = (type, id, x, y, extra) => { const e = pe(type, id, x, y, extra); wlgDragMove(e); return e; };
+const up = (type, id, x, y, cancel) => { const e = pe(type, id, x, y, { type: cancel ? "pointercancel" : "pointerup", buttons: 0 }); wlgDragEnd(e); return e; };
+const turned = (c0) => ({ dLon: r6(tgWrap(_wlg.ctr.lon - c0.lon)), dLat: r6(_wlg.ctr.lat - c0.lat) });
+// a one-finger touch at k pressed at (300, 200), moved by each [dx, dy] from there (a frame after each), lifted: how far it turned
+const touchSeq = (k, moves) => { fresh7(); _wlg.k = k; wlgTouchMode(); wlgPaint(false); const c0 = { ..._wlg.ctr }, X = 300, Y = 200;
+  down("touch", 5, X, Y); let p = [X, Y]; for (const [dx, dy] of moves) { p = [X + dx, Y + dy]; move("touch", 5, p[0], p[1]); vgFrames(1, 16); }
+  up("touch", 5, p[0], p[1]); return turned(c0); };
+const mouseSeq = (moves) => { fresh7(); const c0 = { ..._wlg.ctr }, X = 300, Y = 200;
+  down("mouse", 1, X, Y); let p = [X, Y]; for (const [dx, dy] of moves) { p = [X + dx, Y + dy]; move("mouse", 1, p[0], p[1]); vgFrames(1, 16); }
+  up("mouse", 1, p[0], p[1]); return turned(c0); };
+// two fingers from `from` to `to` in n steps (one frame each), lifted: k, and how far the place first under their
+// midpoint is drawn from the midpoint at the end
+const midOf = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+const pinchSeq = (o, n = 10) => { const v0 = wlgView(BOX.w, BOX.h), m0 = midOf(o.from[0], o.from[1]), g0 = globeInverse(m0[0], m0[1], v0);
+  down("touch", 1, o.from[0][0], o.from[0][1]); down("touch", 2, o.from[1][0], o.from[1][1]);
+  for (let i = 1; i <= n; i++) { const t = i / n, at = (j) => [o.from[j][0] + (o.to[j][0] - o.from[j][0]) * t, o.from[j][1] + (o.to[j][1] - o.from[j][1]) * t];
+    move("touch", 1, ...at(0)); move("touch", 2, ...at(1)); vgFrames(1, 16); }
+  const during = { pinch: !!(_wlg.drag && _wlg.drag.pinch), transform: _wlg.stack.style.transform };
+  up("touch", 1, o.to[0][0], o.to[0][1]); up("touch", 2, o.to[1][0], o.to[1][1]);
+  const after = { drag: _wlg.drag, transform: _wlg.stack.style.transform, eat: _wlg.eatClick > 0 }; vgRunTimers(300);
+  const m1 = midOf(o.to[0], o.to[1]), q = globeProject(g0[0], g0[1], wlgView(BOX.w, BOX.h));
+  return { k: r6(_wlg.k), midDriftPx: q[2] ? r6(Math.hypot(q[0] - m1[0], q[1] - m1[1])) : 999, during, after }; };
+const PINCH = { from: [[150, 150], [250, 150]], to: [[100, 150], [300, 150]] };
+// two touch taps (ms apart in time, px apart sideways), then any tween finished: k
+const tapTwice = (ms, px) => { fresh7(); down("touch", 7, 300, 200); up("touch", 7, 300, 200); vgRunTimers(ms);
+  down("touch", 8, 300 + px, 200); up("touch", 8, 300 + px, 200); finishTween(); vgRunTimers(300); return r6(_wlg.k); };
+// the spin over ms of frames frameMs apart: its paints (moving ones) and how far it turned
+const spinRun = (o) => { let paints = 0; const real = wlgPaint, lon0 = _wlg.ctr.lon;
+  wlgPaint = function (m) { if (m) paints++; return real.apply(this, arguments); };
+  try { wlgSpinGo(); vgFrames(Math.round(o.ms / o.frameMs), o.frameMs); } finally { wlgPaint = real; }
+  return { paints, dLon: r6(tgWrap(_wlg.ctr.lon - lon0)) }; };
+"""
+DRV7 = r"""
+T("drag_step", () => { const a = vgDragStep({ lon: 0, lat: 0 }, 20, 0, 150, 90), v = { lon: a.lon, lat: a.lat, r: 150, cx: 200, cy: 200 };
+  return [a.lon, globeProject(0, 0, v)[0] - 200, vgDragStep({ lon: 0, lat: 0 }, 0, 20, 150, 90).lat, vgDragStep({ lon: 0, lat: 89 }, 0, 900, 150, 90).lat,
+          vgDragStep({ lon: 0, lat: 50 }, 0, 900, 150, 60).lat, vgDragStep({ lon: 179, lat: 0 }, -300, 0, 150, 90).lon]; });
+T("drag_step_edges", () => [vgDragStep({ lon: 10, lat: 20 }, 30, 40, 0, 90), vgDragStep({ lon: 0, lat: -89 }, 0, -900, 150, 90).lat,
+  vgDragStep({ lon: -180, lat: 0 }, 0, 0, 150, 90).lon]);
+T("dir_lock", () => [[5,3],[7,5],[3,8],[-8,-1],[6,6]].map(([x, y]) => vgDirLock(x, y)));
+T("touch_k1_page", () => [touchSeq(1, [[0,4],[1,9],[1,40]]), touchSeq(1, [[9,1],[9,40],[30,80]])]);
+T("touch_k1_lock", () => { const out = {}; touchSeq(1, [[0,4],[1,9]]); out.page = [_wlg.lock, _wlg.spin];
+  fresh7(); _wlg.spin = true; wlgSpinGo(); const c0 = { ..._wlg.ctr }; down("touch", 5, 300, 200); move("touch", 5, 304, 201); out.under = [_wlg.lock, turned(c0)];
+  move("touch", 5, 290, 202); out.turn = [_wlg.lock, _wlg.spin, turned(c0).dLon > 0]; move("touch", 5, 290, 260); out.follows = turned(c0).dLat > 0;
+  up("touch", 5, 290, 260); return out; });
+T("touch_zoomed", () => touchSeq(2, [[0,4]]));
+T("touch_fs", () => { fresh7(); mapFs = { host }; const c0 = { ..._wlg.ctr }; down("touch", 5, 300, 200); move("touch", 5, 300, 205); vgFrames(1, 16);
+  up("touch", 5, 300, 205); mapFs = null; return turned(c0); });
+T("mouse_any", () => mouseSeq([[0,5]]));
+T("mouse_dead", () => mouseSeq([[2,1]]));
+// a diagonal mouse drag: both axes move with each frame, by 1/r a px, the drawn frames one per animation frame; letting go
+// moves nothing, then one sharp paint
+T("mouse_live", () => { fresh7(); _wlg.spin = true; const r = wlgView(BOX.w, BOX.h).r, c0 = { ..._wlg.ctr }, rows = [], log = [], real = wlgPaint;
+  wlgPaint = function (m) { log.push(m ? "m" : "r"); return real.apply(this, arguments); };
+  try { down("mouse", 1, 300, 200); for (let k = 1; k <= 5; k++) { move("mouse", 1, 300 - 12 * k, 200 - 8 * k); move("mouse", 1, 300 - 12 * k, 200 - 8 * k);
+      vgFrames(1, 16); rows.push([r6(_wlg.ctr.lon), r6(_wlg.ctr.lat)]); }
+    const before = { ..._wlg.ctr }, nMoving = log.filter((x) => x === "m").length; up("mouse", 1, 240, 160);
+    return { rows, want: [r6(tgWrap(c0.lon + 60 / r / G_RAD)), r6(c0.lat - 40 / r / G_RAD)], spin: _wlg.spin, nMoving,
+             jump: r6(Math.abs(_wlg.ctr.lon - before.lon) + Math.abs(_wlg.ctr.lat - before.lat)), last: log.slice(nMoving), drag: _wlg.drag, lvl: _wlg.lvl }; }
+  finally { wlgPaint = real; } });
+// latitude clamps at ±90 on the Wander List, the way back live at once
+T("clamp90", () => { fresh7(); _wlg.ctr = { lon: 10, lat: 80 }; down("mouse", 1, 300, 100); move("mouse", 1, 300, 400); const top = _wlg.ctr.lat;
+  move("mouse", 1, 300, 399); const back = _wlg.ctr.lat; up("mouse", 1, 300, 399); return [top, back < 90]; });
+T("drag_edges", () => { const out = {};
+  // a right button never drags; a mouse released where the box never heard it: its next move (no buttons) ends the drag
+  fresh7(); down("mouse", 8, 10, 10, { button: 2 }); out.right = [_wlg.drag, _wlg.ptrs.size];
+  down("mouse", 11, 10, 10); move("mouse", 11, 40, 10, { buttons: 0 }); out.lost = [_wlg.drag, _wlg.ptrs.size];
+  // a drag left without its pointer capture (the box put back in the map) gives way to the next press
+  down("touch", 12, 10, 10); delete _wlg.box.cap[12]; down("touch", 13, 10, 10); out.stale = [_wlg.drag && _wlg.drag.id, [..._wlg.ptrs.keys()]];
+  up("touch", 13, 10, 10);
+  // a touch with a mouse drag on: not the globe's; a third finger: not the globe's
+  down("mouse", 1, 300, 200); down("touch", 9, 50, 50); out.mixed = [_wlg.drag && _wlg.drag.id, _wlg.ptrs.size]; up("mouse", 1, 300, 200);
+  down("touch", 1, 100, 100); down("touch", 2, 200, 100); down("touch", 3, 300, 100); out.third = [_wlg.ptrs.size, !!(_wlg.drag && _wlg.drag.pinch)];
+  up("touch", 3, 300, 100); up("touch", 2, 200, 100); up("touch", 1, 100, 100);
+  out.clean = [_wlg.drag, _wlg.ptrs.size];
+  // a press takes over from a tween where it is
+  wlgZoomBy(2, 342, 240, true); vgFrames(3, 16); const kMid = _wlg.k; down("mouse", 1, 300, 200); out.tween = [!!_wlg.tw, r6(_wlg.k) === r6(kMid), kMid > 1 && kMid < 2];
+  up("mouse", 1, 300, 200); vgRunTimers(300);
+  return out; });
+T("pinch", () => { fresh7(); return pinchSeq(PINCH); });
+T("pinch_pan", () => { fresh7(); _wlg.k = 2; wlgTouchMode(); wlgPaint(false); const c0 = { ..._wlg.ctr };
+  const p = pinchSeq({ from: [[250, 200], [350, 200]], to: [[300, 260], [400, 260]] }); return { k: p.k, midDriftPx: p.midDriftPx, moved: turned(c0) }; });
+T("pinch_clamp", () => { fresh7(); _wlg.k = 7; wlgTouchMode(); wlgPaint(false); const a = pinchSeq(PINCH).k; fresh7();
+  const b = pinchSeq({ from: PINCH.to, to: PINCH.from }).k; return [a, b]; });
+// one finger of a pinch lifted: the other goes on turning it (any way, no dead zone); its lift is no tap
+T("pinch_then_drag", () => { fresh7(); down("touch", 1, 150, 150); down("touch", 2, 250, 150); move("touch", 2, 300, 150); up("touch", 1, 150, 150);
+  const a = [!!_wlg.drag, !!(_wlg.drag && _wlg.drag.pinch), _wlg.ptrs.size]; const c0 = { ..._wlg.ctr }; move("touch", 2, 300, 152); const t = turned(c0);
+  up("touch", 2, 300, 152); vgRunTimers(400); return { a, dLat: t.dLat > 0, tap: _wlg.lastTap, drag: _wlg.drag, size: _wlg.ptrs.size }; });
+T("dbl_tap", () => [tapTwice(200, 10), tapTwice(400, 10), tapTwice(200, 30)]);
+// the dblclick a touch screen sends after a double-tap zooms nothing more (prevented); a mouse's still does
+T("dbl_tap_dblclick", () => { const out = {}; fresh7(); _wlg.box.contains = (t) => t === _wlg.cv || t === _wlg.box;
+  down("touch", 7, 300, 200); up("touch", 7, 300, 200); vgRunTimers(200); down("touch", 8, 310, 200); up("touch", 8, 310, 200);
+  const e = { type: "dblclick", clientX: 310, clientY: 200, target: _wlg.cv, stopped: false, defaultPrevented: false, stopPropagation() { this.stopped = true; }, preventDefault() { this.defaultPrevented = true; } };
+  wlgDblClick(e); finishTween(); out.after = [r6(_wlg.k), e.stopped, e.defaultPrevented];
+  vgRunTimers(2000); const s = Object.assign({}, e, { sourceCapabilities: { firesTouchEvents: true }, stopped: false, defaultPrevented: false });
+  wlgDblClick(s); finishTween(); out.caps = [r6(_wlg.k), s.stopped];
+  const m = Object.assign({}, e, { stopped: false }); wlgDblClick(m); finishTween(); out.mouse = r6(_wlg.k); return out; });
+// the click after a drag or pinch is eaten (one, straight after it); after a tap it is not
+T("eat_click", () => { const ck = () => ({ type: "click", target: _wlg.cv, stopped: false, defaultPrevented: false, stopPropagation() { this.stopped = true; }, preventDefault() { this.defaultPrevented = true; } });
+  fresh7(); down("mouse", 1, 300, 200); move("mouse", 1, 340, 200); up("mouse", 1, 340, 200); const a = ck(), b = ck(); wlgEatClick(a); wlgEatClick(b);
+  fresh7(); down("mouse", 1, 300, 200); up("mouse", 1, 300, 200); const c = ck(); wlgEatClick(c);
+  fresh7(); down("touch", 1, 150, 150); down("touch", 2, 250, 150); move("touch", 2, 300, 150); up("touch", 2, 300, 150); up("touch", 1, 150, 150);
+  const d = ck(); wlgEatClick(d);
+  fresh7(); down("mouse", 1, 300, 200); move("mouse", 1, 340, 200); up("mouse", 1, 340, 200); vgRunTimers(1000); const e = ck(); wlgEatClick(e);
+  return [[a.stopped, a.defaultPrevented], b.stopped, c.stopped, d.stopped, e.stopped]; });
+T("spin", () => { const out = [], S = { ms: 2000, frameMs: 16 };
+  fresh7(); _wlg.spin = true; out.push(spinRun(S));
+  fresh7(); _wlg.spin = true; wlgSpinGo(); down("mouse", 1, 300, 200); move("mouse", 1, 330, 200); vgFrames(1, 16); up("mouse", 1, 330, 200); vgRunTimers(300); out.push(spinRun(S));
+  fresh7(); _wlg.spin = true; wlgSpinGo(); setContFilter("EU"); finishTween(); vgRunTimers(300); out.push(spinRun(S)); setContFilter("EU"); finishTween(); vgRunTimers(300);
+  fresh7(); _wlg.spin = true; wlgSpinGo(); pinchSeq(PINCH); out.push(spinRun(S));
+  fresh7(); _wlg.spin = true; _wlg.k = 2; wlgPaint(false); out.push(spinRun(S));
+  fresh7(); _wlg.spin = true; const mm = window.matchMedia; window.matchMedia = (q) => ({ matches: /reduce/.test(q), addEventListener() {}, addListener() {} });
+  try { out.push(spinRun(S)); } finally { window.matchMedia = mm; }
+  return out; });
+// 60 Hz frames: one paint every other one (30 a second)
+T("spin_60hz", () => { fresh7(); _wlg.spin = true; return spinRun({ ms: 2000, frameMs: 1000 / 60 }); });
+// paused offscreen, in a hidden tab, in Map view and while pressed; it goes on after each (a tap keeps it)
+T("spin_pause", () => { const out = {}, S = { ms: 500, frameMs: 16 };
+  fresh7(); _wlg.spin = true; _wlg.vis = false; out.off = spinRun(S).paints; _wlg.vis = true; out.on = spinRun(S).paints > 0;
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => true }); out.hidden = spinRun(S).paints;
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+  de.removeAttribute("data-wlv"); out.mapView = spinRun(S).paints; de.setAttribute("data-wlv", "globe");
+  down("touch", 5, 300, 200); out.pressed = spinRun(S).paints; up("touch", 5, 300, 200); out.afterTap = [_wlg.spin, spinRun(S).paints > 0];
+  return out; });
+T("switch_mid_tween", () => { fresh7(); const log = [], real = wlgPaint; wlgPaint = function (m) { log.push(m ? "moving" : "rest"); return real.apply(this, arguments); };
+  try { wlgZoomBy(2, 100, 100, true); vgFrames(3, 16); setWlView("map"); setWlView("globe"); finishTween(); vgRunTimers(300); }
+  finally { wlgPaint = real; }
+  return [_wlg.stack.style.transform, r6(_wlg.k), log.length > 0 && log[log.length - 1] === "rest"]; });
+// a box resize mid pinch (a phone turned): the gesture's transform goes, the globe sharp at the new size; the pinch goes on
+T("resize_mid_pinch", () => { fresh7(); down("touch", 1, 150, 150); down("touch", 2, 250, 150); move("touch", 2, 280, 150); move("touch", 2, 300, 150);
+  const t0 = _wlg.stack.style.transform;
+  // (the ResizeObserver's callback, as wlgShow gives it)
+  BOX.w = 480; BOX.h = 684; if (_wlg.tw || _wlg.gest.s !== 1) wlgSnap(); else wlgPaint(true); const a = [t0 !== "", _wlg.stack.style.transform, _wlg.cv.width, !!_wlg.drag];
+  move("touch", 2, 320, 150); up("touch", 2, 320, 150); up("touch", 1, 150, 150); vgRunTimers(300); return a.concat([_wlg.stack.style.transform, !!_wlg.drag]); });
+T("errors7", () => vgErrors.slice());
+"""
+DRV7_MID = r"""
+wlgShow(); drainMicrotasks(); fresh7();
+T("pinch_mid", () => { _wlg.spin = true; wlgSpinGo(); pinchSeq(PINCH); drainMicrotasks(); return [vgFetched.filter((u) => u.startsWith("/geo/world-50m")).length, _wlg.spin]; });
+"""
+J7v = jsc_json("{" + PRE5 + LAYERS5 + HELP5 + HELP7 + DRV7 + "}", SUBS5, timeout=300)
+results.append(ok("error" not in J7v and not [k for k, v in J7v.items() if isinstance(v, dict) and "error" in v],
+                  "B1: jsc ran every Task 7 case %s" % ({k: v for k, v in J7v.items() if isinstance(v, dict) and "error" in v} or J7v.get("error", ""))))
+GV = lambda k: J7v.get(k) if J7v.get(k) is not None else {}
+ds = GV("drag_step")
+results.append(ok(isinstance(ds, list) and len(ds) == 6 and all(abs(a - b) <= t for a, b, t in zip(ds, [-7.639, 20, 7.639, 90, 60, -66.41], [0.01, 0.5, 0.01, 0.01, 0.01, 0.01])),
+                  "vgDragStep: 20 px right turns lon -7.639 (the surface right: lon 0 drawn 20 px right of centre), 20 px down "
+                  "lat +7.639, the latitude held at latMax (90, 60), the longitude wrapped (179 + 114.59 -> -66.41) %s" % ds))
+dse = GV("drag_step_edges")
+results.append(ok(dse == [{"lon": 10, "lat": 20}, -90, -180], "vgDragStep: no radius turns nothing (no NaN); -90 held; -180 stays in [-180, 180) %s" % dse))
+results.append(ok(GV("dir_lock") == [None, "turn", "page", "turn", "page"], "vgDirLock: undecided under 8 px, then sideways turn, else page %s" % GV("dir_lock")))
+tk = GV("touch_k1_page")
+results.append(ok(isinstance(tk, list) and len(tk) == 2 and tk[0] == {"dLon": 0, "dLat": 0} and tk[1].get("dLon", 0) != 0 and tk[1].get("dLat", 0) != 0,
+                  "Doug's Q1 at k 1 inline: a touch that starts down is the page's (nothing turns, %s); one that starts sideways "
+                  "turns it and then follows the finger both ways (%s)" % (tk[0] if tk else None, tk[1] if len(tk or []) > 1 else None)))
+tl = GV("touch_k1_lock")
+results.append(ok(tl.get("page") == ["page", False] and tl.get("under") == [None, {"dLon": 0, "dLat": 0}] and tl.get("turn") == ["turn", False, True]
+                  and tl.get("follows") is True,
+                  "... decided once at 8 px (undecided before it, nothing turned); sideways: the spin stopped, then down tilts it %s" % tl))
+tz = GV("touch_zoomed")
+results.append(ok(isinstance(tz, dict) and tz.get("dLat", 0) > 0 and tz.get("dLon") == 0, "zoomed in (k 2) a finger turns it any way after 3 px: 4 px down tilts it %s" % tz))
+tf = GV("touch_fs")
+results.append(ok(isinstance(tf, dict) and tf.get("dLat", 0) > 0, "in full screen too (k 1): 5 px down tilts it %s" % tf))
+ma = GV("mouse_any")
+results.append(ok(isinstance(ma, dict) and ma.get("dLat", 0) > 0 and ma.get("dLon") == 0 and GV("mouse_dead") == {"dLon": 0, "dLat": 0},
+                  "a mouse turns it any way after the 3 px dead zone (5 px down %s; 2,1 px nothing %s)" % (ma, GV("mouse_dead"))))
+ml = GV("mouse_live")
+mrows = ml.get("rows") or []
+results.append(ok(len(mrows) == 5 and all(mrows[i][0] > mrows[i - 1][0] and mrows[i][1] < mrows[i - 1][1] for i in range(1, 5))
+                  and mrows[-1] == ml.get("want") and ml.get("nMoving") == 5 and ml.get("jump") == 0 and ml.get("last") == ["r"]
+                  and ml.get("drag") is None and ml.get("spin") is False,
+                  "a diagonal mouse drag left and up: both axes live frame by frame (1/r a px: %s = %s), one moving paint a frame "
+                  "(%s for 10 moves), letting go moves nothing, then one sharp paint %s; the spin stopped"
+                  % (mrows[-1] if mrows else None, ml.get("want"), ml.get("nMoving"), ml.get("last"))))
+results.append(ok(GV("clamp90") == [90, True], "the Wander List's latitude stops at 90, and the way back is live at once %s" % GV("clamp90")))
+de7 = GV("drag_edges")
+results.append(ok(de7.get("right") == [None, 0] and de7.get("lost") == [None, 0] and de7.get("stale") == [13, [13]]
+                  and de7.get("mixed") == [1, 1] and de7.get("third") == [2, True] and de7.get("clean") == [None, 0]
+                  and de7.get("tween") == [False, True, True],
+                  "a right button never drags; a mouse released unseen ends it; a drag without its capture gives way; a touch "
+                  "beside a mouse drag and a third finger are not the globe's; a press takes over a tween where it is %s" % de7))
+pn = GV("pinch")
+results.append(ok(isinstance(pn, dict) and abs(pn.get("k", 0) - 2) <= 0.02 and pn.get("midDriftPx", 99) <= 1
+                  and (pn.get("during") or {}).get("pinch") is True and (pn.get("after") or {}).get("drag") is None
+                  and (pn.get("after") or {}).get("transform") == "" and (pn.get("after") or {}).get("eat") is True,
+                  "two fingers spread 100 -> 200 px: k %s (2), the place under their midpoint %s px from it; lifted: drawn sharp, "
+                  "no transform left, the next click eaten %s" % (pn.get("k"), pn.get("midDriftPx"), pn)))
+pp = GV("pinch_pan")
+results.append(ok(isinstance(pp, dict) and abs(pp.get("k", 0) - 2) <= 1e-6 and pp.get("midDriftPx", 99) <= 1
+                  and (pp.get("moved") or {}).get("dLon", 0) < 0 and (pp.get("moved") or {}).get("dLat", 0) > 0,
+                  "two fingers moved together (k 2): the midpoint's movement turns it, the place under it kept under it (%s px) %s"
+                  % (pp.get("midDriftPx"), pp)))
+results.append(ok(GV("pinch_clamp") == [8, 1], "a pinch never zooms past 8 or under 1 %s" % GV("pinch_clamp")))
+ptd = GV("pinch_then_drag")
+results.append(ok(ptd.get("a") == [True, False, 1] and ptd.get("dLat") is True and ptd.get("tap") is None and ptd.get("drag") is None and ptd.get("size") == 0,
+                  "one finger of a pinch lifted: the other goes on turning it at once, any way; its lift is no tap %s" % ptd))
+results.append(ok(GV("dbl_tap") == [2, 1, 1], "a double-tap (two taps within 300 ms and 24 px) zooms x2; 400 ms or 30 px apart, nothing %s" % GV("dbl_tap")))
+dtd = GV("dbl_tap_dblclick")
+results.append(ok(dtd == {"after": [2, True, True], "caps": [2, True], "mouse": 4},
+                  "the dblclick a touch screen sends after a double-tap zooms nothing more (stopped, prevented), nor one marked "
+                  "as from touch; a mouse's later does (x2) %s" % dtd))
+results.append(ok(GV("eat_click") == [[True, True], False, False, True, False],
+                  "the click straight after a drag or a pinch is eaten (one only); after a tap, or long after, it is not %s" % GV("eat_click")))
+sp7 = GV("spin")
+results.append(ok(isinstance(sp7, list) and len(sp7) == 6 and sp7[0].get("paints", 99) <= 61 and sp7[0].get("paints", 0) >= 30
+                  and abs(sp7[0].get("dLon", 0) + 12) <= 0.6 and all(x == {"paints": 0, "dLon": 0} for x in sp7[1:]),
+                  "idle spin: %s paints in 2 s (<= 61: 30 a second), %s° (-12 ± 5%%); none after a drag, a chip or a pinch, at "
+                  "k 2, or under reduced motion %s" % ((sp7 or [{}])[0].get("paints"), (sp7 or [{}])[0].get("dLon"), sp7)))
+s60 = GV("spin_60hz")
+results.append(ok(isinstance(s60, dict) and 58 <= s60.get("paints", 0) <= 61 and abs(s60.get("dLon", 0) + 12) <= 0.6,
+                  "at 60 Hz it paints every other frame (%s in 2 s), %s° (smooth: no mask steps)" % (s60.get("paints"), s60.get("dLon"))))
+spp = GV("spin_pause")
+results.append(ok(spp == {"off": 0, "on": True, "hidden": 0, "mapView": 0, "pressed": 0, "afterTap": [True, True]},
+                  "the spin pauses offscreen, in a hidden tab, in Map view and while pressed; a tap keeps it %s" % spp))
+results.append(ok(GV("switch_mid_tween") == ["", 2, True], "a Map/Globe switch mid tween lands it (k 2), no transform left, sharp %s" % GV("switch_mid_tween")))
+rmp = GV("resize_mid_pinch")
+results.append(ok(rmp == [True, "", 960, True, "", False],
+                  "a resize mid pinch: the gesture's transform goes, sharp at the new size (960 px wide at 2x), the pinch goes "
+                  "on and ends clean %s" % rmp))
+results.append(ok(GV("errors7") == [], "no timer or frame callback threw %s" % GV("errors7")))
+J7m = jsc_json("{" + PRE5 + HELP5 + HELP7 + DRV7_MID + "}", SUBS5)
+results.append(ok(J7m.get("pinch_mid") == [1, False], "a pinch that spreads asks for 'mid' once and stops the spin for good %s" % J7m.get("pinch_mid", J7m.get("error"))))
+results.append(ok(bvs.count('addEventListener("click", wlgEatClick, true)') == 1
+                  and bvs.index('addEventListener("click", wlgEatClick, true)') < bvs.index('addEventListener("click", wlgZoomBtn, true)'),
+                  "buildVisited: the click after a drag or pinch is eaten by a capture-phase listener added once, before the zoom buttons'"))
+wa7 = (re.search(r"^function wlgAttach\(host, focusBtn\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+results.append(ok("_wlg.ptrs" in wa7 and "setPointerCapture(" in wa7, "wlgAttach gives the box back every pointer of a gesture in progress"))
 
 # --- Task 8: the share image with one or two globes ---------------------------------------
 dv = (re.search(r"^async function downloadVisitedImage\(.*?^\}", APP, re.M | re.S) or [""])[0]
@@ -1791,59 +1992,21 @@ results.append(ok("const wlFocus = wlgBtnOf(document.activeElement);" in rvs
 results.append(ok(APP.count('"Your travel map on a globe') == 1 and "Your travel map on a globe\")" not in APP,
                   "the globe's name comes from wlgLabel alone (the interim fixed label is gone)"))
 
-# --- Round 23: the drag follows the pointer both ways ------------------------------------------------------
-# Doug, 2026-12-01: "the globe doesnt let me drag properly in the direction i want it to go" -- a drag's up/down
-# only tilted it once the button was let go (a jump), and a diagonal turned it sideways only. Now:
-#   * the place grabbed follows the pointer (globeTurn), each axis by its own movement: sideways only spins
-#     it (the place's x stays under the pointer's), up/down only tilts it (its y follows, taking back part of
-#     what a sideways curve left), north up, the latitude within ±60: along a diagonal and a vertical drag the
-#     drawn place is within half a pixel of the pointer; the latitude changes move by move; letting go
-#     changes nothing (no jump), then one sharp paint;
-#   * a purely sideways drag never tilts it, however far or often (review B: holding the place exactly with
-#     north up made every sideways sweep tilt it, up to the 60° stop);
-#   * drag right -> the surface goes right (the centre's longitude falls), always: near a pole too (review A:
-#     holding the place past the pole turned it backwards); a move's step eases from holding the place (up to
-#     2x the old rate) over to the old rate by 4x, so its rate never jumps, and no move turns it over 15°
-#     more than the old rate would; at the tilt stop the way back is live at once;
-#   * the first move past the 3px dead zone stops the spin for good;
-#   * pressed off the disc (beside it in a wide box), or once the pointer leaves the disc: turned by the
-#     pointer's movement (dx / r sideways, dy / r up/down, as before, now live); back on the disc the place
-#     under the pointer is taken and followed; the box moving under a held pointer (a wheel scroll) turns
+# --- Round 23's raster turn: the Trip globe's until B1 Task 16 ----------------------------------------------------
+# Round 23 (Doug, 2026-12-01: "the globe doesnt let me drag properly in the direction i want it to go") turned both
+# hand-turned globes with globeTurn, the place grabbed following the pointer. B1 Task 7 gives the Wander List the
+# vector drag (vgDragStep, its own section above); globeTurn, globeRebase and globeGeo's moving tables stay for the
+# Trip globe's raster drag until Task 16, so their own checks stay:
+#   * a purely sideways drag never tilts it, however far or often (review B);
+#   * drag right -> the surface goes right, always: near a pole too (review A); a move's step eases from holding the
+#     place (up to 2x the old rate) over to the old rate by 4x, so its rate never jumps, and no move turns it over
+#     15° more than the old rate would; at the tilt stop the way back is live at once; a box with no size turns
 #     nothing;
-#   * touch: a vertical-first swipe never starts a drag (the page scrolls: pan-y); sideways first, then up/down
-#     tilts live; pointercancel leaves the view where it is;
-#   * a moving frame's geometry goes in its own list (globeGeo's three moving tables, the oldest's arrays
-#     reused), never churning the three kept at rest, and draws the same bytes as the rest path for the same
-#     view; each list keeps to its bytes (the Trip globe's raster drag still uses them, until B1 Task 16).
-# B1 Task 5: the Wander List no longer draws raster, so round 23's drawing-scale steps, its 0.25° tilt steps and
-# the drag's own-size canvas are gone (the vector frame's density and level are the B1 driver's); the drag's
-# geometry (globeTurn) stays until Task 7.
-PRE23 = DRIVER7[:DRIVER7.index('T("marks",')] + re.search(r"^const pe = .*?\n.*?\n", DRIVER7, re.M).group(0)
+#   * a moving frame's geometry goes in its own list (globeGeo's three moving tables, the oldest's arrays reused),
+#     never churning the three kept at rest, and draws the same bytes as the rest path for the same view; each list
+#     keeps to its bytes.
+PRE23 = DRIVER7[:DRIVER7.index('T("marks",')]
 DRIVER23 = PRE23 + r"""
-const view0 = () => wlgView(_wlg.box.clientWidth, _wlg.box.clientHeight);
-const errAt = (P, X, Y) => { const q = globeProject(P[0], P[1], view0()); return q[2] ? Math.hypot(q[0] - X, q[1] - Y) : 999; };
-const exAt = (P, X) => { const q = globeProject(P[0], P[1], view0()); return q[2] ? Math.abs(q[0] - X) : 999; };
-// press at pts[0], then each move: [lon, lat, the press's place's distance from the pointer (null: pressed off the disc)]
-const path = (type, id, pts) => { const P = globeInverse(pts[0][0], pts[0][1], view0());
-  wlgDragStart(pe(type, id, pts[0][0], pts[0][1]));
-  return { P, rows: pts.slice(1).map((p) => { wlgDragMove(pe(type, id, p[0], p[1])); return [_wlg.ctr.lon, _wlg.ctr.lat, P ? errAt(P, p[0], p[1]) : null, P ? exAt(P, p[0]) : null]; }) }; };
-const end = (type, id, x, y, extra) => wlgDragEnd(pe(type, id, x, y, Object.assign({ buttons: 0 }, extra || {})));
-const line = (x0, y0, dx, dy, n) => { const a = []; for (let k = 0; k <= n; k++) a.push([x0 + dx * k, y0 + dy * k]); return a; };
-const stubPaint = () => { const paints = [], real = wlgPaint; wlgPaint = (m) => paints.push([m, r2(_wlg.ctr.lon), r2(_wlg.ctr.lat)]);
-  return { paints, done: () => { wlgPaint = real; } }; };
-const emax = (rows) => Math.max(...rows.map((r) => r[2]));
-const rises = (a) => a.every((v, i) => !i || ((((v - a[i - 1]) % 360) + 540) % 360 - 180) > 0);
-const fresh23 = (lon, lat) => { de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480); _wlg.ctr = { lon, lat }; };
-T("diag", () => { fresh23(10, 10); const sp = stubPaint();
-  const d = path("mouse", 1, line(303, 200, 12, 8, 10)); const st = _wlg.drag, before = [_wlg.ctr.lon, _wlg.ctr.lat], spin = _wlg.spin;
-  end("mouse", 1, 423, 280); sp.done();
-  return { lats: d.rows.map((r) => r2(r[1])), lons: d.rows.map((r) => r2(r[0])), errMax: emax(d.rows), spin,
-    jump: Math.max(Math.abs(_wlg.ctr.lon - before[0]), Math.abs(_wlg.ctr.lat - before[1])), paints: sp.paints, drag: _wlg.drag,
-    held: !!(st && st.P) }; });
-T("vert", () => { fresh23(10, 20); const d = path("mouse", 2, line(443, 300, 0, -12, 10)); end("mouse", 2, 443, 180);
-  return { lats: d.rows.map((r) => r2(r[1])), errMax: emax(d.rows) }; });
-T("horiz", () => { fresh23(10, 20); const d = path("mouse", 3, line(363, 240, 20, 0, 6)); end("mouse", 3, 483, 240);
-  return { lons: d.rows.map((r) => r2(r[0])), lats: d.rows.map((r) => r[1]), exMax: Math.max(...d.rows.map((r) => r[3])), errMax: emax(d.rows) }; });
 // review B: purely sideways sweeps (1px steps, globeTurn itself) in the 684x480 box (r 206.4) and the 360 phone box
 // (r 154.8), from several tilts and rows: the tilt after each move; three phone swipes one after another
 const sweep = (r, w, h, ctr, fx0, fx1, fy, step) => { const view = () => ({ lon: ctr.lon, lat: ctr.lat, r, cx: w / 2, cy: h / 2, w, h });
@@ -1856,35 +2019,7 @@ T("sweeps", () => { const out = { rows: [] };
     const lats = sweep(206.4, 684, 480, { lon: 0, lat: l0 }, a, b, y, 1); out.rows.push([l0, Math.min(...lats), Math.max(...lats)]); }
   out.phone = [[45, 0.4, -0.7, 0], [45, 0.6, -0.3, 0], [20, 0.4, -0.7, 0], [-30, 0.4, -0.7, 0]].map(([l0, a, b, y]) => { const c = { lon: 0, lat: l0 }, after = [];
     for (let k = 0; k < 3; k++) { sweep(154.8, 360, 360, c, a, b, y, 3); after.push(c.lat); } return [l0, after]; });
-  // and in the real box through wlgDragMove: a sweep left along the middle row
-  fresh23(10, 45); const d = path("mouse", 51, line(530, 240, -10, 0, 30)); end("mouse", 51, 230, 240);
-  out.box = [Math.min(...d.rows.map((r) => r[1])), Math.max(...d.rows.map((r) => r[1])), rises(d.rows.map((r) => r[0]))];   // dragged left: the centre goes east
   return out; });
-T("clamp", () => { fresh23(10, 20); const a = path("mouse", 4, line(363, 100, 0, 15, 25)); end("mouse", 4, 363, 475);
-  const b = path("mouse", 5, line(363, 380, 0, -15, 25)); end("mouse", 5, 363, 5);
-  return { max: r2(Math.max(...a.rows.map((r) => r[1]))), min: r2(Math.min(...b.rows.map((r) => r[1]))),
-           all: a.rows.concat(b.rows).every((r) => r[1] >= -60 && r[1] <= 60 && Number.isFinite(r[0])) }; });
-T("off_disc", () => { fresh23(10, 20); const out = [];
-  wlgDragStart(pe("mouse", 6, 110, 240));
-  for (const p of line(110, 240, 15, 3, 16).slice(1)) { const b = [_wlg.ctr.lon, _wlg.ctr.lat], H = _wlg.drag.P && _wlg.drag.P.slice(); wlgDragMove(pe("mouse", 6, p[0], p[1]));
-    out.push([r2(_wlg.ctr.lon - b[0]), r2(_wlg.ctr.lat - b[1]), !!_wlg.drag.P, H ? r2(exAt(H, p[0])) : null, r2(Math.hypot(p[0] - 363, p[1] - 240) / 206.4)]); }
-  end("mouse", 6, 350, 288); return out; });
-T("leave_disc", () => { fresh23(10, 20); const out = []; wlgDragStart(pe("mouse", 7, 363, 240));
-  for (const p of line(363, 240, 15, 0, 18).slice(1)) { const b = [_wlg.ctr.lon, _wlg.ctr.lat]; wlgDragMove(pe("mouse", 7, p[0], p[1]));
-    out.push([p[0], r2(_wlg.ctr.lon - b[0]), r2(_wlg.ctr.lat - b[1]), !!_wlg.drag.P]); }
-  end("mouse", 7, 633, 240); return out; });
-T("touch", () => { fresh23(10, 20); _wlg.spin = true; const out = {};
-  wlgDragStart(pe("touch", 8, 363, 240)); const P = globeInverse(363, 240, view0());
-  wlgDragMove(pe("touch", 8, 364, 280)); out.vfirst = [_wlg.ctr.lon, _wlg.ctr.lat, _wlg.spin, _wlg.drag.moved];
-  wlgDragMove(pe("touch", 8, 384, 280)); out.side = [_wlg.spin, _wlg.drag.moved, r2(errAt(P, 384, 280))];
-  const rows = [384, 264, 248, 232, 216].slice(1).map((y) => { wlgDragMove(pe("touch", 8, 384, y)); return [r2(_wlg.ctr.lat), errAt(P, 384, y)]; });
-  out.lats = rows.map((r) => r[0]); out.errMax = Math.max(...rows.map((r) => r[1]));
-  const before = [_wlg.ctr.lon, _wlg.ctr.lat]; end("touch", 8, 384, 216, { type: "pointercancel" });
-  out.cancel = [Math.abs(_wlg.ctr.lon - before[0]) + Math.abs(_wlg.ctr.lat - before[1]), _wlg.drag];
-  // a vertical swipe the browser takes (pointercancel before any sideways move): nothing turned, the spin on
-  _wlg.spin = true; const c0 = [_wlg.ctr.lon, _wlg.ctr.lat]; wlgDragStart(pe("touch", 9, 300, 300));
-  wlgDragMove(pe("touch", 9, 301, 330)); wlgDragMove(pe("touch", 9, 302, 360)); end("touch", 9, 302, 360, { type: "pointercancel" });
-  out.swipe = [_wlg.ctr.lon === c0[0] && _wlg.ctr.lat === c0[1], _wlg.spin, _wlg.drag]; return out; });
 // review A: sideways rows above the middle of a view tilted to the 60° stop (and 45°), both ways, 3px steps, the
 // Trip globe's r 120.4 and the box's r 206.4: the turn rate move by move against the old dx / r
 T("pole_rows", () => { const out = { moves: 0, back: 0, lurch: 0, maxRate: 0, tilted: 0 };
@@ -1914,30 +2049,9 @@ T("flick", () => { let worst = 0, over = 0;
     const oldStep = Math.max(Math.abs(dx), Math.abs(dy)) / r / G_RAD; worst = Math.max(worst, turned);
     if (turned > Math.max(oldStep, 15) + 1e-9) over++; }
   return { worst: r2(worst), over }; });
-// the pole itself in hand (drawn at the top of a 60° view): small moves turn it a little, nothing NaN
-T("pole", () => { fresh23(10, 60); const py = 240 - 0.5 * 206.4; wlgDragStart(pe("mouse", 42, 363, py)); const pr = [];
-  for (const p of [[366, py], [366, py - 3], [360, py - 3], [360, py + 3], [366, py + 3]]) { const b = [_wlg.ctr.lon, _wlg.ctr.lat];
-    wlgDragMove(pe("mouse", 42, p[0], p[1]));
-    pr.push([r2(Math.max(Math.abs(((_wlg.ctr.lon - b[0]) % 360 + 540) % 360 - 180), Math.abs(_wlg.ctr.lat - b[1]))), Number.isFinite(_wlg.ctr.lat) && Number.isFinite(_wlg.ctr.lon)]); }
-  end("mouse", 42, 366, py + 3); return pr; });
-// review B: the page scrolled 200px by wheel with the button held, then a 1px move: it turns by that 1px only
-T("scroll_mid", () => { fresh23(10, 30); let top = 0; _wlg.box.getBoundingClientRect = () => ({ left: 0, top, right: 726, bottom: top + 480, width: 726, height: 480 });
-  wlgDragStart(pe("mouse", 61, 363, 200)); for (let k = 1; k <= 4; k++) wlgDragMove(pe("mouse", 61, 363 + 5 * k, 200 + 2 * k));
-  const b = [_wlg.ctr.lon, _wlg.ctr.lat]; top = -200; wlgDragMove(pe("mouse", 61, 383, 209));
-  const out = [r2(Math.abs(((_wlg.ctr.lon - b[0]) % 360 + 540) % 360 - 180)), r2(Math.abs(_wlg.ctr.lat - b[1]))];
-  const b2 = [_wlg.ctr.lon, _wlg.ctr.lat]; wlgDragMove(pe("mouse", 61, 383, 214)); out.push(r2(_wlg.ctr.lat - b2[1]), !!_wlg.drag.P);
-  end("mouse", 61, 383, 214); return out; });
-T("edges", () => { const out = {};
-  // a box with no size (out of the page mid-drag): the centre stays, nothing NaN
-  const st = { P: [10, 20], px: 5, py: 5 }, c = globeTurn(st, 40, 60, { lon: 12, lat: 30, r: 0, cx: 0, cy: 0, w: 0, h: 0 });
-  out.zero = [c.lon, c.lat, st.px, st.py];
-  // pressed mid-spin: the centre goes back to the longitude on screen (the spin repaints a mask column at a time)
-  fresh23(5.3, 20); _wlg.spin = true; _wlg.lastLon = 5; wlgDragStart(pe("mouse", 31, 400, 250));
-  const P = _wlg.drag.P, q = globeProject(P[0], P[1], wlgView(726, 480)); out.spin = [_wlg.ctr.lon, r2(q[0]), r2(q[1])];
-  end("mouse", 31, 400, 250);
-  // after a drag the spin is off: the centre is what was drawn, left alone
-  fresh23(5.3, 20); _wlg.spin = false; _wlg.lastLon = 5; wlgDragStart(pe("mouse", 32, 400, 250)); out.noSpin = _wlg.ctr.lon; end("mouse", 32, 400, 250);
-  return out; });
+// a box with no size (out of the page mid-drag): the centre stays, nothing NaN
+T("edges", () => { const st = { P: [10, 20], px: 5, py: 5 }, c = globeTurn(st, 40, 60, { lon: 12, lat: 30, r: 0, cx: 0, cy: 0, w: 0, h: 0 });
+  return { zero: [c.lon, c.lat, st.px, st.py] }; });
 const fnv = (d) => { let h = 2166136261; for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 16777619) >>> 0; } return h; };
 T("geo_moving", () => { const v = { lon: 10, lat: 20, r: 100, cx: 120, cy: 120, w: 240, h: 240 }, out = {};
   const colors = new Map([["FR", [10, 125, 40]], ["PE", [249, 115, 22]], ["JP", [10, 125, 40]]]);
@@ -1978,56 +2092,11 @@ except Exception:
 G23 = lambda k: J23.get(k) if J23.get(k) is not None else {}
 errs23 = {k: v["ERR"] for k, v in J23.items() if isinstance(v, dict) and "ERR" in v}
 results.append(ok(J23 and not errs23, "jsc ran every round 23 case %s" % (errs23 or "")))
-inc = lambda a: isinstance(a, list) and len(a) > 1 and all(a[i] > a[i - 1] for i in range(1, len(a)))
-dec = lambda a: isinstance(a, list) and len(a) > 1 and all(a[i] < a[i - 1] for i in range(1, len(a)))
-d23 = G23("diag")
-results.append(ok(inc(d23.get("lats")) and d23.get("errMax", 99) < 0.5 and d23.get("held") is True,
-                  "a diagonal mouse drag: the latitude changes move by move (%s), the place grabbed stays under the pointer "
-                  "(at most %.3f px off)" % (d23.get("lats"), d23.get("errMax", 99))))
-results.append(ok(d23.get("jump", 99) == 0 and d23.get("drag") is None and d23.get("paints") == [[False] + (d23.get("paints") or [[0, 0, 0]])[-1][1:]]
-                  and d23.get("spin") is False,
-                  "letting go moves nothing (jump %s), then one sharp paint %s; the drag stopped the spin" % (d23.get("jump"), d23.get("paints"))))
-v23 = G23("vert")
-results.append(ok(dec(v23.get("lats")) and v23.get("errMax", 99) < 0.5,
-                  "a vertical drag (up, right of centre): the latitude falls move by move %s, the place within %.3f px"
-                  % (v23.get("lats"), v23.get("errMax", 99))))
-h23 = G23("horiz")
-results.append(ok(dec(h23.get("lons")) and h23.get("exMax", 99) < 0.5 and len(set(h23.get("lats") or [0, 1])) == 1 and h23["lats"][0] == 20,
-                  "drag right: the surface goes right (the centre's longitude falls %s), the place's x within %.3f px of the "
-                  "pointer's (%.1f px in all: a circle of latitude draws as a curve), and the tilt never moves %s"
-                  % (h23.get("lons"), h23.get("exMax", 99), h23.get("errMax", 99), sorted(set(h23.get("lats") or [])))))
 sw = G23("sweeps")
 results.append(ok(len(sw.get("rows") or []) == 8 and all(r[1] == r[0] and r[2] == r[0] for r in sw["rows"])
-                  and [p[1] for p in sw.get("phone") or []] == [[p[0]] * 3 for p in sw.get("phone") or []] and len(sw.get("phone") or []) == 4
-                  and sw.get("box") == [45, 45, True],
-                  "review B: sideways sweeps never tilt it, 1px at a time across the box (tilt [from, min, max] %s), three phone "
-                  "swipes in a row from 45, 20 and -30 (%s), and through the real box's drag left (tilt min, max, turned east each move: %s)" % (sw.get("rows"), sw.get("phone"), sw.get("box"))))
-c23 = G23("clamp")
-results.append(ok(c23.get("max") == 60 and c23.get("min") == -60 and c23.get("all") is True,
-                  "the tilt stops at ±60° (%s / %s), never past it, nothing NaN" % (c23.get("max"), c23.get("min"))))
-o23 = G23("off_disc") or []
-step_lon, step_lat = round(-15 / 206.4 / (math.pi / 180), 2), round(3 / 206.4 / (math.pi / 180), 2)
-first_held = next((i for i, r in enumerate(o23) if r[2]), None)
-on_disc = next((i for i, r in enumerate(o23) if r[4] <= 1), None)
-results.append(ok(len(o23) == 16 and first_held == on_disc == 3 and all(r[:3] == [step_lon, step_lat, False] for r in o23[:3])
-                  and all(r[2] for r in o23[first_held:]) and all(r[0] < 0 and r[1] > 0 for r in o23)
-                  and all(r[3] < 0.5 for r in o23[first_held + 4:]),
-                  "pressed beside the disc: turned by the movement (%s°, %s° a step, live) until the pointer is on the disc "
-                  "(step %s), then the place under it is taken and followed (its x within %.3f px once in), never the other way %s"
-                  % (step_lon, step_lat, first_held, max([r[3] for r in o23[(first_held or 0) + 4:]] or [99]), [r[:3] for r in o23[:7]])))
-l23 = G23("leave_disc") or []
-out_rows = [r for r in l23 if (r[0] - 363) / 206.4 > 1]
-results.append(ok(len(l23) == 18 and out_rows and all(r[1:] == [step_lon, 0, False] for r in out_rows)
-                  and all(r[3] for r in l23 if (r[0] - 363) / 206.4 <= 1),
-                  "the pointer off the disc mid-drag: the hand lets go and it turns by the movement (%s° a step), no jump %s"
-                  % (step_lon, out_rows[:2])))
-t23 = G23("touch")
-results.append(ok(t23.get("vfirst") == [10, 20, True, False] and t23.get("side") == [False, True, 0]
-                  and dec(t23.get("lats")) and t23.get("errMax", 99) < 0.5 and t23.get("cancel") == [0, None]
-                  and t23.get("swipe") == [True, True, None],
-                  "touch: a vertical-first swipe starts nothing (the page's: pan-y) and keeps the spin; sideways first, then up "
-                  "tilts it live %s (place within %.3f px); pointercancel leaves it there %s"
-                  % (t23.get("lats"), t23.get("errMax", 99), {k: t23.get(k) for k in ("vfirst", "side", "cancel", "swipe")})))
+                  and [p[1] for p in sw.get("phone") or []] == [[p[0]] * 3 for p in sw.get("phone") or []] and len(sw.get("phone") or []) == 4,
+                  "review B (globeTurn, the Trip globe's): sideways sweeps never tilt it, 1px at a time across the box (tilt [from, "
+                  "min, max] %s), and three phone swipes in a row from 45, 20 and -30 (%s)" % (sw.get("rows"), sw.get("phone"))))
 gm = G23("geo_moving")
 results.append(ok(gm.get("kept") is True and gm.get("own") is True and gm.get("reused") is True and gm.get("len") == 3
                   and gm.get("hit") is True and gm.get("same") is True and gm.get("distinct") == 6 and gm.get("smaller") is True
@@ -2051,33 +2120,19 @@ fl = G23("flick")
 results.append(ok(fl.get("over") == 0 and 0 < fl.get("worst", 99) <= 21.42,
                   "review B: one fast 45px move pressed near a pole never turns it more than the old step (or 15°): at most %s° "
                   "(the old step 21.4°) %s" % (fl.get("worst"), fl)))
-po = G23("pole") or []
-pole_max = 2.13 * 6 / 206.4 / (math.pi / 180)
-results.append(ok(len(po) == 5 and all(r[1] for r in po) and 0 < max(r[0] for r in po) <= pole_max,
-                  "the pole itself in hand: 3-6px moves turn it a little (at most %.2f°, 2.13x their own rate), nothing NaN %s"
-                  % (pole_max, po)))
-sm = G23("scroll_mid") or []
-one = 2.13 / 206.4 / (math.pi / 180)
-results.append(ok(len(sm) == 4 and sm[0] <= 0.01 and sm[1] <= one + 0.01 and 0 < sm[2] <= one * 5 + 0.01 and sm[3] is True,
-                  "review B: the box scrolled 200px under a held mouse, then a 1px move: it turns by that 1px only (lon %s°, "
-                  "tilt %s°; was 12°), and the next move tilts it as usual (%s°), the place under the pointer taken again %s"
-                  % (sm[0] if sm else None, sm[1] if len(sm) > 1 else None, sm[2] if len(sm) > 2 else None, sm)))
-ed = G23("edges")
-results.append(ok(ed.get("zero") == [12, 30, 5, 5] and ed.get("spin") == [5, 400, 250] and ed.get("noSpin") == 5.3,
-                  "a box with no size turns nothing (no NaN); pressed mid-spin, the place taken is the one drawn under the "
-                  "pointer (the centre back to the longitude on screen); after the spin, the centre is left alone %s" % ed))
+results.append(ok(G23("edges") == {"zero": [12, 30, 5, 5]}, "globeTurn: a box with no size turns nothing (no NaN) %s" % G23("edges")))
 SRC = {n: (re.search(r"^function %s\(.*?^\}" % n, APP, re.M | re.S) or [""])[0] for n in ("wlgDragMove", "wlgDragEnd", "tgDragStart", "globeTurn", "globeRebase", "globeAt", "tgPaint", "wlgPaint")}
 results.append(ok("globeDraw(b, view, fast ? { highlight: new Set(_tg.hl), moving: true } : { highlight: new Set(_tg.hl) });" in SRC["tgPaint"]
                   and "vgPaintMap(" in SRC["wlgPaint"] and "globeDraw(" not in SRC["wlgPaint"] and not re.search(r"\bmoving\s*:", SRC["wlgPaint"]),
                   "the Trip globe's 1x drag frames use globeGeo's moving slot (until Task 16); wlgPaint calls vgPaintMap and passes "
                   "no moving option (B1)"))
-results.append(ok(SRC["wlgDragMove"] and "globeTurn(" in SRC["wlgDragMove"] and "globeRebase(" in SRC["wlgDragMove"]
-                  and "lat1" not in SRC["wlgDragMove"] + SRC["wlgDragEnd"]
-                  and "globeTurn(" in SRC["tgDragStart"] and "globeRebase(" in SRC["tgDragStart"] and "lat1" not in SRC["tgDragStart"]
+results.append(ok("globeTurn(" in SRC["tgDragStart"] and "globeRebase(" in SRC["tgDragStart"] and "lat1" not in SRC["tgDragStart"]
                   and SRC["globeTurn"] and SRC["globeRebase"] and "function globeGrab(" not in APP
                   and not re.search(r"\b(wlg\w*|_wlg|WLG_\w+|_tg\b|tg[A-Z]\w*)", SRC["globeTurn"] + SRC["globeRebase"] + SRC["globeAt"]),
-                  "both hand-turned globes move through globeTurn after globeRebase (no tilt held for the release); globeTurn "
-                  "and globeRebase know neither globe"))
+                  "the Trip globe moves through globeTurn after globeRebase (until Task 16); globeTurn and globeRebase know "
+                  "neither globe"))
+results.append(ok(SRC["wlgDragMove"] and "vgDragStep(" in SRC["wlgDragMove"] and not re.search(r"\bglobe(Turn|Rebase|At|Settle)\(", SRC["wlgDragMove"] + SRC["wlgDragEnd"]),
+                  "B1 Task 7: the Wander List's drag turns by vgDragStep, never round 23's raster turn"))
 
 passed = sum(1 for r_ in results if r_)
 print("\n%d/%d passed" % (passed, len(results)))

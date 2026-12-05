@@ -2293,16 +2293,18 @@ html[data-theme="dark"] .bars .col.best .fill { outline-color: var(--gray); }
    screen sizes it by the stage. The flat map's svg stays in the DOM (drawMap
    owns it) but hidden; ＋/－ zoom the globe (B1; shown at every width, below).
    The box wears the flat map's own background (it came from the svg), so it
-   reads as the map box before the globe draws into it. touch-action pan-y:
-   a vertical swipe on the globe scrolls the page and only a sideways one
-   turns it; pinch-zoom: two fingers zoom the page, as over the flat map. On
-   the host, !important: attachMapZoom sets an inline none while the flat map
-   is zoomed (a continent chip) and in full screen, and a child can't loosen
-   its ancestor's touch-action. A phone held sideways: never taller than the
-   screen less 40px (svh: fixed per orientation, so still its final height at
-   first paint), so the whole disc fits. */
+   reads as the map box before the globe draws into it. touch-action pan-y
+   (B1, Doug's Q1): a swipe on the whole globe that starts up or down scrolls
+   the page, one that starts sideways turns it (app.js vgDirLock), and two
+   fingers pinch the globe, not the page (no page pinch-zoom over the box).
+   Zoomed in or in full screen the .wlgzoom/.mapfs rule (below) makes it
+   none. On the host, !important: attachMapZoom sets an inline none while the
+   flat map is zoomed (a continent chip) and in full screen, and a child
+   can't loosen its ancestor's touch-action. A phone held sideways: never
+   taller than the screen less 40px (svh: fixed per orientation, so still its
+   final height at first paint), so the whole disc fits. */
 html[data-wlv="globe"] #visitedMap { aspect-ratio: auto; height: 360px; height: min(100cqw, 480px, calc(100svh - 40px));
-  background: var(--mapbg); border-radius: 8px; touch-action: pan-y pinch-zoom !important; }
+  background: var(--mapbg); border-radius: 8px; touch-action: pan-y !important; }
 html[data-wlv="globe"] .mapfs #visitedMap { height: auto; }
 html[data-wlv="globe"] #visitedMap > svg { display: none; }
 /* The globe (app.js wlgShow) over the whole box, Globe view only; ⌂/⛶ and the
@@ -2580,7 +2582,7 @@ html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"], html[data-wlv="globe"
 /* Zoomed in (app.js wlgTouchMode: .wlgzoom while k > 1) or in full screen, a
    finger on the globe is the globe's, never the page's: no scroll and no page
    pinch under it. Both !important, this one more specific than the Globe
-   view host rule's pan-y pinch-zoom. */
+   view host rule's pan-y. */
 html[data-wlv="globe"] #visitedMap.wlgzoom, html[data-wlv="globe"] .mapfs #visitedMap { touch-action: none !important; }
 
 @media (max-width: 680px) {

@@ -29,16 +29,25 @@
 //                  html[data-theme] light and dark.
 //   marks_change_zoomed  (B1) k 4 on the UK at 'mid', Wales marked from a Top Picks map card: repainted at 'mid' only (no
 //                  'lo' frame), the whole UK green.
-//   drag           (round 23) a diagonal mouse drag (touch on a phone: sideways, then sideways-then-up) turns it both
-//                  ways while it moves, the place pressed on staying under the pointer sideways (within 1 px; up/down
-//                  it may sit a few px off: a sideways move never tilts it), a sideways drag never tilts it, letting go
-//                  moves nothing; the spin stops, the last frame sharp; the page doesn't scroll.
-//   touch_scroll   (phone) a continent chip pressed in Map view zooms the flat map (inline touch-action none; B1: in
-//                  Globe view a chip zooms the globe too, which then takes every finger), then in Globe view at k 1
-//                  a vertical swipe that starts on the globe scrolls the page and turns nothing (host touch-action
-//                  pan-y); again in full screen: nothing turns, no error. (Task 7 rewrites it.)
-//   spin           6°/s ±30% over 5 s at the spin's scale; a drag stops it for good (sharp); a hidden page runs no
-//                  spin frames and resumes; WG_RM=1 (reduced motion): no spin frame ever.
+//   drag           (B1 Task 7) a diagonal mouse drag (touch on a phone: sideways, then sideways-then-up) turns it both
+//                  ways while it moves, 1/r radians a px each way (vgDragStep, north up), a sideways drag never tilts
+//                  it, letting go moves nothing; the spin stops, the last frame sharp; the page doesn't scroll.
+//   drag_live_tilt (B1 Task 7) held, moved up then back down: every latitude reached is drawn while the pointer is
+//                  down (moving frames, the picture changing each step); let go, one sharp frame.
+//   touch_scroll   (B1 Task 7, Doug's Q1; touch at both widths) at k 1 on the page (host touch-action pan-y) a
+//                  vertical swipe that starts on the globe scrolls the page and turns nothing; one that starts
+//                  sideways turns it, then its up tilts it, the page staying; in full screen (touch-action none) a
+//                  vertical swipe tilts it.
+//   touch_zoomed_turn (B1 Task 7; touch) at k 2 (.wlgzoom, touch-action none) a vertical swipe turns it (-80/r),
+//                  the page stays.
+//   pinch          (B1 Task 7; touch) pointer events dispatched in the page (two fingers 100 -> 200 px: k 2, the place
+//                  under their midpoint held), then a CDP touch pinch (100 -> 180 px: k 1.8): never the page
+//                  (visualViewport.scale 1, no scroll), sharp after.
+//   resize_mid_gesture (B1 Task 7) a rotation (W x H -> H x W and back), ⛶ in and ⛶ out during a ＋ tween: it lands on
+//                  its target k (1.6, 2.56, 4.096), no transform, canvas round(box x min(dpr, 3)); WG_PART=pinch: the
+//                  same during a two-finger pinch (touch), which goes on and ends clean.
+//   spin           6°/s ±30% over 5 s, at most 30 frames a second (WLG_SPIN_FPS); a drag stops it for good (sharp); a
+//                  hidden page runs no spin frames and resumes; WG_RM=1 (reduced motion): no spin frame ever.
 //   home           (B1) a chip zooms both maps, a drag turns the globe; ⌂ flies it back to the start view (the Been
 //                  countries' middle, k 1) in 520 ms, sharp after; the flat map's zoom untouched; the spin stays off.
 //   fs             ⛶ in Globe view: a bigger canvas at round(box x min(dpr, 3)) (round(box x 1.5) while the spin runs over
@@ -96,7 +105,8 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
   const base = process.env.WG_BASE || 'http://127.0.0.1:8950', W = +(process.env.WG_W || 1280), phone = W <= 560;
   const kase = process.env.WG_CASE || 'switch', dark = process.env.WG_DARK === '1';
   const GLOBE = ['draw', 'drag', 'touch_scroll', 'spin', 'home', 'fs', 'isolation', 'marks_change_elsewhere', 'resize_mid_drag', 'heavy_traveller',
-    'share_image', 'counts', 'marks_change_zoomed', 'zoom_wheel', 'zoom_buttons', 'dblclick', 'fs_zoom', 'lod_requests', 'cont'];
+    'share_image', 'counts', 'marks_change_zoomed', 'zoom_wheel', 'zoom_buttons', 'dblclick', 'fs_zoom', 'lod_requests', 'cont',
+    'drag_live_tilt', 'touch_zoomed_turn', 'pinch', 'resize_mid_gesture'];
   const seedObj = process.env.WG_SEED ? JSON.parse(process.env.WG_SEED)
     : kase === 'draw' || kase === 'marks_change_zoomed' ? { fx_visited: ['FR', 'DE', 'JP'], fx_wishlist: ['PE'], wg_wlview: 'globe' }
     : Object.assign({ fx_visited: LIST, fx_wishlist: WANT }, GLOBE.includes(kase) || kase === 'prepaint' ? { wg_wlview: 'globe' } : {});
@@ -473,6 +483,13 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
       await sleep(500);
     };
     const mouse = (type, x, y, buttons = 1) => send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' && !buttons ? 'none' : 'left', buttons, clickCount: 1 });
+    // (B1 Task 7) touches through CDP (one or two points), a swipe (a frame between moves), a touch screen at a desktop
+    // width (a tablet or touch laptop: touch on, no phone UA), the globe's radius now, the page's scroll and pinch
+    const touch = (type, pts) => send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((p, i) => ({ x: p[0], y: p[1], id: i })) });
+    const swipe = async (pts) => { await touch('touchStart', [pts[0]]); for (const p of pts.slice(1)) { await touch('touchMove', [p]); await sleep(16); } await touch('touchEnd', []); await sleep(500); };
+    const touchOn = () => send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    const rNow = `(function(){ return wlgView(_wlg.box.clientWidth, _wlg.box.clientHeight).r; })()`;
+    const page = `(function(){ return { y: Math.round(scrollY), vv: window.visualViewport ? +visualViewport.scale.toFixed(3) : 1 }; })()`;
 
     if (kase === 'draw') {
       await media(true);                    // reduced motion: no spin, so the two themes' frames are the same view
@@ -522,138 +539,256 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
          `the whole UK green at 'mid' (Wales, England, Scotland, Northern Ireland, lit: dE <= 12): ${JSON.stringify(px)}`);
       if (process.env.WG_SHOT === '1') console.log('  shot ' + await shot(`wg-globe-zoomed-uk-${W}-${dark ? 'dark' : 'light'}`));
     } else if (kase === 'drag') {
+      // (B1 Task 7: vgDragStep: both axes live, 1/r radians a px, north up; letting go moves nothing)
       await load();
-      // the place under each press (in the view as drawn then) and the pointer as last seen, box px: how far the
-      // place is drawn from the pointer (grab) is the drag's error
-      await evaluate(`(function(){ const R = window.__gp = { P: null, ptr: null }, loc = (e) => { const b = _wlg.box.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
-        window.addEventListener('pointerdown', (e) => { R.ptr = loc(e); R.P = globeInverse(R.ptr[0], R.ptr[1], wlgView(_wlg.box.clientWidth, _wlg.box.clientHeight)); }, true);
-        window.addEventListener('pointermove', (e) => { R.ptr = loc(e); }, true); return 1; })()`);
-      const grab = `(function(){ const R = window.__gp; if (!R.P || !R.ptr) return null; const q = globeProject(R.P[0], R.P[1], wlgView(_wlg.box.clientWidth, _wlg.box.clientHeight));
-        return q[2] ? +Math.hypot(q[0] - R.ptr[0], q[1] - R.ptr[1]).toFixed(2) : 999; })()`;
-      // the same, sideways only
-      const grabX = grab.replace('Math.hypot(q[0] - R.ptr[0], q[1] - R.ptr[1])', 'Math.abs(q[0] - R.ptr[0])');
-      const g0 = await evaluate(gst);
-      const x = g0.rect.cx, y = g0.rect.cy;
+      const g00 = await evaluate(gst), x = g00.rect.cx, y = g00.rect.cy, r = await evaluate(rNow), deg = (px) => px / r * 180 / Math.PI;
       if (!phone) {
         await mouse('mouseMoved', x + 60, y, 0); await mouse('mousePressed', x + 60, y);
-        const errs = [], exs = [], lats = [];
-        for (let k = 1; k <= 8; k++) { await mouse('mouseMoved', x + 60 - 15 * k, y - 5 * k); await sleep(30); errs.push(await evaluate(grab)); exs.push(await evaluate(grabX)); lats.push((await evaluate(gst)).ctr.lat); }
+        await sleep(60);
+        const g0 = await evaluate(gst), rows = [];
+        for (let k = 1; k <= 8; k++) { await mouse('mouseMoved', x + 60 - 15 * k, y - 5 * k); await sleep(30); const g = await evaluate(gst); rows.push([g.ctr.lon, g.ctr.lat, g.drag]); }
         await sleep(120);
         const mid = await evaluate(gst);
         await mouse('mouseReleased', x - 60, y - 40, 0);
         await sleep(400);
         const g1 = await evaluate(gst);
-        const turned = wrapLon(mid.ctr.lon - g0.ctr.lon);
-        ok(turned > 5 && lats.every((v, i) => v < (i ? lats[i - 1] : g0.ctr.lat)) && lats[lats.length - 1] < g0.ctr.lat - 3 && Math.max(...exs) <= 1 && Math.max(...errs) <= 12,
-           `a mouse drag left and up turns it ${turned.toFixed(1)}° east and tilts it as it moves (lat ${g0.ctr.lat} -> ${lats.map((v) => v.toFixed(1)).join(' ')}), the place pressed on within ${Math.max(...exs)} px of the pointer sideways (${Math.max(...errs)} px in all)`);
-        ok(mid.drag && !g1.drag && g1.ctr.lat === mid.ctr.lat && g1.ctr.lon === mid.ctr.lon,
-           `letting go moves nothing (${JSON.stringify(mid.ctr)} -> ${JSON.stringify(g1.ctr)})`);
-        ok(g1.rest && sizeOK(mid) && g1.spin === false && !g1.raf,
-           `sharp after (canvas ${g1.cv} = round(box ${g1.box} x ${g1.dpr})); the spin stopped`);
+        const dLon = wrapLon(mid.ctr.lon - g0.ctr.lon), dLat = mid.ctr.lat - g0.ctr.lat;
+        ok(rows.every((v, i) => wrapLon(v[0] - (i ? rows[i - 1][0] : g0.ctr.lon)) > 0 && v[1] < (i ? rows[i - 1][1] : g0.ctr.lat) && v[2])
+           && Math.abs(dLon - deg(120)) < 0.01 && Math.abs(dLat + deg(40)) < 0.01,
+           `a mouse drag left and up turns it east and tilts it as it moves (lon +${dLon.toFixed(3)}° = 120/r, lat ${dLat.toFixed(3)}° = -40/r; lat ${rows.map((v) => v[1].toFixed(1)).join(' ')})`);
+        ok(mid.drag && !g1.drag && g1.ctr.lat === mid.ctr.lat && g1.ctr.lon === mid.ctr.lon, `letting go moves nothing (${JSON.stringify(mid.ctr)} -> ${JSON.stringify(g1.ctr)})`);
+        ok(g1.rest && sizeOK(mid) && g1.spin === false && !g1.raf && !g1.transform, `sharp after (canvas ${g1.cv} = round(box ${g1.box} x ${g1.dpr})); the spin stopped`);
         ok(g1.y === g0.y && g1.visited === g0.visited && g1.wishlist === g0.wishlist, 'the page did not scroll; nothing marked');
-        // straight sideways (review B): it turns, the tilt never moves
+        // straight sideways: it turns, the tilt never moves
         const s0 = await evaluate(gst), sl = [];
         await mouse('mouseMoved', x - 80, y + 20, 0); await mouse('mousePressed', x - 80, y + 20);
         for (let k = 1; k <= 10; k++) { await mouse('mouseMoved', x - 80 + 16 * k, y + 20); await sleep(20); sl.push((await evaluate(gst)).ctr.lat); }
         await mouse('mouseReleased', x + 80, y + 20, 0); await sleep(300);
         const s1 = await evaluate(gst);
-        ok(sl.every((v) => v === s0.ctr.lat) && s1.ctr.lat === s0.ctr.lat && wrapLon(s1.ctr.lon - s0.ctr.lon) < -5,
-           `a straight sideways drag right turns it ${wrapLon(s1.ctr.lon - s0.ctr.lon).toFixed(1)}° and never tilts it (lat ${s0.ctr.lat} -> ${[...new Set(sl)].join(' ')})`);
+        ok(sl.every((v) => v === s0.ctr.lat) && s1.ctr.lat === s0.ctr.lat && Math.abs(wrapLon(s1.ctr.lon - s0.ctr.lon) + deg(160)) < 0.01,
+           `a straight sideways drag right turns it ${wrapLon(s1.ctr.lon - s0.ctr.lon).toFixed(2)}° (-160/r) and never tilts it (lat ${s0.ctr.lat} -> ${[...new Set(sl)].join(' ')})`);
       } else {
-        const pts = []; for (let k = 0; k <= 10; k++) pts.push([x + 60 - 12 * k, y]);
-        await tchSwipe(pts);
-        const g1 = await evaluate(gst), e1 = await evaluate(grabX);
-        const turned = wrapLon(g1.ctr.lon - g0.ctr.lon);
-        ok(turned > 10 && e1 <= 1 && g1.ctr.lat === g0.ctr.lat && !g1.drag && g1.spin === false && g1.rest,
-           `a sideways touch drag turns it ${turned.toFixed(1)}°, never tilts it (${g0.ctr.lat} -> ${g1.ctr.lat}), the place within ${e1} px of the finger sideways, sharp after (${g1.cv}), spin stopped`);
+        // a sideways touch drag (Q1: its first 8 px are sideways, so the globe's): it turns by 120/r, never tilts
+        await touch('touchStart', [[x + 60, y]]);
+        await sleep(60);
+        const g0 = await evaluate(gst);
+        for (let k = 1; k <= 10; k++) { await touch('touchMove', [[x + 60 - 12 * k, y]]); await sleep(16); }
+        await touch('touchEnd', []);
+        await sleep(500);
+        const g1 = await evaluate(gst), turned = wrapLon(g1.ctr.lon - g0.ctr.lon);
+        ok(Math.abs(turned - deg(120)) < 0.01 && g1.ctr.lat === g0.ctr.lat && !g1.drag && g1.spin === false && g1.rest,
+           `a sideways touch drag turns it ${turned.toFixed(3)}° (120/r), never tilts it (${g0.ctr.lat} -> ${g1.ctr.lat}), sharp after (${g1.cv}), spin stopped`);
         ok(Math.abs(g1.y - g0.y) <= 1 && g1.visited === g0.visited, `the page stays (${g0.y} -> ${g1.y}); nothing marked`);
         // sideways first, then up: once the drag is the globe's, its up/down tilts it as it goes (south comes up)
-        await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x + 40, y }] });
-        for (let k = 1; k <= 6; k++) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + 40 - 10 * k, y }] }); await sleep(16); }
-        const lats = [], errs = [], exs = [];
-        for (let k = 1; k <= 6; k++) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x - 20, y: y - 12 * k }] }); await sleep(40);
-          lats.push((await evaluate(gst)).ctr.lat); errs.push(await evaluate(grab)); exs.push(await evaluate(grabX)); }
+        await touch('touchStart', [[x + 40, y]]);
+        for (let k = 1; k <= 6; k++) { await touch('touchMove', [[x + 40 - 10 * k, y]]); await sleep(16); }
+        const lats = [];
+        for (let k = 1; k <= 6; k++) { await touch('touchMove', [[x - 20, y - 12 * k]]); await sleep(40); lats.push((await evaluate(gst)).ctr.lat); }
         const mid = await evaluate(gst);
-        await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await touch('touchEnd', []);
         await sleep(500);
         const g2 = await evaluate(gst);
-        // (up/down takes back part of what the sideways stretch left: the place's distance only shrinks)
-        ok(lats.every((v, i) => !i || v < lats[i - 1]) && Math.max(...exs) <= 1 && errs.every((e, i) => !i || e <= errs[i - 1] + 0.5) && errs[errs.length - 1] <= 3
+        ok(lats.every((v, i) => !i || v < lats[i - 1]) && Math.abs(mid.ctr.lat - g1.ctr.lat + deg(72)) < 0.01 && Math.abs(wrapLon(mid.ctr.lon - g1.ctr.lon) - deg(60)) < 0.01
            && g2.ctr.lat === mid.ctr.lat && Math.abs(g2.y - g1.y) <= 1 && !g2.drag,
-           `a sideways-then-up touch drag tilts it live (lat ${lats.map((v) => v.toFixed(1)).join(' ')}, the place within ${Math.max(...exs)} px sideways, ${errs.join(' ')} px in all), nothing on release; the page stays (${g1.y} -> ${g2.y})`);
+           `a sideways-then-up touch drag tilts it live (lat ${lats.map((v) => v.toFixed(2)).join(' ')}: -72/r, lon +60/r), nothing on release; the page stays (${g1.y} -> ${g2.y})`);
       }
+    } else if (kase === 'drag_live_tilt') {
+      // (B1 Task 7) held, moved up and down: every frame is drawn at the latitude reached, while the pointer is down
+      await load();
+      await evaluate(`(function(){ window.__pl = []; const p0 = wlgPaint; window.wlgPaint = function (m) { p0(m); window.__pl.push([m, +_wlg.ctr.lat.toFixed(4), !!_wlg.drag]); }; return 1; })()`);
+      const g0 = await evaluate(gst), x = g0.rect.cx, y = g0.rect.cy, r = await evaluate(rNow), deg = (px) => px / r * 180 / Math.PI;
+      if (phone) { await touch('touchStart', [[x + 30, y]]); for (let k = 1; k <= 3; k++) { await touch('touchMove', [[x + 30 - 10 * k, y]]); await sleep(20); } }
+      else { await mouse('mouseMoved', x, y, 0); await mouse('mousePressed', x, y); }
+      await sleep(80);
+      const st = [], hs = [];
+      const at = (dy) => (phone ? touch('touchMove', [[x, y + dy]]) : mouse('mouseMoved', x, y + dy));
+      for (const dy of [-15, -30, -45, -60, -40, -20]) { await at(dy); await sleep(60); st.push(await evaluate(gst)); hs.push(await evaluate(hash)); }
+      const log = await evaluate(`window.__pl.slice()`);
+      if (phone) await touch('touchEnd', []); else await mouse('mouseReleased', x, y - 20, 0);
+      await sleep(400);
+      const g1 = await evaluate(gst), log2 = await evaluate(`window.__pl.slice()`);
+      const lats = st.map((g) => g.ctr.lat);
+      ok(st.every((g) => g.drag) && lats[1] < lats[0] && lats[2] < lats[1] && lats[3] < lats[2] && lats[4] > lats[3] && lats[5] > lats[4]
+         && Math.abs(lats[3] - lats[0] + deg(45)) < 0.01 && Math.abs(lats[5] - lats[3] - deg(40)) < 0.01,
+         `held: up 60 px then back down 40 tilts it live each way (lat ${lats.map((v) => v.toFixed(2)).join(' ')}; 15 px = ${deg(15).toFixed(2)}°)`);
+      const moving = log.filter((e) => e[0] && e[2]), drawn = st.map((g) => moving.some((e) => Math.abs(e[1] - g.ctr.lat) < 0.002));
+      ok(drawn.every(Boolean) && new Set(hs).size === hs.length,
+         `each latitude reached was drawn while held (moving frames ${moving.length}, every step drawn: ${drawn.every(Boolean)}), the picture changing every step (${new Set(hs).size}/${hs.length} distinct)`);
+      const after = log2.slice(log.length);
+      ok(!g1.drag && g1.ctr.lat === st[5].ctr.lat && after.length >= 1 && after.every((e) => !e[0]) && g1.rest && !g1.transform,
+         `let go: nothing moves (${st[5].ctr.lat} -> ${g1.ctr.lat}), one sharp frame (${JSON.stringify(after)})`);
     } else if (kase === 'touch_scroll') {
-      if (!phone) { ok(false, 'touch_scroll runs at a phone width'); }
-      else {
-        await load();
-        // (B1 Task 6: pressed in Map view, the chip zooms only the flat map; the globe stays at k 1)
-        await evaluate(`(function(){ setWlView('map'); return 1; })()`);
-        await sleep(300);
-        const chip = await evaluate(`(function(){ const c = document.querySelector('#visitedStats .contchip[data-cont="EU"]') || document.querySelector('#visitedStats .contchip:not(.clear)');
-          if (!c) return null; c.click(); return c.dataset.cont; })()`);
-        await sleep(900);
-        await evaluate(`(function(){ setWlView('globe'); return 1; })()`);
-        await sleep(500);
-        await mapInView();
-        // a short sideways drag first: the spin stops, so the longitude only moves for a turn
-        let g = await evaluate(gst);
-        const hs = []; for (let k = 0; k <= 6; k++) hs.push([g.rect.cx + 30 - 10 * k, g.rect.cy]);
-        await tchSwipe(hs);
-        const g0 = await evaluate(gst);
-        ok(chip && g0.zoomed && g0.k === 1 && g0.touch === 'pan-y pinch-zoom' && g0.spin === false,
-           `a continent chip (${chip}) zoomed the flat map (inline ${await evaluate(`document.getElementById('visitedMap').style.touchAction`)}), the globe at k ${g0.k}: the host's computed touch-action is ${g0.touch}`);
-        const vs = []; for (let k = 0; k <= 12; k++) vs.push([g0.rect.cx, g0.rect.cy + 60 - 10 * k]);
-        await tchSwipe(vs);
-        const g1 = await evaluate(gst);
-        ok(g1.y > g0.y + 20, `a vertical swipe starting on the globe scrolls the page (${g0.y} -> ${g1.y})`);
-        ok(g1.ctr.lon === g0.ctr.lon && g1.ctr.lat === g0.ctr.lat && !g1.drag, `and turns nothing (${JSON.stringify(g0.ctr)} -> ${JSON.stringify(g1.ctr)})`);
-        // full screen
-        await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
-        await sleep(700);
-        const f0 = await evaluate(gst);
-        const fv = []; for (let k = 0; k <= 12; k++) fv.push([f0.rect.cx, f0.rect.cy + 60 - 10 * k]);
-        await tchSwipe(fv);
-        const f1 = await evaluate(gst);
-        ok(f0.fs && f1.ctr.lon === f0.ctr.lon && !f1.drag && sizeOK(f1), `in full screen a vertical swipe turns nothing either (${f0.ctr.lon} -> ${f1.ctr.lon}), touch-action ${f1.touch}`);
-        await evaluate(`(function(){ const c = document.querySelector('.mapfs-close'); if (c) c.click(); return 1; })()`);
-        await sleep(400);
+      // (B1 Task 7, Doug's Q1) on a whole globe on the page: a swipe that starts up or down scrolls the page, the
+      // globe stays; one that starts sideways turns it, then any way; in full screen a finger turns it any way
+      if (!phone) await touchOn();
+      await load();
+      let g = await evaluate(gst);
+      // a short sideways drag first: the spin stops, so the longitude only moves for a turn
+      await swipe([[g.rect.cx + 30, g.rect.cy], [g.rect.cx + 20, g.rect.cy], [g.rect.cx + 10, g.rect.cy], [g.rect.cx, g.rect.cy]]);
+      const g0 = await evaluate(gst);
+      ok(g0.k === 1 && g0.touch === 'pan-y' && g0.spin === false && !g0.zoomcls, `k ${g0.k} on the page: the host's computed touch-action is ${g0.touch}; a sideways drag stopped the spin`);
+      const vs = []; for (let k = 0; k <= 12; k++) vs.push([g0.rect.cx, g0.rect.cy + 60 - 10 * k]);
+      await swipe(vs);
+      const g1 = await evaluate(gst);
+      ok(g1.y > g0.y + 20, `a vertical swipe starting on the globe scrolls the page (${g0.y} -> ${g1.y})`);
+      ok(g1.ctr.lon === g0.ctr.lon && g1.ctr.lat === g0.ctr.lat && !g1.drag, `and turns nothing (${JSON.stringify(g0.ctr)} -> ${JSON.stringify(g1.ctr)})`);
+      await mapInView();
+      const h0 = await evaluate(gst), hp = [];
+      for (let k = 0; k <= 4; k++) hp.push([h0.rect.cx + 40 - 10 * k, h0.rect.cy]);
+      for (let k = 1; k <= 6; k++) hp.push([h0.rect.cx, h0.rect.cy - 12 * k]);
+      await swipe(hp);
+      const h1 = await evaluate(gst);
+      ok(wrapLon(h1.ctr.lon - h0.ctr.lon) > 1 && h1.ctr.lat < h0.ctr.lat - 1 && Math.abs(h1.y - h0.y) <= 1 && !h1.drag,
+         `a swipe that starts sideways turns it, then its up tilts it (lon ${h0.ctr.lon} -> ${h1.ctr.lon}, lat ${h0.ctr.lat} -> ${h1.ctr.lat}); the page stays (${h0.y} -> ${h1.y})`);
+      // full screen: the globe's, any way
+      await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
+      await sleep(700);
+      const f0 = await evaluate(gst);
+      const fv = []; for (let k = 0; k <= 8; k++) fv.push([f0.rect.cx, f0.rect.cy + 40 - 10 * k]);
+      await swipe(fv);
+      const f1 = await evaluate(gst);
+      ok(f0.fs && f0.touch === 'none' && f1.ctr.lat < f0.ctr.lat - 1 && f1.ctr.lon === f0.ctr.lon && !f1.drag && sizeOK(f1),
+         `in full screen (touch-action ${f0.touch}) a vertical swipe tilts it (lat ${f0.ctr.lat} -> ${f1.ctr.lat}), sharp after`);
+      await evaluate(`(function(){ const c = document.querySelector('.mapfs-close'); if (c) c.click(); return 1; })()`);
+      await sleep(400);
+    } else if (kase === 'touch_zoomed_turn') {
+      // (B1 Task 7) zoomed in (k 2): touch-action none, so a vertical swipe turns the globe and the page stays
+      if (!phone) await touchOn();
+      await load();
+      await evaluate(`(function(){ const b = _wlg.box; wlgZoomBy(2, b.clientWidth / 2, b.clientHeight / 2, true); return 1; })()`);
+      await sleep(900);
+      const g0 = await evaluate(gst), r = await evaluate(rNow), deg = (px) => px / r * 180 / Math.PI;
+      ok(g0.k === 2 && g0.zoomcls && g0.touch === 'none' && g0.spin === false, `k ${g0.k}: .wlgzoom on, the host's touch-action ${g0.touch}`);
+      const vs = []; for (let k = 0; k <= 8; k++) vs.push([g0.rect.cx, g0.rect.cy + 40 - 10 * k]);
+      await swipe(vs);
+      const g1 = await evaluate(gst);
+      ok(Math.abs(g1.ctr.lat - g0.ctr.lat + deg(80)) < 0.01 && g1.ctr.lon === g0.ctr.lon && g1.y === g0.y && !g1.drag && g1.rest,
+         `a vertical swipe turns it (lat ${g0.ctr.lat} -> ${g1.ctr.lat}: -80/r), the page stays (${g0.y} -> ${g1.y}), sharp after (${g1.cv})`);
+    } else if (kase === 'pinch') {
+      // (B1 Task 7) two fingers pinch the globe about their midpoint, never the page: pointer events dispatched in the
+      // page, then a CDP touch pinch (Input.dispatchTouchEvent, two points)
+      if (!phone) await touchOn();
+      await load();
+      const g0 = await evaluate(gst), p0 = await evaluate(page);
+      // raw pointer events at the map canvas: ids 101/102, one finger moving at a time, 100 -> 200 px apart
+      const raw = await evaluate(`(function(){ const cv = _wlg.cv, b = cv.getBoundingClientRect(), cx = b.left + b.width / 2, cy = b.top + b.height / 2;
+        const fire = (type, id, x) => cv.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: id === 101, bubbles: true, cancelable: true, composed: true,
+          clientX: x, clientY: cy, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1 }));
+        const v0 = wlgView(_wlg.box.clientWidth, _wlg.box.clientHeight), bb = _wlg.box.getBoundingClientRect(), g = globeInverse(cx - bb.left, cy - bb.top, v0);
+        fire('pointerdown', 101, cx - 50); fire('pointerdown', 102, cx + 50); const pinching = !!(_wlg.drag && _wlg.drag.pinch);
+        for (let i = 1; i <= 10; i++) { fire('pointermove', 101, cx - 50 - 5 * i); fire('pointermove', 102, cx + 50 + 5 * i); }
+        fire('pointerup', 101, cx - 100); fire('pointerup', 102, cx + 100);
+        const q = globeProject(g[0], g[1], wlgView(_wlg.box.clientWidth, _wlg.box.clientHeight));
+        return { pinching, k: +_wlg.k.toFixed(4), drift: +Math.hypot(q[0] - (cx - bb.left), q[1] - (cy - bb.top)).toFixed(3), spin: _wlg.spin, left: _wlg.ptrs.size, drag: !!_wlg.drag }; })()`);
+      await sleep(500);
+      const g1 = await evaluate(gst), p1 = await evaluate(page);
+      ok(raw.pinching && Math.abs(raw.k - 2) < 0.02 && raw.drift <= 1 && raw.spin === false && raw.left === 0 && !raw.drag,
+         `pointer events, two fingers 100 -> 200 px apart: k ${raw.k}, the place under their midpoint within ${raw.drift} px, the spin stopped, nothing left pressed`);
+      ok(p1.vv === 1 && p1.y === p0.y && !g1.transform && g1.rest && g1.zoomcls, `the page not zoomed or scrolled (scale ${p1.vv}, y ${p0.y} -> ${p1.y}); sharp after, touch class on`);
+      // back to k 1, then a CDP touch pinch: 100 -> 180 px apart, both fingers moving each step
+      await evaluate(`(function(){ wlgSnap(); _wlg.k = 1; wlgPaint(false); wlgTouchMode(); return 1; })()`);
+      await sleep(300);
+      const c0 = await evaluate(gst), cx = c0.rect.cx, cy = c0.rect.cy;
+      await touch('touchStart', [[cx - 50, cy], [cx + 50, cy]]);
+      for (let i = 1; i <= 10; i++) { await touch('touchMove', [[cx - 50 - 4 * i, cy], [cx + 50 + 4 * i, cy]]); await sleep(20); }
+      const mid = await evaluate(gst);
+      await touch('touchEnd', []);
+      await sleep(600);
+      const c1 = await evaluate(gst), p2 = await evaluate(page);
+      ok(mid.drag && Math.abs(c1.k - 1.8) < 0.03 && p2.vv === 1 && Math.abs(p2.y - p1.y) <= 1,
+         `a CDP touch pinch 100 -> 180 px: k ${c1.k.toFixed(3)} (1.8), the page's scale ${p2.vv}, no scroll (${p1.y} -> ${p2.y})`);
+      ok(!c1.drag && !c1.transform && c1.rest && sizeOK(c1) && c1.lvl, `ended clean: no transform, sharp (${c1.cv}, level ${c1.lvl})`);
+    } else if (kase === 'resize_mid_gesture') {
+      // (B1 Task 7, review focus 2) a rotation, ⛶ in and ⛶ out during a tween and during a pinch: the tween lands on its
+      // target, no transform left, the canvas round(box x min(dpr, 3))
+      const H0 = phone ? 844 : 800;
+      await setSize(W, H0, phone);
+      if (!phone) await touchOn();
+      await load();
+      // (zoomed in, the disc is bigger than the box: its opaque extent is the disc clipped to the box, min(2r, w) x min(2r, h))
+      const check = async (label, extra) => {
+        await sleep(600);
+        const g = await evaluate(gst), d = await evaluate(disc);
+        const want = await evaluate(`(function(){ const b = _wlg.box, v = wlgView(b.clientWidth, b.clientHeight), s = _wlg.cv.width / b.clientWidth;
+          return [Math.round(Math.min(2 * v.r, b.clientWidth) * s), Math.round(Math.min(2 * v.r, b.clientHeight) * s)]; })()`);
+        ok(sizeOK(g) && !g.moving && !g.transform && !g.tw && Math.abs(d.w - want[0]) <= 3 && Math.abs(d.h - want[1]) <= 3 && g.boxIn && (!extra || extra(g)),
+           `${label}: k ${g.k.toFixed(3)}, canvas ${g.cv} = round(box ${g.box} x ${g.dpr}), no transform, no tween, the disc ${d.w}x${d.h} (the disc in the box: ${want.join('x')})`);
+        return g;
+      };
+      const plusAt = async () => { const b = await evaluate(`(function(){ const b = document.querySelector('#visitedMap .mapzoom [data-z="in"]').getBoundingClientRect(); return [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2)]; })()`); await tap(b[0], b[1]); await sleep(90); };
+      const fsBtn = (sel) => evaluate(`(function(){ const b = document.querySelector('${sel}'); if (b) b.click(); return !!b; })()`);
+      if (process.env.WG_PART === 'pinch') {
+        const pinch = async (label, mid) => {
+          const g = await evaluate(gst), cx = g.rect.cx, cy = g.rect.cy, k0 = g.k;
+          await touch('touchStart', [[cx - 40, cy], [cx + 40, cy]]);
+          for (let i = 1; i <= 3; i++) { await touch('touchMove', [[cx - 40 - 6 * i, cy], [cx + 40 + 6 * i, cy]]); await sleep(20); }
+          const during = await evaluate(gst);
+          await mid();
+          await sleep(300);
+          const after = await evaluate(gst);
+          ok(during.drag && !after.transform && sizeOK(after), `${label} mid pinch: the transform gone (${JSON.stringify(after.transform)}), canvas ${after.cv} for box ${after.box}, the pinch held (${after.drag})`);
+          const c = (await evaluate(gst)).rect;
+          for (let i = 1; i <= 3; i++) { await touch('touchMove', [[c.cx - 58 - 6 * i, c.cy], [c.cx + 58 + 6 * i, c.cy]]); await sleep(20); }
+          await touch('touchEnd', []);
+          return check(`${label}: the pinch ended`, (q) => !q.drag && q.k > k0);
+        };
+        await pinch(`rotated ${W}x${H0} -> ${H0}x${W}`, () => setSize(H0, W, phone));
+        await pinch(`turned back`, () => setSize(W, H0, phone));
+        await pinch('⛶ opened', () => fsBtn('#visitedMap .mapzoom [data-z="fs"]'));
+        await pinch('⛶ closed', () => fsBtn('.mapfs-close'));
+      } else {
+        await plusAt();
+        ok((await evaluate(gst)).tw, 'a ＋ tween running');
+        await setSize(H0, W, phone);
+        await check(`rotated ${W}x${H0} -> ${H0}x${W} mid tween`, (g) => Math.abs(g.k - 1.6) < 1e-9);
+        await setSize(W, H0, phone);
+        await check('turned back');
+        await plusAt();
+        await fsBtn('#visitedMap .mapzoom [data-z="fs"]');
+        await check('⛶ opened mid tween', (g) => g.fs && Math.abs(g.k - 2.56) < 1e-9);
+        await plusAt();
+        await fsBtn('.mapfs-close');
+        await check('⛶ closed mid tween', (g) => !g.fs && Math.abs(g.k - 4.096) < 1e-9);
       }
     } else if (kase === 'spin') {
       await load();
+      // the spin's frames: moving paints while nothing is pressed and no tween runs
+      await evaluate(`(function(){ window.__sp = 0; const p0 = wlgPaint; window.wlgPaint = function (m) { if (m && !_wlg.drag && !_wlg.tw) window.__sp++; return p0(m); }; return 1; })()`);
+      const sp = () => evaluate('window.__sp');
       if (rm) {
         await sleep(2500);
         const g = await evaluate(gst);
-        ok(g.frames === 0 && !g.raf && g.drawn === 'globe' && g.rest && !g.moving, `reduced motion: drawn (sharp, ${g.cv}), and no spin frame ever (${g.frames})`);
+        ok(g.frames === 0 && !g.raf && g.drawn === 'globe' && g.rest && !g.moving && (await sp()) === 0, `reduced motion: drawn (sharp, ${g.cv}), and no spin frame ever (${g.frames})`);
       } else {
         await sleep(600);
-        const a = await evaluate(gst);
+        const a = await evaluate(gst), na = await sp();
         await sleep(5000);
-        const b = await evaluate(gst);
-        const d = wrapLon(b.ctr.lon - a.ctr.lon);
+        const b = await evaluate(gst), nb = await sp();
+        const d = wrapLon(b.ctr.lon - a.ctr.lon), fps = (nb - na) / 5;
         ok(d < -21 && d > -39, `it spins westward ${d.toFixed(1)}° in 5 s (6°/s ±30%: -21..-39)`);
-        ok(b.raf && b.moving && sizeOK(b), `spinning (moving frames, level ${b.lvl}), canvas ${b.cv} for box ${b.box} at ${b.dpr}x`);
+        ok(fps <= 31 && fps >= 12, `smoothly, at most 30 frames a second: ${fps.toFixed(1)} painted a second (rAF ${((b.frames - a.frames) / 5).toFixed(1)})`);
+        ok(b.raf && b.moving && sizeOK(b) && b.k === 1, `spinning (moving frames, level ${b.lvl}), canvas ${b.cv} for box ${b.box} at ${b.dpr}x`);
         // a hidden page: no spin frames; shown again, it resumes
         const hide = (on) => evaluate(`(function(){ Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${on} });
           document.dispatchEvent(new Event('visibilitychange')); return document.hidden; })()`);
         await hide(true);
-        const h0 = await evaluate(gst);
+        const h0 = await evaluate(gst), s0 = await sp();
         await sleep(1500);
-        const h1 = await evaluate(gst);
-        ok(h1.frames === h0.frames && !h1.raf && h1.ctr.lon === h0.ctr.lon, `hidden: no spin frames (${h0.frames} -> ${h1.frames})`);
+        const h1 = await evaluate(gst), s1 = await sp();
+        ok(h1.frames === h0.frames && !h1.raf && h1.ctr.lon === h0.ctr.lon && s1 === s0, `hidden: no spin frames (${h0.frames} -> ${h1.frames})`);
         await hide(false);
         await sleep(800);
         const h2 = await evaluate(gst);
-        ok(h2.frames > h1.frames + 10 && h2.ctr.lon !== h1.ctr.lon, `shown again: it resumes (${h1.frames} -> ${h2.frames} frames)`);
+        ok(h2.frames > h1.frames + 10 && h2.ctr.lon !== h1.ctr.lon && (await sp()) > s1 + 5, `shown again: it resumes (${h1.frames} -> ${h2.frames} frames)`);
         // one drag stops it for good, sharp
         const x = h2.rect.cx, y = h2.rect.cy;
-        if (phone) { const pts = []; for (let k = 0; k <= 6; k++) pts.push([x + 30 - 10 * k, y]); await tchSwipe(pts); }
-        else { await mouse('mouseMoved', x, y, 0); await mouse('mousePressed', x, y); for (let k = 1; k <= 5; k++) { await mouse('mouseMoved', x - 10 * k, y); await sleep(20); } await mouse('mouseReleased', x - 50, y, 0); }
-        await sleep(300);
-        const s0 = await evaluate(gst);
+        if (phone) await swipe([[x + 30, y], [x + 20, y], [x + 10, y], [x, y], [x - 10, y]]);
+        else { await mouse('mouseMoved', x, y, 0); await mouse('mousePressed', x, y); for (let k = 1; k <= 5; k++) { await mouse('mouseMoved', x - 10 * k, y); await sleep(20); } await mouse('mouseReleased', x - 50, y, 0); await sleep(300); }
+        const s2 = await evaluate(gst), n2 = await sp();
         await sleep(5000);
-        const s1 = await evaluate(gst);
-        ok(s0.spin === false && s1.ctr.lon === s0.ctr.lon && s1.frames === s0.frames && s1.rest && !s1.moving,
-           `after one drag: no spin for 5 s (${s0.ctr.lon} -> ${s1.ctr.lon}, frames ${s0.frames} -> ${s1.frames}), sharp (${s1.cv})`);
+        const s3 = await evaluate(gst), n3 = await sp();
+        ok(s2.spin === false && s3.ctr.lon === s2.ctr.lon && s3.frames === s2.frames && n3 === n2 && s3.rest && !s3.moving,
+           `after one drag: no spin for 5 s (${s2.ctr.lon} -> ${s3.ctr.lon}, frames ${s2.frames} -> ${s3.frames}), sharp (${s3.cv})`);
       }
     } else if (kase === 'home') {
       await load();

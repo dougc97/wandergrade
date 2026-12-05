@@ -8697,18 +8697,19 @@ const VG_MOVE_PRECISION = 1;
 // VG_DBL_MS and VG_DBL_PX.
 const VG_TWEEN_MS = 520, VG_DBL_MS = 300, VG_DBL_PX = 24;
 // A zoom about a point: the centre at radius r2 that keeps the place under
-// (X, Y) (box px; globeInverse's) under it, north still up. On the unit disc
-// at r2 that point is (x, y, z); the latitude under it is asin(z sin(lat0) +
-// y cos(lat0)), so lat0 is a root of R sin(lat0 + c) = sin(lat) (R, c: y and
-// z as a length and an angle), the one nearer the view's among those within
-// ±90°, and the longitude follows from x. A point off the disc, or one no
-// centre at r2 can hold (zooming out near the rim: past the new disc, or
-// further from the centre than north-up allows) zooms about the centre: the
-// view's own centre. Never NaN.
-function vgZoomAbout(view, X, Y, r2) {
+// (X, Y) (box px; globeInverse's) under it, north still up; or, given (X2,
+// Y2), that puts it there instead (a pinch whose midpoint moved). On the
+// unit disc at r2 that point is (x, y, z); the latitude under it is asin(z
+// sin(lat0) + y cos(lat0)), so lat0 is a root of R sin(lat0 + c) = sin(lat)
+// (R, c: y and z as a length and an angle), the one nearer the view's among
+// those within ±90°, and the longitude follows from x. A point off the disc,
+// or one no centre at r2 can hold (zooming out near the rim: past the new
+// disc, or further from the centre than north-up allows) zooms about the
+// centre: the view's own centre. Never NaN.
+function vgZoomAbout(view, X, Y, r2, X2 = X, Y2 = Y) {
   const own = { lon: view.lon, lat: view.lat }, g = globeInverse(X, Y, view);
   if (!g || !(r2 > 0)) return own;
-  const x = (X - view.cx) / r2, y = (view.cy - Y) / r2, d2 = x * x + y * y;
+  const x = (X2 - view.cx) / r2, y = (view.cy - Y2) / r2, d2 = x * x + y * y;
   if (!(d2 <= 1)) return own;
   const z = Math.sqrt(1 - d2), R = Math.hypot(y, z), s = Math.sin(g[1] * G_RAD) / R, H = Math.PI / 2;
   if (!(R > 1e-12) || !(Math.abs(s) <= 1 + 1e-12)) return own;
@@ -8729,6 +8730,29 @@ function vgZoomAbout(view, X, Y, r2) {
 function vgWheelFactor(deltaY, deltaMode) {
   const px = (+deltaY || 0) * (deltaMode === 1 ? 40 : deltaMode === 2 ? 800 : 1);
   return Math.max(0.8, Math.min(1.25, Math.exp(-px / 200)));
+}
+// Turning an interactive globe by hand (B1, spec 8.2): a mouse (or a finger
+// once the globe owns the gesture) starts after VG_DEAD_PX; a finger on a
+// whole globe on the page is the globe's or the page's by the way its first
+// VG_LOCK_PX go (vgDirLock, Doug's Q1).
+const VG_DEAD_PX = 3, VG_LOCK_PX = 8;
+// One step of a drag: dx, dy (CSS px) turn the globe dx/r and dy/r radians,
+// north still up: dragged right, the surface goes right (the centre's
+// longitude falls); dragged down, north comes into view. The longitude
+// wrapped into [-180, 180), the latitude held within ±latMax. No radius: no
+// turn.
+function vgDragStep(c, dx, dy, r, latMax) {
+  if (!(r > 0)) return { lon: c.lon, lat: c.lat };
+  const lon = c.lon - dx / r / G_RAD, lat = c.lat + dy / r / G_RAD;
+  return { lon: (((lon % 360) + 540) % 360) - 180, lat: Math.max(-latMax, Math.min(latMax, lat)) };
+}
+// Whose a finger's gesture is, decided once (Doug's Q1): undecided (null)
+// until it has gone VG_LOCK_PX from where it pressed, then "turn" if mostly
+// sideways (the globe's for the whole gesture), else "page" (the page
+// scrolls; the globe leaves it alone).
+function vgDirLock(dx, dy) {
+  if (Math.hypot(dx, dy) < VG_LOCK_PX) return null;
+  return Math.abs(dx) > Math.abs(dy) ? "turn" : "page";
 }
 
 // Everything that depends only on the size and the centre's latitude, per
@@ -15650,14 +15674,16 @@ function buildVisited() {
   });
   // The Map | 🌍 Globe switch, made before the first render puts it in the map,
   // and the capture-phase listeners that keep it and the globe out of
-  // attachMapZoom's reach (wlgPress, wlgRelease; in Globe view ＋/－/⌂, the
-  // wheel, Safari's pinch and a double-click zoom the globe). The wheel's is
+  // attachMapZoom's reach (wlgPress, wlgRelease; in Globe view the click after
+  // a drag or pinch is eaten, ＋/－/⌂, the wheel, Safari's pinch and a
+  // double-click zoom the globe). The wheel's is
   // non-passive: ⌘/Ctrl + wheel is prevented, or the browser zooms the page.
   // Once: #visitedMap itself is never replaced.
   wlgUI();
   $("visitedMap").addEventListener("pointerdown", wlgPress, true);
   $("visitedMap").addEventListener("pointerup", wlgRelease, true);
   $("visitedMap").addEventListener("pointercancel", wlgRelease, true);
+  $("visitedMap").addEventListener("click", wlgEatClick, true);
   $("visitedMap").addEventListener("click", wlgZoomBtn, true);
   $("visitedMap").addEventListener("wheel", wlgWheel, { capture: true, passive: false });
   $("visitedMap").addEventListener("gesturestart", wlgGesture, true);
@@ -15775,26 +15801,31 @@ function toggleMapMark(iso) {
 // box over the hidden flat map. Its own state, never shared with the Trip
 // globe. Four canvases in one stack: back (the halo), the map, the light
 // (the page's shade canvas, CSS multiply), front (limb, gloss, rim; vgDecor,
-// built at rest only). A drag turns it, the place
-// grabbed following the pointer sideways and up/down as it moves (globeTurn,
-// round 23; on touch the drag starts only sideways, then its up/down tilts it
-// too), and a vertical swipe scrolls the page (the host is touch-action:
-// pan-y pinch-zoom in Globe view, which beats attachMapZoom's inline none;
-// styles.css). k zooms it (1: the whole globe; to 8): ⌘/Ctrl + wheel (a
-// plain wheel in full screen), Safari's trackpad pinch, ＋/－, a double-
-// click, ⌂ and the continent chips (below). Each frame picks its level
-// of detail (vgLevel: 'mid' at rest from D 10, 'lo' while moving unless
-// zoomed far in), and the sharp frame at rest follows VG_SETTLE_MS after the
-// last moving one. Untouched, it spins slowly (a turn a minute) until the
-// first drag; never under reducedMotion(), and it pauses offscreen, in a
-// hidden tab and in Map view; any zoom stops it for good. ⌂ flies back to
-// the start view (your Been countries' middle, k 1); ⛶ takes the whole map
-// (the globe re-sizes with it, k and rotation kept). Its presses, wheels,
-// pinches and buttons never reach the flat map's zoom; no tap marks a
-// country and nothing has a hover title.
+// built at rest only). A drag turns it both ways at once, 1/r radians a px
+// (vgDragStep: north stays up, no inertia). A mouse turns it after 3 px; so
+// does a finger once zoomed in or in full screen (the host is then touch-
+// action none: .wlgzoom, .mapfs). On a whole globe on the page (the host
+// touch-action pan-y, beating attachMapZoom's inline none; styles.css) a
+// finger's first 8 px decide (Doug's Q1, vgDirLock): sideways, the globe
+// takes the whole gesture and follows the finger any way; up or down, the
+// page scrolls and the globe leaves it alone. Two fingers pinch it about
+// their midpoint, and a double-tap zooms x2. k zooms it (1: the whole
+// globe; to 8): ⌘/Ctrl + wheel (a plain wheel in full screen), Safari's
+// trackpad pinch, ＋/－, a double-click, ⌂ and the continent chips (below).
+// Each frame picks its level of detail (vgLevel: 'mid' at rest from D 10,
+// 'lo' while moving unless zoomed far in), and the sharp frame at rest
+// follows VG_SETTLE_MS after the last moving one. Untouched, it spins
+// slowly (a turn a minute, at most WLG_SPIN_FPS frames a second) at k 1;
+// never under reducedMotion(), and it pauses offscreen, in a hidden tab, in
+// Map view and while pressed; any drag, pinch or zoom stops it for good. ⌂
+// flies back to the start view (your Been countries' middle, k 1); ⛶ takes
+// the whole map (the globe re-sizes with it, k and rotation kept). Its
+// presses, wheels, pinches and buttons never reach the flat map's zoom; no
+// tap marks a country and nothing has a hover title.
 // Zoom: k from 1 to the 2D map's 8x.
 const WLG_K_MAX = 8;
-const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;   // one repaint per mask column turned
+// The idle spin: 6°/s westward, a frame at most WLG_SPIN_FPS times a second (battery).
+const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_FPS = 30;
 // ui/btns: the switch and its two buttons; uiPtr: a press stopped before
 // attachMapZoom (the switch's, or one over nothing in Globe view), whose
 // release is stopped too. box: the globe's box; stack: its canvases (CSS-
@@ -15807,19 +15838,30 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;   // one repaint per m
 // it); k: the zoom. marks/marksSig: wlgMarks() as drawn; lvl: the layer the
 // last frame drew ('lo' / 'mid', null before one is built); ad: the moving
 // frames' pacing (vgPace); settle: the pending rest redraw. raf/spinT: the
-// spin's next frame and its clock; spin: false for good after the first
-// drag; lastLon: the longitude last painted. drag/dragRaf: a drag in
-// progress. opened: the globe has been drawn on screen this page view (its
-// one globe_open count sent). midAsked: 'mid' asked for and not failed;
-// loWait: 'lo' asked for by wlgShow and not landed. tw: a camera tween in
-// progress (wlgTween: from, to, about, its clock and frame); gsc: Safari's
-// pinch scale last seen (wlgGesture). ptrs (pointers down), lock (a touch's
-// direction), lastTap: the touch round's (Task 7).
+// spin's next frame and the time of its last one; spin: false for good after
+// the first drag, pinch or zoom; lastLon: the longitude last painted.
+// ptrs: the pointers down on the globe (pointerId -> {x, y: client px last
+// seen, mouse, cap: the box took its capture}); drag: the gesture they
+// make: one pointer's drag {id, mouse, x0, y0: where it pressed, lx, ly:
+// where it last turned the globe, moved, free: any direction after
+// VG_DEAD_PX (a mouse, zoomed in, full screen), t0: when it pressed,
+// fromPinch} or two fingers' pinch {pinch: true, a, b: their ids, d: their
+// distance, mx, my: their midpoint, moved}; dragRaf:
+// its next paint; lock: a finger's direction on a whole globe on the page
+// (vgDirLock: null, "turn" or "page"); lastTap: the last touch tap {t, x, y}
+// (a double-tap's first); touchUp: when a finger last lifted (the dblclick a
+// touch screen sends after a double-tap is the taps'); eatClick: when a
+// drag or pinch ended (the click that follows is eaten, wlgEatClick).
+// opened: the globe has been drawn on screen this page view (its one
+// globe_open count sent). midAsked: 'mid' asked for and not failed; loWait:
+// 'lo' asked for by wlgShow and not landed. tw: a camera tween in progress
+// (wlgTween: from, to, about, its clock and frame); gsc: Safari's pinch
+// scale last seen (wlgGesture).
 const _wlg = { ui: null, btns: null, uiPtr: null, box: null, stack: null, cv: null, back: null, front: null, decV: null,
                ro: null, io: null, vis: false, ctr: null, startCtr: null, k: 1, marks: null, marksSig: null, lvl: null,
                ad: { ms: [], loMs: [], lockLo: false, fast: false }, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, lastProj: null,
                raf: 0, spinT: null, spin: true, lastLon: null, drag: null, dragRaf: 0, opened: false, midAsked: false, loWait: false,
-               tw: null, gsc: 1, ptrs: new Map(), lock: null, lastTap: null };
+               tw: null, gsc: 1, ptrs: new Map(), lock: null, lastTap: null, touchUp: null, eatClick: 0 };
 function wlView() { return document.documentElement.getAttribute("data-wlv") === "globe" ? "globe" : "map"; }
 const wlgDpr = () => Math.min(window.devicePixelRatio || 1, VG_DPR_MAX);
 // The Wander List's map is in full screen (openMapFullscreen).
@@ -16041,17 +16083,19 @@ function wlgDecor(view, moving, dpr) {
   place(_wlg.front, dv.rect.front);
 }
 // A zoom gesture's frame (a wheel notch, a pinch's move): k and the centre
-// are already where the gesture took them; what is on screen is scaled by f
-// about (X, Y) (box px) with a CSS transform on the stack, nothing projected
-// (s <- f s; t <- f t + (1 - f) (X, Y); origin 0 0), and the rest redraw
-// set VG_SETTLE_MS on. VG_REPROJECT_MS or more after the last projection it
-// re-projects at the moving level instead (so a long pinch never stays a
-// blur); any paint resets the transform.
-function wlgGestureFrame(f, X, Y) {
+// are already where the gesture took them; what is on screen is moved by
+// (dx, dy) (a pinch's midpoint moving: near enough to its turn) and scaled
+// by f about (X, Y) (box px) with a CSS transform on the stack, nothing
+// projected (t <- t + (dx, dy); s <- f s; t <- f t + (1 - f) (X, Y); origin
+// 0 0), and the rest redraw set VG_SETTLE_MS on. VG_REPROJECT_MS or more
+// after the last projection it re-projects at the moving level instead (so
+// a long pinch never stays a blur); any paint resets the transform.
+function wlgGestureFrame(f, X, Y, dx = 0, dy = 0) {
   const st = _wlg.stack;
   if (!st) return;
   if (_wlg.lastProj == null || performance.now() - _wlg.lastProj >= VG_REPROJECT_MS) { wlgPaint(true); return; }
   const g = _wlg.gest;
+  g.tx += dx; g.ty += dy;
   g.s *= f; g.tx = f * g.tx + (1 - f) * X; g.ty = f * g.ty + (1 - f) * Y;
   st.style.transform = "translate(" + g.tx + "px, " + g.ty + "px) scale(" + g.s + ")";
   clearTimeout(_wlg.settle);
@@ -16123,11 +16167,12 @@ function wlgLabel(nBeen, nWant) {
 function wlgName() {
   if (_wlg.box) _wlg.box.setAttribute("aria-label", wlgLabel((visited || new Set()).size, (wishlist || new Set()).size));
 }
-// The idle spin may run: Globe view, on screen, the page shown, painted
-// once, no drag and no reduced motion, and never dragged yet.
+// The idle spin may run: Globe view at k 1, on screen, the page shown,
+// painted once, nothing pressed, no tween, no reduced motion, and never
+// stopped yet (a drag, a pinch or a zoom stops it for good).
 function wlgSpinOK() {
-  return _wlg.spin && !_wlg.drag && _wlg.vis && _wlg.lastLon != null && !!_wlg.ctr && !document.hidden
-    && wlView() === "globe" && !!_wlg.box && _wlg.box.isConnected && !reducedMotion();
+  return _wlg.spin && !_wlg.drag && !_wlg.ptrs.size && _wlg.k <= 1 && !_wlg.tw && _wlg.vis && _wlg.lastLon != null && !!_wlg.ctr
+    && !document.hidden && wlView() === "globe" && !!_wlg.box && _wlg.box.isConnected && !reducedMotion();
 }
 // Start (or resume) the spin when it may run; else stop its frames (its
 // last moving frame's rest redraw, VG_SETTLE_MS on, sharpens it).
@@ -16139,84 +16184,192 @@ function wlgSpinGo() {
   if (_wlg.raf) { cancelAnimationFrame(_wlg.raf); _wlg.raf = 0; }
   _wlg.spinT = null;
 }
-// The spin's frame: westward at WLG_SPIN_DEG_PER_S (a gap over 0.1 s counts
-// as 0.1 s, so a slow frame never jumps it), repainted only once it has
-// turned a mask column since the last paint.
+// The spin's frame: westward at WLG_SPIN_DEG_PER_S, drawn smoothly (a moving
+// frame) but at most WLG_SPIN_FPS times a second: an animation frame within
+// 1000 / WLG_SPIN_FPS ms of the last drawn one (less 1 ms: a 60 Hz screen's
+// every other frame) draws nothing. A gap over 0.1 s counts as 0.1 s, so a
+// slow frame never jumps it.
 function wlgSpin(now) {
   _wlg.raf = 0;
   if (!wlgSpinOK()) { wlgSpinGo(); return; }
-  if (_wlg.spinT != null) {
+  if (_wlg.spinT == null) _wlg.spinT = now;
+  else if (now - _wlg.spinT >= 1000 / WLG_SPIN_FPS - 1) {
     _wlg.ctr.lon = tgWrap(_wlg.ctr.lon - WLG_SPIN_DEG_PER_S * Math.min(100, now - _wlg.spinT) / 1000);
-    if (Math.abs(tgWrap(_wlg.ctr.lon - _wlg.lastLon)) >= WLG_SPIN_STEP) wlgPaint(true);
+    _wlg.spinT = now;
+    wlgPaint(true);
   }
-  _wlg.spinT = now;
   _wlg.raf = requestAnimationFrame(wlgSpin);
 }
-// A press on the globe (wlgPress): the drag, the Trip globe's pattern. The
-// box holds the pointer, and its own move/up/cancel handlers stop each event
-// there, so attachMapZoom's handlers on the host never see a globe gesture.
-// A second finger can't take over; a drag left without its pointer (the box
-// re-inserted mid-drag) gives way to the next press.
+// A press on the globe (wlgPress): a drag, or with a second finger a pinch
+// (B1, spec 8.2). The box holds each pointer (pointer capture), and its own
+// move/up/cancel handlers stop each event there, so attachMapZoom's handlers
+// on the host never see a globe gesture. A press takes over from a tween
+// where it is and pauses the spin. Two fingers (or pens) at most, a mouse
+// only alone: a third finger, or a touch beside a mouse drag, is left alone.
+// A pointer the box held and no longer holds (the box put back in the map
+// mid-gesture and not given it back) gives way to the next press. Whether a finger may
+// turn the globe any way at once is the host's touch-action now: zoomed in
+// (.wlgzoom) or in full screen it is none, so the gesture is the globe's;
+// on a whole globe on the page (pan-y) its first VG_LOCK_PX decide.
 function wlgDragStart(e) {
-  const box = _wlg.box;
+  const box = _wlg.box, P = _wlg.ptrs, host = $("visitedMap");
   if (!box || e.button !== 0) return;
-  if (_wlg.drag) {
-    let held = false;
-    try { held = box.hasPointerCapture(_wlg.drag.id); } catch (x) {}
-    if (held && _wlg.drag.id !== e.pointerId) return;
-    wlgDragEnd(null);
-  }
+  const held = (id) => { try { return !!box.hasPointerCapture(id); } catch (x) { return false; } };
+  for (const [id, q] of [...P]) if (id === e.pointerId || (q.cap && !held(id))) wlgDragEnd(null, id);   // (a pointer pressed again: its last press is over)
+  const mouse = e.pointerType === "mouse", first = P.size ? P.values().next().value : null;
+  if (P.size >= 2 || (first && (mouse || first.mouse))) return;
+  const free = mouse || wlgFs() || (!!host && host.classList.contains("wlgzoom"));
   if (!_wlg.ctr) _wlg.ctr = { lon: 0, lat: 20 };
   wlgTweenStop();                           // a press takes over from a zoom's tween, where it is
-  // the spin repaints once a mask column has turned (WLG_SPIN_STEP): back to the
-  // longitude on screen, so the place taken is the one under the pointer
-  if (_wlg.spin && _wlg.lastLon != null) _wlg.ctr.lon = _wlg.lastLon;
-  // the place pressed on (null beside the disc) and the pointer in box px: globeTurn's;
-  // lx/ly: the pointer last seen (client px), at: the box's place and size then
-  const b = box.getBoundingClientRect(), X = e.clientX - b.left, Y = e.clientY - b.top;
-  _wlg.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, mouse: e.pointerType === "mouse", moved: false,
-                P: globeInverse(X, Y, wlgView(box.clientWidth, box.clientHeight)), px: X, py: Y,
-                lx: e.clientX, ly: e.clientY, at: globeAt(box) };
-  wlgSpinGo();                              // paused while pressed
+  wlgTouchMode();
+  P.set(e.pointerId, { x: e.clientX, y: e.clientY, mouse });
+  if (P.size === 1) {
+    _wlg.lock = null;
+    _wlg.drag = { id: e.pointerId, mouse, x0: e.clientX, y0: e.clientY, lx: e.clientX, ly: e.clientY, moved: false, free,
+                  t0: performance.now(), fromPinch: false };
+    box.addEventListener("pointermove", wlgDragMove);
+    box.addEventListener("pointerup", wlgDragEnd);
+    box.addEventListener("pointercancel", wlgDragEnd);
+    box.addEventListener("lostpointercapture", wlgDragEnd);
+  } else wlgPinchStart();
   try { box.setPointerCapture(e.pointerId); } catch (x) {}
-  box.addEventListener("pointermove", wlgDragMove);
-  box.addEventListener("pointerup", wlgDragEnd);
-  box.addEventListener("pointercancel", wlgDragEnd);
-  box.addEventListener("lostpointercapture", wlgDragEnd);
+  P.get(e.pointerId).cap = held(e.pointerId);
+  wlgSpinGo();                              // paused while pressed
 }
+// A pointer's move: the pinch's, or the drag's. A drag turns the globe by the
+// pointer's movement since it last turned it (vgDragStep, latitude to ±90),
+// once it has started: VG_DEAD_PX for a free one, else the finger's
+// direction (vgDirLock: "turn" starts it from where it pressed, "page"
+// leaves the whole gesture to the page). The first turn stops the spin for
+// good; one paint a frame.
 function wlgDragMove(ev) {
-  const st = _wlg.drag;
-  if (!st || ev.pointerId !== st.id) return;
+  const p = _wlg.ptrs.get(ev.pointerId), st = _wlg.drag, box = _wlg.box;
+  if (!p || !st || !box) return;
   ev.stopPropagation();
-  if (st.mouse && ev.buttons === 0) { wlgDragEnd(ev); return; }   // released where the box never heard it
-  const dx = ev.clientX - st.x, dy = ev.clientY - st.y;
+  if (p.mouse && ev.buttons === 0) { wlgDragEnd(ev); return; }   // released where the box never heard it
+  p.x = ev.clientX; p.y = ev.clientY;
+  if (st.pinch) { wlgPinchMove(); return; }
+  if (ev.pointerId !== st.id) return;
   if (!st.moved) {
-    // a touch's up/down is the page's (pan-y): only sideways starts its drag
-    // (then its up/down tilts it too: the browser has left that gesture to us)
-    if (Math.abs(dx) < 3 && (!st.mouse || Math.abs(dy) < 3)) return;
+    const dx = p.x - st.x0, dy = p.y - st.y0;
+    if (st.free) { if (Math.hypot(dx, dy) < VG_DEAD_PX) return; }
+    else {
+      if (!_wlg.lock) _wlg.lock = vgDirLock(dx, dy);
+      if (_wlg.lock !== "turn") return;     // undecided, or the page's: it scrolls, the globe stays
+    }
     st.moved = true;
     _wlg.spin = false;                      // the first drag stops the spin for good
-    _wlg.box.classList.add("wlgdragging");
+    box.classList.add("wlgdragging");
   }
-  // both ways at once, the place grabbed under the pointer; one paint a frame
-  const box = _wlg.box, b = globeRebase(st, box, ev);
-  _wlg.ctr = globeTurn(st, ev.clientX - b.left, ev.clientY - b.top, wlgView(box.clientWidth, box.clientHeight));
+  _wlg.ctr = vgDragStep(_wlg.ctr, p.x - st.lx, p.y - st.ly, wlgView(box.clientWidth, box.clientHeight).r, 90);
+  st.lx = p.x; st.ly = p.y;
   if (!_wlg.dragRaf) _wlg.dragRaf = requestAnimationFrame(() => { _wlg.dragRaf = 0; if (_wlg.drag) wlgPaint(true); });
 }
-function wlgDragEnd(ev) {
-  const st = _wlg.drag, box = _wlg.box;
-  if (!st || (ev && ev.pointerId !== st.id)) return;
-  if (ev) ev.stopPropagation();
-  _wlg.drag = null;
-  box.removeEventListener("pointermove", wlgDragMove);
-  box.removeEventListener("pointerup", wlgDragEnd);
-  box.removeEventListener("pointercancel", wlgDragEnd);
-  box.removeEventListener("lostpointercapture", wlgDragEnd);
-  box.classList.remove("wlgdragging");
+// Two fingers down: a pinch from here (a drag in progress gives way to it).
+function wlgPinchStart() {
+  const prev = _wlg.drag, [A, B] = [..._wlg.ptrs.entries()];
   if (_wlg.dragRaf) { cancelAnimationFrame(_wlg.dragRaf); _wlg.dragRaf = 0; }
-  try { if (box.hasPointerCapture(st.id)) box.releasePointerCapture(st.id); } catch (x) {}
-  if (st.moved) { wlgPaint(false); globeSettle(); }   // where it is, sharp: nothing was held back for the release
+  _wlg.drag = { pinch: true, a: A[0], b: B[0], d: Math.hypot(B[1].x - A[1].x, B[1].y - A[1].y), mx: (A[1].x + B[1].x) / 2,
+                my: (A[1].y + B[1].y) / 2, moved: !!(prev && prev.moved) };
+}
+// A pinch's move: its spread zooms (k within 1..WLG_K_MAX; spreading asks for
+// 'mid'), and the place under its midpoint follows the midpoint
+// (vgZoomAbout to the new midpoint at the new radius; where no north-up
+// centre can do that, the midpoint's movement turns it, vgDragStep, and the
+// zoom is about the new midpoint). Drawn as gesture frames (the stack CSS-
+// moved and scaled, re-projected every VG_REPROJECT_MS; wlgGestureFrame);
+// the touch-action class follows k. The first change stops the spin for
+// good.
+function wlgPinchMove() {
+  const st = _wlg.drag, box = _wlg.box, A = _wlg.ptrs.get(st.a), B = _wlg.ptrs.get(st.b);
+  if (!A || !B) return;
+  const w = box.clientWidth, h = box.clientHeight;
+  if (!w || !h) return;
+  const b = box.getBoundingClientRect(), d = Math.hypot(B.x - A.x, B.y - A.y), mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
+  const X0 = st.mx - b.left, Y0 = st.my - b.top, X = mx - b.left, Y = my - b.top;
+  const k0 = _wlg.k, k = wlgKOf(k0 * (st.d > 0 && d > 0 ? d / st.d : 1)), f = k / k0;
+  st.d = d; st.mx = mx; st.my = my;
+  if (f === 1 && X === X0 && Y === Y0) return;
+  st.moved = true;
+  _wlg.spin = false;
+  const v = wlgView(w, h);
+  let c = vgZoomAbout(v, X0, Y0, v.r * f, X, Y);
+  if (c.lon === v.lon && c.lat === v.lat && (X !== X0 || Y !== Y0)) {
+    const t = vgDragStep(v, X - X0, Y - Y0, v.r, 90);
+    c = vgZoomAbout({ ...v, lon: t.lon, lat: t.lat }, X, Y, v.r * f);
+  }
+  _wlg.ctr = c; _wlg.k = k;
+  if (f > 1) wlgWantMid();
+  wlgTouchMode();
+  wlgGestureFrame(f, X, Y, X - X0, Y - Y0);
+}
+// A pointer up, cancelled or no longer held (ev; null: every pointer, or
+// only `gone`). A drag or pinch that moved ends where it is, drawn sharp at
+// once (no transform left), and the click that follows is eaten
+// (wlgEatClick). A finger's press that never moved is a tap: two within
+// VG_DBL_MS and VG_DBL_PX are a double-tap, x2 there (wlgDbl; a mouse's is
+// the dblclick's). A pinch with one finger left goes on as that finger's
+// drag, any way at once. The last pointer up takes the box's handlers off
+// and lets the spin go on (if nothing stopped it).
+function wlgDragEnd(ev, gone) {
+  const box = _wlg.box, P = _wlg.ptrs, st = _wlg.drag;
+  if (!box) { P.clear(); _wlg.drag = null; return; }
+  if (ev && !P.has(ev.pointerId)) return;
+  if (ev) ev.stopPropagation();
+  const ids = ev ? [ev.pointerId] : gone != null ? [gone] : [...P.keys()], p = ev ? P.get(ev.pointerId) : null;
+  for (const id of ids) {
+    P.delete(id);
+    try { if (box.hasPointerCapture(id)) box.releasePointerCapture(id); } catch (x) {}
+  }
+  if (p && !p.mouse && ev.type === "pointerup") _wlg.touchUp = performance.now();
+  let done = null;                          // the gesture that ended
+  if (st && st.pinch) {
+    if (P.size === 1) {
+      const [id, q] = [...P.entries()][0];
+      _wlg.drag = { id, mouse: q.mouse, x0: q.x, y0: q.y, lx: q.x, ly: q.y, moved: st.moved, free: true, t0: performance.now(), fromPinch: true };
+    } else if (!P.size) done = st;
+  } else if (st && ids.includes(st.id)) {
+    done = st;
+    if (!st.moved && !st.mouse && !st.fromPinch && ev && ev.type === "pointerup" && _wlg.lock !== "page") wlgTap(ev, st);
+  }
+  if (done || !P.size) {
+    _wlg.drag = null;
+    if (_wlg.dragRaf) { cancelAnimationFrame(_wlg.dragRaf); _wlg.dragRaf = 0; }
+    box.classList.remove("wlgdragging");
+    if (done && done.moved) { wlgPaint(false); _wlg.eatClick = performance.now() || 1; }   // where it is, sharp
+  }
+  if (!P.size) {
+    box.removeEventListener("pointermove", wlgDragMove);
+    box.removeEventListener("pointerup", wlgDragEnd);
+    box.removeEventListener("pointercancel", wlgDragEnd);
+    box.removeEventListener("lostpointercapture", wlgDragEnd);
+  }
   wlgSpinGo();                              // a press that never moved: the spin goes on
+}
+// A finger's tap on the globe (ev its pointerup, st its press): the second
+// of two, pressed within VG_DBL_MS of the first's lift and VG_DBL_PX of it,
+// zooms x2 there; else it is the first.
+function wlgTap(ev, st) {
+  const t = _wlg.lastTap;
+  if (t && st.t0 - t.t <= VG_DBL_MS && Math.hypot(ev.clientX - t.x, ev.clientY - t.y) <= VG_DBL_PX) {
+    _wlg.lastTap = null;
+    const b = _wlg.box.getBoundingClientRect();
+    wlgDbl(ev.clientX - b.left, ev.clientY - b.top);
+    return;
+  }
+  _wlg.lastTap = { t: performance.now(), x: ev.clientX, y: ev.clientY };
+}
+// The click straight after a drag or pinch on the globe (capture phase on
+// #visitedMap; within 250 ms: a mouse's click follows its release at once,
+// and a finger's drag sends none): eaten, so a gesture never ends in a
+// click on the box, a button or the flat map. One only.
+function wlgEatClick(e) {
+  const t = _wlg.eatClick;
+  if (!t) return;
+  _wlg.eatClick = 0;
+  if (performance.now() - t > 250) return;
+  e.stopPropagation();
+  e.preventDefault();
 }
 // ---- the globe's zoom (B1; spec 8.2) ----
 // The pointer in box px (the box's centre for an event without one).
@@ -16242,6 +16395,9 @@ function wlgContView(c, w, h) {
   const k = 0.47 / (0.43 * Math.sin(Math.min(half, 90) * G_RAD));
   return { lon: (lo1 + lo2) / 2, lat, k: Math.max(1, Math.min(WLG_K_MAX, k)) };
 }
+// k held within 1..WLG_K_MAX, a hair off either end taken as it (x1.6 then
+// /1.6 is k 1 again, the touch class off).
+const wlgKOf = (k) => (k < 1 + 1e-9 ? 1 : k > WLG_K_MAX - 1e-9 ? WLG_K_MAX : k);
 // Zoomed in, a finger on the globe is the globe's (styles.css .wlgzoom:
 // touch-action none). On at once when a tween zooms in, kept until one
 // zooming back out lands.
@@ -16264,17 +16420,16 @@ function wlgZoomBy(f, X, Y, animate) {
   if (!w || !h) return;
   if (!_wlg.ctr) _wlg.ctr = { lon: 0, lat: 20 };
   if (f > 1) wlgWantMid();
-  // k within 1..WLG_K_MAX, a hair off either end taken as it (x1.6 then /1.6 is k 1 again, touch class off)
-  const kOf = (k) => (k < 1 + 1e-9 ? 1 : k > WLG_K_MAX - 1e-9 ? WLG_K_MAX : k), v = wlgView(w, h);
+  const v = wlgView(w, h);
   if (animate) {
-    const tw = _wlg.tw, k1 = kOf((tw && tw.about ? tw.to.k : _wlg.k) * f);
+    const tw = _wlg.tw, k1 = wlgKOf((tw && tw.about ? tw.to.k : _wlg.k) * f);
     if (k1 !== _wlg.k || tw) {
       const c = vgZoomAbout(v, X, Y, v.r * k1 / _wlg.k);
       wlgTween({ lon: c.lon, lat: c.lat, k: k1 }, VG_TWEEN_MS, { view: v, X, Y });
     }
   } else {
     wlgTweenStop();
-    const k0 = _wlg.k, k1 = kOf(k0 * f);
+    const k0 = _wlg.k, k1 = wlgKOf(k0 * f);
     if (k1 !== k0) {
       _wlg.ctr = vgZoomAbout(v, X, Y, v.r * k1 / k0);
       _wlg.k = k1;
@@ -16419,15 +16574,18 @@ function wlgZoomBtn(e) {
   const box = _wlg.box;
   wlgZoomBy(z === "in" ? 1.6 : 1 / 1.6, box.clientWidth / 2, box.clientHeight / 2, true);
 }
-// A double-click (or, Task 7, a double-tap) on the globe: x2 toward that
+// A double-click (or a double-tap, wlgTap) on the globe: x2 toward that
 // point, tweened, never past WLG_K_MAX. One on a button or the switch is
-// theirs (their own two clicks).
+// theirs (their own two clicks). The dblclick a touch screen sends after a
+// double-tap (marked as from touch, or within 500 ms of a finger lifting)
+// zooms nothing more: the taps have.
 function wlgDbl(X, Y) { wlgZoomBy(2, X, Y, true); }
 function wlgDblClick(e) {
   const t = e.target;
   if (wlView() !== "globe" || !_wlg.box || !t || !_wlg.box.contains(t)) return;
   e.stopPropagation();
   e.preventDefault();
+  if ((e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) || (_wlg.touchUp != null && performance.now() - _wlg.touchUp < 500)) return;
   const p = wlgAt(e);
   wlgDbl(p[0], p[1]);
 }
@@ -16500,8 +16658,10 @@ function setWlView(v) {
 // a press on the switch never starts a pan (once a continent chip has zoomed
 // the map, a press that moves 6px is a pan, and its click guard eats the
 // click), and clears that guard. In Globe view a press on the globe is its
-// drag (wlgDragStart), one on ⌂/⛶ passes untouched (their clicks), and any
-// other press stops here too: none of them is the flat map's.
+// drag (wlgDragStart), and a second finger anywhere on the map (a zoom
+// button too) joins the first one's pinch; one on ⌂/⛶/＋/－ otherwise passes
+// untouched (their clicks), and any other press stops here too: none of
+// them is the flat map's.
 function wlgPress(e) {
   const host = e.currentTarget || $("visitedMap"), t = e.target;
   if (_wlg.ui && _wlg.ui.contains(t)) {
@@ -16510,8 +16670,10 @@ function wlgPress(e) {
     e.stopPropagation();
     return;
   }
-  if (wlView() !== "globe" || (t && t.closest && t.closest(".mapzoom"))) return;
-  if (_wlg.box && _wlg.box.contains(t)) wlgDragStart(e);
+  if (wlView() !== "globe") return;
+  const join = _wlg.ptrs.size === 1 && e.pointerType !== "mouse";
+  if (!join && t && t.closest && t.closest(".mapzoom")) return;
+  if (join || (_wlg.box && _wlg.box.contains(t))) wlgDragStart(e);
   else _wlg.uiPtr = e.pointerId;
   e.stopPropagation();
 }
@@ -16527,8 +16689,8 @@ function wlgRelease(e) {
 }
 // After every drawMap: the globe's box (first, under the zoom buttons) and
 // the switch (just before the zoom buttons: top left, it comes first in the
-// Tab order too) back inside the host, the box renamed from the marks, a drag in
-// progress given its pointer back, and the globe drawn when Globe is on (a
+// Tab order too) back inside the host, the box renamed from the marks, a drag or
+// pinch in progress given its pointers back, and the globe drawn when Globe is on (a
 // saved Globe choice draws on buildVisited's first render). focusBtn: the
 // switch button that had focus before drawMap rewrote the map (and took it
 // out of the page), given focus back, so a keyboard user isn't dropped to
@@ -16539,7 +16701,7 @@ function wlgAttach(host, focusBtn) {
   const zoom = host.querySelector(".mapzoom");
   if (zoom) host.insertBefore(_wlg.ui, zoom); else host.appendChild(_wlg.ui);
   wlgName();
-  if (_wlg.drag && _wlg.box) { try { _wlg.box.setPointerCapture(_wlg.drag.id); } catch (e) {} }
+  if (_wlg.box) for (const id of _wlg.ptrs.keys()) { try { _wlg.box.setPointerCapture(id); } catch (e) {} }
   if (wlView() === "globe") wlgShow();
   if (focusBtn && document.activeElement !== focusBtn) { try { focusBtn.focus({ preventScroll: true }); } catch (e) {} }
 }
