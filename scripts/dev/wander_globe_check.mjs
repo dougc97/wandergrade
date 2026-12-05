@@ -982,7 +982,7 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
         const mb = await evaluate(`(function(){ const b = document.querySelector('#visitedMap .wlview [data-v="map"]').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
         await press(mb[0], mb[1]);
         const fl = await evaluate(`(function(){ const q = document.querySelector('#visitedMap > svg path[data-iso="FR"]'), d = document.querySelector('#visitedMap > svg path[data-iso="DE"]');
-          return { view: wlView(), fr: q && q.getAttribute('fill'), de: d && d.getAttribute('fill'), been: VISITED_COLOR, focus: wlgBtnOf(document.activeElement) }; })()`);
+          return { view: wlView(), fr: q && q.getAttribute('fill'), de: d && d.getAttribute('fill'), been: VISITED_COLOR, focus: (wlgBtnOf(document.activeElement) || { dataset: {} }).dataset.v || null }; })()`);
         ok((await tm()).length === 1 && fl.view === 'map' && fl.fr === fl.been && fl.de === fl.been,
            `France marked on the globe, then Map: the flat map shows it Been (FR ${fl.fr}, DE ${fl.de}; focus on ${fl.focus})`);
       } else if (kase === 'tap_mark_fs') {
