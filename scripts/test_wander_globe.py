@@ -176,13 +176,24 @@ results.append(ok(not hide_g and decls(zsel, "display") == ["block"] and len(z_a
 pz = 'html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom'
 pzr = {s: (m, b) for m, s, b in RULES if s.startswith(pz)}
 pzd = lambda s, prop: re.findall(r"(?:^|;)\s*%s:\s*([^;]+?)\s*(?=;|$)" % re.escape(prop), (pzr.get(s) or ("", ""))[1])
-results.append(ok(all("max-width: 760px" in m for m, b in pzr.values()) and len(pzr) == 6
+results.append(ok(all("max-width: 760px" in m for m, b in pzr.values()) and len(pzr) == 8
                   and pzd(pz, "display") == ["grid"] and pzd(pz, "bottom") == ["6px"] and pzd(pz, "gap") == ["6px 4px"]
                   and pzd(pz, "grid-template-columns") == ["32px 32px"] and pzd(pz, "grid-template-rows") == ["32px 32px 1fr 32px"]
                   and pzd(pz, "pointer-events") == ["none"] and pzd(pz + " button", "pointer-events") == ["auto"]
                   and [pzd(pz + ' [data-z="%s"]' % z, "grid-area") for z in ("fs", "reset", "out", "in")] == [["1 / 2"], ["2 / 2"], ["4 / 1"], ["4 / 2"]],
                   "B1-1b: phones, inline Globe view: ⛶ ⌂ top right as origin/main, － ＋ a row in the bottom-right corner, only the "
                   "buttons take touches; not in full screen %s" % sorted(pzr)))
+# B1-1b review pass 2: － and ＋ keep their 32px look but take touches 40 x 44: an empty ::after 6px past each outer side
+# and 2px into the 4px gap (the two areas meet in its middle, never overlap); its insets count from the padding box, 1px
+# inside the button's border (7px, 3px: measured in the browser, elementFromPoint 5px past each edge and either side of
+# the gap's middle)
+_hz = lambda z: (pzd(pz + ' [data-z="%s"]::after' % z, "content"), pzd(pz + ' [data-z="%s"]::after' % z, "position"),
+                 pzd(pz + ' [data-z="%s"]::after' % z, "inset"), pzd(pz + ' [data-z="%s"]' % z, "position"))
+results.append(ok(_hz("out") == (['""'], ["absolute"], ["-7px -3px -7px -7px"], ["relative"])
+                  and _hz("in") == (['""'], ["absolute"], ["-7px -7px -7px -3px"], ["relative"])
+                  and not [s for m, s, b in RULES if "::after" in s and "mapzoom" in s and s not in (pz + ' [data-z="out"]::after', pz + ' [data-z="in"]::after')],
+                  "B1-1b review pass 2: on phones (inline Globe view) － and ＋ take touches 40 x 44 (::after 6px past the outer "
+                  "sides, 2px into the gap), 32px to the eye; nothing else gets a hit area %s" % [_hz("out"), _hz("in")]))
 tsel = 'html[data-wlv="globe"] #visitedMap.wlgzoom, html[data-wlv="globe"] .mapfs #visitedMap'
 results.append(ok(decls(tsel, "touch-action") == ["none !important"]
                   and spec('html[data-wlv="globe"] #visitedMap.wlgzoom') > spec('html[data-wlv="globe"] #visitedMap')
@@ -689,11 +700,11 @@ fresh(); T("gesture_reproject", () => { wlgPaint(false); wlgGestureFrame(1.25, 1
 // frame (wlgAfterFrame: not on a timer alone), then builds the decoration ahead (1x, for a globe 1.3 times smaller,
 // placed for the view on screen); the next re-projection comes 200 ms on (wheel frames 16 ms apart, /1.015 each), on
 // the low canvas, building nothing; another ahead follows it; the rest frame draws on the main canvas at 2x, the low
-// one kept hidden
-fresh(); T("gesture_first", () => { const out = {}, r2 = (x) => Math.round(x * 100) / 100; _wlg.k = 2; wlgPaint(false);
+// one kept hidden. At k 4 (review pass 2: from k 2 a notch out's first frame builds the decoration itself, notch_cut)
+fresh(); T("gesture_first", () => { const out = {}, r2 = (x) => Math.round(x * 100) / 100; _wlg.k = 4; wlgPaint(false);
   const lo0 = _wlg.cvLow, pend = !!_wlg.lowT; afterFrame(); vgRunTimers(1000); const low = _wlg.cvLow;
   out.rest0 = [lo0, pend, low && [low.width, low.height], low && low.className, !!low && low.parentNode === _wlg.stack];
-  const b0 = vgDecorBuilds, n0 = spyCount("vgPaintMap", () => { _wlg.k = 2 / 1.015; wlgGestureFrame(1 / 1.015, 342, 240); });
+  const b0 = vgDecorBuilds, n0 = spyCount("vgPaintMap", () => { _wlg.k = 4 / 1.015; wlgGestureFrame(1 / 1.015, 342, 240); });
   out.first = [n0, !!_wlg.zg, _wlg.stack.style.transform, _wlg.cv === low, _wlg.cv.width, vgDecorBuilds - b0, !!_wlg.ahead];
   vgRunTimers(0); out.notYet = [vgDecorBuilds - b0, !!_wlg.ahead];
   afterFrame(); out.ahead = [vgDecorBuilds - b0, r2(_wlg.decV.r), r2(_wlg.lastView.r / 1.3), _wlg.cvLow === low, !!_wlg.ahead];
@@ -722,6 +733,77 @@ fresh(); T("notch_out", () => { const out = {};
   fresh(); _wlg.k = 1.1; wlgPaint(false); afterFrame(); vgRunTimers(300); out.whole = notch(); vgRunTimers(300);
   fresh(); BOX.w = 384; BOX.h = 384; _wlg.k = 4; wlgPaint(false); afterFrame(); vgRunTimers(300); out.phone2x = notch().concat([_wlg.cvLow]); vgRunTimers(300);
   return out; });
+// B1-1b review pass 2: a notch out (x0.8) on a globe whose decoration the box cut (684x480@2 k 2, 390x360@3 k 1.4,
+// full screen 1248x732@2 k 2.5: CSS-scaled, the rim would run outside it) re-projects at once and builds, in that frame,
+// the decoration a drag's shrinking builds (1x, for r / 1.3, its halo at 0.5x): no transform, every rim point and the
+// halo's ring (1.1 r) in the box inside the placed front and back (before, 179 of 187 degrees of the rim outside the
+// front at 684x480); its work ahead builds nothing more, the rest frame builds it whole. At k 6 (rim and limb off the
+// box) nothing is built in the frame and the ahead builds as before; a whole globe's notch only scales, building the
+// ahead's decoration in its frame when the box cut it (its halo; before, its cut edge showed for a frame). At k 3 the
+// halo is off the box and only the limb's corners would be cut: built as well
+const cutRun = (w, h, d, k, fs) => { fresh(); BOX.w = w; BOX.h = h; window.devicePixelRatio = d; mapFs = fs ? { host } : null;
+  _wlg.k = k; wlgPaint(false); afterFrame(); vgRunTimers(300);
+  const q = (x) => Math.round(x * 100) / 100, b0 = vgDecorBuilds, f0 = _wlg.front, k0 = _wlg.k;
+  // the degrees of a circle (radius m r) inside the box but outside the placed canvas c (all of them if there is none)
+  const miss = (c, m) => { const v = _wlg.lastView, sv = c && c.style, L = c ? parseFloat(sv.left) : 0, T = c ? parseFloat(sv.top) : 0;
+    const W = c ? parseFloat(sv.width) : 0, H = c ? parseFloat(sv.height) : 0; let vis = 0, out = 0;
+    for (let i = 0; i < 720; i++) { const a = i / 360 * Math.PI, x = v.cx + m * v.r * Math.cos(a), y = v.cy + m * v.r * Math.sin(a);
+      if (x < 0 || y < 0 || x > v.w || y > v.h) continue; vis++; if (!c || x < L - 0.5 || x > L + W + 0.5 || y < T - 0.5 || y > T + H + 0.5) out++; }
+    return [out / 2, vis / 2]; };
+  wlgZoomBy(0.8, w / 2, h / 2, false);
+  const v = _wlg.lastView, dv = _wlg.decV, out = { k: q(k0) };
+  out.frame = [_wlg.stack.style.transform, vgDecorBuilds - b0, _wlg.front !== f0, q(dv.r) === q(Math.max(v.r / 1.3, 0.43 * Math.min(w, h))),
+    _wlg.front.width === Math.round(dv.rect.front.w), !_wlg.back || _wlg.back.width === Math.round(dv.rect.back.w * 0.5)];
+  out.rim = miss(_wlg.front, 1); out.halo = miss(_wlg.back, 1.1);
+  const f1 = _wlg.front; afterFrame(); out.ahead = [vgDecorBuilds - b0, _wlg.front === f1, !!_wlg.cvLow === wlgLowFits(w, h, d)];
+  vgRunTimers(300); out.rest = [vgDecorBuilds - b0, _wlg.front !== f1, _wlg.front.width === Math.round(_wlg.decV.rect.front.w * d)];
+  mapFs = null; return out; };
+// wlgDecorCut on its own (684x480, the globe at r 300 from a decoration built for 375, x0.8): a rect that still covers
+// is no cut; a front cut with the back covering, a back cut with the front covering, and no back where the halo shows
+// are; zooming in never is; nor a front cut where the box reaches only inside 0.7 r (r 700, the limb under 3% there)
+fresh(); T("decor_cut", () => { const v = { r: 300, cx: 342, cy: 240, w: 684, h: 480 }, box = { x: 0, y: 0, w: 684, h: 480 }, big = { x: -100, y: -100, w: 884, h: 680 };
+  const cut = (dr, front, back, vr) => { _wlg.decV = { r: dr, cx: 342, cy: 240, w: 684, h: 480, rect: { front, back }, rimW: 4 };
+    return wlgDecorCut(vr ? Object.assign({}, v, { r: vr }) : v); };
+  return [cut(375, big, big), cut(375, box, big), cut(375, big, box), cut(375, big, null), cut(250, box, box), cut(875, box, null, 700)]; });
+fresh(); T("notch_cut", () => ({ a: cutRun(684, 480, 2, 2), b: cutRun(390, 360, 3, 1.4), c: cutRun(1248, 732, 2, 2.5, 1), limb: cutRun(684, 480, 2, 3), far: cutRun(684, 480, 2, 6),
+  whole: [1.1, 1.15].map((k) => { fresh(); _wlg.k = k; wlgPaint(false); afterFrame(); vgRunTimers(300); const pv = _wlg.lastView, b0 = vgDecorBuilds;
+    const n = spyCount("vgPaintMap", () => wlgZoomBy(0.8, 342, 240, false)), g = _wlg.gest, f1 = _wlg.front;
+    // the circle m r' (r' the scaled globe's) in the box but outside canvas c as the stack's transform places it
+    const miss = (c, m) => { const sv = c.style, L = g.tx + g.s * parseFloat(sv.left), T = g.ty + g.s * parseFloat(sv.top);
+      const W = g.s * parseFloat(sv.width), H = g.s * parseFloat(sv.height), r = pv.r * g.s, cx = g.tx + g.s * pv.cx, cy = g.ty + g.s * pv.cy; let out = 0, vis = 0;
+      for (let i = 0; i < 720; i++) { const a = i / 360 * Math.PI, x = cx + m * r * Math.cos(a), y = cy + m * r * Math.sin(a);
+        if (x < 0 || y < 0 || x > pv.w || y > pv.h) continue; vis++; if (x < L - 0.5 || x > L + W + 0.5 || y < T - 0.5 || y > T + H + 0.5) out++; }
+      return [out / 2, vis / 2]; };
+    const r = [n, vgDecorBuilds - b0, _wlg.stack.style.transform !== "", _wlg.back.width === Math.round(_wlg.decV.rect.back.w * 0.5), miss(_wlg.front, 1), miss(_wlg.back, 1.1)];
+    vgClock.t += 16; wlgZoomBy(0.95, 342, 240, false); r.push(vgDecorBuilds - b0, _wlg.front === f1); vgRunTimers(300); return r; }) }));
+// B1-1b review pass 2 (the code review's mutation gaps): full screen 1280x800@1.5 (over 2 MP, but a second canvas
+// would not fit G10 there) draws its moving frames and zoom re-projections at 1.5x on the main canvas and makes no
+// second one; a second canvas that stops fitting (684x480@2 at k 2, then the page zoomed to 1.5x) goes at the next zoom
+// frame; a zoom-out's work ahead does nothing once the box changed size (no decoration built for the old box); the
+// low canvas's making (wlgLowWarm) never resizes the canvas on screen
+fresh(); T("low_edges", () => { const out = {}, lowIn = () => !!_wlg.cvLow && _wlg.stack.children.includes(_wlg.cvLow);
+  BOX.w = 1280; BOX.h = 800; window.devicePixelRatio = 1.5; mapFs = { host }; _wlg.k = 1; wlgPaint(false); afterFrame();
+  wlgPaint(true); const a = [_wlg.cv === _wlg.cvMain, _wlg.cv.width, lowIn()]; wlgPaint(true, true);
+  out.fs15 = [a, [_wlg.cv === _wlg.cvMain, _wlg.cv.width, lowIn()]]; vgRunTimers(300); mapFs = null;
+  fresh(); _wlg.k = 2; wlgPaint(false); afterFrame(); vgRunTimers(300); const had = lowIn();
+  window.devicePixelRatio = 1.5; wlgPaint(true, true); out.fitDrop = [had, _wlg.cvLow, lowIn(), _wlg.cv === _wlg.cvMain]; vgRunTimers(300);
+  fresh(); _wlg.k = 6; wlgPaint(false); afterFrame(); vgRunTimers(300); const b0 = vgDecorBuilds, low = _wlg.cvLow;
+  wlgZoomBy(0.8, 342, 240, false); const onLow = _wlg.cv === low; BOX.w = 600; afterFrame();
+  out.aheadBox = [onLow, vgDecorBuilds - b0, low.width, _wlg.decV.w];
+  wlgLowWarm(); out.warmShown = [_wlg.cv === low, low.width, low.height];
+  vgRunTimers(300); return out; });
+// B1-1b review pass 2 (G10 at every density): the shade's size for the box (wlgShadePx: 512 px square halved until it
+// holds at most half the box's device px), the page's one shade canvas rebuilt at a new size and the old one gone from
+// the stack; under 1.5x the halo at 0.5x
+fresh(); T("shade_px", () => { const out = {};
+  out.px = [[684,480,2],[360,360,3],[1280,800,2],[684,480,1.5],[684,480,1.3],[684,480,1.25],[684,480,1],[290,290,2],[290,290,1.5],[290,290,1],[1280,800,1]]
+    .map(([w, h, d]) => wlgShadePx(w, h, d));
+  const shades = () => _wlg.stack.children.filter((c) => c.className === "wlgshade").map((c) => c.width), halo = () => _wlg.back && [_wlg.back.width, _wlg.decV.rect.back.w];
+  _wlg.k = 1.563; wlgPaint(false); const s2 = vgShade(); out.dpr2 = [shades(), halo()];
+  window.devicePixelRatio = 1; wlgPaint(false); out.dpr1 = [shades(), s2.parentNode == null, s2.width, halo()];
+  window.devicePixelRatio = 1.25; wlgPaint(false); out.dpr125 = [shades(), halo()];
+  window.devicePixelRatio = 2; wlgPaint(false); out.back2 = [shades(), halo(), vgShade() !== s2];
+  return out; });
 // B1-1b: G10 (3 x box x dpr^2) with the low canvas where it is made (wlgLowFits) and none where it would not fit, at
 // rest, mid-gesture and after: a rest frame at k / 1.1 (the low canvas made after it), a zoom-in's first frame and its
 // ahead, a re-projection 200 ms on, its rest frame (and what follows it), a zoom-out's first frame (re-projected at
@@ -743,7 +825,9 @@ const memLeave = () => { fresh(); BOX.w = 1280; BOX.h = 800; mapFs = { host }; _
   afterFrame(); return [fsLow, a[0], a[1], px(), _wlg.cvLow && _wlg.cvLow.width]; };
 fresh(); T("mem_zoomed", () => ({ cases: [[684,480,2,1.25,0],[684,480,2,4,0],[684,480,2,8,0],[360,360,3,1.25,0],[1280,800,2,1.25,1],[384,384,2,1.2,0],
   [345,345,2,1.2,0],[684,480,1.5,1.25,0],[684,480,1.5,1.5,0],[684,480,1.5,4,0],[684,480,1.3,1.25,0],[684,480,1.3,1.5,0],[684,480,1.3,4,0],
-  [1280,800,1.3,1.25,1],[1280,800,1.5,1.25,1]].map(([w, h, d, k, fs]) => [w + "x" + h + "@" + d + " k" + k + (fs ? " fs" : "")].concat(memRun(w, h, d, k, fs))),
+  [1280,800,1.3,1.25,1],[1280,800,1.5,1.25,1],[684,480,1,1.1,0],[684,480,1,1.25,0],[684,480,1,1.563,0],[684,480,1,4,0],[684,480,1.25,1.563,0],
+  [684,480,1.3,1.563,0],[684,480,1.4,1.563,0],[1280,800,1,1.563,1],[290,290,2,1.563,0],[290,290,1.5,1.563,0],[290,290,1,1.563,0]]
+  .map(([w, h, d, k, fs]) => [w + "x" + h + "@" + d + " k" + k + (fs ? " fs" : "")].concat(memRun(w, h, d, k, fs))),
   leave: memLeave() }));
 // B1-1b (both reviews): the level is the zoom's at the screen's density, whatever the frame's: at k 8 a zoom
 // re-projection (684x480@2, 360x360@3: drawn at 1.25x) draws 'mid', and so do a full-screen moving frame and
@@ -920,15 +1004,15 @@ gr = G5("gesture_reproject")
 results.append(ok(gr == [1, "", 1, 150], "200 ms after the last projection (and the gesture's first frame) a gesture frame re-projects "
                   "(moving) instead, the transform reset %s" % gr))
 gf = G5("gesture_first") or {}
-_r14 = round(412.8 / 1.015 ** 14 / 1.3, 2)
+_r14 = round(825.6 / 1.015 ** 14 / 1.3, 2)
 results.append(ok(gf == {"rest0": [None, True, [855, 600], "wlgmap wlgoff", True],
                          "first": [1, True, "", True, 855, 0, True],
                          "notYet": [0, True],
-                         "ahead": [1, round(412.8 / 1.015 / 1.3, 2), round(412.8 / 1.015 / 1.3, 2), True, False],
+                         "ahead": [1, round(825.6 / 1.015 / 1.3, 2), round(825.6 / 1.015 / 1.3, 2), True, False],
                          "reproj": [208, True, 855, 0, "", True, True],
                          "ahead2": [1, _r14, _r14],
                          "rest": [True, 1368, "wlgmap wlgoff", True, None]},
-                  "B1-1b (G2, review pass 1): a rest frame at k 2 has the low canvas made after it (855x600 at 1.25x, hidden); "
+                  "B1-1b (G2, review pass 1): a rest frame at k 4 has the low canvas made after it (855x600 at 1.25x, hidden); "
                   "a zoom-out's first frame re-projects at once on it, no transform left, no decoration built in its frame; "
                   "its work ahead waits for the frame (not a timer alone), then builds the decoration ahead (1x, r / 1.3, "
                   "placed for the view on screen); the next re-projection comes 200 ms on, on the low canvas, building nothing, "
@@ -938,19 +1022,58 @@ results.append(ok(gfi == [None, 0, True, False, 0, [855, 600], [None, True, "wlg
                   "B1-1b: no low canvas at k 1; a zoom-in's first frame only scales; its ahead, after the frame, makes the low "
                   "canvas only (no decoration built); Map view drops it %s" % gfi))
 no = G5("notch_out") or {}
-results.append(ok(no == {"k4": [1, False, True, 855, 0, 3.2], "whole": [0, True, False, 1368, 0, 1], "phone2x": [1, False, False, 768, 0, 3.2, None]},
+results.append(ok(no == {"k4": [1, False, True, 855, 0, 3.2], "whole": [0, True, False, 1368, 1, 1], "phone2x": [1, False, False, 768, 0, 3.2, None]},
                   "B1-1b (browser review): one ⌘-wheel notch out at k 4, 300 ms after a rest frame, projects once on the low "
                   "canvas (no transform: no shrunken map with empty margins), building no decoration in its frame; a whole "
-                  "globe's notch out only scales; a 2x phone's 384px box (no low canvas: G10) re-projects at 2x %s" % no))
+                  "globe's notch out only scales (building the 1x decoration in its frame: the box cut its halo, notch_cut); a 2x phone's 384px box (no low canvas: G10) re-projects at 2x %s" % no))
+dc = G5("decor_cut")
+results.append(ok(dc == [False, True, True, True, False, False],
+                  "B1-1b review pass 2: wlgDecorCut: covering rects are no cut; a cut front (back covering), a cut back (front "
+                  "covering) and a missing back where the halo shows are; never zooming in, nor where the box reaches only "
+                  "inside 0.7 r %s" % dc))
+nc = G5("notch_cut") or {}
+def _nc_ok(c, seen=True):
+    return (isinstance(c, dict) and c.get("frame") == ["", 1, True, True, True, True]
+            and (c.get("rim") or [1])[0] == 0 and ((c.get("rim") or [0, 0])[1] > 0) == seen and (c.get("halo") or [1])[0] == 0
+            and c.get("ahead") == [1, True, True] and c.get("rest") == [2, True, True])
+results.append(ok(all(_nc_ok(nc.get(x)) for x in ("a", "b", "c")) and _nc_ok(nc.get("limb"), False)
+                  and (nc.get("far") or {}).get("frame", [None, None])[:2] == ["", 0] and (nc.get("far") or {}).get("ahead", [None])[0] == 1
+                  and all(isinstance(x, list) and x[:4] == [0, 1, True, True] and x[4][0] == 0 and x[4][1] > 0 and x[5][0] == 0
+                          and x[5][1] > 0 and x[6:] == [1, True] for x in (nc.get("whole") or [None])),
+                  "B1-1b review pass 2 (blocking): a notch out where the box cut the decoration (684x480@2 k 2, 390x360@3 k 1.4, "
+                  "full screen 1248x732@2 k 2.5; at k 3 only the limb at the box's corners) re-projects at once and builds the 1x "
+                  "decoration for r / 1.3 (halo 0.5x) in "
+                  "that frame: no transform, every rim point and the halo's ring in the box inside the placed canvases; its "
+                  "work ahead builds nothing more, the rest frame builds it whole at the screen's density; at k 6 nothing is "
+                  "built in the frame (the ahead builds as before); a whole globe's notch (k 1.1, 1.15) only scales, building "
+                  "the 1x decoration in its frame (the box cut its halo): the rim and halo ring inside the canvases as the "
+                  "transform places them; its next scaled frame builds nothing %s" % nc))
+le = G5("low_edges")
+results.append(ok(le == {"fs15": [[True, 1920, False], [True, 1920, False]], "fitDrop": [True, None, False, True],
+                         "aheadBox": [True, 0, 855, 684], "warmShown": [True, 855, 600]},
+                  "B1-1b review pass 2 (mutation gaps): full screen 1280x800@1.5 draws moving frames and zoom re-projections "
+                  "at 1.5x on the main canvas, no second one (it does not fit G10 there); a second canvas that stops fitting "
+                  "(the page zoomed from 2x to 1.5x) goes at the next zoom frame; a zoom-out's work ahead builds nothing once "
+                  "the box changed size; the low canvas's making never resizes the one on screen %s" % le))
+sp = G5("shade_px") or {}
+results.append(ok(sp.get("px") == [512, 512, 512, 512, 512, 256, 256, 256, 256, 128, 512]
+                  and (sp.get("dpr2") or [None])[0] == [512] and sp["dpr2"][1][0] == round(sp["dpr2"][1][1])
+                  and (sp.get("dpr1") or [None])[:3] == [[256], True, 0] and sp["dpr1"][3][0] == round(sp["dpr1"][3][1] * 0.5)
+                  and (sp.get("dpr125") or [None])[0] == [256] and sp["dpr125"][1][0] == round(sp["dpr125"][1][1] * 0.5)
+                  and (sp.get("back2") or [None])[0] == [512] and sp["back2"][1][0] == round(sp["back2"][1][1]) and sp["back2"][2] is True,
+                  "B1-1b review pass 2 (G10): the shade sized for the box (512 at 684x480@2, 360x360@3, 1280x800@2 and 1.5x; 256 "
+                  "at 1.25x, 1x and a 290px box at 2x and 1.5x; 128 at 290px 1x), one shade canvas in the stack (the old one out "
+                  "and freed); the halo at 0.5x under 1.5x, 1x from 1.5x %s" % sp))
 mz = G5("mem_zoomed") or {}
 _mzc = mz.get("cases") or []
-_mzlow = [True, True, True, True, True, False, False, False, False, False, False, False, False, False, False]
-results.append(ok(len(_mzc) == 15 and all(isinstance(x, list) and len(x) == 3 and x[1] <= 3 for x in _mzc) and [x[2] for x in _mzc] == _mzlow
+_mzlow = [True, True, True, True, True, False, False, False, False, False, False, False, False, False, False] + [False] * 11
+results.append(ok(len(_mzc) == 26 and all(isinstance(x, list) and len(x) == 3 and x[1] <= 3 for x in _mzc) and [x[2] for x in _mzc] == _mzlow
                   and isinstance(mz.get("leave"), list) and mz["leave"][0] == 1600 and mz["leave"][1] <= 3 and mz["leave"][2] is None
                   and mz["leave"][3] <= 3 and mz["leave"][4] == 855,
                   "B1-1b (G10, code review): every surface <= 3 x box x dpr^2 at rest, mid-gesture and after it, the low canvas "
                   "only where it fits (684x480@2, 360x360@3, full screen 1280x800@2; not a 2x phone's box, nor at 1.5x or "
-                  "1.3x); leaving a zoomed full screen drops its low canvas at the first frame on the page, the page's made "
+                  "1.3x); review pass 2: also at 1x (684x480 k 1 to 4, full screen 1280x800), 1.25x, 1.3x and 1.4x at k 1.56, and "
+                  "a 320px phone's 290px box at 2x, 1.5x and 1x; leaving a zoomed full screen drops its low canvas at the first frame on the page, the page's made "
                   "after it %s" % mz))
 lk8 = G5("level_k8")
 results.append(ok(lk8 == [["mid", 855, 57.6], ["mid", 450, 64.8], ["mid", 1600, 96.1], ["mid", 1600, 96.1]],

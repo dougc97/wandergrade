@@ -285,6 +285,11 @@ T("pace_zoom", () => { const a = newAd(); for (let i = 0; i < 8; i++) vgPace(a, 
 // (inside twice and half) and is cleared by frames at 14.5 and 3.5 (outside), whose window starts again (one frame)
 T("pace_far_edge", () => [14.3, 14.5, 3.7, 3.5].map((D) => { const a = newAd(); for (let i = 0; i < 8; i++) vgPace(a, 30, "lo", true, 7.2);
   vgPace(a, 12, "lo", true, D); return [a.lockLo, a.ms.length]; }));
+// B1-1b review pass 2 (a mutation gap): the window's D is its FIRST frame's, so a gradual zoom (each frame under 2x
+// the last) still leaves the lock's zoom: learned at D 7.2, then 12 ms frames at D 9, 11, 13 (held: 'lo') and 15
+// (past 14.4: cleared, the window restarted there)
+T("pace_gradual", () => { const a = newAd(); for (let i = 0; i < 8; i++) vgPace(a, 30, "lo", true, 7.2);
+  return [9, 11, 13, 15].map((D) => { const l = vgLevel(D, true, a, false); vgPace(a, 12, l, true, D); return [l, a.lockLo, a.D]; }); });
 // B1 Task 5: thin lines join bevelled (borders, graticule; the highlight's outline stays round); opts.precision
 // reaches d3's projection (resampling, CSS px): at 1 the Natural Earth layers draw the same paths as at d3's
 // default 0.71 (their segments are short), only fewer segments are tested for resampling
@@ -457,6 +462,9 @@ ok(r.get("pace_zoom") == [True, 7.2, "lo", "lo", "mid", "lo", False, 1, 57.6, Fa
    "B1-1b: the 'lo' lock belongs to the zoom it was learned at (D 7.2: 'lo' there and within 2x; at D 57.6 'mid', its "
    "first frame restarting the window); a device slow at every zoom locks again after 8 frames there; with no D a lock "
    "holds at every zoom (%s)" % r.get("pace_zoom"))
+ok(r.get("pace_gradual") == [["lo", True, 7.2], ["lo", True, 7.2], ["lo", True, 7.2], ["lo", False, 15]],
+   "B1-1b review pass 2: a gradual zoom leaves the lock's zoom (its D is the window's first frame's): from D 7.2, 'lo' "
+   "held at 9, 11, 13; at 15 cleared, the window restarted at 15 (%s)" % r.get("pace_gradual"))
 ok(r.get("pace_far_edge") == [[True, 8], [False, 1], [True, 8], [False, 1]],
    "B1-1b: vgFar's boundary pinned on both sides: a lock from D 7.2 holds at 14.3 and 3.7, clears at 14.5 and 3.5 (%s)" % r.get("pace_far_edge"))
 fp = r.get("fast_parity")

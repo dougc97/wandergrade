@@ -8612,12 +8612,15 @@ function vgPaintTiny(ctx, view, layer, opts) {
 // normalised (round 16's; the slice above 1, at most 1.04, dropped), alpha 0
 // outside. The term depends only on ((x - cx)/r, (y - cy)/r), so drawn at
 // (cx - r, cy - r, 2r, 2r) it is exact at any size, centre and rotation:
-// a tween or a gesture never rebuilds it.
+// a tween or a gesture never rebuilds it. vgShade(n) asks for it n px
+// square (a surface sizing it for its box, wlgShadePx): another n rebuilds
+// it, and the old canvas leaves the page; vgShade() takes it as it is.
 const VG_SHADE_PX = 512;
 let _vgShadeCv = null, vgShadeBuilds = 0;
-function vgShade() {
-  if (_vgShadeCv) return _vgShadeCv;
-  const N = VG_SHADE_PX, h = N / 2, cv = document.createElement("canvas");
+function vgShade(n) {
+  const old = _vgShadeCv;
+  if (old && (!n || old.width === n)) return old;
+  const N = n || VG_SHADE_PX, h = N / 2, cv = document.createElement("canvas");
   cv.width = cv.height = N;
   const ctx = cv.getContext("2d"), img = ctx.createImageData(N, N), d = img.data;
   let lx = -0.42, ly = 0.55, lz = 0.72;
@@ -8634,26 +8637,28 @@ function vgShade() {
   }
   ctx.putImageData(img, 0, 0);
   vgShadeBuilds++;
+  if (old) { if (old.parentNode) old.parentNode.removeChild(old); old.width = old.height = 0; }
   return (_vgShadeCv = cv);
 }
 // The decoration round a globe, never drawn per frame: back = the halo
-// (radial r 0.9 -> 1.2, rgba(120,190,255,.33) -> 0), built at 1x (a smooth
-// gradient, scaled when drawn), null once the box lies inside the disc (all
-// of the halo that shows is outside it); front at opts.scale = the limb
-// (radial r 0.55 -> r: 0, .06 at 0.8, .5), the gloss ellipse unless gloss
-// is false (glossA, 0-1, fades it: a zoomed-in globe's), the rim
-// rgba(195,228,255,.7) min(rimMax, max(1, r/26)) wide.
-// Each canvas covers only its content within the box, at rect (CSS px,
-// snapped to its own pixels). Kept one per slot (default "x"), keyed by
-// (w, h, scale, r, cx, cy, gloss, rimMax): a new key replaces the slot's.
+// (radial r 0.9 -> 1.2, rgba(120,190,255,.33) -> 0), built at opts.halo
+// (default 1x: a smooth gradient, scaled when drawn), null once the box
+// lies inside the disc (all of the halo that shows is outside it); front at
+// opts.scale = the limb (radial r 0.55 -> r: 0, .06 at 0.8, .5), the gloss
+// ellipse unless gloss is false (glossA, 0-1, fades it: a zoomed-in
+// globe's), the rim rgba(195,228,255,.7) min(rimMax, max(1, r/26)) wide
+// (rimW). Each canvas covers only its content within the box, at rect (CSS
+// px, snapped to its own pixels). Kept one per slot (default "x"), keyed by
+// (w, h, scale, r, cx, cy, gloss, rimMax, halo): a new key replaces the
+// slot's.
 const _vgDecor = new Map();
 let vgDecorBuilds = 0;
 function vgDecor(view, opts) {
   opts = opts || {};
-  const s = opts.scale || 1, slot = opts.slot || "x", W = view.w || view.cx * 2, H = view.h || view.cy * 2;
+  const s = opts.scale || 1, slot = opts.slot || "x", W = view.w || view.cx * 2, H = view.h || view.cy * 2, hs = opts.halo || 1;
   const R = view.r, cx = view.cx, cy = view.cy, rimMax = opts.rimMax == null ? Infinity : +opts.rimMax;
   const ga = opts.gloss === false ? 0 : opts.glossA == null ? 1 : +Math.max(0, Math.min(1, opts.glossA)).toFixed(3), gloss = ga > 0;
-  const key = [W, H, s, R, cx, cy].map((v) => (+v).toFixed(3)).join("|") + "|" + ga + "|" + rimMax;
+  const key = [W, H, s, R, cx, cy].map((v) => (+v).toFixed(3)).join("|") + "|" + ga + "|" + rimMax + "|" + hs;
   const hit = _vgDecor.get(slot);
   if (hit && hit.key === key) return hit;
   vgDecorBuilds++;
@@ -8673,8 +8678,8 @@ function vgDecor(view, opts) {
   const far = Math.max(Math.hypot(cx, cy), Math.hypot(W - cx, cy), Math.hypot(cx, H - cy), Math.hypot(W - cx, H - cy));
   let back = null, rb = null;
   if (far > R) {
-    rb = rect(R * 1.2, 1);
-    const [c, x] = canvas(rb, 1), g = x.createRadialGradient(cx, cy, R * 0.9, cx, cy, R * 1.2);
+    rb = rect(R * 1.2, hs);
+    const [c, x] = canvas(rb, hs), g = x.createRadialGradient(cx, cy, R * 0.9, cx, cy, R * 1.2);
     g.addColorStop(0, "rgba(120,190,255,.33)");
     g.addColorStop(1, "rgba(120,190,255,0)");
     x.fillStyle = g;
@@ -8697,7 +8702,7 @@ function vgDecor(view, opts) {
   x.strokeStyle = "rgba(195,228,255,.7)";
   x.lineWidth = rimW;
   x.stroke();
-  const e = { back, front, key, rect: { back: rb, front: rf } };
+  const e = { back, front, key, rect: { back: rb, front: rf }, rimW };
   _vgDecor.set(slot, e);
   return e;
 }
@@ -15922,7 +15927,7 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_FPS = 30;
 // zoom gesture's re-projection, where it fits G10: wlgMapCv; lowT: cvLow's
 // making, pending; ahead and lowT are wlgAfterFrame's); back/front: the
 // decoration canvases in the stack (vgDecor slot
-// "wlg"; decV: the view they were built for, and their rects); ro/io/vis:
+// "wlg"; decV: the view they were built for, their rects and rim width); ro/io/vis:
 // its observers and whether it's on screen. ctr: the view's centre {lon,
 // lat}; startCtr: where it first opened (kept: marks added later never move
 // it); k: the zoom. marks/marksSig: wlgMarks() as drawn; lvl: the layer the
@@ -16130,9 +16135,10 @@ function wlgPaint(moving, zoom) {
 // G10 (B1-1b): the second map canvas (cvLow, box x VG_ZOOM_DPR) only where
 // the stack holds it within 3 x box x dpr^2 beside the most the rest of the
 // stack can hold: the map canvas and the front decoration at the screen's
-// density, a halo filling the box at 1x (vgDecor's back), the shared shade
-// (512 px square). So never at VG_ZOOM_DPR's density or under (nothing to
-// save), never at 1.5x (with it 684x480@1.5 read 3.05-3.40),
+// density, a halo filling the box at 1x (vgDecor's back; at 0.5x under
+// 1.5x), the shared shade (512 px square at most: wlgShadePx). So never at
+// VG_ZOOM_DPR's density or under (nothing to save), never at 1.5x (with it
+// 684x480@1.5 read 3.05-3.40),
 // at 2x only from a box of about 430 px square (a 2x phone's 384 px box
 // read 3.09: its zoom frames draw at 2x on the map canvas instead), at 3x
 // from about 200 px square. Where it fits it may stay (wlgLowWant): G10
@@ -16141,6 +16147,17 @@ function wlgLowFits(w, h, d0) {
   if (!(d0 > VG_ZOOM_DPR)) return false;
   const px = (s) => (Math.ceil(w * s) + 1) * (Math.ceil(h * s) + 1);
   return 2 * px(d0) + px(1) + px(VG_ZOOM_DPR) + VG_SHADE_PX * VG_SHADE_PX <= 3 * w * h * d0 * d0;
+}
+// G10 (B1-1b, review pass 2): the shade's size for this box, VG_SHADE_PX
+// halved (to 128 at least) until it holds at most half the box's device px.
+// With the halo at 0.5x under 1.5x (wlgDecorBuild) the stack stays under 3
+// at any density: at 1x a 512 px shade and a 1x halo were 0.80 and 1.0 of a
+// 684x480 box (3.75 at k 1.56), and a 512 px shade alone 0.78 of a 2x
+// phone's 290 px box. 684x480@2, 360x360@3 and 1280x800@2 keep 512.
+function wlgShadePx(w, h, d0) {
+  let n = VG_SHADE_PX;
+  while (n > 128 && 2 * n * n > w * h * d0 * d0) n /= 2;
+  return n;
 }
 // Full screen over 2 MP, where the second canvas fits: moving frames at VG_ZOOM_DPR (1.25x), on it (wlgMapCv).
 function wlgBig(w, h, d0) { return wlgFs() && w * h * d0 * d0 > 2e6 && wlgLowFits(w, h, d0); }
@@ -16240,7 +16257,7 @@ const wlgPx = (v) => Math.round(v * 1000) / 1000 + "px";
 // the rest of the map canvas. No new memory: the shade canvas is the page's
 // one (G10 counts it once). No other surface may move it into its own DOM.
 function wlgShadeAt(view) {
-  const sh = vgShade(), st = _wlg.stack;
+  const sh = vgShade(wlgShadePx(view.w, view.h, wlgDpr())), st = _wlg.stack;
   if (sh.parentNode !== st || sh.nextElementSibling !== _wlg.front) {
     sh.className = "wlgshade";
     sh.setAttribute("aria-hidden", "true");
@@ -16274,17 +16291,18 @@ function wlgPaced(end) {
 // 1x, a quarter of the pixels, for a globe WLG_DECOR_AHEAD times smaller
 // still (no smaller than the whole globe), so the zoom-out's next
 // re-projections show it CSS-scaled up as a zoom-in does, until the rest
-// frame builds it sharp. A zoom gesture's re-projection (zoom) never builds
-// one in the same box: it shows the one it has, CSS-scaled, and its work
-// ahead, in a task of its own after the frame, builds it (wlgDecorAhead; a
-// zoom-out's first re-projection, at once, would otherwise build one in its
-// frame: 5-10 ms at 4x CPU, G2; a re-projection that outran it shows its
-// cut edges for that frame). A tween builds its at the smaller r of its two
+// frame builds it sharp. A zoom gesture's re-projection (zoom) shows the one
+// it has, CSS-scaled, and its work ahead, in a task of its own after the
+// frame, builds the next (wlgDecorAhead), unless that one, scaled down,
+// would stop short of what the box shows (wlgDecorCut: a zoom-out's first
+// re-projection from a globe the box cut, B1-1b review pass 2): that frame
+// builds it, as a drag's above (about 2 ms at 4x CPU, G2; at 1.5x, 31-32 of
+// the 33 ms full screen). A tween builds its at the smaller r of its two
 // ends (wlgTween). Its look: wlgDecorLook.
 const WLG_DECOR_AHEAD = 1.3;
 function wlgDecor(view, moving, dpr, zoom) {
   const d = _wlg.decV, same = !!d && d.w === view.w && d.h === view.h;
-  if (!(moving && same && _wlg.front && (zoom || view.r >= d.r - 1e-9))) {
+  if (!(moving && same && _wlg.front && (zoom ? !wlgDecorCut(view) : view.r >= d.r - 1e-9))) {
     // shrinking while moving: built (at 1x) for a globe WLG_DECOR_AHEAD times smaller (not under the whole globe's),
     // so a zoom-out's next re-projections reuse it, CSS-scaled up by that at most
     const shrink = moving && same && !!_wlg.front;
@@ -16293,10 +16311,11 @@ function wlgDecor(view, moving, dpr, zoom) {
   wlgDecorPlace(view);
 }
 // The decoration built for the view bv at scale (vgDecor slot "wlg"), put in
-// the stack in place of the one it had.
+// the stack in place of the one it had; its halo at half the density under
+// 1.5 (a screen under 1.5x: G10; a moving frame's, at 1x: G2).
 function wlgDecorBuild(bv, scale) {
-  const st = _wlg.stack, e = vgDecor(bv, Object.assign({ scale, slot: "wlg" }, wlgDecorLook(bv)));
-  _wlg.decV = { r: bv.r, cx: bv.cx, cy: bv.cy, w: bv.w, h: bv.h, rect: e.rect };
+  const st = _wlg.stack, e = vgDecor(bv, Object.assign({ scale, slot: "wlg", halo: scale < 1.5 ? 0.5 : 1 }, wlgDecorLook(bv)));
+  _wlg.decV = { r: bv.r, cx: bv.cx, cy: bv.cy, w: bv.w, h: bv.h, rect: e.rect, rimW: e.rimW };
   if (e.back !== _wlg.back || e.front !== _wlg.front) {
     for (const c of [_wlg.back, _wlg.front]) if (c && c !== e.back && c !== e.front && c.parentNode === st) st.removeChild(c);
     if (e.back) { e.back.setAttribute("aria-hidden", "true"); st.insertBefore(e.back, _wlg.cvMain && _wlg.cvMain.parentNode === st ? _wlg.cvMain : _wlg.cv); }
@@ -16332,6 +16351,27 @@ function wlgDecorPlace(view) {
   place(_wlg.back, dv.rect.back);
   place(_wlg.front, dv.rect.front);
 }
+// Whether the decoration, CSS-scaled down to v's smaller r (wlgDecorPlace),
+// stops short of what the box shows of it: the limb and rim (to its scaled
+// width) past the placed front's rect, or the halo past the back's (or
+// there is no back: built for a globe that covered the box); the limb from
+// 0.7 r out (inside, it darkens under 3%: a step there is not seen). A notch
+// out from k 2 at 684x480: the front at 80% of the box, 179 of the rim's
+// 187 degrees in the box outside it (B1-1b review pass 2). Never zooming in,
+// nor for a box that never cut it.
+function wlgDecorCut(v) {
+  const d = _wlg.decV, f = v.r / d.r;
+  if (!(f < 1 - 1e-9)) return false;
+  const W = v.w, H = v.h, R = v.r, cx = v.cx, cy = v.cy;
+  const at = (rc) => rc && { x: cx + (rc.x - d.cx) * f, y: cy + (rc.y - d.cy) * f, w: rc.w * f, h: rc.h * f };
+  // the box within e of the centre reaches outside the rect p (or there is none)
+  const out = (p, e) => {
+    const x0 = Math.max(0, cx - e), x1 = Math.min(W, cx + e), y0 = Math.max(0, cy - e), y1 = Math.min(H, cy + e);
+    return x1 > x0 && y1 > y0 && (!p || p.x > x0 + 0.25 || p.y > y0 + 0.25 || p.x + p.w < x1 - 0.25 || p.y + p.h < y1 - 0.25);
+  };
+  const far = Math.hypot(Math.max(cx, W - cx), Math.max(cy, H - cy));
+  return (far > R * 0.7 && out(at(d.rect.front), R + d.rimW * f / 2 + 0.5)) || (far > R && out(at(d.rect.back), R * 1.2));
+}
 // The decoration's look as the globe outgrows the box (spec 8.1: at country
 // zoom gloss off, rimMax 4, as round 17's): from r at half the box's short
 // side (k about 1.16) to 1.3 times that the gloss fades out and the rim
@@ -16354,13 +16394,17 @@ function wlgDecorLook(v) {
 // VG_ZOOM_DPR where it fits (wlgPaint's zoom); any paint resets the
 // transform. Its first frame (no gesture in progress: _wlg.zg) only scales
 // when the scaled frame still covers what the box shows: zooming in, or out
-// on a whole globe (r at most half the box's short side; its rim and halo
-// stay inside); a zoom-out's first frame on a zoomed-in globe re-projects
-// at once (B1-1b: scaled, it showed a shrunken map with empty margins for
-// 150-250 ms on every mouse notch out), onto the canvas a rest frame at
-// k > 1 had made for it (wlgLowWant). After the first frame, and after
-// each re-projection that zooms out, its work ahead (wlgZoomAhead) follows
-// in a task of its own after the frame (wlgAfterFrame).
+// on a whole globe (r at most half the box's short side; its rim stays
+// inside); a zoom-out's first frame on a zoomed-in globe re-projects at once
+// (B1-1b: scaled, it showed a shrunken map with empty margins for 150-250
+// ms on every mouse notch out), onto the canvas a rest frame at k > 1 had
+// made for it (wlgLowWant). A frame that scales out a decoration the box
+// cut (a whole globe's halo past the box's edge, k 1-1.16 at 684x480: its
+// cut edge would show inside the box, B1-1b review pass 2) builds the work
+// ahead's first (wlgDecorAhead: 1x, about 1 ms at 4x CPU in a frame that
+// projects nothing). After the first frame, and after each re-projection
+// that zooms out, its work ahead (wlgZoomAhead) follows in a task of its
+// own after the frame (wlgAfterFrame).
 function wlgGestureFrame(f, X, Y, dx = 0, dy = 0) {
   const st = _wlg.stack;
   if (!st) return;
@@ -16378,6 +16422,8 @@ function wlgGestureFrame(f, X, Y, dx = 0, dy = 0) {
   const g = _wlg.gest;
   g.tx += dx; g.ty += dy;
   g.s *= f; g.tx = f * g.tx + (1 - f) * X; g.ty = f * g.ty + (1 - f) * Y;
+  // the decoration as the transform places it: as placed for the view it scales to
+  if (f < 1 && _wlg.decV && wlgDecorCut({ w: pv.w, h: pv.h, r: pv.r * g.s, cx: g.tx + g.s * pv.cx, cy: g.ty + g.s * pv.cy })) wlgDecorAhead(pv);
   st.style.transform = "translate(" + g.tx + "px, " + g.ty + "px) scale(" + g.s + ")";
   clearTimeout(_wlg.settle);
   _wlg.settle = setTimeout(wlgRest, VG_SETTLE_MS);

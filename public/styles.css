@@ -2589,15 +2589,22 @@ html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"], html[data-wlv="globe"
    4px apart: outside the disc (0.43 x the box from its middle) down to a
    290px box (320 wide). The column now spans the box, and only its buttons
    take touches. Full screen (html.mapfs-open), Map view and desktop keep the
-   column. B1-1b. */
+   column. B1-1b. － and ＋ stay 32px to the eye but take touches 40 x 44 (an
+   empty ::after 6px past each outer side, 2px into the gap between them, so
+   the two never overlap and a tap in the gap goes to the nearer; review pass
+   2: 32px targets 4px apart). Its insets count from the button's padding
+   box, 1px inside its border: 7px and 3px. At 320 wide it reaches 6px over
+   the disc's lower-right edge (49 px²); ⛶ and ⌂ are origin/main's 32px. */
 @media (max-width: 760px) {
   html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom { bottom: 6px; display: grid; gap: 6px 4px;
     grid-template-columns: 32px 32px; grid-template-rows: 32px 32px 1fr 32px; pointer-events: none; }
   html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom button { pointer-events: auto; }
   html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom [data-z="fs"] { grid-area: 1 / 2; }
   html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom [data-z="reset"] { grid-area: 2 / 2; }
-  html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom [data-z="out"] { grid-area: 4 / 1; }
-  html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom [data-z="in"] { grid-area: 4 / 2; }
+  html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom [data-z="out"] { grid-area: 4 / 1; position: relative; }
+  html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom [data-z="in"] { grid-area: 4 / 2; position: relative; }
+  html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom [data-z="out"]::after { content: ""; position: absolute; inset: -7px -3px -7px -7px; }
+  html[data-wlv="globe"]:not(.mapfs-open) #visitedMap .mapzoom [data-z="in"]::after { content: ""; position: absolute; inset: -7px -7px -7px -3px; }
 }
 /* Zoomed in (app.js wlgTouchMode: .wlgzoom while k > 1) or in full screen, a
    finger on the globe is the globe's, never the page's: no scroll and no page
