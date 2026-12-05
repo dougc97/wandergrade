@@ -8098,6 +8098,211 @@ function globeViewFor(iso, size) {
   return { lon: c ? c[0] : 0, lat: c ? c[1] : 16, r: size * 0.4, cx: size / 2, cy: size / 2, w: size, h: size };
 }
 
+// ---- the vector globes (B1): layers ------------------------------------------
+// Sharp globes drawn with the self-hosted d3-geo (/vendor/d3geo.js, the global
+// d3g), loaded only when a globe draws and only after the page's load event,
+// so a page view that draws no globe asks for neither the library nor a map
+// file. A layer is one level of detail, prepared once:
+//   'lo'  world.geojson, already loaded for the 2D map (ensureWorld): no
+//         new download; its interior borders are found here (vgLoMesh).
+//   'mid' /geo/world-50m.json (scripts/build_geo.py, Natural Earth 50m):
+//         the UK as its four nations, lakes.
+// VgLayer = {name, units: Map<code, VgUnit>, land (GeometryCollection),
+// mesh (MultiLineString, interior borders only: no coastline stroke),
+// lakes, rivers (FeatureCollection | null), wg (a guide file's extras | null)}.
+// VgUnit = {code, geo (a GeoJSON Feature, id = code), caps (per polygon: v,
+// the vertex-mean direction, a unit vector; a, radians: the widest angle
+// from v to a vertex, so the polygon lies in that cap), big (the largest a),
+// c ([lon, lat]: countryCentroids on 'lo', d3's centroid otherwise)}.
+// Every surface that draws from a layer asks vgLayer(name) itself and
+// repaints when it resolves; vgLayerNow(name) only peeks.
+let _vgLoad = null;
+function vgAfterLoad() {
+  if (document.readyState === "complete") return Promise.resolve();
+  if (!_vgLoad) _vgLoad = new Promise((res) => window.addEventListener("load", () => res(), { once: true }));
+  return _vgLoad;
+}
+// d3g, injecting the vendor script once (after load); a failure clears the
+// slot so the next caller retries (ensureWorld's pattern).
+let _vgReq = null;
+function vgReady() {
+  if (window.d3g) return Promise.resolve(window.d3g);
+  if (!_vgReq) {
+    _vgReq = vgAfterLoad().then(() => window.d3g || new Promise((res, rej) => {
+      const s = document.createElement("script");
+      s.src = "/vendor/d3geo.js?v=" + GEO_LIB_V;
+      s.async = true;
+      s.onload = () => (window.d3g ? res(window.d3g) : rej(new Error("d3geo.js: no d3g")));
+      s.onerror = () => { s.remove(); rej(new Error("d3geo.js failed to load")); };
+      document.head.appendChild(s);
+    })).catch((e) => { _vgReq = null; throw e; });
+  }
+  return _vgReq;
+}
+const _vgLayerP = new Map(), _vgLayerOk = new Map();
+function vgLayer(name) {
+  let p = _vgLayerP.get(name);
+  if (p) return p;
+  p = vgReady().then(() => {
+    if (name === "lo") return ensureWorld().then(vgBuildLo);
+    if (name === "mid") {
+      return fetch("/geo/world-50m.json?v=" + GEO_DATA_V)
+        .then((r) => { if (!r.ok) throw new Error("world-50m.json " + r.status); return r.json(); })
+        .then((t) => vgBuildTopo(t, "mid"));
+    }
+    throw new Error("no map layer " + name);
+  }).then((l) => { _vgLayerOk.set(name, l); return l; }, (e) => { _vgLayerP.delete(name); throw e; });
+  _vgLayerP.set(name, p);
+  return p;
+}
+function vgLayerNow(name) { return _vgLayerOk.get(name) || null; }
+
+// [lon, lat] (degrees) -> a unit vector
+function vgVec(p) {
+  const l = p[0] * G_RAD, f = p[1] * G_RAD, cf = Math.cos(f);
+  return [cf * Math.cos(l), cf * Math.sin(l), Math.sin(f)];
+}
+function vgPolys(g) { return !g ? [] : g.type === "MultiPolygon" ? g.coordinates : g.type === "Polygon" ? [g.coordinates] : []; }
+// The cap round a list of rings (a polygon, or a line as one ring): v the
+// mean of the vertices' directions, a the widest angle from v to a vertex.
+// Never culled (a = pi) when the mean is no direction at all.
+function vgCap(rings) {
+  let sx = 0, sy = 0, sz = 0;
+  for (const ring of rings) for (const p of ring) { const q = vgVec(p); sx += q[0]; sy += q[1]; sz += q[2]; }
+  const m = Math.hypot(sx, sy, sz);
+  if (!(m > 1e-9)) return { v: [1, 0, 0], a: Math.PI };
+  const v = [sx / m, sy / m, sz / m];
+  let lo = 1;
+  for (const ring of rings) for (const p of ring) {
+    const q = vgVec(p), d = v[0] * q[0] + v[1] * q[1] + v[2] * q[2];
+    if (d < lo) lo = d;
+  }
+  return { v, a: Math.acos(Math.max(-1, Math.min(1, lo))) + 1e-12 };
+}
+function vgUnit(code, geo, c) {
+  const caps = vgPolys(geo.geometry).map(vgCap);
+  let big = 0;
+  for (const k of caps) if (k.a > big) big = k.a;
+  if (!c) {   // no centroid: the direction of the largest polygon
+    const k = caps.find((x) => x.a === big);
+    c = k ? [Math.atan2(k.v[1], k.v[0]) / G_RAD, Math.asin(Math.max(-1, Math.min(1, k.v[2]))) / G_RAD] : [0, 0];
+  }
+  return { code, geo, caps, big, c };
+}
+// Culling helpers kept beside a layer (its border lines' and lakes' caps),
+// out of the VgLayer shape.
+const _vgAux = new WeakMap();
+function vgAux(layer) {
+  let a = _vgAux.get(layer);
+  if (!a) {
+    a = { lines: layer.mesh.coordinates.map((ln) => vgCap([ln])),
+          lakes: layer.lakes ? layer.lakes.features.map((f) => vgCap([].concat(...vgPolys(f.geometry)))) : [] };
+    _vgAux.set(layer, a);
+  }
+  return a;
+}
+
+// 'lo' from world.geojson: a unit per site code (both -99 features in one
+// "-99" unit, never coloured), its interior borders found here.
+function vgBuildLo(geo) {
+  const C = countryCentroids(), byCode = new Map();
+  for (const f of geo.features) {
+    const code = String((f.properties && f.properties.iso) || "");
+    if (!code || !f.geometry) continue;
+    const e = byCode.get(code);
+    if (e) e.polys.push(...vgPolys(f.geometry));
+    else byCode.set(code, { f, polys: vgPolys(f.geometry).slice() });
+  }
+  const units = new Map();
+  for (const [code, e] of byCode) {
+    const one = e.polys.length === vgPolys(e.f.geometry).length;
+    const geometry = one ? e.f.geometry : { type: "MultiPolygon", coordinates: e.polys };
+    const feat = { type: "Feature", id: code, properties: { name: e.f.properties.name }, geometry };
+    units.set(code, vgUnit(code, feat, code === "-99" ? null : C[code]));
+  }
+  const layer = { name: "lo", units, land: { type: "GeometryCollection", geometries: [...units.values()].map((u) => u.geo.geometry) },
+                  mesh: { type: "MultiLineString", coordinates: vgLoMesh(geo) }, lakes: null, rivers: null, wg: null };
+  vgAux(layer);
+  return layer;
+}
+// world.geojson's interior borders: the segments found in exactly two
+// different features (a segment = its two ends, either way round), each
+// once, joined into maximal runs along a ring with the same feature pair
+// (a run through the ring's start joined up). A segment seen in one feature
+// only is coast and left out (the land's edge is crisp on its own), and so
+// is one with both ends on |lon| = 180 (the cut, not a border).
+function vgLoMesh(geo) {
+  const rings = [];
+  geo.features.forEach((f, fi) => { for (const poly of vgPolys(f.geometry)) for (const ring of poly) rings.push([fi, ring]); });
+  const key = (a, b) => (a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1]) ? a[0] + "," + a[1] + "|" + b[0] + "," + b[1] : b[0] + "," + b[1] + "|" + a[0] + "," + a[1]);
+  const owners = new Map();
+  for (const [fi, ring] of rings) {
+    for (let i = 0; i + 1 < ring.length; i++) {
+      const k = key(ring[i], ring[i + 1]), o = owners.get(k);
+      if (!o) owners.set(k, [fi]); else if (o.indexOf(fi) < 0) o.push(fi);
+    }
+  }
+  const cut = (p) => Math.abs(Math.abs(p[0]) - 180) < 1e-9, done = new Set(), out = [];
+  for (const [, ring] of rings) {
+    const runs = [];
+    let cur = null;
+    for (let i = 0; i + 1 < ring.length; i++) {
+      const a = ring[i], b = ring[i + 1], k = key(a, b), o = owners.get(k);
+      if (o.length !== 2 || done.has(k) || (cut(a) && cut(b))) { cur = null; continue; }
+      done.add(k);
+      const pair = Math.min(o[0], o[1]) + "|" + Math.max(o[0], o[1]);
+      if (cur && cur.pair === pair) cur.pts.push(b);
+      else { cur = { pts: [a, b], pair, i0: i }; runs.push(cur); }
+      cur.i1 = i;
+    }
+    if (runs.length > 1) {
+      const f0 = runs[0], fl = runs[runs.length - 1];
+      if (f0.i0 === 0 && fl.i1 === ring.length - 2 && f0.pair === fl.pair) { fl.pts.push(...f0.pts.slice(1)); runs.shift(); }
+    }
+    for (const r of runs) out.push(r.pts);
+  }
+  return out;
+}
+// A TopoJSON layer ('mid'; the guide files later): units from the object
+// "units" (id = code), the borders d3 finds between two different units,
+// lakes and rivers when the file has them.
+function vgBuildTopo(topo, name) {
+  const d3 = window.d3g, units = new Map();
+  for (const f of d3.feature(topo, topo.objects.units).features) {
+    if (!f.geometry || f.id == null) continue;
+    const code = String(f.id);
+    units.set(code, vgUnit(code, f, d3.geoCentroid(f)));
+  }
+  const o = topo.objects;
+  const layer = { name, units, land: { type: "GeometryCollection", geometries: [...units.values()].map((u) => u.geo.geometry) },
+                  mesh: d3.mesh(topo, o.units, (a, b) => a !== b),
+                  lakes: o.lakes ? d3.feature(topo, o.lakes) : null, rivers: o.rivers ? d3.feature(topo, o.rivers) : null, wg: topo.wg || null };
+  vgAux(layer);
+  return layer;
+}
+// The colours as a layer draws them: through GUIDE_PARENT (the parent's own
+// entry wins; among its places, the first), and on a layer that has the UK's
+// four nations, GB's colour on all four (Doug's whole-UK rule: Been or Want
+// to go anywhere in the UK colours the UK, at every level of detail, so no
+// colour changes when detail loads). -99, X-* and codes the layer lacks are
+// dropped.
+const VG_UK = ["GB-ENG", "GB-SCT", "GB-WLS", "GB-NIR"];
+function vgColorsFor(layer, colors) {
+  const by = new Map();
+  for (const [iso0, c] of colors || []) {
+    const iso = GUIDE_PARENT[iso0] || iso0;
+    if (!c || (iso0 !== iso && by.has(iso))) continue;
+    by.set(iso, c);
+  }
+  const out = new Map(), uk = layer.units.has("GB-ENG") && by.get("GB");
+  for (const [iso, c] of by) {
+    if (iso === "-99" || iso.startsWith("X-") || !layer.units.has(iso) || (uk && VG_UK.includes(iso))) continue;
+    out.set(iso, c);
+  }
+  if (uk) for (const n of VG_UK) if (layer.units.has(n)) out.set(n, uk);
+  return out;
+}
+
 // Everything that depends only on the size and the centre's latitude, per
 // device pixel on the disc: where it lands in the mask (a column offset from
 // the centre's longitude, and a row) and its light. A longitude change is
