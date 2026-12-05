@@ -1322,7 +1322,8 @@ const spinRun = (o) => { let paints = 0; const real = wlgPaint, lon0 = _wlg.ctr.
 DRV7 = r"""
 T("drag_step", () => { const a = vgDragStep({ lon: 0, lat: 0 }, 20, 0, 150, 90), v = { lon: a.lon, lat: a.lat, r: 150, cx: 200, cy: 200 };
   return [a.lon, globeProject(0, 0, v)[0] - 200, vgDragStep({ lon: 0, lat: 0 }, 0, 20, 150, 90).lat, vgDragStep({ lon: 0, lat: 89 }, 0, 900, 150, 90).lat,
-          vgDragStep({ lon: 0, lat: 50 }, 0, 900, 150, 60).lat, vgDragStep({ lon: 179, lat: 0 }, -300, 0, 150, 90).lon]; });
+          vgDragStep({ lon: 0, lat: 50 }, 0, 900, 150, 60).lat, vgDragStep({ lon: 179, lat: 0 }, -300, 0, 150, 90).lon,
+          vgDragStep({ lon: 0, lat: 60 }, 20, 0, 150, 90).lon, vgDragStep({ lon: 0, lat: 89 }, 20, 0, 150, 90).lon]; });
 T("drag_step_edges", () => [vgDragStep({ lon: 10, lat: 20 }, 30, 40, 0, 90), vgDragStep({ lon: 0, lat: -89 }, 0, -900, 150, 90).lat,
   vgDragStep({ lon: -180, lat: 0 }, 0, 0, 150, 90).lon]);
 T("dir_lock", () => [[5,3],[7,5],[3,8],[-8,-1],[6,6]].map(([x, y]) => vgDirLock(x, y)));
@@ -1480,9 +1481,10 @@ results.append(ok("error" not in J7v and not [k for k, v in J7v.items() if isins
                   "B1: jsc ran every Task 7 case %s" % ({k: v for k, v in J7v.items() if isinstance(v, dict) and "error" in v} or J7v.get("error", ""))))
 GV = lambda k: J7v.get(k) if J7v.get(k) is not None else {}
 ds = GV("drag_step")
-results.append(ok(isinstance(ds, list) and len(ds) == 6 and all(abs(a - b) <= t for a, b, t in zip(ds, [-7.639, 20, 7.639, 90, 60, -66.41], [0.01, 0.5, 0.01, 0.01, 0.01, 0.01])),
+results.append(ok(isinstance(ds, list) and len(ds) == 8 and all(abs(a - b) <= t for a, b, t in zip(ds, [-7.639, 20, 7.639, 90, 60, -66.41, -15.279, -38.197], [0.01, 0.5, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01])),
                   "vgDragStep: 20 px right turns lon -7.639 (the surface right: lon 0 drawn 20 px right of centre), 20 px down "
-                  "lat +7.639, the latitude held at latMax (90, 60), the longitude wrapped (179 + 114.59 -> -66.41) %s" % ds))
+                  "lat +7.639, the latitude held at latMax (90, 60), the longitude wrapped (179 + 114.59 -> -66.41); sideways "
+                  "1/(r cos lat) (Appendix B 14): at 60N 20 px turn lon -15.279, at 89N capped at cos 0.2: -38.197 %s" % ds))
 dse = GV("drag_step_edges")
 results.append(ok(dse == [{"lon": 10, "lat": 20}, -90, -180], "vgDragStep: no radius turns nothing (no NaN); -90 held; -180 stays in [-180, 180) %s" % dse))
 results.append(ok(GV("dir_lock") == [None, "turn", "page", "turn", "page"], "vgDirLock: undecided under 8 px, then sideways turn, else page %s" % GV("dir_lock")))

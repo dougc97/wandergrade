@@ -54,7 +54,7 @@
 //                  hidden page runs no spin frames and resumes; WG_RM=1 (reduced motion): no spin frame ever.
 //   home           (B1) a chip zooms both maps, a drag turns the globe; ⌂ flies it back to the start view (the Been
 //                  countries' middle, k 1) in 520 ms, sharp after; the flat map's zoom untouched; the spin stays off.
-//   fs             ⛶ in Globe view: a bigger canvas at round(box x min(dpr, 3)) (round(box x 1.5) while the spin runs over
+//   fs             ⛶ in Globe view: a bigger canvas at round(box x min(dpr, 3)) (round(box x 1.25) while the spin runs over
 //                  2 MP), a round disc, canvas memory within 3 x box x dpr^2 (G10); ✕ and Esc back to the box.
 //   isolation      (B1) a plain wheel over the globe scrolls the page and shows the "⌘ + scroll to zoom" hint, the
 //                  globe unzoomed; after a continent chip, a drag on the globe leaves the flat map's zoom alone; a
@@ -84,7 +84,7 @@
 //                  Undo, an account merge: the globe repaints with them, its rotation and spin state kept, box and
 //                  switch still in the map. WG_PART=shared: a cold ?v=FR,JP with the viewer's own Want PE.
 //   resize_mid_drag  a mouse drag held through 390 -> 768 -> 1280; a touch drag through 390x844 -> 844x390 ended by
-//                  touchCancel; ⛶ open/close mid spin: canvas round(box x min(dpr, 3)) (the moving full-screen 1.5x
+//                  touchCancel; ⛶ open/close mid spin: canvas round(box x min(dpr, 3)) (the moving full-screen 1.25x
 //                  over 2 MP), no transform left, the disc round, the drag ends clean.
 //   heavy_traveller  120 Been (20 tiny islands, England, Scotland), 4x CPU: p90 drag frame <= 33 ms (WG_DPR=2: a 2x
 //                  desktop screen).
@@ -425,7 +425,7 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
       return { view: wlView(), drawn: b && b.getAttribute('data-drawn'), role: b && b.getAttribute('role'),
         ctr: _wlg.ctr && { lon: +_wlg.ctr.lon.toFixed(3), lat: +_wlg.ctr.lat.toFixed(3) }, spin: _wlg.spin, raf: !!_wlg.raf,
         drag: !!_wlg.drag, cv: cv && [cv.width, cv.height], box: b && [b.clientWidth, b.clientHeight], dpr,
-        k: _wlg.k, lvl: _wlg.lvl, moving: !!_wlg.settle, transform: _wlg.stack ? _wlg.stack.style.transform : null, tw: !!_wlg.tw,
+        k: _wlg.k, lvl: _wlg.lvl, moving: !!_wlg.settle, zg: !!_wlg.zg, transform: _wlg.stack ? _wlg.stack.style.transform : null, tw: !!_wlg.tw,
         zoomcls: !!m && m.classList.contains('wlgzoom'),
         rest: !!(b && cv) && cv.width === Math.round(b.clientWidth * dpr) && cv.height === Math.round(b.clientHeight * dpr),
         canvases: b ? b.querySelectorAll('canvas').length : 0,
@@ -485,9 +485,11 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
       }
       return false;
     };
-    // the map canvas: round(box x min(dpr, 3)); a moving full-screen frame over 2 MP at 1.5x
-    const sizeOK = (g) => { if (!g.cv) return false; const d = g.moving && g.fs && g.box[0] * g.box[1] * g.dpr * g.dpr > 2e6 ? Math.min(g.dpr, 1.5) : g.dpr;
-      return g.cv[0] === Math.round(g.box[0] * d) && g.cv[1] === Math.round(g.box[1] * d); };
+    // the map canvas: round(box x min(dpr, 3)); a moving full-screen frame over 2 MP at 1.25x (VG_ZOOM_DPR, B1-1b), and so
+    // is a zoom gesture's re-projection (zg: a gesture in progress, whose first frames only CSS-scale the one at rest)
+    const sizeOK = (g) => { if (!g.cv) return false; const at = (d) => g.cv[0] === Math.round(g.box[0] * d) && g.cv[1] === Math.round(g.box[1] * d);
+      const big = g.moving && g.fs && g.box[0] * g.box[1] * g.dpr * g.dpr > 2e6, low = Math.min(g.dpr, 1.25);
+      return big ? at(low) || (g.zg && at(g.dpr)) : at(g.dpr) || (g.moving && g.zg && at(low)); };
     const wrapLon = (d) => ((d % 360) + 540) % 360 - 180;
     const load = async (u = url()) => { await nav(u, 2500); ok(await ready() && await globeReady(), 'the map, its switch and the globe are drawn'); await mapInView(); };
     const tchSwipe = async (pts) => {
@@ -848,7 +850,7 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
       const g1 = await evaluate(gst), d1 = await evaluate(disc);
       ok(g1.fs && g1.cv[0] * g1.cv[1] > g0.cv[0] * g0.cv[1] && sizeOK(g1) && Math.abs(d1.w - d1.h) <= 2 && g1.boxIn && g1.uiIn,
          `⛶: a bigger globe (${g0.cv} -> ${g1.cv}, box ${g1.box}), the disc round (${d1.w}x${d1.h}), box and switch in the map`);
-      // B1: the canvas round(box x min(dpr, 3)) at rest, round(box x 1.5) while the spin runs over 2 MP (sizeOK); G10: the
+      // B1: the canvas round(box x min(dpr, 3)) at rest, round(box x 1.25) while the spin runs over 2 MP (sizeOK); G10: the
       // surface's canvases (map, halo, limb/gloss/rim, the shared shade) within 3 x box x dpr^2
       ok(g1.mem !== null && g1.mem <= 3 && g1.canvases === 4, `full screen: ${g1.canvases} canvases, canvasPx ${g1.mem} x box x dpr^2 (<= 3), level ${g1.lvl}, ${g1.moving ? 'moving' : 'at rest'}`);
       if (process.env.WG_SHOT === '1') console.log('  shot ' + await shot(`wg-globe-fs-${W}-${dark ? 'dark' : 'light'}`));
@@ -1194,7 +1196,7 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
         await after('an account merge adding Want ' + iso, iso, false);
       }
     } else if (kase === 'resize_mid_drag') {
-      // (B1: the map canvas round(box x min(dpr, 3)), mid-drag too; a moving full-screen frame over 2 MP at 1.5x)
+      // (B1: the map canvas round(box x min(dpr, 3)), mid-drag too; a moving full-screen frame over 2 MP at 1.25x)
       const check = async (label) => {
         await sleep(500);
         const g = await evaluate(gst), d = await evaluate(disc);

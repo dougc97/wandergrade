@@ -16128,8 +16128,8 @@ function wlgBig(w, h, dpr0) { return wlgFs() && dpr0 > VG_ZOOM_DPR && w * h * dp
 // and drawn once in a task of its own (wlgLowWarm), and so does a zoom
 // gesture's first frame (wlgZoomAhead). A canvas made, or resized between
 // the two densities, in a gesture's first frame cost 11-19 ms at 4x CPU in
-// a zoom-out's first re-projection (G2); G10 counts the second (+0.56 of
-// the box at 2x, +0.25 at 3x). _wlg.cv: the one drawn last, what is on screen.
+// a zoom-out's first re-projection (G2); G10 counts the second (+0.39 of
+// the box at 2x, +0.17 at 3x). _wlg.cv: the one drawn last, what is on screen.
 function wlgMapCv(stack, low, keep) {
   const main = _wlg.cvMain && _wlg.cvMain.parentNode === stack ? _wlg.cvMain : (_wlg.cvMain = _wlg.cv);
   let m = _wlg.cvLow;
