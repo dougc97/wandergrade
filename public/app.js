@@ -8302,6 +8302,327 @@ function vgColorsFor(layer, colors) {
   if (uk) for (const n of VG_UK) if (layer.units.has(n)) out.set(n, uk);
   return out;
 }
+// Highlighted places as a layer has them: the code itself, else its
+// GUIDE_PARENT; GB on a layer with the four nations is all four. -99 and
+// X-* never.
+function vgCodesFor(layer, codes) {
+  const out = new Set();
+  for (const c0 of codes || []) {
+    const c = layer.units.has(c0) ? c0 : GUIDE_PARENT[c0] || c0;
+    if (c === "-99" || c.startsWith("X-")) continue;
+    if (c === "GB" && layer.units.has("GB-ENG")) { for (const n of VG_UK) if (layer.units.has(n)) out.add(n); }
+    else if (layer.units.has(c)) out.add(c);
+  }
+  return out;
+}
+
+// ---- the vector globes (B1): drawing -----------------------------------------
+// A view is today's {lon, lat, r, cx, cy, w, h} (CSS px). d3's orthographic
+// with the same centre agrees with globeProject (test_vglobe: 1e-6); it
+// clips to the hemisphere, and to the box once the sphere is larger.
+function vgProjection(view) {
+  const W = view.w || view.cx * 2, H = view.h || view.cy * 2;
+  const p = window.d3g.geoOrthographic().rotate([-view.lon, -view.lat]).scale(view.r).translate([view.cx, view.cy]).clipAngle(90);
+  if (view.cx - view.r < 0 || view.cy - view.r < 0 || view.cx + view.r > W || view.cy + view.r > H) p.clipExtent([[0, 0], [W, H]]);
+  return p;
+}
+// The site's globe look (round 16's colours and light, unchanged)
+const VG_OCEAN = "rgb(38,122,202)", VG_LAND = "rgb(96,212,138)", VG_HLC = "rgb(10,125,40)";
+const VG_BORDER = "rgba(0,0,0,0.1)", VG_GRAT_C = "rgba(255,255,255,.14)";
+let _vgGrat = null;
+function vgGrat() {   // 30 degrees, as round 16's: meridians to 85, parallels 60S-60N
+  if (_vgGrat) return _vgGrat;
+  const lines = [];
+  for (let lo = -180; lo < 180; lo += 30) { const l = []; for (let la = -85; la <= 85; la += 5) l.push([lo, la]); lines.push(l); }
+  for (let la = -60; la <= 60; la += 30) { const l = []; for (let lo = -180; lo <= 180; lo += 5) l.push([lo, la]); lines.push(l); }
+  return (_vgGrat = { type: "MultiLineString", coordinates: lines });
+}
+// cap (v, a) can show in the view: within a of the visible angle round the
+// centre (asin of the farthest box corner over r; the hemisphere when the
+// whole disc fits)
+function vgSeen(view) {
+  const W = view.w || view.cx * 2, H = view.h || view.cy * 2, cx = view.cx, cy = view.cy;
+  const far = Math.max(Math.hypot(cx, cy), Math.hypot(W - cx, cy), Math.hypot(cx, H - cy), Math.hypot(W - cx, H - cy));
+  const vis = Math.asin(Math.min(1, far / view.r)), c = vgVec([view.lon, view.lat]);
+  return (k) => { const t = vis + k.a; return t >= Math.PI || c[0] * k.v[0] + c[1] * k.v[1] + c[2] * k.v[2] > Math.cos(t); };
+}
+// the unit's Feature, a Feature of only its polygons that can show, or null
+function vgCull(u, seen) {
+  let n = 0;
+  for (const k of u.caps) if (seen(k)) n++;
+  if (!n) return null;
+  if (n === u.caps.length) return u.geo;
+  const polys = vgPolys(u.geo.geometry), keep = [];
+  for (let i = 0; i < polys.length; i++) if (seen(u.caps[i])) keep.push(polys[i]);
+  return { type: "Feature", id: u.code, properties: null, geometry: { type: "MultiPolygon", coordinates: keep } };
+}
+// The map layer of one globe into ctx (CSS px scaled by opts.scale, by
+// default the canvas's width over view.w); the caller clears and draws the
+// decoration (vgDecor) round it. Order (pinned by test_vglobe): the ocean
+// disc, all land, each colour, the highlight (it wins over a colour), lakes,
+// rivers (1 CSS px), interior borders, then the light: vgShade drawn over
+// the disc under "multiply" (fills and borders are lit, as the raster's
+// pixels were); then, unlit, the highlight's white outline (hlLine CSS px,
+// default 1) with a 45% white glow as wide again outside it, and the 30
+// degree graticule. Borders: none when r < 60 or opts.borders "none", else
+// clamp(r/350, 0.3, 0.6) CSS px of a 10% darkening (never black). Units
+// whose every cap is outside the view are skipped (culled); a unit partly
+// in view draws only its polygons that can show. opts: {colors (Map code ->
+// [r, g, b], vgColorsFor's), highlight (Set), hlLine, borders: "auto" |
+// "none", graticule (true), water (true), shade: "draw" | "none" (the
+// surface shades with a multiply canvas of its own), scale}. Returns
+// {drawn, culled} (units).
+function vgPaintMap(ctx, view, layer, opts) {
+  opts = opts || {};
+  const W = view.w || view.cx * 2, H = view.h || view.cy * 2, cx = view.cx, cy = view.cy, R = view.r, TAU = Math.PI * 2;
+  const s = opts.scale || ctx.canvas.width / W, path = window.d3g.geoPath(vgProjection(view), ctx), seen = vgSeen(view);
+  const cols = opts.colors, hl = opts.highlight ? vgCodesFor(layer, opts.highlight) : null;
+  const land = [], byCol = new Map(), hlGeo = [];
+  let drawn = 0, culled = 0;
+  for (const u of layer.units.values()) {
+    const g = vgCull(u, seen);
+    if (!g) { culled++; continue; }
+    drawn++;
+    land.push(g);
+    if (hl && hl.has(u.code)) { hlGeo.push(g); continue; }
+    const c = cols && cols.get(u.code);
+    if (!c) continue;
+    const k = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
+    const list = byCol.get(k);
+    if (list) list.push(g); else byCol.set(k, [g]);
+  }
+  const fill = (style, geos) => { ctx.fillStyle = style; ctx.beginPath(); for (const g of geos) path(g); ctx.fill(); };
+  ctx.save();
+  ctx.setTransform(s, 0, 0, s, 0, 0);
+  ctx.fillStyle = VG_OCEAN;
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fill();
+  fill(VG_LAND, land);
+  for (const [k, geos] of byCol) fill(k, geos);
+  if (hlGeo.length) fill(VG_HLC, hlGeo);
+  const aux = vgAux(layer);
+  if (opts.water !== false) {
+    if (layer.lakes) {
+      const lakes = layer.lakes.features.filter((f, i) => seen(aux.lakes[i]));
+      if (lakes.length) fill(VG_OCEAN, lakes);
+    }
+    if (layer.rivers && layer.rivers.features.length) {
+      ctx.strokeStyle = VG_OCEAN; ctx.lineWidth = 1; ctx.lineJoin = "round";
+      ctx.beginPath(); path(layer.rivers); ctx.stroke();
+    }
+  }
+  if (opts.borders !== "none" && R >= 60) {
+    const all = layer.mesh.coordinates, lines = all.filter((ln, i) => seen(aux.lines[i]));
+    if (lines.length) {
+      ctx.strokeStyle = VG_BORDER; ctx.lineWidth = Math.min(0.6, Math.max(0.3, R / 350)); ctx.lineJoin = "round";
+      ctx.beginPath(); path(lines.length === all.length ? layer.mesh : { type: "MultiLineString", coordinates: lines }); ctx.stroke();
+    }
+  }
+  if (opts.shade !== "none") {
+    ctx.globalCompositeOperation = "multiply";
+    ctx.drawImage(vgShade(), cx - R, cy - R, 2 * R, 2 * R);
+    ctx.globalCompositeOperation = "source-over";
+  }
+  if (hlGeo.length) {   // outside the highlight only, and only on the disc
+    const lw = opts.hlLine || 1;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.clip();
+    ctx.beginPath(); ctx.rect(-2, -2, W + 4, H + 4); for (const g of hlGeo) path(g); ctx.clip("evenodd");
+    ctx.beginPath(); for (const g of hlGeo) path(g);
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "rgba(255,255,255,.45)"; ctx.lineWidth = 4 * lw; ctx.stroke();
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2 * lw; ctx.stroke();
+    ctx.restore();
+  }
+  if (opts.graticule !== false) {
+    ctx.strokeStyle = VG_GRAT_C; ctx.lineWidth = 1;
+    ctx.beginPath(); path(vgGrat()); ctx.stroke();
+  }
+  ctx.restore();
+  return { drawn, culled };
+}
+// Places too small to see, drawn after the front decoration (or last on a
+// map canvas). "zoom" (the zoomable Wander List): a coloured unit whose
+// largest polygon is under 4 CSS px across (2 big r < 4) gets a dot in its
+// colour at c, radius min(4, max(2.5, r 0.04)), a 1.2 px white edge; as
+// you zoom in, the dot gives way to the shape. "spans" (badge, Trip,
+// locator): round 16's rule, unchanged: a highlighted place spanning under
+// 1.5 degrees gets a ring min(9, max(5, r 0.26)) and a 1.8 px green dot, a
+// coloured one a dot. "none": nothing.
+function vgPaintTiny(ctx, view, layer, opts) {
+  opts = opts || {};
+  const mode = opts.tiny || "none";
+  if (mode !== "zoom" && mode !== "spans") return;
+  const W = view.w || view.cx * 2, s = opts.scale || ctx.canvas.width / W, R = view.r, TAU = Math.PI * 2;
+  const dot = (q, rad, c) => {
+    ctx.beginPath(); ctx.arc(q[0], q[1], rad, 0, TAU);
+    ctx.fillStyle = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")"; ctx.fill();
+    ctx.lineWidth = 1.2; ctx.strokeStyle = "#fff"; ctx.stroke();
+  };
+  ctx.save();
+  ctx.setTransform(s, 0, 0, s, 0, 0);
+  if (mode === "zoom") {
+    const rad = Math.min(4, Math.max(2.5, R * 0.04)), cols = new Map(opts.colors || []);
+    for (const code of vgCodesFor(layer, opts.highlight)) cols.set(code, G_HL);
+    for (const [code, c] of cols) {
+      const u = layer.units.get(code);
+      if (!u || 2 * u.big * R >= 4) continue;
+      const q = globeProject(u.c[0], u.c[1], view);
+      if (q[2]) dot(q, rad, c);
+    }
+  } else {
+    const spans = placeSpans(), C = countryCentroids();
+    for (const iso0 of opts.highlight || []) {
+      const iso = GUIDE_PARENT[iso0] || iso0, c = C[iso];
+      if (iso === "-99" || !c || (spans[iso] != null && spans[iso] >= 1.5)) continue;
+      const q = globeProject(c[0], c[1], view);
+      if (!q[2]) continue;
+      ctx.beginPath(); ctx.arc(q[0], q[1], Math.min(9, Math.max(5, R * 0.26)), 0, TAU);
+      ctx.lineWidth = 3.4; ctx.strokeStyle = "rgba(6,26,52,.4)"; ctx.stroke();
+      ctx.lineWidth = 1.8; ctx.strokeStyle = "#fff"; ctx.stroke();
+      ctx.beginPath(); ctx.arc(q[0], q[1], 1.8, 0, TAU); ctx.fillStyle = VG_HLC; ctx.fill();
+    }
+    const cols = globeColorsOf({ colors: opts.colors });
+    if (cols.size) {
+      const hlP = new Set([...(opts.highlight || [])].map((i) => GUIDE_PARENT[i] || i)), rad = Math.min(4, Math.max(2.5, R * 0.04));
+      for (const [iso, c] of cols) {
+        const p = C[iso];
+        if (hlP.has(iso) || !p || (spans[iso] != null && spans[iso] >= 1.5)) continue;
+        const q = globeProject(p[0], p[1], view);
+        if (q[2]) dot(q, rad, c);
+      }
+    }
+  }
+  ctx.restore();
+}
+// The light, once per page: a VG_SHADE_PX square canvas holding the unit
+// disc's grey lum = min(1, 0.62 + 0.42 max(0, n.l)), l = (-0.42, 0.55, 0.72)
+// normalised (round 16's; the slice above 1, at most 1.04, dropped), alpha 0
+// outside. The term depends only on ((x - cx)/r, (y - cy)/r), so drawn at
+// (cx - r, cy - r, 2r, 2r) it is exact at any size, centre and rotation:
+// a tween or a gesture never rebuilds it.
+const VG_SHADE_PX = 512;
+let _vgShadeCv = null, vgShadeBuilds = 0;
+function vgShade() {
+  if (_vgShadeCv) return _vgShadeCv;
+  const N = VG_SHADE_PX, h = N / 2, cv = document.createElement("canvas");
+  cv.width = cv.height = N;
+  const ctx = cv.getContext("2d"), img = ctx.createImageData(N, N), d = img.data;
+  let lx = -0.42, ly = 0.55, lz = 0.72;
+  const lm = Math.hypot(lx, ly, lz);
+  lx /= lm; ly /= lm; lz /= lm;
+  for (let py = 0; py < N; py++) {
+    for (let px = 0; px < N; px++) {
+      const x = (px + 0.5 - h) / h, y = (h - py - 0.5) / h, r2 = x * x + y * y, cover = h - Math.sqrt(r2) * h + 0.5;
+      if (cover <= 0) continue;
+      const z = Math.sqrt(Math.max(0, 1 - r2)), g = Math.round(255 * Math.min(1, 0.62 + 0.42 * Math.max(0, lx * x + ly * y + lz * z))), o = (py * N + px) * 4;
+      d[o] = d[o + 1] = d[o + 2] = g;
+      d[o + 3] = Math.round(255 * Math.min(1, cover));
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  vgShadeBuilds++;
+  return (_vgShadeCv = cv);
+}
+// The decoration round a globe, never drawn per frame: back = the halo
+// (radial r 0.9 -> 1.2, rgba(120,190,255,.33) -> 0), built at 1x (a smooth
+// gradient, scaled when drawn), null once the box lies inside the disc (all
+// of the halo that shows is outside it); front at opts.scale = the limb
+// (radial r 0.55 -> r: 0, .06 at 0.8, .5), the gloss ellipse unless gloss
+// is false, the rim rgba(195,228,255,.7) min(rimMax, max(1, r/26)) wide.
+// Each canvas covers only its content within the box, at rect (CSS px,
+// snapped to its own pixels). Kept one per slot (default "x"), keyed by
+// (w, h, scale, r, cx, cy, gloss, rimMax): a new key replaces the slot's.
+const _vgDecor = new Map();
+let vgDecorBuilds = 0;
+function vgDecor(view, opts) {
+  opts = opts || {};
+  const s = opts.scale || 1, slot = opts.slot || "x", W = view.w || view.cx * 2, H = view.h || view.cy * 2;
+  const R = view.r, cx = view.cx, cy = view.cy, gloss = opts.gloss !== false, rimMax = opts.rimMax == null ? Infinity : +opts.rimMax;
+  const key = [W, H, s, R, cx, cy].map((v) => (+v).toFixed(3)).join("|") + "|" + (gloss ? 1 : 0) + "|" + rimMax;
+  const hit = _vgDecor.get(slot);
+  if (hit && hit.key === key) return hit;
+  vgDecorBuilds++;
+  const TAU = Math.PI * 2, rimW = Math.min(rimMax, Math.max(1, R / 26));
+  const rect = (e, k) => {
+    const x0 = Math.floor(Math.max(0, cx - e) * k) / k, x1 = Math.max(x0 + 1 / k, Math.ceil(Math.min(W, cx + e) * k) / k);
+    const y0 = Math.floor(Math.max(0, cy - e) * k) / k, y1 = Math.max(y0 + 1 / k, Math.ceil(Math.min(H, cy + e) * k) / k);
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  };
+  const canvas = (rc, k) => {
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(rc.w * k)); c.height = Math.max(1, Math.round(rc.h * k));
+    const x = c.getContext("2d");
+    x.setTransform(k, 0, 0, k, -rc.x * k, -rc.y * k);
+    return [c, x];
+  };
+  const far = Math.max(Math.hypot(cx, cy), Math.hypot(W - cx, cy), Math.hypot(cx, H - cy), Math.hypot(W - cx, H - cy));
+  let back = null, rb = null;
+  if (far > R) {
+    rb = rect(R * 1.2, 1);
+    const [c, x] = canvas(rb, 1), g = x.createRadialGradient(cx, cy, R * 0.9, cx, cy, R * 1.2);
+    g.addColorStop(0, "rgba(120,190,255,.33)");
+    g.addColorStop(1, "rgba(120,190,255,0)");
+    x.fillStyle = g;
+    x.beginPath(); x.arc(cx, cy, R * 1.2, 0, TAU); x.fill();
+    back = c;
+  }
+  const rf = rect(R + rimW / 2 + 1, s), [front, x] = canvas(rf, s), g = x.createRadialGradient(cx, cy, R * 0.55, cx, cy, R);
+  g.addColorStop(0, "rgba(2,16,38,0)");
+  g.addColorStop(0.8, "rgba(2,16,38,.06)");
+  g.addColorStop(1, "rgba(2,16,38,.5)");
+  x.fillStyle = g;
+  x.beginPath(); x.arc(cx, cy, R, 0, TAU); x.fill();
+  if (gloss) {
+    x.beginPath();
+    x.ellipse(cx - R * 0.38, cy - R * 0.48, R * 0.42, R * 0.2, -0.5, 0, TAU);
+    x.fillStyle = "rgba(255,255,255,.15)";
+    x.fill();
+  }
+  x.beginPath(); x.arc(cx, cy, R, 0, TAU);
+  x.strokeStyle = "rgba(195,228,255,.7)";
+  x.lineWidth = rimW;
+  x.stroke();
+  const e = { back, front, key, rect: { back: rb, front: rf } };
+  _vgDecor.set(slot, e);
+  return e;
+}
+// G10: the device pixels a surface holds, each canvas once: its DOM
+// canvases, its decoration slot's, the shared shade, any buffer (extra).
+function canvasPx(sf) {
+  const all = new Set(), add = (c) => { if (c) all.add(c); };
+  (sf.dom || []).forEach(add);
+  const e = _vgDecor.get(sf.slot);
+  if (e) { add(e.back); add(e.front); }
+  add(_vgShadeCv);
+  (sf.extra || []).forEach(add);
+  let n = 0;
+  for (const c of all) n += c.width * c.height;
+  return n;
+}
+// Level of detail. D = device px per degree. At rest: 'lo' under 10,
+// 'mid' from 10 (a coastline looks smooth at segments of about 5 device px).
+// Moving: 'lo' unless D >= 55 (about k 7, where 'mid' is culled enough);
+// for the rest of the visit 'lo' once the median of the last 8 moving
+// frames is over 25 ms (ad.lockLo); the rest level while 'lo' moving frames
+// run under 6 ms (ad.fast), but never 'mid' on a moving whole globe.
+// ad = {ms: number[], loMs: number[], lockLo, fast}.
+function vgD(r, dpr) { return r * G_RAD * dpr; }
+function vgLevel(D, moving, ad, whole) {
+  const rest = D >= 10 ? "mid" : "lo";
+  if (!moving) return rest;
+  if (ad.lockLo) return "lo";
+  if (D >= 55) return "mid";
+  if (ad.fast && !whole) return rest;
+  return "lo";
+}
+function vgPace(ad, ms, level) {
+  const med = (a) => { const b = a.slice().sort((p, q) => p - q); return (b[3] + b[4]) / 2; };
+  ad.ms.push(ms);
+  if (ad.ms.length > 8) ad.ms.shift();
+  if (level === "lo") { ad.loMs.push(ms); if (ad.loMs.length > 8) ad.loMs.shift(); }
+  if (ad.ms.length === 8 && med(ad.ms) > 25) ad.lockLo = true;
+  if (ad.loMs.length === 8 && med(ad.loMs) < 6) ad.fast = true;
+}
 
 // Everything that depends only on the size and the centre's latitude, per
 // device pixel on the disc: where it lands in the mask (a column offset from

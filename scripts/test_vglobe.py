@@ -20,6 +20,21 @@ What it holds the code to (Task 3, the layers):
     nations on a layer that has them, GB itself on 'lo'; -99 and X-* never;
   * vgReady: a failed script clears the slot and the next call adds a new
     one; nothing is injected before the window's load event.
+
+What it holds the code to (Task 4, the drawing primitives):
+  * vgProjection agrees with globeProject to 1e-6 (200 seeded cases) and
+    clips to the box only once the sphere is larger than it;
+  * vgPaintMap's order is pinned: ocean, land, each colour, the highlight,
+    lakes, borders, the shade (vgShade, multiply, at cx - r, cy - r, 2r, 2r
+    CSS px), the highlight's glow and white outline, the graticule;
+    borders none under r 60, else clamp(r/350, 0.3, 0.6) CSS px; no stroke
+    along the 180 degree cut; graticule off on request; at k 8 on 'mid' it
+    culls (drawn + culled = every unit, 45-62 drawn);
+  * vgPaintTiny "zoom": a dot only while the unit is under 4 CSS px across;
+  * vgShade: one 512 px canvas per page, the unit disc's Lambert grey;
+  * vgDecor: cached per slot by its key, back at 1x, front at the scale,
+    gloss and rimMax honoured; canvasPx counts each canvas once;
+  * vgLevel / vgPace: the level-of-detail table and the adaptive locks.
 """
 import os
 import re
@@ -92,6 +107,111 @@ T("parent_wins", () => [[["GB-SCT", O], ["GB", G]], [["GB", G], ["GB-SCT", O]], 
 T("memo", () => { const a = vgLayer("lo"), b = vgLayer("lo"); drainMicrotasks(); return [a === b, vgFetched.length]; });
 """
 
+HELPERS4 = r"""
+const W = { lon: 10, lat: 45, r: 206.4, cx: 342, cy: 240, w: 684, h: 480 }, MT = new Map([["MT", [10, 125, 40]]]);
+const paint = (v, o, lay = L.lo) => { const c = vgRecCanvas(v.w * 2, v.h * 2); vgPaintMap(c.getContext(), v, lay, o); return c.ops; };
+const tiny = (v, o, lay = L.lo) => { const c = vgRecCanvas(v.w * 2, v.h * 2); vgPaintTiny(c.getContext(), v, lay, o); return c.ops; };
+let seed = 20261204;
+const rnd = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+// the worst |difference| over 200 seeded (view, visible point) cases
+const maxDiff200 = (f) => {
+  let worst = 0, n = 0;
+  while (n < 200) {
+    const v = { lon: rnd() * 360 - 180, lat: rnd() * 170 - 85, r: 40 + rnd() * 600, cx: 100 + rnd() * 400, cy: 100 + rnd() * 300, w: 600, h: 500 };
+    const p = [rnd() * 360 - 180, rnd() * 180 - 90];
+    if (!globeProject(p[0], p[1], v)[2]) continue;
+    n++;
+    const [a, b] = f(v, p);
+    worst = Math.max(worst, Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]));
+  }
+  return worst;
+};
+const ROLE = { "rgba(0,0,0,0.1)": "borders", "rgba(255,255,255,.45)": "glow", "#fff": "outline", "rgba(255,255,255,.14)": "graticule" };
+const opSeq = (ops) => {
+  const out = [];
+  ops.forEach((op, i) => {
+    const st = vgStateAt(ops, i);
+    if (/^fill\(/.test(op)) out.push("fill:" + st.fillStyle);
+    else if (/^stroke\(/.test(op)) out.push(ROLE[st.strokeStyle] || "stroke:" + st.strokeStyle);
+    else if (/^drawImage\(/.test(op)) out.push(st.globalCompositeOperation + ":" + op.replace(/#\d+>/g, ">"));
+  });
+  return out;
+};
+const css = (st, s) => Math.round(st.lineWidth * st.m[0] / s * 100) / 100;     // a line width in CSS px on a canvas at scale s
+const strokesOf = (ops, style) => ops.map((op, i) => [op, vgStateAt(ops, i), i]).filter(([op, st]) => /^stroke\(/.test(op) && st.strokeStyle === style);
+const borderWidths = (ops) => [...new Set(strokesOf(ops, "rgba(0,0,0,0.1)").map(([, st]) => css(st, 2)))].sort((a, b) => a - b);
+const SV = { ...W, lon: 179, lat: 66 };
+// border strokes' segments with both ends on the 180 degree meridian (inverted from the drawn path); pts: points drawn
+const seamFacts = (ops) => {
+  let seam = 0, pts = 0;
+  const idx = new Set(strokesOf(ops, "rgba(0,0,0,0.1)").map(([, , i]) => i));
+  for (const p of vgPaths(ops)) {
+    if (!idx.has(p.i)) continue;
+    let prev = false;
+    for (const c of p.cmds) {
+      if (c[0] !== "moveTo" && c[0] !== "lineTo") { prev = false; continue; }
+      const g = globeInverse(c[1], c[2], SV), on = !!g && Math.abs(Math.abs(g[0]) - 180) < 0.01;
+      pts++;
+      if (c[0] === "lineTo" && prev && on) seam++;
+      prev = on;
+    }
+  }
+  return { seam, pts };
+};
+const seamStrokes = (ops) => seamFacts(ops).seam;
+const hasGrat = (ops) => strokesOf(ops, "rgba(255,255,255,.14)").length > 0;
+const dotFills = (ops) => ops.map((op, i) => (/^fill\(/.test(op) ? vgStateAt(ops, i).fillStyle : null)).filter(Boolean);
+const hasGloss = (ops) => ops.some((op) => op.startsWith("ellipse("));
+const rimWidth = (ops) => { const r = strokesOf(ops, "rgba(195,228,255,.7)"); return r.length ? css(r[r.length - 1][1], 2) : null; };
+const newAd = () => ({ ms: [], loMs: [], lockLo: false, fast: false });
+"""
+
+DRV4 = r"""
+T("d3_agrees", () => maxDiff200((v, p) => [vgProjection(v)(p), globeProject(p[0], p[1], v)]));
+T("clip_extent", () => [vgProjection(W).clipExtent(), vgProjection({ ...W, r: 1651.2 }).clipExtent()]);
+T("order", () => opSeq(paint(W, { colors: vgColorsFor(L.lo, new Map([["FR", [249, 115, 22]]])), highlight: new Set(["DE"]) })));
+T("outline", () => { const f = (o) => { const ops = paint(W, o); return [strokesOf(ops, "rgba(255,255,255,.45)"), strokesOf(ops, "#fff")].map((x) => x.map(([, st]) => css(st, 2))); };
+  return [f({ highlight: new Set(["DE"]) }), f({ highlight: new Set(["DE"]), hlLine: 2 }), f({})]; });
+T("borders", () => [40, 100, 175, 300].map((r) => borderWidths(paint({ ...W, r }, {}))));
+T("no_seam_stroke", () => seamStrokes(paint({ ...W, lon: 179, lat: 66 }, {})));
+T("seam_facts", () => [seamFacts(paint(SV, {})), seamFacts(paint(SV, {}, L.mid))]);
+T("graticule", () => [hasGrat(paint(W, {})), hasGrat(paint(W, { graticule: false }))]);
+T("order_mid", () => opSeq(paint({ ...W, r: 600 }, {}, L.mid)));
+T("opts_off", () => opSeq(paint({ ...W, r: 600 }, { borders: "none", water: false, shade: "none", graticule: false }, L.mid)));
+T("cull", () => ({ ...vgPaintMap(vgRecCanvas(1368, 960).getContext(), { ...W, r: 1651.2 }, L.mid, {}), n: L.mid.units.size }));
+T("cull_whole", () => ({ ...vgPaintMap(vgRecCanvas(1368, 960).getContext(), W, L.lo, {}), n: L.lo.units.size }));
+T("tiny", () => [dotFills(tiny(W, { colors: MT, tiny: "zoom" })), dotFills(tiny({ ...W, lon: 14.4, lat: 35.9, r: 1651 }, { colors: MT, tiny: "zoom" }, L.mid))]);
+T("tiny_spans", () => { const ops = tiny(W, { colors: MT, highlight: new Set(["LU"]), tiny: "spans" });
+  return [dotFills(ops), strokesOf(ops, "#fff").length, tiny(W, { colors: MT, tiny: "none" }).length]; });
+T("shade", () => { const a = vgShade(); paint(W, {}); paint({ ...W, r: 300 }, {}); return [a === vgShade(), a.width, vgShadeBuilds]; });
+T("shade_px", () => {
+  const img = vgDrawn(vgShade().ops).find((o) => o && o.data), N = 512, h = N / 2, d = img.data;
+  const lm = Math.hypot(-0.42, 0.55, 0.72), l = [-0.42 / lm, 0.55 / lm, 0.72 / lm];
+  let worst = 0, inside = 0;
+  for (let py = 8; py < N; py += 16) for (let px = 8; px < N; px += 16) {
+    const x = (px + 0.5 - h) / h, y = (h - py - 0.5) / h, r2 = x * x + y * y, o = (py * N + px) * 4;
+    if (r2 > 0.98) { if (r2 > 1.02) worst = Math.max(worst, d[o + 3]); continue; }
+    inside++;
+    const z = Math.sqrt(1 - r2), L2 = Math.min(1, 0.62 + 0.42 * Math.max(0, l[0] * x + l[1] * y + l[2] * z));
+    worst = Math.max(worst, Math.abs(d[o] - 255 * L2), Math.abs(d[o + 1] - d[o]), Math.abs(d[o + 2] - d[o]), 255 - d[o + 3]);
+  }
+  return { worst, inside };
+});
+T("decor_cache", () => { const o = { scale: 2, slot: "t" }, a = vgDecor(W, o), b = vgDecor(W, o), c = vgDecor({ ...W, r: 300 }, { ...o, gloss: false, rimMax: 4 }), d = vgDecor(W, o);
+  return [a === b, a.key !== c.key, d !== a, a.back.width === Math.round(a.rect.back.w), a.front.width === Math.round(a.rect.front.w * 2), hasGloss(c.front.ops), rimWidth(c.front.ops)]; });
+T("decor_look", () => { const a = vgDecor(W, { scale: 2, slot: "u" }), k8 = vgDecor({ ...W, r: 1651.2 }, { scale: 2, slot: "v" });
+  return { gloss: hasGloss(a.front.ops), rim: rimWidth(a.front.ops), rect: a.rect, back: a.back.ops.filter((op) => op.startsWith("grad.") || op.startsWith("createRadial")),
+           k8back: k8.back, k8front: [k8.front.width, k8.front.height], k8rect: k8.rect.front }; });
+T("canvas_px", () => { const a = vgRecCanvas(10, 10), b = vgRecCanvas(5, 4), e = vgDecor(W, { scale: 2, slot: "p" });
+  const want = 100 + 20 + e.back.width * e.back.height + e.front.width * e.front.height + 512 * 512;
+  return [canvasPx({ dom: [a, e.back, e.front], slot: "p", extra: [b, a] }), want]; });
+T("lod", () => [[5,false],[10,false],[54,true],[55,true],[12,true]].map(([D, m]) => vgLevel(D, m, newAd(), true)));
+T("pace", () => { const a = newAd(), b = newAd(); for (let i = 0; i < 8; i++) { vgPace(a, 30, "lo"); vgPace(b, 4, "lo"); }
+  return [a.lockLo, vgLevel(60, true, a, false), b.fast, vgLevel(12, true, b, false), vgLevel(12, true, b, true)]; });
+T("pace_keeps8", () => { const a = newAd(); for (let i = 0; i < 20; i++) vgPace(a, i, i % 2 ? "lo" : "mid"); return [a.ms.length, a.loMs.length, a.ms[7], a.loMs[7]]; });
+T("vgd", () => [vgD(206.4, 2), vgD(1651.2, 2)].map((x) => Math.round(x * 100) / 100));
+"""
+
 # own runs, vendor=False: the script is injected and settled by hand
 DRV_READY = r"""
 {
@@ -116,7 +236,7 @@ DRV_AFTER = r"""
 }
 """
 
-r = jsc_json("{" + PRELUDE + HELPERS + DRV3 + "}", SUBS)
+r = jsc_json("{" + PRELUDE + HELPERS + DRV3 + HELPERS4 + DRV4 + "}", SUBS)
 ok("error" not in r, "the main driver ran under jsc %s" % str(r.get("error", ""))[:800])
 
 lay = r.get("layers")
@@ -143,6 +263,57 @@ pw = r.get("parent_wins")
 ok(pw == [[n + ":10,125,40" for n in NATIONS]] * 2 + [[n + ":249,115,22" for n in NATIONS]],
    "the parent's own entry wins in either order; among nations, the first (%s)" % pw)
 ok(r.get("memo") == [True, 1], "vgLayer is memoised: one request for 'mid', none for 'lo' (%s)" % r.get("memo"))
+
+# ---- Task 4: drawing primitives ----
+OCEAN, LAND, HL, ORANGE = "fill:rgb(38,122,202)", "fill:rgb(96,212,138)", "fill:rgb(10,125,40)", "fill:rgb(249,115,22)"
+SHADE = "multiply:drawImage(<o:512x512>,135.6,33.6,412.8,412.8)"
+d = r.get("d3_agrees")
+ok(isinstance(d, (int, float)) and d <= 1e-6, "d3_agrees: vgProjection and globeProject within 1e-6 over 200 cases (%s)" % d)
+ok(r.get("clip_extent") == [None, [[0, 0], [684, 480]]], "clipExtent only once the sphere is larger than the box (%s)" % r.get("clip_extent"))
+o = r.get("order")
+ok(o == [OCEAN, LAND, ORANGE, HL, "borders", SHADE, "glow", "outline", "graticule"],
+   "order: ocean, land, colour, highlight, borders, multiply shade at (cx - r, cy - r, 2r, 2r), glow, white outline, graticule (%s)" % o)
+ol = r.get("outline")
+ok(ol == [[[4], [2]], [[8], [4]], [[], []]], "the outline: white 2 x hlLine and the glow 4 x hlLine, centred on the edge and clipped outside it (%s)" % ol)
+b = r.get("borders")
+ok(b == [[], [0.3], [0.5], [0.6]], "borders: none under r 60, else clamp(r/350, 0.3, 0.6) CSS px (%s)" % b)
+ok(r.get("no_seam_stroke") == 0, "no_seam_stroke: no border drawn along the 180 degree cut (%s)" % r.get("no_seam_stroke"))
+sf = r.get("seam_facts")
+sf = sf if isinstance(sf, list) and all(isinstance(x, dict) for x in sf) else [{}, {}]
+ok(all(x.get("seam") == 0 and (x.get("pts") or 0) > 50 for x in sf), "the seam view draws borders on 'lo' and 'mid', none along the cut (%s)" % sf)
+ok(r.get("graticule") == [True, False], "graticule on by default, off on request (%s)" % r.get("graticule"))
+SHADE600 = "multiply:drawImage(<o:512x512>,-258,-360,1200,1200)"
+o = r.get("order_mid")
+ok(o == [OCEAN, LAND, OCEAN, "borders", SHADE600, "graticule"], "'mid': lakes in the ocean colour after the land, before the borders (%s)" % o)
+o = r.get("opts_off")
+ok(o == [OCEAN, LAND], "borders none, water false, shade none, graticule false each leave their step out (%s)" % o)
+c = r.get("cull") or {}
+ok(c.get("drawn", 0) + c.get("culled", -1) == c.get("n") and ((c.get("culled", 0) >= 180 and 45 <= c.get("drawn", 0) <= 62) or c.get("fast") is True),
+   "cull at k 8 on 'mid': drawn + culled = every unit, culled >= 180, 45-62 drawn (%s)" % c)
+c = r.get("cull_whole") or {}
+ok(c.get("drawn", 0) + c.get("culled", -1) == c.get("n") and 0 < c.get("culled", 0) < c.get("n", 0) / 2,
+   "the whole globe culls the far side only (%s)" % c)
+ok(r.get("tiny") == [["rgb(10,125,40)"], []], "tiny 'zoom': Malta a dot at k 1 on 'lo', its shape at k 8 on 'mid' (%s)" % r.get("tiny"))
+ts = r.get("tiny_spans")
+ok(ts == [["rgb(10,125,40)", "rgb(10,125,40)"], 2, 0], "tiny 'spans': today's ring + dot for Luxembourg, a dot for Malta; 'none' draws nothing (%s)" % ts)
+ok(r.get("shade") == [True, 512, 1], "shade: one 512 px canvas, built once per page (%s)" % r.get("shade"))
+sp = r.get("shade_px") or {}
+ok(sp.get("worst") is not None and sp["worst"] <= 1 and (sp.get("inside") or 0) > 700,
+   "the shade is the unit disc's grey min(1, 0.62 + 0.42 max(0, n.l)), alpha 0 outside (%s)" % sp)
+dc = r.get("decor_cache")
+ok(dc == [True, True, True, True, True, False, 4], "decor_cache: same key same entry, a new key replaces the slot, back 1x, front at scale, gloss off, rimMax 4 (%s)" % dc)
+dl = r.get("decor_look") or {}
+ok(dl.get("gloss") is True and dl.get("rim") == round(206.4 / 26, 2) and dl.get("k8back") is None
+   and dl.get("k8front") == [1368, 960] and dl.get("k8rect") == {"x": 0, "y": 0, "w": 684, "h": 480}
+   and (dl.get("rect") or {}).get("back") == {"x": 94, "y": 0, "w": 496, "h": 480}
+   and dl.get("back") == ["createRadialGradient(342,240,185.76,342,240,247.68)", "grad.addColorStop(0,rgba(120,190,255,.33))", "grad.addColorStop(1,rgba(120,190,255,0))"],
+   "decor: halo R 0.9-1.2 at 1x, rim R/26, gloss on; at k 8 no back and a box-sized front (%s)" % dl)
+cp = r.get("canvas_px")
+ok(isinstance(cp, list) and cp[0] == cp[1], "canvasPx counts the DOM, the slot's decor, the shade and extras once each (%s)" % cp)
+ok(r.get("lod") == ["lo", "mid", "lo", "mid", "lo"], "lod table (%s)" % r.get("lod"))
+ok(r.get("pace") == [True, "lo", True, "mid", "lo"], "pace: lockLo after a slow median, fast after quick 'lo' frames, never 'mid' moving whole (%s)" % r.get("pace"))
+ok(r.get("pace_keeps8") == [8, 8, 19, 19], "vgPace keeps the last 8 frames, 'lo' ones apart (%s)" % r.get("pace_keeps8"))
+ok(r.get("vgd") == [7.2, 57.64], "vgD = r pi/180 dpr (%s)" % r.get("vgd"))
 
 r = jsc_json(DRV_READY, SUBS, vendor=False)
 ok(r.get("ready_retry") == {"first": "rejected", "second": "resolved", "scripts": 2},
