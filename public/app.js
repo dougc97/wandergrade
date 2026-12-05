@@ -8203,19 +8203,23 @@ function vgAux(layer) {
 }
 
 // 'lo' from world.geojson: a unit per site code (both -99 features in one
-// "-99" unit, never coloured), its interior borders found here.
+// "-99" unit, never coloured), its interior borders found here. A polygon a
+// later feature repeats is the later one's alone (vgLoRepeats: Norway's
+// copies of Svalbard are Svalbard's), as on the 2D map and the raster mask,
+// where the later feature wins: a Been Norway leaves Svalbard to its own mark.
 function vgBuildLo(geo) {
-  const C = countryCentroids(), byCode = new Map();
-  for (const f of geo.features) {
+  const C = countryCentroids(), byCode = new Map(), rep = vgLoRepeats(geo);
+  geo.features.forEach((f, fi) => {
     const code = String((f.properties && f.properties.iso) || "");
-    if (!code || !f.geometry) continue;
+    if (!code || !f.geometry) return;
+    const all = vgPolys(f.geometry), polys = all.filter((p, pi) => !rep.has(fi + ":" + pi));
     const e = byCode.get(code);
-    if (e) e.polys.push(...vgPolys(f.geometry));
-    else byCode.set(code, { f, polys: vgPolys(f.geometry).slice() });
-  }
+    if (e) { e.polys.push(...polys); e.cut = e.cut || polys.length !== all.length; }
+    else byCode.set(code, { f, polys, cut: polys.length !== all.length });
+  });
   const units = new Map();
   for (const [code, e] of byCode) {
-    const one = e.polys.length === vgPolys(e.f.geometry).length;
+    const one = !e.cut && e.polys.length === vgPolys(e.f.geometry).length;
     const geometry = one ? e.f.geometry : { type: "MultiPolygon", coordinates: e.polys };
     const feat = { type: "Feature", id: code, properties: { name: e.f.properties.name }, geometry };
     units.set(code, vgUnit(code, feat, code === "-99" ? null : C[code]));
@@ -8224,6 +8228,32 @@ function vgBuildLo(geo) {
                   mesh: { type: "MultiLineString", coordinates: vgLoMesh(geo) }, lakes: null, rivers: null, wg: null };
   vgAux(layer);
   return layer;
+}
+// The polygons of world.geojson that a later feature with another code
+// repeats ("<feature>:<polygon>" indexes): the outer rings' vertex counts
+// within a tenth (at least 1), shoelace areas within 2% and vertex means
+// within 0.1 degree. Strict on purpose: an enclave or a crescent (Israel's
+// and Croatia's middles lie in Palestine and Bosnia) is never a repeat. In
+// world.geojson only Norway's three Svalbard polygons are.
+function vgLoRepeats(geo) {
+  const P = [], out = new Set();
+  geo.features.forEach((f, fi) => {
+    if (!f.geometry) return;
+    const code = String((f.properties && f.properties.iso) || "");
+    vgPolys(f.geometry).forEach((p, pi) => {
+      const r = p[0] || [], n = Math.max(1, r.length - 1);
+      let a = 0, x = 0, y = 0;
+      for (let i = 0; i < n; i++) { const q = r[i], s = r[i + 1] || r[0]; x += q[0]; y += q[1]; a += q[0] * s[1] - s[0] * q[1]; }
+      P.push({ fi, pi, code, n, a: Math.abs(a / 2), x: x / n, y: y / n });
+    });
+  });
+  for (const A of P) {
+    for (const B of P) {
+      if (B.fi <= A.fi || B.code === A.code || Math.abs(A.x - B.x) > 0.1 || Math.abs(A.y - B.y) > 0.1) continue;
+      if (Math.abs(A.n - B.n) <= Math.max(1, A.n / 10) && Math.abs(A.a - B.a) <= 0.02 * Math.max(A.a, B.a)) { out.add(A.fi + ":" + A.pi); break; }
+    }
+  }
+  return out;
 }
 // world.geojson's interior borders: the segments found in exactly two
 // different features (a segment = its two ends, either way round), each
@@ -8286,11 +8316,12 @@ function vgBuildTopo(topo, name) {
 // to go anywhere in the UK colours the UK, at every level of detail, so no
 // colour changes when detail loads). -99, X-* and codes the layer lacks are
 // dropped. The places a detailed layer splits off from a site country that
-// world.geojson draws inside it (VG_FOLD: French Guiana in France, Svalbard
-// in Norway) take that country's colour unless they have their own, so a
-// Been France or Norway keeps them coloured when 'mid' loads.
+// world.geojson draws inside it (VG_FOLD: French Guiana in France) take
+// that country's colour unless they have their own, so a Been France keeps
+// it coloured when 'mid' loads. (Svalbard is its own place on every level:
+// world.geojson's own feature wins over Norway's copy, vgBuildLo.)
 const VG_UK = ["GB-ENG", "GB-SCT", "GB-WLS", "GB-NIR"];
-const VG_FOLD = { FR: ["GF"], NO: ["SJ"] };
+const VG_FOLD = { FR: ["GF"] };
 function vgColorsFor(layer, colors) {
   const by = new Map();
   for (const [iso0, c] of colors || []) {
@@ -8481,7 +8512,8 @@ function vgPaintMap(ctx, view, layer, opts) {
   const aux = vgAux(layer);
   if (opts.water !== false) {
     if (layer.lakes) {
-      const lakes = layer.lakes.features.filter((f, i) => seen(aux.lakes[i]));
+      // through d3's clipping path (fill() draws {flat, f} pieces: a bare Feature would draw nothing)
+      const lakes = layer.lakes.features.filter((f, i) => seen(aux.lakes[i])).map((f) => ({ flat: false, f }));
       if (lakes.length) fill(VG_OCEAN, lakes);
     }
     if (layer.rivers && layer.rivers.features.length) {
@@ -8690,6 +8722,7 @@ function canvasPx(sf) {
 // false (a whole globe's: no level choice for it to make) counts toward
 // fast but never toward the lock, so slow whole-globe frames never keep a
 // zoomed-in globe's moving frames off 'mid' where it is the cheaper level.
+// While fast, a moving frame above 'lo' slower than 16 ms ends it (vgPace).
 function vgD(r, dpr) { return r * G_RAD * dpr; }
 function vgLevel(D, moving, ad, whole) {
   const rest = D >= 10 ? "mid" : "lo";
@@ -8701,6 +8734,9 @@ function vgLevel(D, moving, ad, whole) {
 }
 function vgPace(ad, ms, level, lock = true) {
   const med = (a) => { const b = a.slice().sort((p, q) => p - q); return (b[3] + b[4]) / 2; };
+  // "fast" proved wrong: a moving frame above 'lo' that took over a 60 Hz frame ends it (its 'lo' record starts
+  // again), and that frame counts toward nothing, so one wrong guess never latches the lock
+  if (ad.fast && level !== "lo" && ms > 16) { ad.fast = false; ad.loMs.length = 0; return; }
   if (lock) { ad.ms.push(ms); if (ad.ms.length > 8) ad.ms.shift(); }
   if (level === "lo") { ad.loMs.push(ms); if (ad.loMs.length > 8) ad.loMs.shift(); }
   if (ad.ms.length === 8 && med(ad.ms) > 25) ad.lockLo = true;
@@ -15858,13 +15894,16 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_FPS = 30;
 // release is stopped too. box: the globe's box; stack: its canvases (CSS-
 // transformed during a zoom gesture: gest, the scale s and the translate
 // tx/ty composed since the last projection, lastProj its time); cv: the map
-// canvas; back/front: the decoration canvases in the stack (vgDecor slot
+// canvas drawn last (cvMain, wlgShow's, or cvLow, a full-screen moving
+// frame's: wlgMapCv; lowT: cvLow's making, pending); back/front: the
+// decoration canvases in the stack (vgDecor slot
 // "wlg"; decV: the view they were built for, and their rects); ro/io/vis:
 // its observers and whether it's on screen. ctr: the view's centre {lon,
 // lat}; startCtr: where it first opened (kept: marks added later never move
 // it); k: the zoom. marks/marksSig: wlgMarks() as drawn; lvl: the layer the
 // last frame drew ('lo' / 'mid', null before one is built); ad: the moving
-// frames' pacing (vgPace); settle: the pending rest redraw. raf/spinT: the
+// frames' pacing (vgPace); pm: a moving frame's cost being measured (wlgPaced);
+// settle: the pending rest redraw. raf/spinT: the
 // spin's next frame and the time of its last paint; spinCost: what its paints
 // cost the main thread, smoothed (wlgSpin's pacing); spin: false for good after
 // the first drag, pinch or zoom; lastLon: the longitude last painted.
@@ -15885,9 +15924,9 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_FPS = 30;
 // 'lo' asked for by wlgShow and not landed. tw: a camera tween in progress
 // (wlgTween: from, to, about, its clock and frame); gsc: Safari's pinch
 // scale last seen (wlgGesture).
-const _wlg = { ui: null, btns: null, uiPtr: null, box: null, stack: null, cv: null, back: null, front: null, decV: null,
+const _wlg = { ui: null, btns: null, uiPtr: null, box: null, stack: null, cv: null, cvMain: null, cvLow: null, lowT: 0, back: null, front: null, decV: null,
                ro: null, io: null, vis: false, ctr: null, startCtr: null, k: 1, marks: null, marksSig: null, lvl: null,
-               ad: { ms: [], loMs: [], lockLo: false, fast: false }, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, lastProj: null,
+               ad: { ms: [], loMs: [], lockLo: false, fast: false }, pm: null, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, lastProj: null,
                raf: 0, spinT: null, spinCost: 0, spin: true, lastLon: null,
                drag: null, dragRaf: 0, opened: false, midAsked: false, loWait: false,
                tw: null, gsc: 1, ptrs: new Map(), lock: null, lastTap: null, touchUp: null, eatClick: 0 };
@@ -15995,19 +16034,20 @@ function wlgView(w, h) {
 // Nothing while the box has no width (Map view, a hidden tab) or is out of
 // the page.
 function wlgPaint(moving) {
-  const box = _wlg.box, cv = _wlg.cv, stack = _wlg.stack;
-  if (!box || !cv || !stack || !box.isConnected) return;
+  const box = _wlg.box, stack = _wlg.stack;
+  if (!box || !_wlg.cv || !stack || !box.isConnected) return;
   const w = box.clientWidth, h = box.clientHeight;
   if (!w || !h) return;
   const view = wlgView(w, h), fs = wlgFs(), dpr0 = wlgDpr(), whole = view.r <= Math.min(w, h) / 2;
-  const dpr = moving && fs && w * h * dpr0 * dpr0 > 2e6 ? Math.min(dpr0, 1.5) : dpr0;
+  const big = wlgBig(w, h, dpr0), dpr = moving && big ? 1.5 : dpr0;
   if (fs && !vgLayerNow("mid") && vgLevel(vgD(view.r, dpr0), false, _wlg.ad, whole) === "mid") wlgWantMid();
+  const t0 = performance.now();
+  if (_wlg.pm) wlgPaced(t0);                // the last moving frame's cost ends where this paint starts, at the latest
   const layer = vgLayerNow(vgLevel(vgD(view.r, dpr), moving, _wlg.ad, whole)) || vgLayerNow("lo");
-  const cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+  const cw = Math.round(w * dpr), ch = Math.round(h * dpr), cv = wlgMapCv(stack, moving && big, big);
   if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
   const x = cv.getContext("2d");
   if (!x) return;
-  const t0 = performance.now();
   x.setTransform(1, 0, 0, 1, 0, 0);
   x.clearRect(0, 0, cw, ch);
   wlgDecor(view, moving, dpr0);
@@ -16024,7 +16064,6 @@ function wlgPaint(moving) {
     x.beginPath(); x.arc(view.cx, view.cy, view.r, 0, Math.PI * 2); x.fill();
     x.setTransform(1, 0, 0, 1, 0, 0);
   }
-  const now = performance.now(), prev = _wlg.lastProj;
   _wlg.lvl = layer ? layer.name : null;
   _wlg.lastLon = view.lon;
   _wlg.lastProj = t0;
@@ -16033,18 +16072,19 @@ function wlgPaint(moving) {
   clearTimeout(_wlg.settle);
   _wlg.settle = 0;
   if (moving) {
-    // The level's pacing (vgPace) takes a moving frame's own JS time; but
-    // one that follows the last frame within 100 ms and missed 60 Hz (a gap,
-    // start to start, over 18 ms) counts at least 6 ms, and that gap less
-    // one 60 Hz frame if longer: a software canvas rasterises on the main
-    // thread where JS timing can't see it (4x CPU, 'lo' at k 2.5: 5 ms of JS
-    // in 20-28 ms frames, so the "fast" rule sent moving frames to 'mid', 46
-    // ms). Only a device keeping up at 60 Hz can be "fast". The idle spin's
+    // The level's pacing (vgPace) takes what a moving frame costs the main
+    // thread, as the spin measures its own: from the paint's start to the
+    // first task after its frame (wlgPaced: a timer; the page renders the
+    // frame, and rasterises a software canvas, in the frame's own task, so
+    // this counts that too, which the paint's JS time misses: 4x CPU, 'lo'
+    // at k 2.5 is 5 ms of JS in 20-28 ms frames), or to the next paint's
+    // start if that comes first. Time between frames waiting for input never
+    // counts (a slow, careful drag is not a slow device). The idle spin's
     // frames (it paces itself) never count; a whole globe's never lock 'lo'
     // (vgPace: they have no level to choose).
     if (layer && !_wlg.spin) {
-      const gap = prev == null ? Infinity : t0 - prev, js = now - t0;
-      vgPace(_wlg.ad, gap <= 100 && gap > 18 ? Math.max(js, 6, gap - 1000 / 60) : js, layer.name, !whole);
+      const pm = _wlg.pm = { t0, lvl: layer.name, lock: !whole, ad: _wlg.ad, id: 0 };
+      pm.id = setTimeout(() => { if (_wlg.pm === pm) wlgPaced(); }, 0);
     }
     _wlg.settle = setTimeout(wlgRest, VG_SETTLE_MS);
   }
@@ -16053,6 +16093,49 @@ function wlgPaint(moving) {
   // the first globe on screen this page view (by the switch or the remembered
   // choice; a build behind another tab has no width and waits for its paint)
   if (!_wlg.opened) { _wlg.opened = true; wlCount("globe_open"); }
+}
+// Full screen over 2 MP: moving frames at 1.5x, on their own canvas (wlgMapCv).
+function wlgBig(w, h, dpr0) { return wlgFs() && dpr0 > 1.5 && w * h * dpr0 * dpr0 > 2e6; }
+// The map canvas a paint draws into, shown and the other hidden: wlgShow's
+// (cvMain), or, for a full-screen moving frame over 2 MP (low: at 1.5x), a
+// second canvas (cvLow) kept while the globe is that big (keep), dropped
+// after; a rest frame there that finds none has it made, sized and drawn
+// once in a task of its own (wlgLowWarm). A canvas made, or resized between
+// the two densities, in a gesture's first frame cost 11-19 ms at 4x CPU in
+// a zoom-out's first re-projection (G2); G10 counts the second (+0.56 of
+// the box at its density). _wlg.cv: the one drawn last, what is on screen.
+function wlgMapCv(stack, low, keep) {
+  const main = _wlg.cvMain && _wlg.cvMain.parentNode === stack ? _wlg.cvMain : (_wlg.cvMain = _wlg.cv);
+  let m = _wlg.cvLow;
+  if (m && (m.parentNode !== stack || !keep)) {
+    if (m.parentNode === stack) stack.removeChild(m);
+    m.width = m.height = 0;
+    m = _wlg.cvLow = null;
+  }
+  if (low && !m) m = wlgLowCv(stack, main);
+  else if (keep && !m && !_wlg.lowT) _wlg.lowT = setTimeout(wlgLowWarm, 0);
+  const cv = low ? m : main, off = m && (low ? main : m);
+  if (cv.className !== "wlgmap") cv.className = "wlgmap";
+  if (off && off.className !== "wlgmap wlgoff") off.className = "wlgmap wlgoff";   // styles.css: hidden
+  return (_wlg.cv = cv);
+}
+function wlgLowCv(stack, main) {
+  const m = _wlg.cvLow = document.createElement("canvas");
+  m.className = "wlgmap wlgoff";
+  m.setAttribute("aria-hidden", "true");
+  stack.insertBefore(m, main.nextElementSibling);
+  return m;
+}
+function wlgLowWarm() {
+  _wlg.lowT = 0;
+  const box = _wlg.box, st = _wlg.stack, main = _wlg.cvMain;
+  if (!box || !st || !main || main.parentNode !== st || _wlg.cvLow || !box.isConnected) return;
+  const w = box.clientWidth, h = box.clientHeight;
+  if (!w || !h || !wlgBig(w, h, wlgDpr())) return;
+  const m = wlgLowCv(st, main);
+  m.width = Math.round(w * 1.5); m.height = Math.round(h * 1.5);
+  const x = m.getContext("2d");
+  if (x) x.clearRect(0, 0, 1, 1);
 }
 // A CSS length in px, to 0.001 (no float noise in the inline styles)
 const wlgPx = (v) => Math.round(v * 1000) / 1000 + "px";
@@ -16079,25 +16162,42 @@ function wlgShadeAt(view) {
 // The sharp frame at rest, VG_SETTLE_MS after the last moving one (a drag
 // paused or let go, the spin stopped, a zoom gesture's end).
 function wlgRest() { _wlg.settle = 0; wlgPaint(false); }
+// A moving frame's cost measured (wlgPaint): into the pacing it was painted
+// for (not one reset since), ended now or at `end` (the next paint's start).
+function wlgPaced(end) {
+  const m = _wlg.pm;
+  if (!m) return;
+  _wlg.pm = null;
+  clearTimeout(m.id);
+  if (m.ad === _wlg.ad) vgPace(m.ad, (typeof end === "number" ? end : performance.now()) - m.t0, m.lvl, m.lock);
+}
 // The decoration round this view (vgDecor slot "wlg", in the stack round the
 // map canvas, at its rect: inline left/top/width/height, CSS px). Built at
 // rest for the view drawn (a new key replaces it). A moving frame keeps the
 // decoration it has, CSS-scaled to its r about the centre, so a drag, the
 // spin or a zoom-in builds nothing; a smaller globe or a new box size
 // rebuilds it at once (scaled down, a halo cut at the box would show its
-// cut): a smaller globe in the same box (a wheel or a pinch zooming out,
-// every re-projection) at 1x, a quarter of the pixels, until the rest frame
-// builds it sharp. A tween builds its at the smaller r of its two ends
-// (wlgTween). Its look: wlgDecorLook.
+// cut): a smaller globe in the same box (a wheel or a pinch zooming out) at
+// 1x, a quarter of the pixels, for a globe WLG_DECOR_AHEAD times smaller
+// still (no smaller than the whole globe), so the zoom-out's next
+// re-projections show it CSS-scaled up as a zoom-in does (about one build
+// in three re-projections of a wheel burst, not one each: 3-6 ms off each
+// at 4x CPU), until the rest frame builds it sharp. A tween builds its at
+// the smaller r of its two ends (wlgTween). Its look: wlgDecorLook.
+const WLG_DECOR_AHEAD = 1.3;
 function wlgDecor(view, moving, dpr) {
   const d = _wlg.decV, st = _wlg.stack, same = !!d && d.w === view.w && d.h === view.h;
   let dv = d;
   if (!(moving && same && _wlg.front && view.r >= d.r - 1e-9)) {
-    const e = vgDecor(view, Object.assign({ scale: moving && same && _wlg.front ? 1 : dpr, slot: "wlg" }, wlgDecorLook(view)));
-    dv = _wlg.decV = { r: view.r, cx: view.cx, cy: view.cy, w: view.w, h: view.h, rect: e.rect };
+    // shrinking while moving: built (at 1x) for a globe WLG_DECOR_AHEAD times smaller (not under the whole globe's),
+    // so a zoom-out's next re-projections reuse it, CSS-scaled up by that at most
+    const shrink = moving && same && !!_wlg.front;
+    const bv = shrink ? Object.assign({}, view, { r: Math.max(view.r / WLG_DECOR_AHEAD, 0.43 * Math.min(view.w, view.h)) }) : view;
+    const e = vgDecor(bv, Object.assign({ scale: shrink ? 1 : dpr, slot: "wlg" }, wlgDecorLook(bv)));
+    dv = _wlg.decV = { r: bv.r, cx: bv.cx, cy: bv.cy, w: bv.w, h: bv.h, rect: e.rect };
     if (e.back !== _wlg.back || e.front !== _wlg.front) {
       for (const c of [_wlg.back, _wlg.front]) if (c && c !== e.back && c !== e.front && c.parentNode === st) st.removeChild(c);
-      if (e.back) { e.back.setAttribute("aria-hidden", "true"); st.insertBefore(e.back, _wlg.cv); }
+      if (e.back) { e.back.setAttribute("aria-hidden", "true"); st.insertBefore(e.back, _wlg.cvMain && _wlg.cvMain.parentNode === st ? _wlg.cvMain : _wlg.cv); }
       e.front.setAttribute("aria-hidden", "true");
       st.appendChild(e.front);
       _wlg.back = e.back; _wlg.front = e.front;
@@ -16176,7 +16276,8 @@ function wlgShow() {
     cv.setAttribute("aria-hidden", "true");
     stack.appendChild(cv);
     box.appendChild(stack);
-    _wlg.box = box; _wlg.stack = stack; _wlg.cv = cv;
+    _wlg.box = box; _wlg.stack = stack; _wlg.cv = _wlg.cvMain = cv;
+    box.addEventListener("touchmove", wlgTouchMove, { passive: false });
     _wlg.vis = !window.IntersectionObserver;
     if (window.ResizeObserver) {
       // a new size (⛶ in or out, a rotated phone) lands a tween or a zoom gesture on its target, sharp at the new size
@@ -16410,6 +16511,18 @@ function wlgDragEnd(ev, gone) {
     box.removeEventListener("lostpointercapture", wlgDragEnd);
   }
   wlgSpinGo();                              // a press that never moved: the spin goes on
+}
+// A finger's move over the globe (touchmove, non-passive): once its first
+// VG_LOCK_PX made the gesture the globe's (Doug's Q1: a sideways start) or two
+// fingers pinch it, the page never takes it, however it curves later: on the
+// page the host is pan-y, and the browser judges the direction itself at its
+// own slop (Chrome's 15 px), so a swipe that went 9 px sideways and then down
+// would turn the globe and then scroll the page. Prevented only then: a
+// gesture the page has (a vertical start) scrolls as before.
+function wlgTouchMove(e) {
+  const st = _wlg.drag;
+  if (!e.cancelable || !st || st.mouse) return;
+  if (st.pinch || (st.moved && !st.free && _wlg.lock === "turn")) e.preventDefault();
 }
 // A finger's tap on the globe (ev its pointerup, st its press): the second
 // of two, pressed within VG_DBL_MS of the first's lift and VG_DBL_PX of it,

@@ -109,11 +109,16 @@ T("uk_colors", () => ({ lo: keys(vgColorsFor(L.lo, new Map([["GB", G]]))), mid: 
   sct: [...vgColorsFor(L.mid, new Map([["GB-SCT", O]]))].map(([k, c]) => k + ":" + c), x: keys(vgColorsFor(L.mid, new Map([["X-CYN", G], ["-99", G]]))) }));
 T("parent_wins", () => [[["GB-SCT", O], ["GB", G]], [["GB", G], ["GB-SCT", O]], [["GB-WLS", O], ["GB-SCT", G]]].map((e) =>
   [...vgColorsFor(L.mid, new Map(e))].map(([k, c]) => k + ":" + c).sort()));
-// B1 fixer: a parent's overseas part drawn as its own unit (French Guiana, Svalbard: VG_FOLD) takes the parent's
-// mark unless it has one of its own
+// B1 fixer: a parent's overseas part a detailed layer splits off (French Guiana: VG_FOLD) takes the parent's mark
+// unless it has one of its own. Svalbard is its own place at every level, as on the 2D map: world.geojson's Norway
+// repeats Svalbard's three polygons and the later feature (Svalbard) wins (vgLoRepeats), so Norway's unit holds no
+// polygon north of 74N on 'lo' or 'mid', and a Been Norway never colours it (pass 2)
+const markCols = (lay, e, re) => [...vgColorsFor(lay, new Map(e))].map(([k, c]) => k + ":" + c).filter((x) => re.test(x)).sort();
+const northOf = (u, lat) => polysOf(u.geo.geometry).filter((p) => { const r = p[0]; let y = 0; for (const q of r) y += q[1]; return y / r.length > lat; }).length;
 T("fold", () => [L.lo, L.mid].map((lay) => [["GF", "SJ"].map((c) => lay.units.has(c)),
-  [...vgColorsFor(lay, new Map([["FR", G], ["NO", O]]))].map(([k, c]) => k + ":" + c).filter((x) => /^(FR|GF|NO|SJ):/.test(x)).sort(),
-  [...vgColorsFor(lay, new Map([["GF", O], ["FR", G]]))].map(([k, c]) => k + ":" + c).filter((x) => /^(FR|GF):/.test(x)).sort()]));
+  markCols(lay, [["FR", G], ["NO", O]], /^(FR|GF|NO|SJ):/), markCols(lay, [["GF", O], ["FR", G]], /^(FR|GF):/),
+  markCols(lay, [["NO", O], ["SJ", G]], /^(NO|SJ):/), northOf(lay.units.get("NO"), 74), northOf(lay.units.get("SJ"), 74)]));
+T("lo_repeats", () => [...vgLoRepeats(worldGeo)].sort().map((k) => k + ":" + worldGeo.features[+k.split(":")[0]].properties.iso));
 T("memo", () => { const a = vgLayer("lo"), b = vgLayer("lo"); drainMicrotasks(); return [a === b, vgFetched.length]; });
 """
 
@@ -193,6 +198,22 @@ T("no_seam_stroke", () => seamStrokes(paint({ ...W, lon: 179, lat: 66 }, {})));
 T("seam_facts", () => [seamFacts(paint(SV, {})), seamFacts(paint(SV, {}, L.mid))]);
 T("graticule", () => [hasGrat(paint(W, {})), hasGrat(paint(W, { graticule: false }))]);
 T("order_mid", () => opSeq(paint({ ...W, r: 600 }, {}, L.mid)));
+// B1 fixer pass 2: the lakes' fill draws the lakes (a non-empty path through d3's clip; an empty path filled nothing
+// and left Lake Victoria or Superior land, or a marked country's colour): at k 4 on 'mid', the ocean-coloured path
+// fills after the land and its points nearest the lake's own middle (CSS px)
+const lakeFill = (v, at) => { const ops = paint(v, { colors: vgColorsFor(L.mid, new Map([["US", G], ["UG", G], ["CA", O]])) }, L.mid);
+  const land = ops.findIndex((op, i) => /^fill\(path/.test(op) && vgStateAt(ops, i).fillStyle === "rgb(96,212,138)");
+  const q = vgPaths(ops).find((x) => x.i > land && /^fill\(path\[n=/.test(x.op) && vgStateAt(ops, x.i).fillStyle === "rgb(38,122,202)");
+  if (!q) return null;
+  const c = vgProjection(v)(at); let near = Infinity;
+  for (const m of q.cmds) if (m[0] === "moveTo" || m[0] === "lineTo") near = Math.min(near, Math.hypot(m[1] - c[0], m[2] - c[1]));
+  return { n: +/n=(\d+)/.exec(q.op)[1], near: Math.round(near) }; };
+T("lakes_drawn", () => [lakeFill({ ...W, lon: 33, lat: -1, r: 825.6 }, [33, -1]), lakeFill({ ...W, lon: -84, lat: 45, r: 825.6 }, [-87.5, 47.7])]);
+// Svalbard on 'lo' (k 8 over it), Want Norway and Been Svalbard: the orange fill has no point near it, the green does
+T("sj_paint", () => { const v = { ...W, lon: 20, lat: 78.6, r: 1651.2 }, ops = paint(v, { colors: vgColorsFor(L.lo, new Map([["NO", O], ["SJ", G]])) });
+  const near = (st) => vgPaths(ops).filter((x) => /^fill\(path/.test(x.op) && vgStateAt(ops, x.i).fillStyle === st)
+    .reduce((n, x) => n + x.cmds.filter((m) => (m[0] === "moveTo" || m[0] === "lineTo") && Math.hypot(m[1] - 342, m[2] - 240) < 150).length, 0);
+  return [near("rgb(249,115,22)"), near("rgb(10,125,40)") > 20]; });
 T("opts_off", () => opSeq(paint({ ...W, r: 600 }, { borders: "none", water: false, shade: "none", graticule: false }, L.mid)));
 T("cull", () => ({ ...vgPaintMap(vgRecCanvas(1368, 960).getContext(), { ...W, r: 1651.2 }, L.mid, {}), n: L.mid.units.size }));
 T("cull_whole", () => ({ ...vgPaintMap(vgRecCanvas(1368, 960).getContext(), W, L.lo, {}), n: L.lo.units.size }));
@@ -230,6 +251,12 @@ T("lod", () => [[5,false],[10,false],[54,true],[55,true],[12,true]].map(([D, m])
 T("pace", () => { const a = newAd(), b = newAd(); for (let i = 0; i < 8; i++) { vgPace(a, 30, "lo"); vgPace(b, 4, "lo"); }
   return [a.lockLo, vgLevel(60, true, a, false), b.fast, vgLevel(12, true, b, false), vgLevel(12, true, b, true)]; });
 T("pace_whole", () => { const a = newAd(); for (let i = 0; i < 8; i++) vgPace(a, 40, "lo", false); return [a.ms.length, a.loMs.length, a.lockLo]; });
+// B1 fixer pass 2: while fast, a moving frame above 'lo' over 16 ms ends fast (its 'lo' record cleared) and counts
+// toward nothing; then such frames count as usual; a quick one keeps fast
+T("pace_unfast", () => { const b = newAd(); for (let i = 0; i < 8; i++) vgPace(b, 4, "lo");
+  const a = [b.fast]; vgPace(b, 30, "mid"); a.push(b.fast, b.loMs.length, b.ms.length, b.ms[7], b.lockLo);
+  vgPace(b, 30, "mid"); a.push(b.ms.length, b.ms[7]);
+  const c = newAd(); for (let i = 0; i < 8; i++) vgPace(c, 4, "lo"); vgPace(c, 12, "mid"); a.push(c.fast, c.ms[7]); return a; });
 T("pace_keeps8", () => { const a = newAd(); for (let i = 0; i < 20; i++) vgPace(a, i, i % 2 ? "lo" : "mid"); return [a.ms.length, a.loMs.length, a.ms[7], a.loMs[7]]; });
 T("vgd", () => [vgD(206.4, 2), vgD(1651.2, 2)].map((x) => Math.round(x * 100) / 100));
 // B1 Task 5: thin lines join bevelled (borders, graticule; the highlight's outline stays round); opts.precision
@@ -306,10 +333,16 @@ u = r.get("uk_colors") or {}
 ok(u.get("lo") == ["GB"] and u.get("mid") == NATIONS and sorted(u.get("sct") or []) == [n + ":249,115,22" for n in NATIONS] and u.get("x") == [],
    "uk_colors: GB on 'lo', the four nations on 'mid', Scotland marked colours the whole UK, -99/X-* never (%s)" % u)
 fo = r.get("fold")
-FOLD = [[True, True], ["FR:10,125,40", "GF:10,125,40", "NO:249,115,22", "SJ:249,115,22"], ["FR:10,125,40", "GF:249,115,22"]]
-ok(fo == [[[False, True], ["FR:10,125,40", "NO:249,115,22", "SJ:249,115,22"], ["FR:10,125,40"]], FOLD],
-   "B1 fixer: Svalbard (its own unit on 'lo' and 'mid') and French Guiana (its own on 'mid'; part of France on 'lo') take "
-   "Norway's and France's marks; French Guiana's own mark wins (%s)" % fo)
+SJ = ["NO:249,115,22", "SJ:10,125,40"]
+ok(isinstance(fo, list) and len(fo) == 2 and all(isinstance(x, list) and len(x) == 6 and x[5] >= 1 for x in fo)
+   and [x[:5] for x in fo] == [[[False, True], ["FR:10,125,40", "NO:249,115,22"], ["FR:10,125,40"], SJ, 0],
+                               [[True, True], ["FR:10,125,40", "GF:10,125,40", "NO:249,115,22"], ["FR:10,125,40", "GF:249,115,22"], SJ, 0]],
+   "B1 fixer: French Guiana (its own on 'mid'; part of France on 'lo') takes France's mark, its own mark wins; Svalbard "
+   "is its own place on 'lo' and 'mid' (Norway's unit holds no polygon north of 74N): a Want Norway leaves it alone, "
+   "and its own Been colours it at both levels (%s)" % fo)
+ok(r.get("lo_repeats") == ["21:0:NO", "21:2:NO", "21:3:NO"],
+   "pass 2: world.geojson's only repeated polygons are Norway's three copies of Svalbard's, dropped from 'lo' (the later "
+   "feature wins, as on the 2D map) (%s)" % r.get("lo_repeats"))
 pw = r.get("parent_wins")
 ok(pw == [[n + ":10,125,40" for n in NATIONS]] * 2 + [[n + ":249,115,22" for n in NATIONS]],
    "the parent's own entry wins in either order; among nations, the first (%s)" % pw)
@@ -342,6 +375,12 @@ ok(r.get("graticule") == [True, False], "graticule on by default, off on request
 SHADE600 = "multiply:drawImage(<o:512x512>,-258,-360,1200,1200)"
 o = r.get("order_mid")
 ok(o == [OCEAN, LAND, OCEAN, "borders", SHADE600, "graticule"], "'mid': lakes in the ocean colour after the land, before the borders (%s)" % o)
+ld = r.get("lakes_drawn")
+ok(isinstance(ld, list) and len(ld) == 2 and all(isinstance(x, dict) and x.get("n", 0) > 20 and x.get("near", 99) <= 25 for x in ld),
+   "pass 2: the lakes' fill is a real path: Lake Victoria and Lake Superior (k 4, 'mid', US and Uganda marked) filled "
+   "in the ocean colour after the land and the marks, with points by their middles (%s)" % ld)
+ok(r.get("sj_paint") == [0, True], "pass 2: Svalbard on 'lo' at k 8 under a Want Norway and a Been Svalbard: no orange "
+   "near it, green over it (%s)" % r.get("sj_paint"))
 o = r.get("opts_off")
 ok(o == [OCEAN, LAND], "borders none, water false, shade none, graticule false each leave their step out (%s)" % o)
 c = r.get("cull") or {}
@@ -371,6 +410,9 @@ ok(dl.get("gloss") is True and dl.get("rim") == round(206.4 / 26, 2) and dl.get(
 cp = r.get("canvas_px")
 ok(isinstance(cp, list) and cp[0] == cp[1], "canvasPx counts the DOM, the slot's decor, the shade and extras once each (%s)" % cp)
 ok(r.get("lod") == ["lo", "mid", "lo", "mid", "lo"], "lod table (%s)" % r.get("lod"))
+ok(r.get("pace_unfast") == [True, False, 0, 8, 4, False, 8, 30, True, 12],
+   "pass 2: while fast, a 30 ms moving frame above 'lo' ends fast and counts toward nothing (the lock never latches on a "
+   "wrong guess); then slow frames count as usual; a 12 ms one keeps fast (%s)" % r.get("pace_unfast"))
 ok(r.get("pace") == [True, "lo", True, "mid", "lo"], "pace: lockLo after a slow median, fast after quick 'lo' frames, never 'mid' moving whole (%s)" % r.get("pace"))
 ok(r.get("pace_keeps8") == [8, 8, 19, 19], "vgPace keeps the last 8 frames, 'lo' ones apart (%s)" % r.get("pace_keeps8"))
 ok(r.get("pace_whole") == [0, 8, False],

@@ -5,7 +5,8 @@
 // request the page makes to any other host; Wikipedia/Wikimedia come from scripts/dev/wikicache.mjs).
 // Env:
 //   VP_BASE   the local server
-//   VP_CASE   wander (G1) | zoom (G2) | rest (G3) | mem (G10) | lcp (G8) | requests (G8)   (stay, badge, share: later rounds)
+//   VP_CASE   wander (G1) | zoomtween (G1, tweens) | zoom (G2) | rest (G3) | mem (G10) | lcp (G8) | requests (G8)
+//             (stay, badge, share: later rounds)
 //   VP_BOX    WxH@dpr. The Wander List box: 684x480 (a 1280x900 desktop viewport) or 360x360 (a 390x844 phone: touch, a phone
 //             UA); with VP_FS=1 it is the viewport itself (390x844@3, 1280x800@2) and ⛶ is opened first. lcp/requests: the
 //             viewport's width picks 390 (phone) or 1280.
@@ -20,7 +21,13 @@
 // Cases (each prints one JSON line, then a PASS/FAIL line against its gate):
 //   wander    G1: 30 moving frames (wlgPaint(true), both axes turned 1.2° and 0.4° a frame, one frame per animation
 //             frame) at k, each timed with a 1 px getImageData that flushes the canvas's deferred drawing; the level
-//             each drew: {box, k, fs, dpr, levels, med, p90}; gate p90 <= 33 ms
+//             each drew: {box, k, fs, dpr, levels, med, p90}; gate p90 <= 33 ms. Also on file, no gate: the
+//             animation-frame intervals (raf: {med, p90}), which hold the compositor's work too (the light's multiply)
+//   zoomtween G1 for tweens (B1-1 pass 2, the browser review's case): ＋ ＋ － － (the buttons, 1.1 s apart) from k VP_K
+//             at VP_CPU with 'mid' in and the pacing fresh, every moving frame flushed: {moving, levels, med, p90, max,
+//             midMax, ad}; gate p90 <= 33 ms and no 'mid' frame over 33 ms (a slow device is never taken for a fast one:
+//             its zoom-out frames stay 'lo'). lockLo is on file, no gate: 4x 'lo' tween frames past 25 ms latch it, as
+//             vgPace means them to
 //   zoom      G2: a 2 s ⌘-wheel burst (CDP ctrl+wheel, 16 ms apart, deltaY VP_DY, -4: x1.02 an event, so k is still under
 //             8 when it ends; +4: /1.02, down to k 1) at the box's centre once the page has wlgWheel (B1 Task 6); before that, the same burst
 //             driven through wlgGestureFrame (k x1.05 a frame, the wheel path's own calls). Each frame that changed k
@@ -29,7 +36,7 @@
 //             most one re-projection per 200 ms
 //   rest      G3: the sharp frame at rest (wlgPaint(false), flushed) 5 times at 4x: {med, max}; then at 1x one rest
 //             frame in its own task under a longtask observer: {longest}; gates max <= 100 ms, longest <= 50 ms
-//   mem       G10: canvasPx of the Wander List's canvases (halo, map, the light: the shared shade, limb/gloss/rim) at rest at k, over
+//   mem       G10: canvasPx of the Wander List's canvases (halo, map(s), the light: the shared shade, limb/gloss/rim) at rest at k after a moving frame, over
 //             box x dpr^2: {ratio, canvases}; gate <= 3
 //   lcp       G8: LCP of VP_N cold loads of VP_PAGE here and at VP_REF: {tip, ref}; gate tip median <= ref median + 50 ms
 //   requests  G8: every /vendor/ and /geo/ request of a cold VP_PAGE load against loadEventEnd: {reqs, loadEnd}; gate: none
@@ -74,7 +81,8 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
   await send('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: dpr, mobile: phone });
   await send('Emulation.setTouchEmulationEnabled', { enabled: phone });
   if (phone) await send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Mobile Safari/537.36' });
-  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });   // no idle spin under the timer
+  // no idle spin under the timer (zoomtween: the tweens need motion; its setup stops the spin itself)
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: KASE === 'zoomtween' ? 'no-preference' : 'reduce' }] });
   await send('Network.enable');
   await send('Network.setCacheDisabled', { cacheDisabled: true });
 
@@ -128,7 +136,7 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
     await sleep(800);
   }
   const setup = await evaluate(`(async function(){ _wlg.spin = false; _wlg.k = ${K}; wlgPaint(false);
-    if (${K} > 1 || ${FS}) { wlgWantMid(); for (let i = 0; i < 60 && !vgLayerNow('mid'); i++) await new Promise((r) => setTimeout(r, 150)); }
+    if (${K} > 1 || ${FS} || ${KASE === 'zoomtween'}) { wlgWantMid(); for (let i = 0; i < 60 && !vgLayerNow('mid'); i++) await new Promise((r) => setTimeout(r, 150)); }
     _wlg.ad = { ms: [], loMs: [], lockLo: false, fast: false }; wlgPaint(false);
     const b = _wlg.box; return { box: [b.clientWidth, b.clientHeight], dpr: Math.min(devicePixelRatio, 3), mid: !!vgLayerNow('mid'), lvl: _wlg.lvl, fs: wlgFs() }; })()`);
   if (!setup || setup.EXC) { console.log('setup failed ' + JSON.stringify(setup)); return; }
@@ -136,7 +144,8 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
   const head = { box: setup.box.join('x'), want: bw + 'x' + bh, k: K, fs: setup.fs, dpr: setup.dpr, mid: setup.mid };
 
   if (KASE === 'mem') {
-    const r = await evaluate(`(function(){ wlgPaint(false); const b = _wlg.box, d = Math.min(devicePixelRatio, 3);
+    // after a moving frame (full screen keeps its moving frames' canvas, wlgMapCv)
+    const r = await evaluate(`(function(){ wlgPaint(true); wlgPaint(false); const b = _wlg.box, d = Math.min(devicePixelRatio, 3);
       const dom = [..._wlg.stack.children];
       return { ratio: +(canvasPx({ dom, slot: 'wlg' }) / (b.clientWidth * b.clientHeight * d * d)).toFixed(3), canvases: dom.length, lvl: _wlg.lvl }; })()`);
     out({ case: 'mem', ...head, ...r });
@@ -146,20 +155,41 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
 
   await send('Emulation.setCPUThrottlingRate', { rate: CPU });
   if (KASE === 'wander') {
-    const r = await evaluate(`(async function(){ const ts = [], lv = [];
+    const r = await evaluate(`(async function(){ const ts = [], lv = [], fr = [];
       for (let i = 0; i < 32; i++) {
-        await new Promise((res) => requestAnimationFrame(res));
+        fr.push(await new Promise((res) => requestAnimationFrame(res)));
         _wlg.ctr.lon += 1.2; _wlg.ctr.lat = Math.max(-60, Math.min(60, _wlg.ctr.lat + 0.4));
         const t = performance.now(); wlgPaint(true); ${flush} const dt = performance.now() - t;
         if (i >= 2) { ts.push(dt); lv.push(_wlg.lvl); }
       }
-      const ad = _wlg.ad; return { ts, levels: [...new Set(lv)], ad: { fast: ad.fast, lockLo: ad.lockLo, ms: ad.ms.map((x) => +x.toFixed(1)), lv } }; })()`);
+      fr.push(await new Promise((res) => requestAnimationFrame(res)));
+      const raf = []; for (let i = 3; i < fr.length; i++) raf.push(fr[i] - fr[i - 1]);
+      await new Promise((res) => setTimeout(res, 0));
+      const ad = _wlg.ad; return { ts, raf, levels: [...new Set(lv)], ad: { fast: ad.fast, lockLo: ad.lockLo, ms: ad.ms.map((x) => +x.toFixed(1)), lv } }; })()`);
     await send('Emulation.setCPUThrottlingRate', { rate: 1 });
     if (!r || r.EXC) { console.log('run failed ' + JSON.stringify(r)); return; }
     const res = { case: 'wander', ...head, cpu: CPU, levels: r.levels, n: r.ts.length, med: r1(p(r.ts, 0.5)), p90: r1(p(r.ts, 0.9)), max: r1(Math.max(...r.ts)),
-      pacing: r.ad };
+      raf: { med: r1(p(r.raf, 0.5)), p90: r1(p(r.raf, 0.9)), max: r1(Math.max(...r.raf)) }, pacing: r.ad };
     out(res);
     gate(res.n === 30 && res.p90 <= 33, `G1 wander: ${head.box}@${setup.dpr} k ${K}${FS ? ' full screen' : ''}: p90 ${res.p90} ms over ${res.n} moving frames at ${CPU}x (<= 33; levels ${res.levels})`);
+  } else if (KASE === 'zoomtween') {
+    // ＋ ＋ － － through the buttons (wlgZoomBtn), every paint flushed (its raster forced) and timed
+    await evaluate(`(function(){ const R = window.__zt = []; const p0 = window.wlgPaint;
+      window.wlgPaint = function (m) { const t = performance.now(), r = p0.apply(this, arguments); ${flush} R.push([m ? 1 : 0, _wlg.lvl, performance.now() - t]); return r; };
+      _wlg.ad = { ms: [], loMs: [], lockLo: false, fast: false }; return 1; })()`);
+    const steps = [];
+    for (const z of ['in', 'in', 'out', 'out']) {
+      await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="${z}"]').click(); return 1; })()`);
+      await sleep(1100);
+      steps.push(await evaluate(`(function(){ const a = _wlg.ad; return { z: ${JSON.stringify(z)}, k: +_wlg.k.toFixed(3), fast: a.fast, lockLo: a.lockLo }; })()`));
+    }
+    await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    const P = (await evaluate(`window.__zt`)) || [], mv = P.filter((x) => x[0]), ms = mv.map((x) => x[2]);
+    const ad = await evaluate(`(function(){ const a = _wlg.ad; return { fast: a.fast, lockLo: a.lockLo, ms: a.ms.map((x) => +x.toFixed(1)), loMs: a.loMs.map((x) => +x.toFixed(1)) }; })()`);
+    const res = { case: 'zoomtween', ...head, cpu: CPU, moving: mv.length, levels: [...new Set(mv.map((x) => x[1]))], nMid: mv.filter((x) => x[1] === 'mid').length,
+      med: r1(p(ms, 0.5)), p90: r1(p(ms, 0.9)), max: r1(ms.length ? Math.max(...ms) : 0), midMax: r1(Math.max(0, ...mv.filter((x) => x[1] === 'mid').map((x) => x[2]))), steps, ad };
+    out(res);
+    gate(mv.length >= 20 && res.p90 <= 33 && res.midMax <= 33, `G1 zoomtween: ${head.box}@${setup.dpr}${FS ? ' full screen' : ''} ＋ ＋ － － from k ${K} at ${CPU}x: tween frames p90 ${res.p90} ms (<= 33) over ${res.moving}, levels ${res.levels} (${res.nMid} 'mid', at most ${res.midMax} ms: <= 33), lockLo ${ad && ad.lockLo}`);
   } else if (KASE === 'rest') {
     const r = await evaluate(`(function(){ const ts = [];
       for (let i = 0; i < 6; i++) { _wlg.ctr.lon += 3; const t = performance.now(); wlgPaint(false); ${flush} if (i) ts.push(performance.now() - t); }

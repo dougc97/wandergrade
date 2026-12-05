@@ -635,13 +635,33 @@ T("uk_whole_styles", () => STY.slice(0, 4));
 fresh(); T("lod_rest_moving", () => [[1,false],[1.6,false],[4,true],[8,true]].map(([k, m]) => { _wlg.k = k; wlgPaint(m); return _wlg.lvl; }));
 fresh(); T("lock_lo", () => { for (let i = 0; i < 8; i++) vgPace(_wlg.ad, 30, "lo"); _wlg.k = 8; wlgPaint(true); return _wlg.lvl; });
 fresh(); T("decor_once", () => { _wlg.k = 1; wlgPaint(false); const d0 = vgDecorBuilds; for (let i = 0; i < 30; i++) { _wlg.ctr.lon += 2; wlgPaint(true); } return [vgDecorBuilds - d0, vgShadeBuilds]; });
-fresh(); T("pace_gap", () => { const out = {};
-  _wlg.spin = true; _wlg.k = 4; for (let i = 0; i < 8; i++) { vgRunTimers(50); wlgPaint(true); } out.spin = [_wlg.ad.ms.length, _wlg.ad.lockLo];
-  _wlg.spin = false; for (let i = 0; i < 8; i++) { vgRunTimers(50); wlgPaint(true); } out.slow = [_wlg.ad.lockLo, Math.round(_wlg.ad.ms[7] * 10) / 10, _wlg.lvl];
-  _wlg.ad = newAd(); for (let i = 0; i < 8; i++) { vgRunTimers(16); wlgPaint(true); } out.quick = [_wlg.ad.fast, _wlg.ad.ms[7]];
-  _wlg.ad = newAd(); for (let i = 0; i < 8; i++) { vgRunTimers(20); wlgPaint(true); } out.missed = [_wlg.ad.fast, _wlg.ad.lockLo, _wlg.ad.ms[7]];
-  _wlg.ad = newAd(); vgRunTimers(400); wlgPaint(true); out.afterPause = _wlg.ad.ms.slice();
+// B1 fixer pass 2: a moving frame is paced by what it costs the main thread: its paint (js ms of clock inside
+// vgPaintMap) plus the work after it until the first task (raster ms on the clock before the timers run), never the
+// time waiting for the next input (gap ms between frames)
+const paintCost = (js, f) => { const real = vgPaintMap; vgPaintMap = function () { vgClock.t += js; return real.apply(this, arguments); };
+  try { return f(); } finally { vgPaintMap = real; } };
+const paceRun = (n, gap, js, raster) => { for (let i = 0; i < n; i++) { paintCost(js, () => wlgPaint(true)); vgClock.t += raster; vgRunTimers(gap); } };
+fresh(); T("pace_gap", () => { const out = {}, ad = () => _wlg.ad;
+  _wlg.spin = true; _wlg.k = 4; paceRun(8, 50, 0, 0); out.spin = [ad().ms.length, ad().lockLo];
+  _wlg.spin = false; paceRun(8, 50, 0, 0); out.idle = [ad().lockLo, ad().ms.length, Math.max(...ad().ms), _wlg.lvl];
+  _wlg.ad = newAd(); paceRun(8, 100, 0, 0); out.idle100 = [ad().lockLo, ad().ms.length, Math.max(...ad().ms)];
+  _wlg.ad = newAd(); paceRun(8, 50, 30, 0); out.slowJs = [ad().lockLo, ad().ms[7], _wlg.lvl];
+  _wlg.ad = newAd(); paceRun(8, 50, 5, 15); out.raster = [ad().fast, ad().lockLo, ad().ms[7]];
+  _wlg.ad = newAd(); paceRun(8, 50, 5, 25); out.rasterSlow = [ad().lockLo, ad().ms[7]];
+  _wlg.ad = newAd(); paceRun(8, 16, 4, 1); out.quick = [ad().fast, ad().ms[7]];
+  _wlg.ad = newAd(); paintCost(3, () => wlgPaint(true)); vgClock.t += 7; wlgPaint(true); out.nextFirst = ad().ms.slice();
+  const was = ad(); _wlg.ad = newAd(); vgRunTimers(50); out.reset = [was.ms.length, ad().ms.length];
+  _wlg.k = 1; _wlg.ad = newAd(); paceRun(8, 50, 30, 0); out.whole = [ad().lockLo, ad().ms.length, ad().loMs.length];
   return out; });
+// ＋ ＋ － － at 60 Hz (a frame every 16 ms) where a 'lo' frame costs 14 ms (5 of JS, 9 after it: a software raster,
+// the browser review's 4x case), then a k 8 moving frame: never "fast" (the raster counts), so no zoom-out frame is
+// 'mid' and the lock never latches; k 8's moving frame draws 'mid'
+fresh(); T("tween_pacing", () => { _wlg.k = 1; wlgPaint(false); const lv = [];
+  const real = vgPaintMap; vgPaintMap = function () { vgClock.t += 5; return real.apply(this, arguments); };
+  try { for (const f of [1.6, 1.6, 1 / 1.6, 1 / 1.6]) { wlgZoomBy(f, 342, 240, true);
+      for (let i = 0; i < 80 && _wlg.tw; i++) { vgFrames(1, 2); vgClock.t += 9; if (_wlg.tw) lv.push(_wlg.lvl); } vgRunTimers(200); } }
+  finally { vgPaintMap = real; }
+  const ad = _wlg.ad, a = [ad.fast, ad.lockLo, [...new Set(lv)]]; _wlg.k = 8; wlgPaint(true); return a.concat(_wlg.lvl); });
 fresh(); T("settle", () => { _wlg.k = 1.6; wlgPaint(true); const a = [_wlg.lvl, vgLastTimeout().ms]; vgRunTimers(150); return a.concat(_wlg.lvl); });
 fresh(); T("gesture_no_project", () => { wlgPaint(false); const n = spyCount("vgPaintMap", () => { wlgGestureFrame(1.25, 100, 100); wlgGestureFrame(1.25, 300, 200); }); return [n, _wlg.stack.style.transform]; });
 fresh(); T("gesture_settle", () => { wlgPaint(false); wlgGestureFrame(1.25, 100, 100); const a = [_wlg.stack.style.transform !== "", vgLastTimeout().ms];
@@ -677,6 +697,27 @@ fresh(); T("density", () => { const out = {}, snap = () => [_wlg.cv.width, _wlg.
   BOX.w = 0; const w0 = _wlg.cv.width; out.hidden = [spyCount("vgPaintMap", () => wlgPaint(false)), _wlg.cv.width === w0];
   BOX.w = 684; _wlg.box.isConnected = false; out.gone = spyCount("vgPaintMap", () => wlgPaint(false)); _wlg.box.isConnected = true;
   return out; });
+// B1-1 fixer pass 2: full screen's moving frames (1.5x) on a second map canvas kept while full screen, so a gesture's
+// first and last frames resize nothing (one canvas resized cost 11-19 ms at 4x CPU in a zoom-out's first re-projection)
+fresh(); T("fs_low_canvas", () => { const out = {}, st = _wlg.stack, main = _wlg.cvMain;
+  const name = (c) => (c === _wlg.back ? "back" : c === main ? "map" : c === _wlg.cvLow ? "low" : c === _wlg.front ? "front" : c === vgShade() ? "shade" : "?");
+  const kids = () => st.children.map(name).join(" "), vis = () => [main.className, _wlg.cvLow ? _wlg.cvLow.className : null];
+  BOX.w = 1280; BOX.h = 800; mapFs = { host }; wlgPaint(true); const low0 = _wlg.cvLow;       // a gesture before any rest frame: made then
+  out.first = [kids(), _wlg.cv === low0, low0 && [low0.width, low0.height], vis()];
+  mapFs = null; wlgPaint(false); out.left = [kids(), _wlg.cvLow, low0.parentNode === st, low0.width, _wlg.cv === main, main.width, vis()];
+  wlgPaint(true); out.inline = [kids(), _wlg.cv === main, main.width, !!_wlg.lowT];
+  mapFs = { host }; wlgPaint(false); out.rest0 = [kids(), _wlg.cv === main, main.width, vis(), !!_wlg.lowT];
+  vgRunTimers(1); const low = _wlg.cvLow;                                                     // made in a task of its own
+  out.warm = [kids(), low && [low.width, low.height], vis(), _wlg.cv === main, !!_wlg.lowT, low !== low0];
+  const mOps = main.ops, n0 = main.ops.length, w0 = low.ops; wlgPaint(true);
+  out.move = [_wlg.cvLow === low, _wlg.cv === low, [main.width, low.width, low.height], main.ops === mOps && main.ops.length === n0, low.getAttribute("aria-hidden"), vis()];
+  const lOps = low.ops, n1 = low.ops.length; wlgPaint(false);
+  out.rest = [_wlg.cv === main, main.width, low.ops === lOps && low.ops.length === n1, low.width, vis(), !!_wlg.lowT];
+  out.mem = +(canvasPx({ dom: [...st.children], slot: "wlg" }) / (1280 * 800 * 4)).toFixed(3);
+  wlgPaint(true); out.again = [_wlg.cvLow === low, _wlg.cv === low, low.width, main.width, kids()];
+  mapFs = null; wlgPaint(false); mapFs = { host }; wlgPaint(false); const pend = !!_wlg.lowT; mapFs = null; wlgPaint(false); vgRunTimers(1);
+  out.late = [pend, _wlg.cvLow, kids(), vis()];                                                // left before its making: none made
+  return out; });
 fresh(); T("open_once", () => { _wlg.opened = false; pings.length = 0;
   BOX.w = 0; wlgPaint(false); const hidden = pings.length;
   BOX.w = 684; wlgPaint(false); const first = pings.slice();
@@ -693,8 +734,14 @@ fresh(); T("decor_look", () => { const q = (x) => Math.round(x * 1000) / 1000, s
 // B1 fixer: a moving frame of the whole globe is paced for 'lo' frames but never locks 'lo' for the zoom-in (k 1 slow
 // frames: no lock; zoomed in past the box: the same frames lock it)
 fresh(); T("pace_whole", () => { const out = []; for (const k of [1, 1.3]) { _wlg.spin = false; _wlg.ad = { ms: [], loMs: [], lockLo: false, fast: false }; _wlg.k = k;
-    wlgPaint(false); for (let i = 0; i < 10; i++) { vgRunTimers(60); wlgPaint(true); } out.push([_wlg.ad.lockLo, _wlg.ad.ms.length, _wlg.ad.loMs.length]); }
+    wlgPaint(false); for (let i = 0; i < 10; i++) { vgRunTimers(60); paintCost(30, () => wlgPaint(true)); } vgRunTimers(1); out.push([_wlg.ad.lockLo, _wlg.ad.ms.length, _wlg.ad.loMs.length]); }
   vgRunTimers(300); return out; });
+// B1 fixer pass 2: a zoom-out's moving frames build the decoration (at 1x) for a globe 1.3 times smaller (never under
+// the whole globe's) and show it CSS-scaled up until they pass it: from k 2 to 1 by x0.95, three builds, never
+// scaled by more than 1.3
+fresh(); T("decor_out_ahead", () => { _wlg.k = 2; wlgPaint(false); const d0 = vgDecorBuilds, fs = [];
+  while (_wlg.k > 1) { _wlg.k = Math.max(1, _wlg.k * 0.95); wlgPaint(true); fs.push(wlgView(BOX.w, BOX.h).r / _wlg.decV.r); }
+  const q = (x) => Math.round(x * 1000) / 1000; return [vgDecorBuilds - d0, q(Math.min(...fs)), q(Math.max(...fs)), fs.length, q(_wlg.decV.r)]; });
 T("errors", () => vgErrors.slice());
 """
 DRV5_SHOW = r"""
@@ -735,11 +782,20 @@ results.append(ok(G5("lod_rest_moving") == ["lo", "mid", "lo", "mid"],
                   % G5("lod_rest_moving")))
 results.append(ok(G5("lock_lo") == "lo", "slow moving frames (median over 25 ms) lock moving frames to 'lo', even at k 8 %s" % G5("lock_lo")))
 results.append(ok(G5("decor_once") == [0, 1], "30 moving frames build no decoration; one shade per page %s" % G5("decor_once")))
-results.append(ok(G5("pace_gap") == {"spin": [0, False], "slow": [True, 33.3, "lo"], "quick": [True, 0], "missed": [False, False, 6], "afterPause": [0]},
-                  "pacing: the spin's frames don't count; a frame 50 ms after the last counts 33.3 ms (the gap less a 60 Hz frame: "
-                  "work JS timing can't see), so eight of them lock moving frames to 'lo'; 16 ms apart they count their JS time "
-                  "(the fast rule may fire); 20 ms apart (60 Hz missed) at least 6 ms, never fast; after a pause, its JS time "
-                  "alone %s" % G5("pace_gap")))
+results.append(ok(G5("pace_gap") == {"spin": [0, False], "idle": [False, 8, 0, "lo"], "idle100": [False, 8, 0], "slowJs": [True, 30, "lo"],
+                                     "raster": [False, False, 20], "rasterSlow": [True, 30], "quick": [True, 5], "nextFirst": [10],
+                                     "reset": [1, 0], "whole": [False, 0, 8]},
+                  "pass 2 pacing, by what a moving frame costs (its paint to the first task after it, or to the next paint): the "
+                  "spin's frames don't count; cheap frames 50 or 100 ms apart (a slow, careful drag) count 0 and never lock 'lo'; "
+                  "30 ms paints lock it; 5 ms of JS and 15 after the paint (a software raster) count 20, never fast, and 5 + 25 "
+                  "lock; 4 + 1 at 60 Hz is fast; a paint that starts before the last one's timer ends it there; a pacing reset "
+                  "drops what was pending; a whole globe's slow frames never lock %s" % G5("pace_gap")))
+results.append(ok(G5("tween_pacing") == [False, False, ["lo"], "mid"],
+                  "pass 2 (browser review): ＋ ＋ － － where a 'lo' frame costs 14 ms (5 of JS): never fast, so no zoom-out frame "
+                  "is 'mid' and the lock never latches; a k 8 moving frame then draws 'mid' %s" % G5("tween_pacing")))
+results.append(ok(G5("decor_out_ahead") == [3, 1, 1.3, 14, 206.4],
+                  "pass 2 (G2): a zoom-out's moving frames (k 2 to 1 by x0.95: 14) build the decoration 3 times, each for a "
+                  "globe 1.3 times smaller (not under the whole globe's), shown scaled up by 1 to 1.3 %s" % G5("decor_out_ahead")))
 results.append(ok(G5("settle") == ["lo", 150, "mid"], "a moving frame at k 1.6 draws 'lo'; the rest redraw 150 ms later draws 'mid' %s" % G5("settle")))
 gn = G5("gesture_no_project")
 gnum = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", gn[1])] if isinstance(gn, list) and len(gn) == 2 and isinstance(gn[1], str) else []
@@ -793,6 +849,23 @@ results.append(ok(dn.get("dpr2") == [1368, 960, "globe"] and dn.get("move2") == 
 results.append(ok(dn.get("fsMove") == [1920, 1200, "globe"] and dn.get("fsRest") == [2560, 1600, "globe"] and dn.get("fsSmall") == [1280, 800, "globe"],
                   "full screen: a moving frame over 2 MP at 1.5x, sharp at rest; under 2 MP at the screen's density %s"
                   % {k: dn.get(k) for k in ("fsMove", "fsRest", "fsSmall")}))
+fl = G5("fs_low_canvas") or {}
+results.append(ok(re.search(r"^\.wlgstack > \.wlgoff \{ visibility: hidden; \}$", CSS, re.M) is not None,
+                  "styles.css hides the map canvas not in use (.wlgoff: full screen's other one)"))
+results.append(ok(fl.get("first") == ["back map low shade front", True, [1920, 1200], ["wlgmap wlgoff", "wlgmap"]]
+                  and fl.get("left") == ["back map shade front", None, False, 0, True, 2560, ["wlgmap", None]]
+                  and fl.get("inline") == ["back map shade front", True, 2560, False]
+                  and fl.get("rest0") == ["back map shade front", True, 2560, ["wlgmap", None], True]
+                  and fl.get("warm") == ["back map low shade front", [1920, 1200], ["wlgmap", "wlgmap wlgoff"], True, False, True]
+                  and fl.get("move") == [True, True, [2560, 1920, 1200], True, "true", ["wlgmap wlgoff", "wlgmap"]]
+                  and fl.get("rest") == [True, 2560, True, 1920, ["wlgmap", "wlgmap wlgoff"], False]
+                  and isinstance(fl.get("mem"), (int, float)) and fl["mem"] <= 3
+                  and fl.get("again") == [True, True, 1920, 2560, "back map low shade front"]
+                  and fl.get("late") == [True, None, "back map shade front", ["wlgmap", None]],
+                  "full screen over 2 MP: moving frames draw on a second map canvas (1.5x, under the light, the rest one hidden "
+                  "and untouched), made by a rest frame's own later task (or the first moving frame, if that comes first), the rest "
+                  "frame on the first (the moving one hidden, kept: the next gesture makes and resizes nothing); G10 with both <= 3; "
+                  "leaving full screen drops it, and a making still pending makes none %s" % fl))
 results.append(ok(dn.get("hidden") == [0, True] and dn.get("gone") == 0,
                   "no paint while the box has no width (Map view, a hidden tab) or is out of the page %s" % {k: dn.get(k) for k in ("hidden", "gone")}))
 results.append(ok(G5("errors") == [], "no timer or frame callback threw %s" % G5("errors")))
@@ -978,6 +1051,10 @@ T("zoom_stops_spin", () => { fresh6(); _wlg.spin = true; wlgZoomBy(1.25, 342, 24
 T("k_round_trip", () => { fresh6(); const out = [];
   for (const [a, b] of [[1.6, 1 / 1.6], [1.25, 0.8], [1.1618, 1 / 1.1618]]) { wlgZoomBy(a, 300, 200, false); wlgZoomBy(b, 300, 200, false); out.push([_wlg.k, host.classList.contains("wlgzoom")]); }
   wlgZoomBy(1.6, 342, 240, true); finishTween(); wlgZoomBy(1 / 1.6, 342, 240, true); finishTween(); out.push([_wlg.k, host.classList.contains("wlgzoom")]); return out; });
+// B1 fixer pass 2: ＋'s tween eases out (cubic, 1 - (1 - t)^3) in log k: a quarter and half of the way through (130 and
+// 260 of 520 ms), k is 1.6^(1 - 0.75^3) and 1.6^(1 - 0.5^3)
+T("ease", () => { fresh6(); vgRunTimers(300); wlgZoomBy(1.6, 342, 240, true); vgFrames(1, 130); const a = _wlg.k; vgFrames(1, 130); const b = _wlg.k; finishTween();
+  return [a, b, _wlg.k]; });
 T("errors6", () => vgErrors.slice());
 """
 DRV6_MID = r"""
@@ -1070,6 +1147,11 @@ results.append(ok(G6("snap_switch") == [[2, False, ""], [True, 1.25, "", 1]],
                   "a Map/Globe switch mid tween lands it on its target, mid gesture clears the transform %s" % G6("snap_switch")))
 results.append(ok(G6("zoom_stops_spin") == [False, False, False], "any zoom (wheel, ＋, a flight) stops the spin for good %s" % G6("zoom_stops_spin")))
 results.append(ok(G6("k_round_trip") == [[1, False]] * 4, "in and back out lands on k 1 exactly (a hair over is 1), the touch class off %s" % G6("k_round_trip")))
+ea = G6("ease")
+results.append(ok(isinstance(ea, list) and len(ea) == 3 and all(isinstance(x, (int, float)) for x in ea)
+                  and abs(ea[0] - 1.6 ** (1 - 0.75 ** 3)) <= 1e-6 and abs(ea[1] - 1.6 ** (1 - 0.5 ** 3)) <= 1e-6 and abs(ea[2] - 1.6) <= 1e-9,
+                  "pass 2: ＋'s tween eases out (cubic) in log k: k 1.6^(1 - 0.75^3) a quarter of the way, 1.6^(1 - 0.5^3) half "
+                  "way, 1.6 at the end %s" % ea))
 results.append(ok(G6("errors6") == [], "no timer or frame callback threw %s" % G6("errors6")))
 J6m = jsc_json("{" + PRE5 + HELP5 + DRV6_MID + "}", SUBS5)
 results.append(ok(J6m.get("mid_once") == "2|true",
@@ -1274,6 +1356,20 @@ T("spin_costly", () => { const run = (cost) => { fresh7(); _wlg.spin = true; _wl
     try { wlgSpinGo(); while (vgClock.t - t0 < 2000) vgFrames(1, 16); } finally { wlgPaint = real; }
     return { paints, dLon: r6(tgWrap(_wlg.ctr.lon - lon0)), cost: r6(_wlg.spinCost), ms: r6(vgClock.t - t0) }; };
   return [run(40), run(5)]; });
+// B1 fixer pass 2 (browser review): a finger whose first 8 px went sideways owns the gesture however it curves later:
+// its touchmoves are prevented once it turned the globe (the page, pan-y, would otherwise judge the direction at its
+// own 15 px slop and scroll too); so are a pinch's; a vertical start's are not, nor any that can't be cancelled (a
+// scroll begun), nor any after the gesture; the listener is on the box, non-passive, once
+T("touchmove_guard", () => { const out = {}, tm = (c = true) => vgFire(_wlg.box, "touchmove", { cancelable: c }).defaultPrevented;
+  out.listener = vgListeners(_wlg.box, "touchmove").map((l) => [l.fn === wlgTouchMove, l.passive, l.capture]);
+  fresh7(); let c0 = { ..._wlg.ctr }; down("touch", 5, 300, 200); move("touch", 5, 303, 200); out.before = tm();
+  move("touch", 5, 309, 202); out.turned = [_wlg.lock, tm(), tm(false)]; move("touch", 5, 311, 212); move("touch", 5, 312, 280); vgFrames(1, 16);
+  out.curve = [tm(), turned(c0).dLat > 0, turned(c0).dLon < 0]; up("touch", 5, 312, 280); out.after = tm();
+  fresh7(); down("touch", 5, 300, 200); move("touch", 5, 301, 209); out.page = [_wlg.lock, tm()]; move("touch", 5, 302, 260); out.pageLater = tm(); up("touch", 5, 302, 260, true);
+  fresh7(); down("touch", 1, 150, 150); down("touch", 2, 250, 150); move("touch", 1, 140, 150); move("touch", 2, 260, 150); vgFrames(1, 16);
+  out.pinch = tm(); up("touch", 1, 140, 150); up("touch", 2, 260, 150);
+  fresh7(); down("mouse", 1, 300, 200); move("mouse", 1, 320, 200); out.mouse = tm(); up("mouse", 1, 320, 200);
+  return out; });
 T("errors7", () => vgErrors.slice());
 """
 DRV7_TW = r"""
@@ -1369,6 +1465,13 @@ results.append(ok(rmp == [True, "", 960, True, "", False],
                   "a resize mid pinch: the gesture's transform goes, sharp at the new size (960 px wide at 2x), the pinch goes "
                   "on and ends clean %s" % rmp))
 results.append(ok(GV("errors7") == [], "no timer or frame callback threw %s" % GV("errors7")))
+tg = GV("touchmove_guard")
+results.append(ok(tg == {"listener": [[True, False, False]], "before": False, "turned": ["turn", True, False], "curve": [True, True, True],
+                         "after": False, "page": ["page", False], "pageLater": False, "pinch": True, "mouse": False},
+                  "pass 2 (browser review): a finger that started sideways keeps the gesture as it curves down (its touchmoves "
+                  "prevented once it turned the globe: the page never scrolls it too; the globe follows both ways); a pinch's "
+                  "too; never a vertical start's, an uncancellable one's, a mouse's or after the gesture; the box's touchmove "
+                  "listener is non-passive %s" % tg))
 dl45 = GV("drag_lat45")
 results.append(ok(isinstance(dl45, list) and len(dl45) == 3 and abs(dl45[0] - 20) <= 0.5 and dl45[1] == 45
                   and abs(dl45[2] + 20 / (150 * 0.2) * 180 / math.pi) <= 1e-5,

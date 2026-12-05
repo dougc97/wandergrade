@@ -37,7 +37,9 @@
 //                  down (moving frames, the picture changing each step); let go, one sharp frame.
 //   touch_scroll   (B1 Task 7, Doug's Q1; touch at both widths) at k 1 on the page (host touch-action pan-y) a
 //                  vertical swipe that starts on the globe scrolls the page and turns nothing; one that starts
-//                  sideways turns it, then its up tilts it, the page staying; in full screen (touch-action none) a
+//                  sideways turns it, then its up tilts it, the page staying; one whose first 9 px go sideways and
+//                  then turn hard up (before the browser's own 15 px slop) stays the globe's, the page never scrolling
+//                  (B1 pass 2: its touchmoves are prevented once it turned); in full screen (touch-action none) a
 //                  vertical swipe tilts it.
 //   touch_zoomed_turn (B1 Task 7; touch) at k 2 (.wlgzoom, touch-action none) a vertical swipe turns it (-80/r),
 //                  the page stays.
@@ -424,10 +426,10 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
         rect: r && { l: r.left, t: r.top, w: r.width, h: r.height, cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2) } }; })()`;
     // B1: what is on screen is four canvases (halo, map, the light, limb/gloss/rim): every canvas of the box drawn in DOM
     // order, at its place on screen, with its CSS mix-blend-mode (the light's multiply), into one offscreen canvas at the
-    // map canvas's density
+    // map canvas's density (a hidden one skipped: full screen's other map canvas, wlgMapCv)
     const COMP = `const __comp = () => { const b = _wlg.box, br = b.getBoundingClientRect(), s = _wlg.cv.width / b.clientWidth;
       const c = document.createElement('canvas'); c.width = _wlg.cv.width; c.height = _wlg.cv.height; const g = c.getContext('2d');
-      for (const k of b.querySelectorAll('canvas')) { const q = k.getBoundingClientRect(); if (!q.width || !k.width) continue;
+      for (const k of b.querySelectorAll('canvas')) { const q = k.getBoundingClientRect(); if (!q.width || !k.width || getComputedStyle(k).visibility === 'hidden') continue;
         g.globalCompositeOperation = getComputedStyle(k).mixBlendMode === 'multiply' ? 'multiply' : 'source-over';
         g.drawImage(k, (q.left - br.left) * s, (q.top - br.top) * s, q.width * s, q.height * s); }
       g.globalCompositeOperation = 'source-over'; return { c, g, s }; };`;
@@ -644,6 +646,14 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
       const h1 = await evaluate(gst);
       ok(wrapLon(h1.ctr.lon - h0.ctr.lon) > 1 && h1.ctr.lat < h0.ctr.lat - 1 && Math.abs(h1.y - h0.y) <= 1 && !h1.drag,
          `a swipe that starts sideways turns it, then its up tilts it (lon ${h0.ctr.lon} -> ${h1.ctr.lon}, lat ${h0.ctr.lat} -> ${h1.ctr.lat}); the page stays (${h0.y} -> ${h1.y})`);
+      // the hook (browser review B1-1 pass 2): 9 px sideways, then hard up before the browser's 15 px slop
+      await mapInView();
+      const k0 = await evaluate(gst), kp = [[k0.rect.cx, k0.rect.cy]];
+      for (const [dx, dy] of [[3, 0], [6, 1], [9, 2], [11, 12], [12, 24], [13, 40], [14, 60], [15, 80]]) kp.push([k0.rect.cx + dx, k0.rect.cy - dy]);
+      await swipe(kp);
+      const k1 = await evaluate(gst);
+      ok(Math.abs(k1.y - k0.y) <= 1 && wrapLon(k1.ctr.lon - k0.ctr.lon) < -0.5 && k1.ctr.lat < k0.ctr.lat - 1 && !k1.drag,
+         `a swipe whose first 9 px go sideways and then turn hard up stays the globe's: it turns (lon ${k0.ctr.lon} -> ${k1.ctr.lon}) and tilts (lat ${k0.ctr.lat} -> ${k1.ctr.lat}); the page never scrolls (${k0.y} -> ${k1.y})`);
       // full screen: the globe's, any way
       await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
       await sleep(700);

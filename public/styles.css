@@ -2309,7 +2309,8 @@ html[data-wlv="globe"] .mapfs #visitedMap { height: auto; }
 html[data-wlv="globe"] #visitedMap > svg { display: none; }
 /* The globe (app.js wlgShow) over the whole box, Globe view only; ⌂/⛶ and the
    switch (z-index 5) sit above it. Its stack holds four canvases: the halo,
-   the map (the whole box), the light (multiplied over the map by the
+   the map (the whole box; full screen adds a second for moving frames, one
+   of the two hidden), the light (multiplied over the map by the
    compositor; isolated, so it never darkens the page) and the
    limb/gloss/rim, all but the map at the rects app.js gives them inline; a
    zoom gesture scales the stack by a CSS transform about its top left
@@ -2321,6 +2322,7 @@ html[data-wlv="globe"] .wlglobe { display: block; }
 .wlgstack { position: absolute; inset: 0; transform-origin: 0 0; isolation: isolate; }
 .wlgstack > canvas { position: absolute; display: block; }
 .wlgstack > .wlgmap { inset: 0; width: 100%; height: 100%; }
+.wlgstack > .wlgoff { visibility: hidden; }
 .wlgstack > .wlgshade { mix-blend-mode: multiply; }
 @media (min-width: 900px) {
   .vrow { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 18px; align-items: start; }
