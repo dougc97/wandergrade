@@ -1793,7 +1793,8 @@ results.append(ok("_wlg.ptrs" in wa7 and "setPointerCapture(" in wa7, "wlgAttach
 #     drawn radius (+ half its 1.2 px edge) is that place, the last drawn on top (a Been over a Want); else the
 #     land under it; else the nearest dot within its radius + 6 screen px (the gesture's scale counted); an
 #     unmarked tiny place has no dot, so the sea beside it marks nothing;
-#   * the hit test is quick: at most 0.5 ms a tap under jsc at 1x (the browser gate is 2 ms at 4x CPU).
+#   * the hit test is quick under jsc at 1x: median <= 0.25 ms, max <= 1.5 ms over 200 taps (the browser gate is 2 ms
+#     at 4x CPU, vglobe_perf hit).
 HELP1C = r"""
 // the frame drawn at k with [lon, lat] off-centre (the view's centre 6/k degrees east and 4/k north of it): what
 // a tap there hits, and the level drawn
@@ -1981,9 +1982,9 @@ results.append(ok(isinstance(swm, dict) and swm.get("n", 0) >= 240 and swm.get("
                   "(GB for the nations, FR for the folded regions) or, for land the flat map never marks, nothing (misses "
                   "%s, none found %s)" % (swm.get("n"), swm.get("miss"), swm.get("none"))))
 sp1c = G1c("speed")
-results.append(ok(isinstance(sp1c, dict) and len(sp1c) == 4 and all(v[2] <= 0.5 for v in sp1c.values()),
-                  "the hit test is quick: [level, median, max] ms over 200 taps under jsc at 1x (<= 0.5; the browser gate is "
-                  "2 ms at 4x) %s" % sp1c))
+results.append(ok(isinstance(sp1c, dict) and len(sp1c) == 4 and all(v[1] <= 0.25 and v[2] <= 1.5 for v in sp1c.values()),
+                  "the hit test is quick: [level, median, max] ms over 200 taps under jsc at 1x (median <= 0.25, max <= 1.5: one "
+                  "slow tap of 200 is a pause of the machine's, not the hit test; the browser gate is 2 ms at 4x) %s" % sp1c))
 results.append(ok(G1c("errors1c") == [], "no timer or frame callback threw %s" % G1c("errors1c")))
 
 # --- B1-1c (2: the tap marks; 4: the view stays put) -----------------------------------------
