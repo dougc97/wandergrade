@@ -8346,15 +8346,64 @@ function vgSeen(view) {
   const vis = Math.asin(Math.min(1, far / view.r)), c = vgVec([view.lon, view.lat]);
   return (k) => { const t = vis + k.a; return t >= Math.PI || c[0] * k.v[0] + c[1] * k.v[1] + c[2] * k.v[2] > Math.cos(t); };
 }
-// the unit's Feature, a Feature of only its polygons that can show, or null
-function vgCull(u, seen) {
-  let n = 0;
-  for (const k of u.caps) if (seen(k)) n++;
-  if (!n) return null;
-  if (n === u.caps.length) return u.geo;
-  const polys = vgPolys(u.geo.geometry), keep = [];
-  for (let i = 0; i < polys.length; i++) if (seen(u.caps[i])) keep.push(polys[i]);
-  return { type: "Feature", id: u.code, properties: null, geometry: { type: "MultiPolygon", coordinates: keep } };
+// Recon D's fast path. A polygon wholly on the near side (its cap inside the
+// hemisphere: no clipping at the horizon) is projected directly from its
+// vertices' unit vectors, kept per layer, by the view's rotation (no trig a
+// vertex) into planar rings reused frame to frame, and drawn by d3's
+// identity geoPath; only polygons crossing the horizon go through the
+// clipping projection. d3 resamples none of these short Natural Earth edges
+// (test_vglobe: the same paths at precision 0.71 and 1), so the drawing is
+// d3's. At k 1 280 of 290 visible 'lo' polygons take it: a 4x-CPU frame's JS
+// fell from 20 ms to about 8.
+const _vgFast = new WeakMap();
+function vgFastOf(layer) {
+  let f = _vgFast.get(layer);
+  if (!f) {
+    f = new Map();
+    for (const u of layer.units.values()) {
+      f.set(u.code, vgPolys(u.geo.geometry).map((poly) => {
+        const rings = poly.map((ring) => {
+          const v = new Float64Array(ring.length * 3), xy = [];
+          ring.forEach((p, i) => { const q = vgVec(p); v[3 * i] = q[0]; v[3 * i + 1] = q[1]; v[3 * i + 2] = q[2]; xy.push([0, 0]); });
+          return { v, xy };
+        });
+        return { rings, coords: rings.map((r) => r.xy) };
+      }));
+    }
+    _vgFast.set(layer, f);
+  }
+  return f;
+}
+// A unit as the frame draws it: [] (culled: no cap can show), or up to two
+// items {flat, f}: its near-side polygons as one planar Feature (flat: the
+// identity path) and the rest that can show as one spherical Feature (d3's
+// clipping path; the unit's own Feature when that is all of it). id = code.
+function vgSplit(u, seen, fast, rot) {
+  const fp = fast.get(u.code), c = rot.c;
+  let flat = null, sph = null;
+  for (let i = 0; i < u.caps.length; i++) {
+    const k = u.caps[i];
+    if (!seen(k)) continue;
+    if (k.a < Math.PI / 2 && c[0] * k.v[0] + c[1] * k.v[1] + c[2] * k.v[2] > Math.sin(k.a) + 1e-9) {
+      for (const r of fp[i].rings) {
+        const v = r.v, xy = r.xy;
+        for (let j = 0, o = 0; j < xy.length; j++, o += 3) {
+          const p = xy[j];
+          p[0] = rot.cx + rot.r * (rot.ex * v[o] + rot.ey * v[o + 1]);
+          p[1] = rot.cy - rot.r * (rot.nx * v[o] + rot.ny * v[o + 1] + rot.nz * v[o + 2]);
+        }
+      }
+      (flat || (flat = [])).push(fp[i].coords);
+    } else (sph || (sph = [])).push(i);
+  }
+  const out = [];
+  if (flat) out.push({ flat: true, f: { type: "Feature", id: u.code, properties: null, geometry: { type: "MultiPolygon", coordinates: flat } } });
+  if (sph) {
+    const polys = vgPolys(u.geo.geometry);
+    out.push({ flat: false, f: sph.length === polys.length ? u.geo
+      : { type: "Feature", id: u.code, properties: null, geometry: { type: "MultiPolygon", coordinates: sph.map((i) => polys[i]) } } });
+  }
+  return out;
 }
 // The map layer of one globe into ctx (CSS px scaled by opts.scale, by
 // default the canvas's width over view.w); the caller clears and draws the
@@ -8367,31 +8416,43 @@ function vgCull(u, seen) {
 // degree graticule. Borders: none when r < 60 or opts.borders "none", else
 // clamp(r/350, 0.3, 0.6) CSS px of a 10% darkening (never black). Units
 // whose every cap is outside the view are skipped (culled); a unit partly
-// in view draws only its polygons that can show. opts: {colors (Map code ->
+// in view draws only its polygons that can show, those wholly on the near
+// side by the fast path (vgSplit). opts: {colors (Map code ->
 // [r, g, b], vgColorsFor's), highlight (Set), hlLine, borders: "auto" |
 // "none", graticule (true), water (true), shade: "draw" | "none" (the
-// surface shades with a multiply canvas of its own), scale}. Returns
-// {drawn, culled} (units).
+// surface shades with a multiply canvas of its own), scale, precision (d3's
+// resampling, CSS px: a moving frame's coarser 1 against the default 0.71
+// took 4 ms off a 4x-CPU frame)}. Thin lines (borders, rivers, graticule)
+// join bevelled: round joins on thousands of short segments cost 3-7 ms of
+// raster a frame for nothing visible at 1 px. Returns {drawn, culled} (units),
+// fast: true when the fast path drew any polygon.
 function vgPaintMap(ctx, view, layer, opts) {
   opts = opts || {};
   const W = view.w || view.cx * 2, H = view.h || view.cy * 2, cx = view.cx, cy = view.cy, R = view.r, TAU = Math.PI * 2;
-  const s = opts.scale || ctx.canvas.width / W, path = window.d3g.geoPath(vgProjection(view), ctx), seen = vgSeen(view);
+  const proj = vgProjection(view);
+  if (opts.precision) proj.precision(opts.precision);
+  const s = opts.scale || ctx.canvas.width / W, path = window.d3g.geoPath(proj, ctx), seen = vgSeen(view);
+  const flatPath = window.d3g.geoPath(null, ctx), fast = vgFastOf(layer);
+  const l0 = view.lon * G_RAD, f0 = view.lat * G_RAD, sl = Math.sin(l0), cl = Math.cos(l0), sf = Math.sin(f0), cf = Math.cos(f0);
+  const rot = { c: vgVec([view.lon, view.lat]), cx, cy, r: R, ex: -sl, ey: cl, nx: -sf * cl, ny: -sf * sl, nz: cf };
   const cols = opts.colors, hl = opts.highlight ? vgCodesFor(layer, opts.highlight) : null;
   const land = [], byCol = new Map(), hlGeo = [];
-  let drawn = 0, culled = 0;
+  let drawn = 0, culled = 0, flats = 0;
   for (const u of layer.units.values()) {
-    const g = vgCull(u, seen);
-    if (!g) { culled++; continue; }
+    const g = vgSplit(u, seen, fast, rot);
+    if (!g.length) { culled++; continue; }
     drawn++;
-    land.push(g);
-    if (hl && hl.has(u.code)) { hlGeo.push(g); continue; }
+    if (g[0].flat) flats++;
+    land.push(...g);
+    if (hl && hl.has(u.code)) { hlGeo.push(...g); continue; }
     const c = cols && cols.get(u.code);
     if (!c) continue;
     const k = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
     const list = byCol.get(k);
-    if (list) list.push(g); else byCol.set(k, [g]);
+    if (list) list.push(...g); else byCol.set(k, g.slice());
   }
-  const fill = (style, geos) => { ctx.fillStyle = style; ctx.beginPath(); for (const g of geos) path(g); ctx.fill(); };
+  const draw = (g) => (g.flat ? flatPath : path)(g.f);
+  const fill = (style, geos) => { ctx.fillStyle = style; ctx.beginPath(); for (const g of geos) draw(g); ctx.fill(); };
   ctx.save();
   ctx.setTransform(s, 0, 0, s, 0, 0);
   ctx.fillStyle = VG_OCEAN;
@@ -8406,14 +8467,14 @@ function vgPaintMap(ctx, view, layer, opts) {
       if (lakes.length) fill(VG_OCEAN, lakes);
     }
     if (layer.rivers && layer.rivers.features.length) {
-      ctx.strokeStyle = VG_OCEAN; ctx.lineWidth = 1; ctx.lineJoin = "round";
+      ctx.strokeStyle = VG_OCEAN; ctx.lineWidth = 1; ctx.lineJoin = "bevel";
       ctx.beginPath(); path(layer.rivers); ctx.stroke();
     }
   }
   if (opts.borders !== "none" && R >= 60) {
     const all = layer.mesh.coordinates, lines = all.filter((ln, i) => seen(aux.lines[i]));
     if (lines.length) {
-      ctx.strokeStyle = VG_BORDER; ctx.lineWidth = Math.min(0.6, Math.max(0.3, R / 350)); ctx.lineJoin = "round";
+      ctx.strokeStyle = VG_BORDER; ctx.lineWidth = Math.min(0.6, Math.max(0.3, R / 350)); ctx.lineJoin = "bevel";
       ctx.beginPath(); path(lines.length === all.length ? layer.mesh : { type: "MultiLineString", coordinates: lines }); ctx.stroke();
     }
   }
@@ -8426,19 +8487,19 @@ function vgPaintMap(ctx, view, layer, opts) {
     const lw = opts.hlLine || 1;
     ctx.save();
     ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.clip();
-    ctx.beginPath(); ctx.rect(-2, -2, W + 4, H + 4); for (const g of hlGeo) path(g); ctx.clip("evenodd");
-    ctx.beginPath(); for (const g of hlGeo) path(g);
+    ctx.beginPath(); ctx.rect(-2, -2, W + 4, H + 4); for (const g of hlGeo) draw(g); ctx.clip("evenodd");
+    ctx.beginPath(); for (const g of hlGeo) draw(g);
     ctx.lineJoin = "round";
     ctx.strokeStyle = "rgba(255,255,255,.45)"; ctx.lineWidth = 4 * lw; ctx.stroke();
     ctx.strokeStyle = "#fff"; ctx.lineWidth = 2 * lw; ctx.stroke();
     ctx.restore();
   }
   if (opts.graticule !== false) {
-    ctx.strokeStyle = VG_GRAT_C; ctx.lineWidth = 1;
+    ctx.strokeStyle = VG_GRAT_C; ctx.lineWidth = 1; ctx.lineJoin = "bevel";
     ctx.beginPath(); path(vgGrat()); ctx.stroke();
   }
   ctx.restore();
-  return { drawn, culled };
+  return flats ? { drawn, culled, fast: true } : { drawn, culled };
 }
 // Places too small to see, drawn after the front decoration (or last on a
 // map canvas). "zoom" (the zoomable Wander List): a coloured unit whose
@@ -8623,6 +8684,13 @@ function vgPace(ad, ms, level) {
   if (ad.ms.length === 8 && med(ad.ms) > 25) ad.lockLo = true;
   if (ad.loMs.length === 8 && med(ad.loMs) < 6) ad.fast = true;
 }
+// The interactive globes' timing and density: the sharp frame at rest comes
+// VG_SETTLE_MS after the last moving one; canvases hold at most VG_DPR_MAX
+// device px per CSS px (vector cost barely grows with it); a zoom gesture
+// re-projects at most once per VG_REPROJECT_MS, CSS-scaling in between.
+const VG_SETTLE_MS = 150, VG_DPR_MAX = 3, VG_REPROJECT_MS = 200;
+// d3's resampling for moving frames (CSS px; vgPaintMap's precision)
+const VG_MOVE_PRECISION = 1;
 
 // Everything that depends only on the size and the centre's latitude, per
 // device pixel on the disc: where it lands in the mask (a column offset from
@@ -8637,9 +8705,10 @@ function vgPace(ad, ms, level) {
 // never among the three kept at rest: a drag that tilts needs a new one most
 // frames, and as rest entries that was 2-5 MB of fresh arrays a frame,
 // pushing the frames at rest out. Once the list is full, the oldest one's
-// arrays are rebuilt in place (while big enough). Three, not one: a drag's
-// latitude is drawn in steps (WLG_DRAG_LAT_Q), and a hand wavering up and
-// down over a step comes back to a table just made. Each list keeps to its
+// arrays are rebuilt in place (while big enough). Three, not one: a hand
+// wavering up and down over a tilt comes back to a table just made (round
+// 23's Wander List drag drew its latitude in steps; the Trip globe's drag
+// still uses these until B1 Task 16). Each list keeps to its
 // bytes too (G_GEO_REST_B, G_GEO_MOVING_B; the newest always kept): three
 // rest tables of a 1368x960 Wander List globe were 33 MB. Same values
 // either way: a moving frame draws exactly what the rest path would for
@@ -15659,83 +15728,56 @@ function toggleMapMark(iso) {
 // contents on every render, so the switch and the globe are put back after
 // each one (wlgAttach).
 //
-// The globe (wlgShow): your marks on round 16's small globe (globeDraw with
-// per-country colours, wlgMarks), in a box over the hidden flat map. Its own
-// state, the Trip globe's lifecycle copied, never shared with it. A drag turns
-// it, the place grabbed following the pointer sideways and up/down as it
-// moves (globeTurn, round 23; on touch the drag starts only sideways, then
-// its up/down tilts it too, so far-south or far-north marks can be reached on
-// a phone), and a vertical swipe scrolls the page (the host is touch-action:
+// The globe (wlgShow): your marks on a vector globe (B1: the small-globes
+// section's vgPaintMap, the Natural Earth 'mid' layer once zoomed in), in a
+// box over the hidden flat map. Its own state, never shared with the Trip
+// globe. Four canvases in one stack: back (the halo), the map, the light
+// (the page's shade canvas, CSS multiply), front (limb, gloss, rim; vgDecor,
+// built at rest only). A drag turns it, the place
+// grabbed following the pointer sideways and up/down as it moves (globeTurn,
+// round 23; on touch the drag starts only sideways, then its up/down tilts it
+// too), and a vertical swipe scrolls the page (the host is touch-action:
 // pan-y pinch-zoom in Globe view, which beats attachMapZoom's inline none;
-// styles.css). It's drawn at WLG_MOVE_SCALE while it moves (a step lower
-// while tilting frames run slow: WLG_DRAG_MS) and sharp after (WLG_SHARP_PX at
-// most: a full-screen globe on a big 2x screen). Untouched, it spins slowly
-// (a turn a minute) until the first drag; never under reducedMotion(), and it
-// pauses offscreen, in a hidden tab and in Map view. ⌂ re-centres it on your
-// Been countries; ⛶ takes the whole map (the globe re-sizes with it). Its
-// presses, wheels and pinches never reach the flat map's zoom; no tap marks a
-// country and nothing has a hover title.
-// Move scale and spin, Task 0's rules on the colours path the globe draws
-// (globe_perf.mjs GP_MODE=colors, 4x CPU, 2026-11-30): a 726x480 frame takes
-// p90 51.8 ms at 2x and 26.5 at 1.5x (the largest scale under 33 ms); a
-// 360x360 one 29.5 ms at 2x, over the 29 ms that is half the time between two
-// spin steps. So 1.5x while it moves, the spin too, sharpened whenever it
-// pauses or stops.
-const WLG_MOVE_SCALE = 1.5, WLG_SPIN_SHARP = false;
+// styles.css). k zooms it (1: the whole globe). Each frame picks its level
+// of detail (vgLevel: 'mid' at rest from D 10, 'lo' while moving unless
+// zoomed far in), and the sharp frame at rest follows VG_SETTLE_MS after the
+// last moving one. Untouched, it spins slowly (a turn a minute) until the
+// first drag; never under reducedMotion(), and it pauses offscreen, in a
+// hidden tab and in Map view. ⌂ re-centres it on your Been countries; ⛶
+// takes the whole map (the globe re-sizes with it). Its presses, wheels and
+// pinches never reach the flat map's zoom; no tap marks a country and
+// nothing has a hover title.
+// Zoom: k from 1 to the 2D map's 8x.
+const WLG_K_MAX = 8;
 const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;   // one repaint per mask column turned
-// A frame at rest: the screen's density (capped at 2), but at most this many
-// device px (the 726x480 box at 2x, Task 0's measured frame): full screen at
-// 1280, 1248x832 at 2x, was 4.2M, one 271 ms paint at 4x CPU on opening it
-// and on each ⌂ and drag release there. Never under 1 (a bigger box is on a
-// desktop screen).
-const WLG_SHARP_PX = 1.4e6;
-// A drag that tilts the globe rebuilds its per-pixel geometry (globeGeo: an
-// asin and an atan2 a disc pixel; a sideways turn is only a column shift).
-// Measured 2026-12-01 (headless Chrome on Apple silicon, software
-// compositing, 34 marks, a whole moving paint, its visible canvas the
-// drawing's own size): a tilting frame takes 6 ms in the 360px phone box and
-// 11 in the 684x480 desktop one and in full screen up to 1888x1012 at 2x on
-// a normal CPU (main's turn-only frames, copied onto a box x dpr canvas: 5, 9,
-// 13 and 21), so a drag runs at 60 frames a second at every size; at 4x CPU
-// 24, 43 and 46 ms. So the move scale stands, and a slower device steps
-// itself down: two tilting frames in a row whose drawing takes over
-// WLG_DRAG_MS (one 60 Hz frame) take the next factor of WLG_DRAG_K (each about
-// 0.7x the pixels; never under half), eight in a row under 0.45x it take the
-// one before. At 4x CPU that repaints the desktop box 52 times a second and
-// full screen at 1920x1080@2 51 (main, turning only: 26 and 11); a phone
-// repaints as often as touch moves come (28 a second, as on main). The step
-// is kept for the next drag in a box of that size. The spin and frames at
-// rest never use it.
-const WLG_DRAG_MS = 16, WLG_DRAG_K = [1, 0.84, 0.71, 0.59, 0.5];
-// A drag's frames draw its tilt in steps of this many degrees (at most 0.95px
-// off the exact one at the full-screen r of 435, 0.45px at 206; the frame at
-// rest after it is exact): a hand going sideways wavers up and down a pixel
-// or two, and every new tilt rebuilds the geometry (globeGeo, whose three
-// moving tables then cover a step either side). The first round 23 build
-// ran a near-sideways drag in full screen at 1920x1080@2 at 41 frames a
-// second (main 48); with these steps and the drag's smaller visible canvas, 60.
-const WLG_DRAG_LAT_Q = 0.25;
 // ui/btns: the switch and its two buttons; uiPtr: a press stopped before
 // attachMapZoom (the switch's, or one over nothing in Globe view), whose
-// release is stopped too. box/cv: the globe's box and canvas; ro/io/vis: its
-// observers and whether it's on screen. ctr: the view's centre {lon, lat};
-// startCtr: where it first opened (kept: marks added later never move it).
-// marks/marksSig: wlgMarks() as drawn; scale: device px per CSS px of the last
-// paint, sharp: a frame at rest's in that box (wlgSharp); base/baseKey: that
-// globe, kept. raf/spinT: the spin's next frame and
-// its clock; spin: false for good after the first drag; lastLon: the
-// longitude last painted. drag/dragRaf: a drag in progress. opened: the globe
-// has been drawn on screen this page view (its one globe_open count sent).
-// dragK: the WLG_DRAG_K step a drag draws at, learnt in a box of size dragKFor;
-// slow/fast: tilting frames in a row over / well under WLG_DRAG_MS; baseLat/
-// baseSc: the latitude and scale the kept base was drawn at.
-const _wlg = { ui: null, btns: null, uiPtr: null, box: null, cv: null, ro: null, io: null, vis: false, ctr: null,
-               startCtr: null, marks: null, marksSig: null, scale: 0, sharp: 0, base: null, baseKey: "", raf: 0, spinT: null,
-               spin: true, lastLon: null, drag: null, dragRaf: 0, opened: false,
-               dragK: 0, dragKFor: "", slow: 0, fast: 0, baseLat: null, baseSc: 0 };
+// release is stopped too. box: the globe's box; stack: its canvases (CSS-
+// transformed during a zoom gesture: gest, the scale s and the translate
+// tx/ty composed since the last projection, lastProj its time); cv: the map
+// canvas; back/front: the decoration canvases in the stack (vgDecor slot
+// "wlg"; decV: the view they were built for, and their rects); ro/io/vis:
+// its observers and whether it's on screen. ctr: the view's centre {lon,
+// lat}; startCtr: where it first opened (kept: marks added later never move
+// it); k: the zoom. marks/marksSig: wlgMarks() as drawn; lvl: the layer the
+// last frame drew ('lo' / 'mid', null before one is built); ad: the moving
+// frames' pacing (vgPace); settle: the pending rest redraw. raf/spinT: the
+// spin's next frame and its clock; spin: false for good after the first
+// drag; lastLon: the longitude last painted. drag/dragRaf: a drag in
+// progress. opened: the globe has been drawn on screen this page view (its
+// one globe_open count sent). midAsked: 'mid' asked for and not failed;
+// loWait: 'lo' asked for by wlgShow and not landed.
+// tw (a tween), ptrs (pointers down), lock (a touch's direction), lastTap:
+// the zoom and touch rounds' (Tasks 6-7).
+const _wlg = { ui: null, btns: null, uiPtr: null, box: null, stack: null, cv: null, back: null, front: null, decV: null,
+               ro: null, io: null, vis: false, ctr: null, startCtr: null, k: 1, marks: null, marksSig: null, lvl: null,
+               ad: { ms: [], loMs: [], lockLo: false, fast: false }, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, lastProj: null,
+               raf: 0, spinT: null, spin: true, lastLon: null, drag: null, dragRaf: 0, opened: false, midAsked: false, loWait: false,
+               tw: null, ptrs: new Map(), lock: null, lastTap: null };
 function wlView() { return document.documentElement.getAttribute("data-wlv") === "globe" ? "globe" : "map"; }
-const wlgDpr = () => Math.min(window.devicePixelRatio || 1, 2);
-function wlgSharp(w, h) { return Math.min(wlgDpr(), Math.max(1, Math.sqrt(WLG_SHARP_PX / (w * h)))); }
+const wlgDpr = () => Math.min(window.devicePixelRatio || 1, VG_DPR_MAX);
+// The Wander List's map is in full screen (openMapFullscreen).
+function wlgFs() { return !!mapFs && mapFs.host === $("visitedMap"); }
 // One anonymous daily count (server.py POST /api/count, fxtracker/usecount.py):
 // "globe_open" (the first time this page view shows the globe) or
 // "globe_image" (each globe share image made). The event's name and nothing
@@ -15816,86 +15858,189 @@ function wlgCentre(isos, from) {
 }
 function wlgView(w, h) {
   const c = _wlg.ctr || { lon: 0, lat: 20 };
-  return { lon: c.lon, lat: c.lat, r: 0.43 * Math.min(w, h), cx: w / 2, cy: h / 2, w, h };
+  return { lon: c.lon, lat: c.lat, r: 0.43 * Math.min(w, h) * _wlg.k, cx: w / 2, cy: h / 2, w, h };
 }
-// One frame: the globe at this density (moving: WLG_MOVE_SCALE, less in a
-// box over 480px, never over a frame at rest's, and during a drag times its
-// WLG_DRAG_K step; at rest wlgSharp: the screen's, capped at 2, and
-// WLG_SHARP_PX device px at most), the archipelago dots over it (wlgDots),
-// redrawn only when its size, density, view or marks change, then copied
-// onto the visible canvas at full size (box x dpr; during a drag the visible
-// canvas is the drawing's own size and the tilt drawn in WLG_DRAG_LAT_Q
-// steps). Nothing while the box has no width (Map view, a hidden tab) or is
-// out of the page.
+// One frame (moving: a drag, the spin, a zoom; else the sharp one at rest),
+// projected afresh at the current k and centre (a moving one with d3's
+// coarser VG_MOVE_PRECISION) and lit by the shade layer (wlgShadeAt): the
+// map canvas at box x the screen's density (VG_DPR_MAX at most; a moving
+// full-screen frame over 2 MP at 1.5x), the level vgLevel picks (D = r
+// pi/180 dpr) drawn from that layer if it's in, else 'lo' (inline, 'mid'
+// waits for the first zoom-in; full screen asks for it once its globe needs
+// it at rest), your marks through vgColorsFor (Doug's whole-UK rule at every
+// level), then the tiny marked places' dots last on the map canvas (they sit
+// under the front decoration: another full-box canvas would cost G10).
+// Before 'lo' is built: the decoration and the sea disc (data-drawn
+// "disc"). A moving frame is timed for the level's pacing (vgPace; below)
+// and sets the rest redraw VG_SETTLE_MS on; any frame drops a zoom
+// gesture's CSS transform (it draws the gesture's k).
+// Nothing while the box has no width (Map view, a hidden tab) or is out of
+// the page.
 function wlgPaint(moving) {
-  const box = _wlg.box, cv = _wlg.cv;
-  if (!box || !cv || !box.isConnected) return;
+  const box = _wlg.box, cv = _wlg.cv, stack = _wlg.stack;
+  if (!box || !cv || !stack || !box.isConnected) return;
   const w = box.clientWidth, h = box.clientHeight;
   if (!w || !h) return;
-  const view = wlgView(w, h), sharp = wlgSharp(w, h), drag = moving && !!_wlg.drag;
-  if (drag) view.lat = Math.round(view.lat / WLG_DRAG_LAT_Q) * WLG_DRAG_LAT_Q;
-  if (drag && _wlg.dragKFor !== w + "x" + h) { _wlg.dragKFor = w + "x" + h; _wlg.dragK = 0; _wlg.slow = _wlg.fast = 0; }
-  const sc = moving ? Math.min(WLG_MOVE_SCALE, WLG_MOVE_SCALE * 480 / Math.min(w, h), sharp) * (drag ? WLG_DRAG_K[_wlg.dragK] : 1) : sharp;
-  const bw = Math.round(w * sc), bh = Math.round(h * sc);
-  // the visible canvas: box x dpr, but during a drag only the drawing's own size (CSS stretches it to the box):
-  // copying each frame onto a 3776x2024 one (full screen at 1920x1080@2) took 17 of its 24 ms
-  const dpr = wlgDpr(), dw = drag ? bw : Math.round(w * dpr), dh = drag ? bh : Math.round(h * dpr);
-  if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; }
-  const key = [w, h, sc, view.lon, view.lat, view.r, _wlg.marksSig, globeMask() ? 1 : 0].join("|");
-  if (_wlg.baseKey !== key || !_wlg.base) {
-    const b = _wlg.base || (_wlg.base = document.createElement("canvas"));
-    if (b.width !== bw || b.height !== bh) { b.width = bw; b.height = bh; }
-    // a drag's frame whose geometry is rebuilt (a new tilt or scale) is timed for wlgPace
-    const tilt = drag && (view.lat !== _wlg.baseLat || sc !== _wlg.baseSc), t0 = tilt ? performance.now() : 0;
-    globeDraw(b, view, moving ? { colors: _wlg.marks || new Map(), moving: true } : { colors: _wlg.marks || new Map() });
-    wlgDots(b, view, _wlg.marks);
-    if (tilt) wlgPace(performance.now() - t0);
-    _wlg.baseKey = key; _wlg.baseLat = view.lat; _wlg.baseSc = sc;
-  }
+  const view = wlgView(w, h), fs = wlgFs(), dpr0 = wlgDpr(), whole = view.r <= Math.min(w, h) / 2;
+  const dpr = moving && fs && w * h * dpr0 * dpr0 > 2e6 ? Math.min(dpr0, 1.5) : dpr0;
+  if (fs && !vgLayerNow("mid") && vgLevel(vgD(view.r, dpr0), false, _wlg.ad, whole) === "mid") wlgWantMid();
+  const layer = vgLayerNow(vgLevel(vgD(view.r, dpr), moving, _wlg.ad, whole)) || vgLayerNow("lo");
+  const cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+  if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
   const x = cv.getContext("2d");
   if (!x) return;
+  const t0 = performance.now();
   x.setTransform(1, 0, 0, 1, 0, 0);
-  x.clearRect(0, 0, dw, dh);
-  x.drawImage(_wlg.base, 0, 0, dw, dh);
-  _wlg.scale = sc; _wlg.sharp = sharp;
+  x.clearRect(0, 0, cw, ch);
+  wlgDecor(view, moving, dpr0);
+  wlgShadeAt(view);
+  if (layer) {
+    const colors = vgColorsFor(layer, _wlg.marks || new Map()), o = { colors, shade: "none" };
+    if (moving) o.precision = VG_MOVE_PRECISION;
+    vgPaintMap(x, view, layer, o);
+    vgPaintTiny(x, view, layer, { tiny: "zoom", colors });
+  } else {
+    const s = cw / w;
+    x.setTransform(s, 0, 0, s, 0, 0);
+    x.fillStyle = VG_OCEAN;
+    x.beginPath(); x.arc(view.cx, view.cy, view.r, 0, Math.PI * 2); x.fill();
+    x.setTransform(1, 0, 0, 1, 0, 0);
+  }
+  const now = performance.now(), prev = _wlg.lastProj;
+  _wlg.lvl = layer ? layer.name : null;
   _wlg.lastLon = view.lon;
-  const was = globeMask() ? "globe" : "disc";
+  _wlg.lastProj = t0;
+  _wlg.gest = { s: 1, tx: 0, ty: 0 };
+  if (stack.style.transform) stack.style.transform = "";
+  clearTimeout(_wlg.settle);
+  _wlg.settle = 0;
+  if (moving) {
+    // The level's pacing (vgPace) takes a moving frame's own JS time; but
+    // one that follows the last frame within 100 ms and missed 60 Hz (a gap,
+    // start to start, over 18 ms) counts at least 6 ms, and that gap less
+    // one 60 Hz frame if longer: a software canvas rasterises on the main
+    // thread where JS timing can't see it (4x CPU, 'lo' at k 2.5: 5 ms of JS
+    // in 20-28 ms frames, so the "fast" rule sent moving frames to 'mid', 46
+    // ms). Only a device keeping up at 60 Hz can be "fast". The idle spin's
+    // frames (it paces itself) never count.
+    if (layer && !_wlg.spin) {
+      const gap = prev == null ? Infinity : t0 - prev, js = now - t0;
+      vgPace(_wlg.ad, gap <= 100 && gap > 18 ? Math.max(js, 6, gap - 1000 / 60) : js, layer.name);
+    }
+    _wlg.settle = setTimeout(wlgRest, VG_SETTLE_MS);
+  }
+  const was = layer ? "globe" : "disc";
   if (box.getAttribute("data-drawn") !== was) box.setAttribute("data-drawn", was);
   // the first globe on screen this page view (by the switch or the remembered
   // choice; a build behind another tab has no width and waits for its paint)
   if (!_wlg.opened) { _wlg.opened = true; wlCount("globe_open"); }
 }
-// A drag's tilting frame took ms to draw (WLG_DRAG_MS, WLG_DRAG_K): two in a
-// row over the budget step the drawing scale down, eight in a row under 0.45x
-// it (the step up costs about 1.4x: still within it) step it back up.
-function wlgPace(ms) {
-  if (ms > WLG_DRAG_MS) {
-    _wlg.fast = 0;
-    if (++_wlg.slow >= 2) { _wlg.slow = 0; _wlg.dragK = Math.min(WLG_DRAG_K.length - 1, _wlg.dragK + 1); }
-    return;
+// A CSS length in px, to 0.001 (no float noise in the inline styles)
+const wlgPx = (v) => Math.round(v * 1000) / 1000 + "px";
+// The light: the shared shade canvas (vgShade) in the stack between the map
+// canvas and the front decoration, CSS mix-blend-mode multiply (styles.css
+// .wlgshade), at (cx - r, cy - r, 2r, 2r). The compositor multiplies, so a
+// moving frame's raster is 8 ms lighter at k 1 and 19 at k 8 (4x CPU,
+// software raster); the graticule and the tiny places' dots are lit with
+// the rest of the map canvas. No new memory: the shade canvas is the page's
+// one (G10 counts it once). No other surface may move it into its own DOM.
+function wlgShadeAt(view) {
+  const sh = vgShade(), st = _wlg.stack;
+  if (sh.parentNode !== st || sh.nextElementSibling !== _wlg.front) {
+    sh.className = "wlgshade";
+    sh.setAttribute("aria-hidden", "true");
+    st.insertBefore(sh, _wlg.front);
   }
-  _wlg.slow = 0;
-  if (ms >= WLG_DRAG_MS * 0.45) _wlg.fast = 0;
-  else if (++_wlg.fast >= 8) { _wlg.fast = 0; _wlg.dragK = Math.max(0, _wlg.dragK - 1); }
+  const s = sh.style, L = wlgPx(view.cx - view.r), T = wlgPx(view.cy - view.r), D = wlgPx(2 * view.r);
+  if (s.left !== L) s.left = L;
+  if (s.top !== T) s.top = T;
+  if (s.width !== D) s.width = D;
+  if (s.height !== D) s.height = D;
+}
+// The sharp frame at rest, VG_SETTLE_MS after the last moving one (a drag
+// paused or let go, the spin stopped, a zoom gesture's end).
+function wlgRest() { _wlg.settle = 0; wlgPaint(false); }
+// The decoration round this view (vgDecor slot "wlg", in the stack round the
+// map canvas, at its rect: inline left/top/width/height, CSS px). Built at
+// rest for the view drawn (a new key replaces it). A moving frame keeps the
+// decoration it has, CSS-scaled to its r about the centre, so a drag, the
+// spin or a zoom-in builds nothing; a smaller globe or a new box size
+// rebuilds it at once (scaled down, a halo cut at the box would show its
+// cut). Tasks 6-7 build a tween's at the smaller r of its two ends.
+function wlgDecor(view, moving, dpr) {
+  const d = _wlg.decV, st = _wlg.stack;
+  let dv = d;
+  if (!(moving && d && _wlg.front && d.w === view.w && d.h === view.h && view.r >= d.r - 1e-9)) {
+    const e = vgDecor(view, { scale: dpr, slot: "wlg" });
+    dv = _wlg.decV = { r: view.r, cx: view.cx, cy: view.cy, w: view.w, h: view.h, rect: e.rect };
+    if (e.back !== _wlg.back || e.front !== _wlg.front) {
+      for (const c of [_wlg.back, _wlg.front]) if (c && c !== e.back && c !== e.front && c.parentNode === st) st.removeChild(c);
+      if (e.back) { e.back.setAttribute("aria-hidden", "true"); st.insertBefore(e.back, _wlg.cv); }
+      e.front.setAttribute("aria-hidden", "true");
+      st.appendChild(e.front);
+      _wlg.back = e.back; _wlg.front = e.front;
+    }
+  }
+  const f = view.r / dv.r;
+  const place = (c, rc) => {
+    if (!c || !rc) return;
+    const s = c.style, L = wlgPx(view.cx + (rc.x - dv.cx) * f), T = wlgPx(view.cy + (rc.y - dv.cy) * f);
+    const W = wlgPx(rc.w * f), H = wlgPx(rc.h * f);
+    if (s.left !== L) s.left = L;
+    if (s.top !== T) s.top = T;
+    if (s.width !== W) s.width = W;
+    if (s.height !== H) s.height = H;
+  };
+  place(_wlg.back, dv.rect.back);
+  place(_wlg.front, dv.rect.front);
+}
+// A zoom gesture's frame (a wheel notch, a pinch's move): k and the centre
+// are already where the gesture took them; what is on screen is scaled by f
+// about (X, Y) (box px) with a CSS transform on the stack, nothing projected
+// (s <- f s; t <- f t + (1 - f) (X, Y); origin 0 0), and the rest redraw
+// set VG_SETTLE_MS on. VG_REPROJECT_MS or more after the last projection it
+// re-projects at the moving level instead (so a long pinch never stays a
+// blur); any paint resets the transform.
+function wlgGestureFrame(f, X, Y) {
+  const st = _wlg.stack;
+  if (!st) return;
+  if (_wlg.lastProj == null || performance.now() - _wlg.lastProj >= VG_REPROJECT_MS) { wlgPaint(true); return; }
+  const g = _wlg.gest;
+  g.s *= f; g.tx = f * g.tx + (1 - f) * X; g.ty = f * g.ty + (1 - f) * Y;
+  st.style.transform = "translate(" + g.tx + "px, " + g.ty + "px) scale(" + g.s + ")";
+  clearTimeout(_wlg.settle);
+  _wlg.settle = setTimeout(wlgRest, VG_SETTLE_MS);
+}
+// The detail layer, asked for once at a time (the first zoom-in, or a full-
+// screen globe that needs it): its landing repaints the globe at rest; a
+// failure lets the next ask retry (vgLayer's slot is cleared).
+function wlgWantMid() {
+  if (_wlg.midAsked || vgLayerNow("mid")) return;
+  _wlg.midAsked = true;
+  vgLayer("mid").then(() => wlgPaint(false), () => { _wlg.midAsked = false; });
 }
 // Globe view on (the switch, or a remembered choice after each drawMap):
 // the box made once and put first in the map, the start centre fixed the
 // first time, a sharp repaint when the marks changed (from anywhere: a map
 // card's ✓/★, an account merge, Bulk add, Clear all + Undo, a shared link),
-// the rotation kept, and the spin going. Idempotent.
+// the rotation and zoom kept, and the spin going; 'lo' asked for (it
+// repaints the globe when it lands: the sea disc until then). Idempotent.
 function wlgShow() {
   const host = $("visitedMap");
   if (!host || wlView() !== "globe") return;
   if (!_wlg.box) {
-    const box = document.createElement("div"), cv = document.createElement("canvas");
+    const box = document.createElement("div"), stack = document.createElement("div"), cv = document.createElement("canvas");
     box.className = "wlglobe";
     box.setAttribute("role", "img");
+    stack.className = "wlgstack";
+    cv.className = "wlgmap";
     cv.setAttribute("aria-hidden", "true");
-    box.appendChild(cv);
-    _wlg.box = box; _wlg.cv = cv;
+    stack.appendChild(cv);
+    box.appendChild(stack);
+    _wlg.box = box; _wlg.stack = stack; _wlg.cv = cv;
     _wlg.vis = !window.IntersectionObserver;
     if (window.ResizeObserver) {
-      _wlg.ro = new ResizeObserver(() => wlgPaint(!!_wlg.drag || (!!_wlg.raf && !WLG_SPIN_SHARP)));
+      _wlg.ro = new ResizeObserver(() => wlgPaint(!!_wlg.drag || !!_wlg.raf));
       _wlg.ro.observe(box);
     }
     if (window.IntersectionObserver) {
@@ -15913,7 +16058,11 @@ function wlgShow() {
   const m = wlgMarks(), sig = [...m].map(([k, c]) => k + (c === G_HL ? "+" : "*")).sort().join(",");
   const changed = sig !== _wlg.marksSig;
   _wlg.marks = m; _wlg.marksSig = sig;
-  if (changed || !_wlg.baseKey) wlgPaint(!!_wlg.drag);
+  if (changed || _wlg.lastProj == null) wlgPaint(!!_wlg.drag);
+  if (!vgLayerNow("lo") && !_wlg.loWait) {   // one repaint when it lands, however many renders asked meanwhile
+    _wlg.loWait = true;
+    vgLayer("lo").then(() => { _wlg.loWait = false; wlgPaint(false); }, () => { _wlg.loWait = false; });
+  }
   wlgSpinGo();
   wlgShareSoon();
 }
@@ -15933,10 +16082,8 @@ function wlgSpinOK() {
   return _wlg.spin && !_wlg.drag && _wlg.vis && _wlg.lastLon != null && !!_wlg.ctr && !document.hidden
     && wlView() === "globe" && !!_wlg.box && _wlg.box.isConnected && !reducedMotion();
 }
-// Start (or resume) the spin when it may run; else stop its frames, and a
-// frame left at the move scale is sharpened (not offscreen or in a hidden
-// tab: nothing shows there; back in view the spin goes on, or this sharpens
-// it then).
+// Start (or resume) the spin when it may run; else stop its frames (its
+// last moving frame's rest redraw, VG_SETTLE_MS on, sharpens it).
 function wlgSpinGo() {
   if (wlgSpinOK()) {
     if (!_wlg.raf) { _wlg.spinT = null; _wlg.raf = requestAnimationFrame(wlgSpin); }
@@ -15944,7 +16091,6 @@ function wlgSpinGo() {
   }
   if (_wlg.raf) { cancelAnimationFrame(_wlg.raf); _wlg.raf = 0; }
   _wlg.spinT = null;
-  if (!_wlg.drag && _wlg.scale && _wlg.scale !== _wlg.sharp && _wlg.vis && !document.hidden) wlgPaint(false);
 }
 // The spin's frame: westward at WLG_SPIN_DEG_PER_S (a gap over 0.1 s counts
 // as 0.1 s, so a slow frame never jumps it), repainted only once it has
@@ -15954,7 +16100,7 @@ function wlgSpin(now) {
   if (!wlgSpinOK()) { wlgSpinGo(); return; }
   if (_wlg.spinT != null) {
     _wlg.ctr.lon = tgWrap(_wlg.ctr.lon - WLG_SPIN_DEG_PER_S * Math.min(100, now - _wlg.spinT) / 1000);
-    if (Math.abs(tgWrap(_wlg.ctr.lon - _wlg.lastLon)) >= WLG_SPIN_STEP) wlgPaint(!WLG_SPIN_SHARP);
+    if (Math.abs(tgWrap(_wlg.ctr.lon - _wlg.lastLon)) >= WLG_SPIN_STEP) wlgPaint(true);
   }
   _wlg.spinT = now;
   _wlg.raf = requestAnimationFrame(wlgSpin);

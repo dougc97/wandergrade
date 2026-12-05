@@ -210,6 +210,30 @@ T("pace", () => { const a = newAd(), b = newAd(); for (let i = 0; i < 8; i++) { 
   return [a.lockLo, vgLevel(60, true, a, false), b.fast, vgLevel(12, true, b, false), vgLevel(12, true, b, true)]; });
 T("pace_keeps8", () => { const a = newAd(); for (let i = 0; i < 20; i++) vgPace(a, i, i % 2 ? "lo" : "mid"); return [a.ms.length, a.loMs.length, a.ms[7], a.loMs[7]]; });
 T("vgd", () => [vgD(206.4, 2), vgD(1651.2, 2)].map((x) => Math.round(x * 100) / 100));
+// B1 Task 5: thin lines join bevelled (borders, graticule; the highlight's outline stays round); opts.precision
+// reaches d3's projection (resampling, CSS px): at 1 the Natural Earth layers draw the same paths as at d3's
+// default 0.71 (their segments are short), only fewer segments are tested for resampling
+// the fast path (vgSplit): at k 1 the land fill is the same rings as d3's clipping path of every unit that can show,
+// to 0.01 CSS px. Compared without what fills nothing: d3's clip drops a ring's repeated points (world.geojson has
+// 53 in a row, the closing point too) and a ring that collapses to under 3 points; the identity path keeps them
+const ringsOf = (cmds) => { const out = []; let cur = null;
+  for (const c of cmds) { if (c[0] === "moveTo") { cur = [c.slice(1)]; out.push(cur); } else if (c[0] === "lineTo" && cur) cur.push(c.slice(1)); }
+  return out.map((r) => { const q = r.map((p) => p.map((x) => (Math.round(x * 100) / 100).toFixed(2)).join(","));
+    for (let i = q.length - 1; i > 0; i--) if (q[i] === q[i - 1]) q.splice(i, 1);
+    if (q.length > 1 && q[q.length - 1] === q[0]) q.pop(); return q.length >= 3 ? q.join(" ") : null; }).filter(Boolean).sort(); };
+const landRings = (ops) => { const i = ops.findIndex((op, j) => /^fill\(path/.test(op) && vgStateAt(ops, j).fillStyle === "rgb(96,212,138)"); return ringsOf(vgPaths(ops).find((q) => q.i === i).cmds); };
+const d3Rings = (v, lay) => { const c = vgRecCanvas(v.w * 2, v.h * 2), x = c.getContext(), p = d3g.geoPath(vgProjection(v), x), seen = vgSeen(v);
+  x.setTransform(2, 0, 0, 2, 0, 0); x.beginPath(); for (const u of lay.units.values()) { const keep = vgPolys(u.geo.geometry).filter((q, i) => seen(u.caps[i]));
+    if (keep.length) p({ type: "MultiPolygon", coordinates: keep }); } x.fill(); return ringsOf(vgPaths(c.ops)[0].cmds); };
+T("fast_parity", () => [[W, L.lo], [{ ...W, lon: -100, lat: -30 }, L.lo], [{ ...W, lon: 140, lat: 60 }, L.mid]].map(([v, lay]) => {
+  const a = landRings(paint(v, {}, lay)), b = d3Rings(v, lay), r = vgPaintMap(vgRecCanvas(v.w * 2, v.h * 2).getContext(), v, lay, {});
+  return [a.length > 100, a.length === b.length && a.every((x, i) => x === b[i]), r.fast === true]; }));
+T("joins", () => [paint(W, {}).filter((op) => op.startsWith("lineJoin=")), paint(W, { highlight: new Set(["DE"]) }).filter((op) => op.startsWith("lineJoin="))]);
+T("precision", () => { const vp = vgProjection, got = []; vgProjection = (v) => { const p = vp(v), f = p.precision;
+    p.precision = function (x) { if (arguments.length) got.push(x); return f.apply(this, arguments); }; return p; };
+  const pts = (ops) => vgPaths(ops).map((q) => q.cmds.map((c) => c.map((x) => (typeof x === "number" ? Math.round(x * 100) / 100 : x)).join()).join(";")).join("|");
+  try { const a = paint(W, {}), b = paint(W, { precision: 1 }), c = paint({ ...W, r: 1651 }, {}, L.mid), d = paint({ ...W, r: 1651 }, { precision: 1 }, L.mid);
+    return [got, pts(a) === pts(b), pts(c) === pts(d)]; } finally { vgProjection = vp; } });
 """
 
 # own runs, vendor=False: the script is injected and settled by hand
@@ -314,6 +338,12 @@ ok(r.get("lod") == ["lo", "mid", "lo", "mid", "lo"], "lod table (%s)" % r.get("l
 ok(r.get("pace") == [True, "lo", True, "mid", "lo"], "pace: lockLo after a slow median, fast after quick 'lo' frames, never 'mid' moving whole (%s)" % r.get("pace"))
 ok(r.get("pace_keeps8") == [8, 8, 19, 19], "vgPace keeps the last 8 frames, 'lo' ones apart (%s)" % r.get("pace_keeps8"))
 ok(r.get("vgd") == [7.2, 57.64], "vgD = r pi/180 dpr (%s)" % r.get("vgd"))
+fp = r.get("fast_parity")
+ok(fp == [[True, True, True]] * 3, "the fast path: at k 1 the land fill is d3's clipping path ring for ring ('lo' twice, 'mid'), fast: true (%s)" % fp)
+ok(r.get("joins") == [["lineJoin=bevel", "lineJoin=bevel"], ["lineJoin=bevel", "lineJoin=round", "lineJoin=bevel"]],
+   "borders and graticule join bevelled (cheap raster at 1 px), the highlight's outline round (%s)" % r.get("joins"))
+pr = r.get("precision")
+ok(pr == [[1, 1], True, True], "opts.precision reaches the projection; at 1 CSS px 'lo' (k 1) and 'mid' (k 8) draw the same paths as at d3's default (%s)" % pr)
 
 r = jsc_json(DRV_READY, SUBS, vendor=False)
 ok(r.get("ready_retry") == {"first": "rejected", "second": "resolved", "scripts": 2},

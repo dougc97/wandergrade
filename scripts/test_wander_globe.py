@@ -322,16 +322,31 @@ wl_rules = [(m, s, b) for m, s, b in RULES if ".wlglobe" in s]
 results.append(ok(wl_rules and not [s for m, s, b in wl_rules if "touch-action" in b],
                   "no touch-action in any .wlglobe rule %s" % [s for m, s, b in wl_rules]))
 results.append(ok(decls(".wlglobe", "display") == ["none"] and decls(".wlglobe", "position") == ["absolute"]
-                  and decls(".wlglobe", "inset") == ["0"]
+                  and decls(".wlglobe", "inset") == ["0"] and decls(".wlglobe", "overflow") == ["hidden"]
                   and decls('html[data-wlv="globe"] .wlglobe', "display") == ["block"]
-                  and decls(".wlglobe canvas", "width") == ["100%"] and decls(".wlglobe canvas", "height") == ["100%"],
-                  ".wlglobe: absolute over the whole box, shown only in Globe view; its canvas fills it"))
-mv = re.search(r"const WLG_MOVE_SCALE = ([\d.]+), WLG_SPIN_SHARP = (true|false);", APP)
-results.append(ok(mv and float(mv.group(1)) in (2, 1.5, 1, 0.75)
-                  and re.search(r"const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;", APP),
-                  "the move scale and spin verdict are Task 0's outcomes; 6°/s, repainted every 360/GM_W degrees %s"
-                  % ((mv.groups() if mv else None),)))
-MS = float(mv.group(1)) if mv else None
+                  and not [s for m, s, b in RULES if re.search(r"\.wlglobe canvas\b", s)],
+                  ".wlglobe: absolute over the whole box, its content clipped to it, shown only in Globe view; no rule "
+                  "sizes every canvas in it (the decoration canvases sit at their own rects)"))
+# B1 Task 5: the vector stack. back (halo), map, the light (the page's shade canvas, multiplied by the compositor),
+# front (limb, gloss, rim) canvases in one isolated .wlgstack, the map canvas absolute over the whole box, the
+# others absolute at the inline rects wlgPaint gives them; the stack is what a zoom gesture's CSS transform scales
+# (about its top left corner).
+results.append(ok(decls(".wlgstack", "position") == ["absolute"] and decls(".wlgstack", "inset") == ["0"]
+                  and decls(".wlgstack", "transform-origin") == ["0 0"] and decls(".wlgstack", "isolation") == ["isolate"]
+                  and decls(".wlgstack > .wlgshade", "mix-blend-mode") == ["multiply"]
+                  and decls(".wlgstack > canvas", "position") == ["absolute"] and decls(".wlgstack > canvas", "display") == ["block"]
+                  and decls(".wlgstack > .wlgmap", "inset") == ["0"] and decls(".wlgstack > .wlgmap", "width") == ["100%"]
+                  and decls(".wlgstack > .wlgmap", "height") == ["100%"],
+                  ".wlgstack: absolute over the box, transform-origin 0 0, isolated; its canvases absolute; the map canvas "
+                  "(.wlgmap) inset 0, 100% x 100%; the light (.wlgshade) mix-blend-mode multiply"))
+WLS = APP[APP.find("// ---- Wander List: Map | 🌍 Globe (round 20)"):APP.find("function renderVisited()")]
+SG = APP[APP.find("// ---- small globes"):APP.find("// ---- end of small globes")]
+gone = [n for n in ("WLG_MOVE_SCALE", "WLG_SPIN_SHARP", "WLG_SHARP_PX", "WLG_DRAG_MS", "WLG_DRAG_K", "WLG_DRAG_LAT_Q",
+                    "wlgSharp", "function wlgPace(", "_wlg.scale", "_wlg.sharp", "_wlg.base", "dragKFor") if n in APP]
+results.append(ok(WLS and re.search(r"^const WLG_K_MAX = 8;", WLS, re.M) and re.search(r"^const VG_SETTLE_MS = 150, VG_DPR_MAX = 3\b", SG, re.M)
+                  and re.search(r"const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;", WLS) and not gone,
+                  "B1: WLG_K_MAX 8 (Wander List), VG_SETTLE_MS 150 and VG_DPR_MAX 3 (small globes); the raster move scale, "
+                  "sharp cap, drag steps and their pacing gone %s; the spin's step stays until Task 7" % gone))
 results.append(ok(bvs.count('addEventListener("click", wlgHome, true)') == 1
                   and bvs.count('addEventListener("wheel", wlgStopInGlobe, { capture: true, passive: true })') == 1
                   and bvs.count('addEventListener("gesturestart", wlgStopInGlobe, true)') == 1
@@ -360,8 +375,11 @@ const mkCv = () => { const c = document.createElement("canvas"); c.width = 0; c.
 const mkBox = (w, h) => { const b = document.createElement("div"); b.clientWidth = w; b.clientHeight = h; b.isConnected = true;
   b.cap = {}; b.setPointerCapture = (id) => { b.cap[id] = 1; }; b.hasPointerCapture = (id) => !!b.cap[id];
   b.releasePointerCapture = (id) => { delete b.cap[id]; }; return b; };
-const fresh = (w, h) => { if (_wlg.raf) cancelAnimationFrame(_wlg.raf); Object.assign(_wlg, { box: mkBox(w, h), cv: mkCv(), base: null, baseKey: "",
-  ctr: { lon: 0, lat: 20 }, marks: new Map(), marksSig: "", drag: null, dragRaf: 0, spin: true, raf: 0, spinT: null, vis: true, lastLon: null, scale: 0 }); };
+// (no stack: this harness's canvases draw nothing, so the real wlgPaint leaves such a box alone; the vector
+// drawing is the B1 driver's, under scripts/vg_harness.js)
+const fresh = (w, h) => { if (_wlg.raf) cancelAnimationFrame(_wlg.raf); Object.assign(_wlg, { box: mkBox(w, h), cv: mkCv(), stack: null,
+  back: null, front: null, k: 1, lastProj: null, ctr: { lon: 0, lat: 20 }, marks: new Map(), marksSig: "", drag: null, dragRaf: 0, spin: true,
+  raf: 0, spinT: null, vis: true, lastLon: null }); };
 T("marks", () => { visited = new Set(["FR", "GB-ENG", "JP"]); wishlist = new Set(["JP", "PE", "GB", "-99"]);
   const m = wlgMarks(); return { FR: m.get("FR"), GB: m.get("GB"), JP: m.get("JP"), PE: m.get("PE"), n99: m.has("-99"), eng: m.has("GB-ENG"), n: m.size }; });
 T("marks_want_parent", () => { visited = new Set(["GB"]); wishlist = new Set(["GB-SCT", "IS"]); const m = wlgMarks();
@@ -376,29 +394,19 @@ T("centre_antipodes", () => wlgCentre(["EC", "ID"], "US"));
 T("centre_clamp", () => [wlgCentre(["IS", "NO", "FI"], "US").lat, wlgCentre(["AQ"], "US").lat]);
 T("centre_parent", () => { const a = wlgCentre(["GB-SCT", "GB-ENG"], "US"), c = countryCentroids().GB; return [r2(a.lon - c[0]), r2(a.lat - Math.min(45, c[1]))]; });
 T("view", () => { _wlg.ctr = { lon: 12, lat: 30 }; return wlgView(726, 480); });
-T("scale", () => { const out = {}; window.devicePixelRatio = 2; fresh(726, 480);
-  const snap = () => [r2(_wlg.scale), _wlg.base.width, _wlg.base.height, _wlg.cv.width, _wlg.cv.height, _wlg.box.getAttribute("data-drawn")];
-  wlgPaint(true); out.move = snap(); wlgPaint(false); out.sharp = snap();
-  const d0 = _wlg.cv.draws; wlgPaint(false); out.cached = [_wlg.cv.draws - d0, _wlg.base.width];
-  _wlg.box.clientWidth = 1200; _wlg.box.clientHeight = 800; wlgPaint(true); out.fs = snap(); wlgPaint(false); out.fsSharp = snap();
-  window.devicePixelRatio = 3; _wlg.box.clientWidth = 360; _wlg.box.clientHeight = 360; wlgPaint(false); out.dpr3 = snap();
-  window.devicePixelRatio = 1; wlgPaint(true); out.dpr1 = snap();
-  window.devicePixelRatio = 2; _wlg.box.clientWidth = 0; const w0 = _wlg.cv.width, d1 = _wlg.cv.draws; wlgPaint(false);
-  out.hidden = [_wlg.cv.width === w0, _wlg.cv.draws === d1];
-  _wlg.box.clientWidth = 360; _wlg.box.isConnected = false; const d2 = _wlg.cv.draws; wlgPaint(false); out.gone = _wlg.cv.draws === d2;
-  return out; });
 T("show", () => { const out = {}; visited = new Set(["FR", "DE", "IT"]); wishlist = new Set(["PE"]);
   de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2;
-  Object.assign(_wlg, { box: null, cv: null, startCtr: null, ctr: null, marks: null, marksSig: null, opened: false, base: null, baseKey: "",
-                        spin: true, drag: null, scale: 0 });
+  Object.assign(_wlg, { box: null, stack: null, cv: null, back: null, front: null, startCtr: null, ctr: null, marks: null, marksSig: null,
+                        opened: false, lastProj: null, spin: true, drag: null });
   host.children.length = 0;
-  const paints = [], realPaint = wlgPaint; wlgPaint = (m) => { paints.push(m); _wlg.baseKey = "x"; _wlg.scale = m ? 1.5 : 2; };
+  const paints = [], realPaint = wlgPaint; wlgPaint = (m) => { paints.push(m); _wlg.lastProj = 0; };
   wlgShow();
   const b = _wlg.box;
   out.first = { ctr: _wlg.ctr && [r2(_wlg.ctr.lon), r2(_wlg.ctr.lat)], start: _wlg.startCtr && [r2(_wlg.startCtr.lon), r2(_wlg.startCtr.lat)],
     want: (() => { const c = wlgCentre(["FR", "DE", "IT"], "US"); return [r2(c.lon), r2(c.lat)]; })(),
     cls: b && b.className, role: b && b.getAttribute("role"), label: b && b.getAttribute("aria-label"),
-    canvas: b && b.children.length === 1 && b.children[0] === _wlg.cv && _wlg.cv.getAttribute("aria-hidden"),
+    canvas: b && b.children.length === 1 && b.children[0] === _wlg.stack && _wlg.stack.className === "wlgstack"
+      && _wlg.stack.children.length === 1 && _wlg.stack.children[0] === _wlg.cv && _wlg.cv.className === "wlgmap" && _wlg.cv.getAttribute("aria-hidden"),
     first: host.children[0] === b, paints: paints.slice(), opened: _wlg.opened, sig: _wlg.marksSig };
   visited.add("JP"); visited.add("AU"); paints.length = 0; wlgShow();
   out.second = { ctr: [r2(_wlg.ctr.lon), r2(_wlg.ctr.lat)], paints: paints.slice(), sameBox: _wlg.box === b };
@@ -448,25 +456,29 @@ T("drag", () => { const out = {}; de.setAttribute("data-wlv", "globe"); window.d
   wlgDragEnd(pe("touch", 13, 10, 10));
   wlgPaint = realPaint; return out; });
 T("spin", () => { const out = {}; de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480);
-  wlgPaint(false); out.first = [r2(_wlg.scale), _wlg.lastLon];
+  // B1: each spin frame is a moving paint (the rest redraw follows VG_SETTLE_MS after the last, in the B1 driver's "settle")
+  const paints = [], realPaint = wlgPaint; wlgPaint = (m) => { paints.push(m ? "move" : "rest"); _wlg.lastLon = _wlg.ctr.lon; };
+  const last = () => paints[paints.length - 1];
+  wlgPaint(false); out.first = [last(), _wlg.lastLon];
   wlgSpin(1000); out.f0 = r2(_wlg.ctr.lon);
   wlgSpin(1050); out.f1 = [r2(_wlg.ctr.lon), _wlg.lastLon];
-  wlgSpin(1100); out.f2 = [r2(_wlg.ctr.lon), r2(_wlg.lastLon), r2(_wlg.scale)];
+  wlgSpin(1100); out.f2 = [r2(_wlg.ctr.lon), r2(_wlg.lastLon), last()];
   wlgSpin(3000); out.clamp = r2(_wlg.ctr.lon);
-  _wlg.vis = false; wlgSpin(3100); out.off = [r2(_wlg.ctr.lon), r2(_wlg.scale)];
+  let n0 = paints.length; _wlg.vis = false; wlgSpin(3100); out.off = [r2(_wlg.ctr.lon), paints.length - n0];
   _wlg.vis = true; _wlg.spinT = null; const mm = window.matchMedia;
   window.matchMedia = (q) => ({ matches: /reduce/.test(q), addEventListener() {}, addListener() {} });
-  wlgSpin(4000); wlgSpin(4500); out.reduced = [r2(_wlg.ctr.lon), r2(_wlg.scale)]; window.matchMedia = mm;
+  n0 = paints.length; wlgSpin(4000); wlgSpin(4500); out.reduced = [r2(_wlg.ctr.lon), paints.length - n0]; window.matchMedia = mm;
   _wlg.spin = false; _wlg.spinT = null; wlgSpin(5000); wlgSpin(5500); out.stopped = r2(_wlg.ctr.lon);
-  return out; });
+  wlgPaint = realPaint; return out; });
 T("home", () => { visited = new Set(["FR", "DE", "IT", "ES", "PT"]); de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480);
+  const paints = [], realPaint = wlgPaint; wlgPaint = (m) => paints.push(m);
   _wlg.ctr = { lon: 100, lat: 0 }; const hb = {};
   const ev = (sel) => ({ target: { closest: (s) => (s === sel ? hb : null) }, sp: 0, stopPropagation() { this.sp++; } });
   const fsE = ev("nothing"); wlgHome(fsE); const fs = [fsE.sp, _wlg.ctr.lon];
   const e = ev('.mapzoom [data-z="reset"]'); wlgHome(e); const c = wlgCentre([...visited], "US");
-  const home = [e.sp, r2(_wlg.ctr.lon) === r2(c.lon) && r2(_wlg.ctr.lat) === r2(c.lat), r2(_wlg.scale)];
+  const home = [e.sp, r2(_wlg.ctr.lon) === r2(c.lon) && r2(_wlg.ctr.lat) === r2(c.lat), paints.slice()];
   de.removeAttribute("data-wlv"); _wlg.ctr = { lon: 100, lat: 0 }; const m = ev('.mapzoom [data-z="reset"]'); wlgHome(m);
-  return { fs, home, map: [m.sp, _wlg.ctr.lon] }; });
+  wlgPaint = realPaint; return { fs, home, map: [m.sp, _wlg.ctr.lon] }; });
 T("marks_order", () => { visited = new Set(["FR", "JP"]); wishlist = new Set(["PE", "FR", "KE"]);
   return [...wlgMarks()].map(([k, c]) => k + (c === G_HL ? "+" : "*")); });
 T("specks", () => { const sp = wlgSpecks(); return ["TO", "PW", "KI", "MH", "FM", "KY", "CV", "FR", "MT", "SG", "GB", "JP", "BS"].map((i) => i + ":" + (sp && sp.has(i) ? 1 : 0)); });
@@ -528,25 +540,6 @@ results.append(ok(G7("centre_parent") == [0, 0], "England and Scotland centre on
 vw = G7("view")
 results.append(ok(vw == {"lon": 12, "lat": 30, "r": 206.4, "cx": 363, "cy": 240, "w": 726, "h": 480},
                   "wlgView: r 0.43 x the short side, centred %s" % vw))
-sc = G7("scale")
-if MS is not None:
-    mvs = min(MS, MS * 480 / 480, 2)
-    fss = round(min(MS, MS * 480 / 800, 2), 2)
-    results.append(ok(sc.get("move") == [mvs, round(726 * mvs), round(480 * mvs), 1452, 960, "globe"]
-                      and sc.get("sharp") == [2, 1452, 960, 1452, 960, "globe"],
-                      "wlgPaint: moving at the move scale, sharp at the screen's density (DPR 2), the visible canvas "
-                      "always round(box x dpr) %s" % sc))
-    results.append(ok(sc.get("cached") == [1, 1452], "the same frame again is one copy from the kept base %s" % sc.get("cached")))
-    results.append(ok(sc.get("fs") == [fss, round(1200 * fss), round(800 * fss), 2400, 1600, "globe"],
-                      "a bigger box (full screen) moves at MOVE_SCALE x 480 / its short side %s" % sc.get("fs")))
-    fsh = min(2, max(1, (1.4e6 / (1200 * 800)) ** 0.5))
-    results.append(ok(sc.get("fsSharp") == [round(fsh, 2), round(1200 * fsh), round(800 * fsh), 2400, 1600, "globe"],
-                      "at rest in a big box (full screen) the frame stays within WLG_SHARP_PX device px (%.2fx), above "
-                      "its move scale %s" % (fsh, sc.get("fsSharp"))))
-    results.append(ok(sc.get("dpr3") == [2, 720, 720, 720, 720, "globe"] and sc.get("dpr1") == [1, 360, 360, 360, 360, "globe"],
-                      "DPR capped at 2; at DPR 1 the move scale is never above it %s %s" % (sc.get("dpr3"), sc.get("dpr1"))))
-    results.append(ok(sc.get("hidden") == [True, True] and sc.get("gone") is True,
-                      "no paint while the box has no width (Map view, a hidden tab) or is out of the page %s" % sc))
 sh = G7("show")
 f1 = sh.get("first") or {}
 results.append(ok(f1.get("ctr") == f1.get("want") and f1.get("start") == f1.get("want") and f1.get("cls") == "wlglobe"
@@ -588,17 +581,15 @@ results.append(ok(dg.get("tap") == [True, None] and dg.get("right") is None and 
                   "a press that never moves keeps the spin; a right button never drags; a mouse released unseen ends "
                   "it; a drag without its capture gives way %s" % {k: dg.get(k) for k in ("tap", "right", "lost", "stale")}))
 sp = G7("spin")
-if MS is not None:
-    sscale = 2 if mv.group(2) == "true" else min(MS, MS * 480 / 480, 2)
-    results.append(ok(sp.get("first") == [2, 0] and sp.get("f0") == 0 and sp.get("f1") == [-0.3, 0]
-                      and sp.get("f2") == [-0.6, -0.6, sscale] and sp.get("clamp") == -1.2,
-                      "idle spin: 6°/s westward from the first frame, repainted only after 360/GM_W degrees, at %s; a "
-                      "long gap counts as 0.1 s %s" % (sscale, sp)))
-    results.append(ok(sp.get("off") == [-1.2, sscale] and sp.get("reduced") == [-1.2, 2] and sp.get("stopped") == -1.2,
-                      "offscreen it pauses (no sharp repaint nobody sees); back on screen with no spin allowed (reduced "
-                      "motion) it sharpens; never under reduced motion; never again once stopped %s" % sp))
+results.append(ok(sp.get("first") == ["rest", 0] and sp.get("f0") == 0 and sp.get("f1") == [-0.3, 0]
+                  and sp.get("f2") == [-0.6, -0.6, "move"] and sp.get("clamp") == -1.2,
+                  "idle spin: 6°/s westward from the first frame, repainted (a moving frame) only after 360/GM_W degrees; "
+                  "a long gap counts as 0.1 s %s" % sp))
+results.append(ok(sp.get("off") == [-1.2, 0] and sp.get("reduced") == [-1.2, 0] and sp.get("stopped") == -1.2,
+                  "offscreen it pauses (no paint: the rest redraw VG_SETTLE_MS after the last frame sharpens it, B1 "
+                  "\"settle\"); never under reduced motion; never again once stopped %s" % sp))
 hm = G7("home")
-results.append(ok(hm.get("fs") == [0, 100] and hm.get("home") == [1, True, 2] and hm.get("map") == [0, 100],
+results.append(ok(hm.get("fs") == [0, 100] and hm.get("home") == [1, True, [False]] and hm.get("map") == [0, 100],
                   "⌂ in Globe view: back to the Been countries' centre, sharp, stopped before the flat map's reset; "
                   "⛶ and Map view untouched %s" % hm))
 results.append(ok(G7("marks_order") == ["PE*", "KE*", "FR+", "JP+"],
@@ -615,6 +606,251 @@ results.append(ok(G7("attach_order") == ["globe", "switch", "zoom"],
                   "wlgAttach: the globe first, the switch just before the zoom buttons (top left, so first in the Tab "
                   "order too) %s" % G7("attach_order")))
 results.append(ok(G7("stop_in_globe") == [1, 0], "wheel and gesture events stop at the map in Globe view only %s" % G7("stop_in_globe")))
+
+# --- B1 Task 5: the Wander List draws vector ------------------------------------------------------------
+# Under scripts/vgtest.py (scripts/vg_harness.js: recording canvases, local fetch, timers; the vendored d3g), a
+# 684x480 box stub (every div is BOX), devicePixelRatio 2, both layers loaded unless a run says otherwise:
+#   * Doug's whole-UK rule at every level: a mark on Scotland (Been) or England (Want) fills GB on 'lo' (k 1) and
+#     the four nations on 'mid' (k 4), in the same colour: nothing changes colour when detail loads;
+#   * the level drawn: at rest 'lo' under D 10, 'mid' from it; moving 'lo' unless D >= 55; the adaptive lock
+#     (slow moving frames) keeps 'lo'; a moving frame's rest redraw comes VG_SETTLE_MS (150) after it;
+#   * the decoration (vgDecor slot "wlg": back = halo, front = limb, gloss, rim) is built at rest only: 30
+#     moving frames build none, one shade per page; a moving frame with a bigger r shows the decor it has,
+#     CSS-scaled; a smaller r (or a new box size) rebuilds it, so the halo and rim never go missing;
+#   * a zoom gesture's frame only scales the stack by CSS (no projection) unless 200 ms have passed since the
+#     last projection; the rest redraw clears the transform;
+#   * no archipelago specks (wlgDots) on the live globe; a tiny marked place is a dot until its shape is 4 px;
+#   * canvas memory (canvasPx, G10) <= 3 x box x dpr^2 at k 1, 4, 8, a phone and full screen;
+#   * density: box x min(dpr, 3), a moving full-screen frame over 2 MP at 1.5x; no paint with no width or
+#     out of the page; data-drawn "disc" before 'lo' is built, "globe" after; globe_open once a page view;
+#   * marks changed while zoomed in repaint at 'mid' (no flash to 'lo'); 'mid' asked once at a time (a failure
+#     lets the next ask retry); full screen asks for it once its globe reaches D 10, inline waits.
+sys.path.insert(0, P("scripts"))
+from vgtest import jsc_json  # noqa: E402
+NATIONS = ["GB-ENG", "GB-NIR", "GB-SCT", "GB-WLS"]
+SUBS5 = {"WORLD": P("public", "world.geojson"), "GEO": P("public", "geo") + "/"}
+PRE5 = r"""
+document.readyState = "complete"; worldGeo = JSON.parse(read(WORLD)); vgServeFiles({"/geo/": GEO}); vgRecOn();
+drainMicrotasks(); vgFetched.length = 0;
+// the stub DOM: children and parentNode kept; every div is the box (BOX), so the globe's box is BOX.w x BOX.h
+const BOX = { w: 684, h: 480 };
+const __dom = (e) => {
+  e.insertBefore = function (c, ref) { if (c.parentNode && c.parentNode !== this) c.parentNode.removeChild(c);
+    const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1);
+    const j = ref ? this.children.indexOf(ref) : -1; if (j < 0) this.children.push(c); else this.children.splice(j, 0, c); c.parentNode = this; return c; };
+  e.appendChild = function (c) { return this.insertBefore(c, null); };
+  e.removeChild = function (c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parentNode = null; return c; };
+  Object.defineProperty(e, "firstChild", { configurable: true, get() { return this.children[0] || null; } });
+  Object.defineProperty(e, "nextElementSibling", { configurable: true, get() { const p = this.parentNode; return p ? p.children[p.children.indexOf(this) + 1] || null : null; } });
+  return e; };
+const __ce = document.createElement;
+document.createElement = function (t) { const e = __dom(__ce.apply(this, arguments));
+  if (String(t).toLowerCase() === "div") { Object.defineProperty(e, "clientWidth", { configurable: true, get: () => BOX.w });
+    Object.defineProperty(e, "clientHeight", { configurable: true, get: () => BOX.h }); }
+  return e; };
+const host = __dom(document.getElementById("visitedMap")), de = document.documentElement;
+de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2;
+const pings = [], __f0 = fetch;
+fetch = function (u, o) { if (String(u) === "/api/count") pings.push(o && o.body); return __f0.apply(this, arguments); };
+const newAd = () => ({ ms: [], loMs: [], lockLo: false, fast: false });
+const fresh = () => { BOX.w = 684; BOX.h = 480; window.devicePixelRatio = 2; mapFs = null; clearTimeout(_wlg.settle);
+  Object.assign(_wlg, { k: 1, ad: newAd(), ctr: { lon: 10, lat: 45 }, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, drag: null, spin: false });
+  if (_wlg.stack) _wlg.stack.style.transform = ""; };
+const geoAsks = () => vgFetched.filter((u) => u.startsWith("/geo/world-50m")).length;
+visited = new Set(["FR", "DE", "JP"]); wishlist = new Set(["PE"]);
+"""
+LAYERS5 = r"""
+wlgShow();
+const L = {}; vgLayer("lo").then((l) => (L.lo = l)); vgLayer("mid").then((l) => (L.mid = l)); drainMicrotasks();
+"""
+HELP5 = r"""
+const G_STYLES = ["rgb(10,125,40)", "rgb(249,115,22)"], STY = [];
+// the codes filled in the Been green or the Want orange, and their colours
+const fillsBy = (ops) => { const out = {}; ops.forEach((op, i) => { const m = /^fill\(path\[ids=([^\]]*)\]/.exec(op); if (!m) return;
+  const s = vgStateAt(ops, i).fillStyle; if (G_STYLES.includes(s)) m[1].split(",").forEach((c) => { out[c] = s; }); }); return out; };
+const colourFills = (lvl) => { _wlg.marks = wlgMarks(); _wlg.k = lvl === "mid" ? 4 : 1; _wlg.ctr = { lon: -3, lat: 54 }; wlgPaint(false);
+  const f = fillsBy(_wlg.cv.ops); STY.push([_wlg.lvl, [...new Set(Object.values(f))]]); return Object.keys(f).sort(); };
+const spyCount = (name, f) => { const real = globalThis[name]; let n = 0; globalThis[name] = function () { n++; return real.apply(this, arguments); };
+  try { f(); } finally { globalThis[name] = real; } return n; };
+// Tonga's dots (plain arc fills in the Want orange) on the map canvas at zoom k, centred on it
+const tongaDot = (k) => { _wlg.marks = wlgMarks(); const c = countryCentroids().TO; _wlg.ctr = { lon: c[0], lat: c[1] }; _wlg.k = k; wlgPaint(false);
+  const ops = _wlg.cv.ops; return ops.filter((op, i) => op === "fill()" && vgStateAt(ops, i).fillStyle === "rgb(249,115,22)").length; };
+const wlgSurface = (w, h, d, k) => { BOX.w = w; BOX.h = h; window.devicePixelRatio = d; _wlg.k = k; wlgPaint(false);
+  return { dom: [..._wlg.stack.children], slot: "wlg" }; };
+const sty = (c) => c && [c.style.left, c.style.top, c.style.width, c.style.height];
+"""
+DRV5 = r"""
+fresh(); T("uk_whole_every_lod", () => { visited = new Set(["GB-SCT"]); wishlist = new Set(); const a = [colourFills("lo"), colourFills("mid")];
+  visited = new Set(); wishlist = new Set(["GB-ENG"]); return a.concat([colourFills("lo"), colourFills("mid")]); });
+T("uk_whole_styles", () => STY.slice(0, 4));
+fresh(); T("lod_rest_moving", () => [[1,false],[1.6,false],[4,true],[8,true]].map(([k, m]) => { _wlg.k = k; wlgPaint(m); return _wlg.lvl; }));
+fresh(); T("lock_lo", () => { for (let i = 0; i < 8; i++) vgPace(_wlg.ad, 30, "lo"); _wlg.k = 8; wlgPaint(true); return _wlg.lvl; });
+fresh(); T("decor_once", () => { _wlg.k = 1; wlgPaint(false); const d0 = vgDecorBuilds; for (let i = 0; i < 30; i++) { _wlg.ctr.lon += 2; wlgPaint(true); } return [vgDecorBuilds - d0, vgShadeBuilds]; });
+fresh(); T("pace_gap", () => { const out = {};
+  _wlg.spin = true; _wlg.k = 4; for (let i = 0; i < 8; i++) { vgRunTimers(50); wlgPaint(true); } out.spin = [_wlg.ad.ms.length, _wlg.ad.lockLo];
+  _wlg.spin = false; for (let i = 0; i < 8; i++) { vgRunTimers(50); wlgPaint(true); } out.slow = [_wlg.ad.lockLo, Math.round(_wlg.ad.ms[7] * 10) / 10, _wlg.lvl];
+  _wlg.ad = newAd(); for (let i = 0; i < 8; i++) { vgRunTimers(16); wlgPaint(true); } out.quick = [_wlg.ad.fast, _wlg.ad.ms[7]];
+  _wlg.ad = newAd(); for (let i = 0; i < 8; i++) { vgRunTimers(20); wlgPaint(true); } out.missed = [_wlg.ad.fast, _wlg.ad.lockLo, _wlg.ad.ms[7]];
+  _wlg.ad = newAd(); vgRunTimers(400); wlgPaint(true); out.afterPause = _wlg.ad.ms.slice();
+  return out; });
+fresh(); T("settle", () => { _wlg.k = 1.6; wlgPaint(true); const a = [_wlg.lvl, vgLastTimeout().ms]; vgRunTimers(150); return a.concat(_wlg.lvl); });
+fresh(); T("gesture_no_project", () => { wlgPaint(false); const n = spyCount("vgPaintMap", () => { wlgGestureFrame(1.25, 100, 100); wlgGestureFrame(1.25, 300, 200); }); return [n, _wlg.stack.style.transform]; });
+fresh(); T("gesture_settle", () => { wlgPaint(false); wlgGestureFrame(1.25, 100, 100); const a = [_wlg.stack.style.transform !== "", vgLastTimeout().ms];
+  const n = spyCount("vgPaintMap", () => vgRunTimers(150)); return a.concat([n, _wlg.stack.style.transform, _wlg.gest.s]); });
+fresh(); T("gesture_reproject", () => { wlgPaint(false); wlgGestureFrame(1.25, 100, 100); _wlg.lastProj -= 200; _wlg.k = 1.25;
+  const n = spyCount("vgPaintMap", () => wlgGestureFrame(1.25, 100, 100)); return [n, _wlg.stack.style.transform, _wlg.gest.s, vgLastTimeout().ms]; });
+fresh(); T("no_specks", () => spyCount("wlgDots", () => wlgPaint(false)));
+fresh(); T("tiny_dot", () => { wishlist = new Set(["TO"]); return [tongaDot(1), tongaDot(8)]; });
+fresh(); T("mem", () => [[684,480,2,1],[684,480,2,4],[684,480,2,8],[360,360,3,1],[1280,800,2,1]].map(([w, h, d, k]) => canvasPx(wlgSurface(w, h, d, k)) / (w * h * d * d)));
+fresh(); T("marks_change_zoomed", () => { _wlg.k = 4; _wlg.ctr = { lon: -3, lat: 54 }; wlgPaint(false); visited.add("GB-WLS"); wlgShow(); return [_wlg.lvl, colourFills("mid")]; });
+fresh(); T("dom", () => { wlgPaint(false); const k = _wlg.stack.children;
+  return { inBox: _wlg.stack.parentNode === _wlg.box && _wlg.box.children.indexOf(_wlg.stack) >= 0,
+    kids: k.map((c) => (c === _wlg.back ? "back" : c === _wlg.cv ? "map" : c === _wlg.front ? "front" : c === vgShade() ? "shade" : "?")),
+    hidden: k.map((c) => c.getAttribute("aria-hidden")), mapCls: _wlg.cv.className, stackCls: _wlg.stack.className,
+    back: sty(_wlg.back), front: sty(_wlg.front), mapStyle: [_wlg.cv.style.left || "", _wlg.cv.style.width || ""],
+    shade: [vgShade().className, sty(vgShade())],
+    multiply: _wlg.cv.ops.some((op, i) => op.startsWith("drawImage(<o:512x512") && vgStateAt(_wlg.cv.ops, i).globalCompositeOperation === "multiply") }; });
+fresh(); T("decor_moving", () => { wlgPaint(false); const d0 = vgDecorBuilds, f0 = _wlg.front;
+  _wlg.k = 1.25; wlgPaint(true); const up = [vgDecorBuilds - d0, _wlg.front === f0, sty(_wlg.front)];
+  vgRunTimers(150); const rest = [vgDecorBuilds - d0, sty(_wlg.front)];
+  _wlg.k = 1; wlgPaint(true); const down = [vgDecorBuilds - d0, sty(_wlg.front)];
+  BOX.w = 600; wlgPaint(true); const box = [vgDecorBuilds - d0, _wlg.stack.children.length];
+  return { up, rest, down, box, shade: [sty(vgShade()), _wlg.stack.children[2] === vgShade()] }; });
+fresh(); T("precision", () => { const seen = [], real = vgPaintMap; vgPaintMap = function (c, v, l, o) { seen.push([o.precision === undefined ? null : o.precision, o.shade]); return real.apply(this, arguments); };
+  try { wlgPaint(false); wlgPaint(true); } finally { vgPaintMap = real; } return seen; });
+fresh(); T("density", () => { const out = {}, snap = () => [_wlg.cv.width, _wlg.cv.height, _wlg.box.getAttribute("data-drawn")];
+  wlgPaint(false); out.dpr2 = snap(); wlgPaint(true); out.move2 = snap();
+  window.devicePixelRatio = 3; BOX.w = 360; BOX.h = 360; wlgPaint(false); out.dpr3 = snap();
+  window.devicePixelRatio = 4; wlgPaint(false); out.dpr4 = snap();
+  window.devicePixelRatio = 1; wlgPaint(true); out.dpr1 = snap();
+  window.devicePixelRatio = 2; BOX.w = 1280; BOX.h = 800; mapFs = { host }; wlgPaint(true); out.fsMove = snap(); wlgPaint(false); out.fsRest = snap();
+  BOX.w = 640; BOX.h = 400; wlgPaint(true); out.fsSmall = snap(); mapFs = null;
+  BOX.w = 0; const w0 = _wlg.cv.width; out.hidden = [spyCount("vgPaintMap", () => wlgPaint(false)), _wlg.cv.width === w0];
+  BOX.w = 684; _wlg.box.isConnected = false; out.gone = spyCount("vgPaintMap", () => wlgPaint(false)); _wlg.box.isConnected = true;
+  return out; });
+fresh(); T("open_once", () => { _wlg.opened = false; pings.length = 0;
+  BOX.w = 0; wlgPaint(false); const hidden = pings.length;
+  BOX.w = 684; wlgPaint(false); const first = pings.slice();
+  wlgPaint(true); _wlg.ctr.lon += 5; wlgPaint(false); BOX.w = 360; BOX.h = 360; wlgPaint(false);
+  return { hidden, first, after: pings.length, opened: _wlg.opened }; });
+T("errors", () => vgErrors.slice());
+"""
+DRV5_SHOW = r"""
+T("lo_on_show", () => { wlgShow(); const a = _wlg.box.getAttribute("data-drawn"); drainMicrotasks(); return [a, _wlg.box.getAttribute("data-drawn"), _wlg.lvl, geoAsks()]; });
+"""
+DRV5_SHOW3 = r"""
+T("lo_once", () => { wlgShow(); visited.add("IS"); wlgShow(); wlgShow(); return [_wlg.box.getAttribute("data-drawn"), spyCount("vgPaintMap", () => drainMicrotasks()), _wlg.lvl]; });
+"""
+DRV5_MID = r"""
+wlgShow(); drainMicrotasks(); fresh();
+T("want_mid", () => { const out = {}; vgFailFetch("/geo/"); _wlg.k = 4; _wlg.ctr = { lon: -3, lat: 54 }; wlgPaint(false); out.inline = [geoAsks(), _wlg.lvl];
+  wlgWantMid(); out.asking = _wlg.midAsked; drainMicrotasks(); out.failed = [geoAsks(), _wlg.midAsked, _wlg.lvl];
+  wlgWantMid(); drainMicrotasks(); out.again = [geoAsks(), _wlg.midAsked];
+  vgServeFiles({ "/geo/": GEO }); wlgWantMid(); wlgWantMid(); drainMicrotasks(); out.served = [geoAsks(), !!vgLayerNow("mid"), _wlg.lvl];
+  wlgWantMid(); drainMicrotasks(); out.after = geoAsks(); return out; });
+"""
+DRV5_FS = r"""
+wlgShow(); drainMicrotasks(); fresh();
+T("fs_mid", () => { window.devicePixelRatio = 3; wlgPaint(false); drainMicrotasks(); const inline = [geoAsks(), _wlg.midAsked, _wlg.lvl];
+  window.devicePixelRatio = 2; BOX.w = 1280; BOX.h = 800; mapFs = { host }; wlgPaint(true); const fs = [_wlg.midAsked, _wlg.lvl];
+  drainMicrotasks(); const landed = [geoAsks(), _wlg.lvl]; wlgPaint(true); wlgPaint(false); mapFs = null;
+  return { inline, fs, landed, after: [geoAsks(), _wlg.lvl] }; });
+"""
+J5 = jsc_json("{" + PRE5 + LAYERS5 + HELP5 + DRV5 + "}", SUBS5, timeout=300)
+results.append(ok("error" not in J5 and not [k for k, v in J5.items() if isinstance(v, dict) and "error" in v],
+                  "B1: jsc ran every Task 5 case %s" % ({k: v for k, v in J5.items() if isinstance(v, dict) and "error" in v} or J5.get("error", ""))))
+G5 = lambda k: J5.get(k) if J5.get(k) is not None else {}
+uk = G5("uk_whole_every_lod")
+results.append(ok(uk == [["GB"], NATIONS, ["GB"], NATIONS],
+                  "Doug's whole-UK rule at every level: a Scotland Been, then an England Want, fills GB on 'lo' (k 1) and the "
+                  "four nations on 'mid' (k 4) %s" % uk))
+us = G5("uk_whole_styles")
+results.append(ok(us == [["lo", ["rgb(10,125,40)"]], ["mid", ["rgb(10,125,40)"]], ["lo", ["rgb(249,115,22)"]], ["mid", ["rgb(249,115,22)"]]],
+                  "... green then orange, the same colour at both levels: nothing changes colour when detail loads %s" % us))
+results.append(ok(G5("lod_rest_moving") == ["lo", "mid", "lo", "mid"],
+                  "levels: rest k 1 'lo' (D 7.2), rest k 1.6 'mid' (D 11.5), moving k 4 'lo' (D 28.8), moving k 8 'mid' (D 57.6) %s"
+                  % G5("lod_rest_moving")))
+results.append(ok(G5("lock_lo") == "lo", "slow moving frames (median over 25 ms) lock moving frames to 'lo', even at k 8 %s" % G5("lock_lo")))
+results.append(ok(G5("decor_once") == [0, 1], "30 moving frames build no decoration; one shade per page %s" % G5("decor_once")))
+results.append(ok(G5("pace_gap") == {"spin": [0, False], "slow": [True, 33.3, "lo"], "quick": [True, 0], "missed": [False, False, 6], "afterPause": [0]},
+                  "pacing: the spin's frames don't count; a frame 50 ms after the last counts 33.3 ms (the gap less a 60 Hz frame: "
+                  "work JS timing can't see), so eight of them lock moving frames to 'lo'; 16 ms apart they count their JS time "
+                  "(the fast rule may fire); 20 ms apart (60 Hz missed) at least 6 ms, never fast; after a pause, its JS time "
+                  "alone %s" % G5("pace_gap")))
+results.append(ok(G5("settle") == ["lo", 150, "mid"], "a moving frame at k 1.6 draws 'lo'; the rest redraw 150 ms later draws 'mid' %s" % G5("settle")))
+gn = G5("gesture_no_project")
+gnum = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", gn[1])] if isinstance(gn, list) and len(gn) == 2 and isinstance(gn[1], str) else []
+results.append(ok(isinstance(gn, list) and gn[0] == 0 and gn[1].startswith("translate(") and "scale(" in gn[1] and len(gnum) == 3
+                  and all(abs(a - b) <= 0.01 for a, b in zip(gnum, [-106.25, -81.25, 1.5625])),
+                  "two gesture frames (x1.25 about (100, 100), then (300, 200)) project nothing and scale the stack: %s" % gn))
+gs = G5("gesture_settle")
+results.append(ok(gs == [True, 150, 1, "", 1], "a gesture frame schedules the rest redraw 150 ms on, which re-projects once and clears the "
+                  "transform %s" % gs))
+gr = G5("gesture_reproject")
+results.append(ok(gr == [1, "", 1, 150], "200 ms after the last projection a gesture frame re-projects (moving) instead, the transform "
+                  "reset %s" % gr))
+results.append(ok(G5("no_specks") == 0, "the live globe never draws wlgDots' archipelago specks %s" % G5("no_specks")))
+results.append(ok(G5("tiny_dot") == [1, 0], "Tonga (Want) a dot at k 1, its own shape at k 8 %s" % G5("tiny_dot")))
+mm = G5("mem")
+results.append(ok(isinstance(mm, list) and len(mm) == 5 and all(isinstance(x, (int, float)) and x <= 3 for x in mm),
+                  "G10: canvasPx <= 3 x box x dpr^2 at 684x480@2 k 1/4/8, 360x360@3, 1280x800@2 %s" % [round(x, 2) for x in mm or [] if isinstance(x, (int, float))]))
+mz = G5("marks_change_zoomed")
+results.append(ok(mz == ["mid", NATIONS], "marks changed while zoomed in (k 4) repaint at 'mid', Wales colouring the whole UK %s" % mz))
+dm = G5("dom")
+results.append(ok(dm.get("inBox") is True and dm.get("kids") == ["back", "map", "shade", "front"] and dm.get("hidden") == ["true"] * 4
+                  and dm.get("mapCls") == "wlgmap" and dm.get("stackCls") == "wlgstack" and dm.get("mapStyle") == ["", ""]
+                  and dm.get("back") == ["94px", "0px", "496px", "480px"] and dm.get("front") == ["130.5px", "28.5px", "423px", "423px"]
+                  and dm.get("shade") == ["wlgshade", ["135.6px", "33.6px", "412.8px", "412.8px"]] and dm.get("multiply") is False,
+                  "the stack in the box: back, map, the light, front (all aria-hidden); back/front at their rects and the light "
+                  "(the page's shade canvas, .wlgshade: CSS multiply) at (cx - r, cy - r, 2r, 2r) inline, CSS px; the map canvas "
+                  "sized by CSS alone and drawn unlit (no multiply drawImage on it) %s" % dm))
+dmv = G5("decor_moving")
+results.append(ok(dmv.get("up") == [0, True, ["77.625px", "-24.375px", "528.75px", "528.75px"]]
+                  and dmv.get("rest", [None])[0] == 1 and dmv.get("rest", [None, None])[1] != dmv["up"][2]
+                  and dmv.get("down", [None])[0] == 2 and dmv.get("down", [None, None])[1] == ["130.5px", "28.5px", "423px", "423px"]
+                  and dmv.get("box") == [3, 4] and dmv.get("shade") == [["93.6px", "33.6px", "412.8px", "412.8px"], True],
+                  "moving: a bigger globe shows the decor it has CSS-scaled about the centre (no build); at rest it is rebuilt "
+                  "sharp; a smaller globe or a new box size rebuilds it at once (the halo and rim never go missing) %s" % dmv))
+results.append(ok(G5("precision") == [[None, "none"], [1, "none"]],
+                  "the map canvas is drawn unlit (the shade layer lights it); a moving frame resamples at VG_MOVE_PRECISION (1 CSS px), "
+                  "the frame at rest at d3's default %s" % G5("precision")))
+dn = G5("density")
+results.append(ok(dn.get("dpr2") == [1368, 960, "globe"] and dn.get("move2") == [1368, 960, "globe"]
+                  and dn.get("dpr3") == [1080, 1080, "globe"] and dn.get("dpr4") == [1080, 1080, "globe"] and dn.get("dpr1") == [360, 360, "globe"],
+                  "density: box x min(dpr, 3), moving or at rest (inline) %s" % dn))
+results.append(ok(dn.get("fsMove") == [1920, 1200, "globe"] and dn.get("fsRest") == [2560, 1600, "globe"] and dn.get("fsSmall") == [1280, 800, "globe"],
+                  "full screen: a moving frame over 2 MP at 1.5x, sharp at rest; under 2 MP at the screen's density %s"
+                  % {k: dn.get(k) for k in ("fsMove", "fsRest", "fsSmall")}))
+results.append(ok(dn.get("hidden") == [0, True] and dn.get("gone") == 0,
+                  "no paint while the box has no width (Map view, a hidden tab) or is out of the page %s" % {k: dn.get(k) for k in ("hidden", "gone")}))
+results.append(ok(G5("errors") == [], "no timer or frame callback threw %s" % G5("errors")))
+J5s = jsc_json("{" + PRE5 + HELP5 + DRV5_SHOW + "}", SUBS5)
+results.append(ok(J5s.get("lo_on_show") == ["disc", "globe", "lo", 0],
+                  "before 'lo' is built: decor and the sea disc (data-drawn disc), then the globe once it lands; no /geo/ "
+                  "request at k 1 %s" % J5s.get("lo_on_show", J5s.get("error"))))
+J5o = jsc_json("{" + PRE5 + HELP5 + DRV5_SHOW3 + "}", SUBS5)
+results.append(ok(J5o.get("lo_once") == ["disc", 1, "lo"],
+                  "three renders while 'lo' loads (marks changing between them): one repaint when it lands %s" % J5o.get("lo_once", J5o.get("error"))))
+J5m = jsc_json("{" + PRE5 + HELP5 + DRV5_MID + "}", SUBS5)
+wm = J5m.get("want_mid") or {}
+results.append(ok(wm == {"inline": [0, "lo"], "asking": True, "failed": [1, False, "lo"], "again": [2, False], "served": [3, True, "mid"], "after": 3},
+                  "wlgWantMid: inline at rest 'mid' waits (no ask; 'lo' draws); one ask at a time, a failure lets the next ask "
+                  "retry, the layer landing repaints at 'mid'; loaded, never asked again %s" % (wm or J5m.get("error"))))
+J5f = jsc_json("{" + PRE5 + HELP5 + DRV5_FS + "}", SUBS5)
+fm = J5f.get("fs_mid") or {}
+results.append(ok(fm == {"inline": [0, False, "lo"], "fs": [True, "lo"], "landed": [1, "mid"], "after": [1, "mid"]},
+                  "full screen asks for 'mid' once its globe reaches D 10 at rest (1280x800@2), even from a moving frame, and "
+                  "repaints when it lands; inline 684x480@3 (D 10.8) waits for a zoom-in %s" % (fm or J5f.get("error"))))
+wp5 = (re.search(r"^function wlgPaint\(moving\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+ws5 = (re.search(r"^function wlgShow\(\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+sp5 = (re.search(r"^function wlgSpin\(now\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+results.append(ok("vgPaintTiny(" in wp5 and 'tiny: "zoom"' in wp5 and "vgColorsFor(" in wp5 and "wlgDots(" not in wp5 and "globeDraw(" not in wp5
+                  and "_wlg.k" in (re.search(r"^function wlgView\(w, h\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+                  and re.search(r'vgLayer\("lo"\)\.then\(\(\) => \{ _wlg\.loWait = false; wlgPaint\(false\); \}, \(\) => \{ _wlg\.loWait = false; \}\)', ws5)
+                  and "wlgPaint(!!_wlg.drag || !!_wlg.raf)" in ws5 and "wlgPaint(true)" in sp5,
+                  "wlgPaint: vgColorsFor + vgPaintMap, then vgPaintTiny 'zoom' last; no wlgDots, no raster; wlgView's r has k; "
+                  "wlgShow asks for 'lo' itself (a failure handled) and the ResizeObserver repaints moving while dragged or spun; "
+                  "the spin's frames are moving"))
 
 # --- Task 8: the share image with one or two globes ---------------------------------------
 dv = (re.search(r"^async function downloadVisitedImage\(.*?^\}", APP, re.M | re.S) or [""])[0]
@@ -1211,7 +1447,7 @@ pings = re.findall(r'\bwlCount\("([^"]*)"\)', APP)
 results.append(ok(sorted(pings) == ["globe_image", "globe_open"], "two pings in all of app.js, one per event %s" % pings))
 wp = (re.search(r"^function wlgPaint\(moving\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
 results.append(ok(re.search(r'if \(!_wlg\.opened\) \{ _wlg\.opened = true; wlCount\("globe_open"\); \}', wp)
-                  and wp.index("wlCount(") > wp.index("drawImage(_wlg.base"),
+                  and "vgPaintMap(" in wp and wp.index("wlCount(") > wp.rindex("vgPaintMap(") and wp.index("wlCount(") > wp.rindex("VG_OCEAN"),
                   "globe_open: once per page view, at the globe's first visible paint (the switch or the remembered "
                   "choice; never while the box has no width)"))
 results.append(ok(re.search(r'const blob = await new Promise\(\(r\) => canvas\.toBlob\(r, "image/png"\)\);\s*'
@@ -1233,27 +1469,22 @@ const de = document.documentElement, host = document.getElementById("visitedMap"
 const mkCv = () => { const c = document.createElement("canvas"); c.width = 0; c.height = 0;
   c.getContext = () => ({ setTransform() {}, clearRect() {}, drawImage() {} }); return c; };
 const mkBox = (w, h) => { const b = document.createElement("div"); b.clientWidth = w; b.clientHeight = h; b.isConnected = true; return b; };
-const fresh = (w, h) => Object.assign(_wlg, { box: mkBox(w, h), cv: mkCv(), base: null, baseKey: "", ctr: { lon: 0, lat: 20 },
-  marks: new Map(), marksSig: "", drag: null, dragRaf: 0, spin: false, raf: 0, spinT: null, vis: true, lastLon: null, scale: 0 });
+const fresh = (w, h) => Object.assign(_wlg, { box: mkBox(w, h), cv: mkCv(), stack: null, back: null, front: null, k: 1, lastProj: null,
+  ctr: { lon: 0, lat: 20 }, marks: new Map(), marksSig: "", drag: null, dragRaf: 0, spin: false, raf: 0, spinT: null, vis: true, lastLon: null });
 const calls = [], realFetch = fetch;
 fetch = function (u, o) { calls.push({ u, o: JSON.parse(JSON.stringify(o)) }); return Promise.reject(new Error("offline")); };
 T("ping", () => { calls.length = 0; const r = wlCount("globe_open"); return { ret: r === undefined, calls: calls.slice() }; });
 T("ping_throws", () => { const f = fetch; fetch = () => { throw new Error("no fetch here"); };
   try { wlCount("globe_image"); return "quiet"; } catch (e) { return "threw " + e; } finally { fetch = f; } });
-T("open_once", () => { de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480); _wlg.opened = false; calls.length = 0;
-  _wlg.box.clientWidth = 0; wlgPaint(false); const hidden = calls.length;
-  _wlg.box.clientWidth = 726; wlgPaint(false); const first = calls.map((c) => c.o.body);
-  wlgPaint(true); _wlg.ctr.lon += 5; wlgPaint(false); fresh(360, 360); wlgPaint(false);
-  return { hidden, first, after: calls.length, opened: _wlg.opened }; });
 T("show_no_ping", () => { calls.length = 0; visited = new Set(["FR"]); wishlist = new Set(); de.setAttribute("data-wlv", "globe");
-  Object.assign(_wlg, { box: null, cv: null, startCtr: null, ctr: null, marks: null, marksSig: null, opened: false, base: null, baseKey: "" });
-  const realPaint = wlgPaint; wlgPaint = () => { _wlg.baseKey = "x"; }; wlgShow(); wlgShow(); wlgPaint = realPaint;
+  Object.assign(_wlg, { box: null, stack: null, cv: null, startCtr: null, ctr: null, marks: null, marksSig: null, opened: false, lastProj: null });
+  const realPaint = wlgPaint; wlgPaint = () => { _wlg.lastProj = 0; }; wlgShow(); wlgShow(); wlgPaint = realPaint;
   return [calls.length, _wlg.opened]; });
 // Task 10
 T("label", () => [wlgLabel(34, 3), wlgLabel(1, 0), wlgLabel(0, 0), wlgLabel(0, 2), wlgLabel(2, 1)]);
 T("label_show", () => { visited = new Set(["FR", "DE"]); wishlist = new Set(["PE"]); de.setAttribute("data-wlv", "globe");
-  Object.assign(_wlg, { box: null, cv: null, startCtr: null, ctr: null, marks: null, marksSig: null, base: null, baseKey: "" });
-  const realPaint = wlgPaint; wlgPaint = () => { _wlg.baseKey = "x"; }; wlgShow(); const a = _wlg.box.getAttribute("aria-label");
+  Object.assign(_wlg, { box: null, stack: null, cv: null, startCtr: null, ctr: null, marks: null, marksSig: null, lastProj: null });
+  const realPaint = wlgPaint; wlgPaint = () => { _wlg.lastProj = 0; }; wlgShow(); const a = _wlg.box.getAttribute("aria-label");
   visited.add("JP"); wlgShow(); const b = _wlg.box.getAttribute("aria-label"); wlgPaint = realPaint; return [a, b]; });
 T("label_attach", () => { visited = new Set(["FR", "DE", "JP", "GB-ENG", "US"]); wishlist = new Set(["PE", "KE"]);
   de.removeAttribute("data-wlv"); fresh(726, 480); const h = document.createElement("div"); wlgAttach(h);
@@ -1285,7 +1516,7 @@ results.append(ok(pg == {"ret": True, "calls": [{"u": "/api/count", "o": {"metho
                   "wlCount(\"globe_open\"): one POST of the name alone, keepalive, no credentials, no referrer; a "
                   "rejected fetch is swallowed %s" % pg))
 results.append(ok(G9("ping_throws") == "quiet", "a fetch that throws never breaks the globe %s" % G9("ping_throws")))
-oo = G9("open_once")
+oo = (J5.get("open_once") if isinstance(J5.get("open_once"), dict) else {})
 results.append(ok(oo == {"hidden": 0, "first": ["globe_open"], "after": 1, "opened": True},
                   "globe_open once per page view: not while the box has no width, then at the first paint, never "
                   "again (moves, turns, a new size) %s" % oo))
@@ -1341,13 +1572,12 @@ results.append(ok(APP.count('"Your travel map on a globe') == 1 and "Your travel
 #     nothing;
 #   * touch: a vertical-first swipe never starts a drag (the page scrolls: pan-y); sideways first, then up/down
 #     tilts live; pointercancel leaves the view where it is;
-#   * while a drag tilts it, a slow frame lowers the drawing scale a step (WLG_DRAG_K, two frames over
-#     WLG_DRAG_MS), never under half the move scale, and a run of fast ones raises it back; the spin and frames
-#     at rest never use it;
 #   * a moving frame's geometry goes in its own list (globeGeo's three moving tables, the oldest's arrays
 #     reused), never churning the three kept at rest, and draws the same bytes as the rest path for the same
-#     view; each list keeps to its bytes; a drag draws its tilt in 0.25° steps on a visible canvas the size of
-#     the drawing (box x dpr again at rest, the exact tilt).
+#     view; each list keeps to its bytes (the Trip globe's raster drag still uses them, until B1 Task 16).
+# B1 Task 5: the Wander List no longer draws raster, so round 23's drawing-scale steps, its 0.25° tilt steps and
+# the drag's own-size canvas are gone (the vector frame's density and level are the B1 driver's); the drag's
+# geometry (globeTurn) stays until Task 7.
 PRE23 = DRIVER7[:DRIVER7.index('T("marks",')] + re.search(r"^const pe = .*?\n.*?\n", DRIVER7, re.M).group(0)
 DRIVER23 = PRE23 + r"""
 const view0 = () => wlgView(_wlg.box.clientWidth, _wlg.box.clientHeight);
@@ -1415,21 +1645,6 @@ T("touch", () => { fresh23(10, 20); _wlg.spin = true; const out = {};
   _wlg.spin = true; const c0 = [_wlg.ctr.lon, _wlg.ctr.lat]; wlgDragStart(pe("touch", 9, 300, 300));
   wlgDragMove(pe("touch", 9, 301, 330)); wlgDragMove(pe("touch", 9, 302, 360)); end("touch", 9, 302, 360, { type: "pointercancel" });
   out.swipe = [_wlg.ctr.lon === c0[0] && _wlg.ctr.lat === c0[1], _wlg.spin, _wlg.drag]; return out; });
-T("pace", () => { fresh23(10, 20); const out = {}; let clock = 0, cost = 40;
-  const pn = performance.now, gd = globeDraw; performance.now = () => clock;
-  globeDraw = function () { clock += cost; return gd.apply(this, arguments); };
-  _wlg.drag = { id: 1, moved: true }; const sc = [];
-  for (let k = 0; k < 12; k++) { _wlg.ctr.lat += 0.5; wlgPaint(true); sc.push(r2(_wlg.scale)); }
-  out.slow = sc.splice(0);
-  for (let k = 0; k < 6; k++) { _wlg.ctr.lon += 0.5; wlgPaint(true); sc.push(r2(_wlg.scale)); }   // turns only: not timed
-  out.lonOnly = sc.splice(0);
-  cost = 5; for (let k = 0; k < 40; k++) { _wlg.ctr.lat += 0.5; wlgPaint(true); sc.push(r2(_wlg.scale)); }
-  out.fast = sc.splice(0);
-  cost = 40; for (let k = 0; k < 4; k++) { _wlg.ctr.lat += 0.5; wlgPaint(true); } out.again = r2(_wlg.scale);
-  _wlg.drag = null; wlgPaint(true); out.spin = r2(_wlg.scale); wlgPaint(false); out.rest = r2(_wlg.scale);
-  _wlg.drag = { id: 2, moved: true }; wlgPaint(true); out.kept = r2(_wlg.scale);                                 // the next drag starts where the last one left it
-  _wlg.box.clientWidth = 360; _wlg.box.clientHeight = 360; _wlg.ctr.lat += 0.5; wlgPaint(true); out.newBox = r2(_wlg.scale);   // a new box starts afresh
-  _wlg.drag = null; performance.now = pn; globeDraw = gd; return out; });
 // review A: sideways rows above the middle of a view tilted to the 60° stop (and 45°), both ways, 3px steps, the
 // Trip globe's r 120.4 and the box's r 206.4: the turn rate move by move against the old dx / r
 T("pole_rows", () => { const out = { moves: 0, back: 0, lurch: 0, maxRate: 0, tilted: 0 };
@@ -1472,18 +1687,6 @@ T("scroll_mid", () => { fresh23(10, 30); let top = 0; _wlg.box.getBoundingClient
   const out = [r2(Math.abs(((_wlg.ctr.lon - b[0]) % 360 + 540) % 360 - 180)), r2(Math.abs(_wlg.ctr.lat - b[1]))];
   const b2 = [_wlg.ctr.lon, _wlg.ctr.lat]; wlgDragMove(pe("mouse", 61, 383, 214)); out.push(r2(_wlg.ctr.lat - b2[1]), !!_wlg.drag.P);
   end("mouse", 61, 383, 214); return out; });
-// a drag's frames: the visible canvas the drawing's own size and the tilt in 0.25° steps; at rest box x dpr, exact
-T("drag_canvas", () => { fresh23(10, 20.13); _wlg.dragK = 0; _wlg.dragKFor = "726x480"; const lats = [], gd = globeDraw; globeDraw = function (c, v) { lats.push(v.lat); return gd.apply(this, arguments); };
-  _wlg.drag = { id: 1, moved: true }; wlgPaint(true); const mv = [_wlg.cv.width, _wlg.cv.height, _wlg.base.width, _wlg.base.height];
-  _wlg.ctr.lat = 20.2; wlgPaint(true);
-  _wlg.drag = null; wlgPaint(true); const spin = [_wlg.cv.width, _wlg.cv.height];
-  wlgPaint(false); const rest = [_wlg.cv.width, _wlg.cv.height, _wlg.scale]; globeDraw = gd;
-  // letting go keeps only the newest moving table (globeSettle)
-  const v = { lon: 10, r: 100, cx: 120, cy: 120, w: 240, h: 240 }; _gGeoM.length = 0;
-  for (let k = 1; k <= 3; k++) globeRaster(Object.assign({}, v, { lat: k }), 240, 240, { moving: true });
-  const newest = _gGeoM[0], sp = stubPaint(); const was = _gGeoM.length;
-  wlgDragStart(pe("mouse", 71, 363, 240)); wlgDragMove(pe("mouse", 71, 383, 250)); end("mouse", 71, 383, 250); sp.done();
-  return { lats, mv, spin, rest, settle: [was, _gGeoM.length, _gGeoM[0] === newest] }; });
 T("edges", () => { const out = {};
   // a box with no size (out of the page mid-drag): the centre stays, nothing NaN
   const st = { P: [10, 20], px: 5, py: 5 }, c = globeTurn(st, 40, 60, { lon: 12, lat: 30, r: 0, cx: 0, cy: 0, w: 0, h: 0 });
@@ -1585,23 +1788,6 @@ results.append(ok(t23.get("vfirst") == [10, 20, True, False] and t23.get("side")
                   "touch: a vertical-first swipe starts nothing (the page's: pan-y) and keeps the spin; sideways first, then up "
                   "tilts it live %s (place within %.3f px); pointercancel leaves it there %s"
                   % (t23.get("lats"), t23.get("errMax", 99), {k: t23.get(k) for k in ("vfirst", "side", "cancel", "swipe")})))
-pc = G23("pace")
-ms_ = (MS or 1.5)
-r2js = lambda v: math.floor(v * 100 + 0.5) / 100          # the driver's r2 (Math.round), not Python's round-half-even
-ks = [r2js(ms_ * k) for k in (1, 0.84, 0.71, 0.59, 0.5)]
-sl = pc.get("slow") or []
-results.append(ok(sl[:2] == [ks[0], ks[0]] and sl[-1] == ks[-1] and min(sl or [0]) == ks[-1] and all(s in ks for s in sl)
-                  and all(sl[i] <= sl[i - 1] for i in range(1, len(sl))),
-                  "slow tilting frames (40 ms each) step the drawing scale down after two in a row, to half the move scale and "
-                  "no lower %s" % sl))
-fa = pc.get("fast") or []
-results.append(ok(pc.get("lonOnly") == [ks[-1]] * 6 and fa and fa[-1] == ks[0] and all(fa[i] >= fa[i - 1] for i in range(1, len(fa)))
-                  and all(s in ks for s in fa) and pc.get("again") == ks[1],
-                  "turn-only frames don't count; a run of fast tilting frames (5 ms) steps it back up to the move scale %s; "
-                  "slow again, down again (%s)" % (fa, pc.get("again"))))
-results.append(ok(pc.get("spin") == ks[0] and pc.get("rest") == 2 and pc.get("kept") == ks[2] and pc.get("newBox") == r2js(min(ms_, ms_ * 480 / 360, 2)),
-                  "the spin (%s) and a frame at rest (%s) never use it; the next drag starts where the last one ended (%s); a new "
-                  "box size starts afresh (%s)" % (pc.get("spin"), pc.get("rest"), pc.get("kept"), pc.get("newBox"))))
 gm = G23("geo_moving")
 results.append(ok(gm.get("kept") is True and gm.get("own") is True and gm.get("reused") is True and gm.get("len") == 3
                   and gm.get("hit") is True and gm.get("same") is True and gm.get("distinct") == 6 and gm.get("smaller") is True
@@ -1612,13 +1798,6 @@ results.append(ok(gm.get("kept") is True and gm.get("own") is True and gm.get("r
 results.append(ok(gm.get("restBytes") == [2, 19.5, True] and gm.get("alone") is True,
                   "review A: the tables kept at rest keep to 24 MB (two 9.7 MB ones of an 800x800 globe, the newest first %s); "
                   "one bigger than that is still kept, alone (%s)" % (gm.get("restBytes"), gm.get("alone"))))
-dc = G23("drag_canvas")
-results.append(ok(dc.get("lats") == [20.25, 20.2, 20.2] and dc.get("mv") == [1089, 720, 1089, 720] and dc.get("spin") == [1452, 960]
-                  and dc.get("rest") == [1452, 960, 2] and dc.get("settle") == [3, 1, True],
-                  "a drag's frames draw the tilt in 0.25° steps (drawn at %s: 20.13 and then 20.2 both draw 20.25, so the second "
-                  "frame is the first one copied) on a visible canvas the drawing's own size (canvas, drawing: %s); the spin and "
-                  "the frame at rest are box x dpr again (%s, %s), at the exact tilt; letting go keeps only the newest moving "
-                  "table (%s)" % (dc.get("lats"), dc.get("mv"), dc.get("spin"), dc.get("rest"), dc.get("settle"))))
 pr = G23("pole_rows")
 results.append(ok(pr.get("moves", 0) > 1000 and pr.get("back") == 0 and pr.get("lurch") == 0 and pr.get("tilted") == 0 and 1 <= pr.get("maxRate", 99) <= 2.13,
                   "review A: sideways rows above the middle of a globe at the 60° stop (and 45°, and -60°), both ways: it never "
@@ -1649,9 +1828,9 @@ results.append(ok(ed.get("zero") == [12, 30, 5, 5] and ed.get("spin") == [5, 400
                   "pointer (the centre back to the longitude on screen); after the spin, the centre is left alone %s" % ed))
 SRC = {n: (re.search(r"^function %s\(.*?^\}" % n, APP, re.M | re.S) or [""])[0] for n in ("wlgDragMove", "wlgDragEnd", "tgDragStart", "globeTurn", "globeRebase", "globeAt", "tgPaint", "wlgPaint")}
 results.append(ok("globeDraw(b, view, fast ? { highlight: new Set(_tg.hl), moving: true } : { highlight: new Set(_tg.hl) });" in SRC["tgPaint"]
-                  and "globeDraw(b, view, moving ? { colors: _wlg.marks || new Map(), moving: true } : { colors: _wlg.marks || new Map() });" in SRC["wlgPaint"],
-                  "both globes' moving frames (the Trip globe's 1x drag frames, the Wander List's moving ones) use globeGeo's moving "
-                  "slot; frames at rest pass exactly what they did"))
+                  and "vgPaintMap(" in SRC["wlgPaint"] and "globeDraw(" not in SRC["wlgPaint"] and not re.search(r"\bmoving\s*:", SRC["wlgPaint"]),
+                  "the Trip globe's 1x drag frames use globeGeo's moving slot (until Task 16); wlgPaint calls vgPaintMap and passes "
+                  "no moving option (B1)"))
 results.append(ok(SRC["wlgDragMove"] and "globeTurn(" in SRC["wlgDragMove"] and "globeRebase(" in SRC["wlgDragMove"]
                   and "lat1" not in SRC["wlgDragMove"] + SRC["wlgDragEnd"]
                   and "globeTurn(" in SRC["tgDragStart"] and "globeRebase(" in SRC["tgDragStart"] and "lat1" not in SRC["tgDragStart"]

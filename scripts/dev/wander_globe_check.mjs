@@ -21,8 +21,13 @@
 //                  blocked) has #visitedMap at its final height; no layout shift from the map box, and CLS
 //                  not worse than WG_REF (the base tree's server) with the same seed (0 where the base's is 0).
 //  The globe (Task 7; these seed wg_wlview=globe unless WG_SEED says otherwise):
-//   draw           Been FR, DE, JP + Want PE: the box (role img) in the map, canvas round(box x dpr), Been pixels
-//                  G_HL x L, Want WISH_GLOBE_RGB x L; the same pixels with html[data-theme] light and dark.
+//   draw           Been FR, DE, JP + Want PE: the box (role img) in the map, four canvases (halo, map, the light: CSS
+//                  multiply, limb/gloss/rim),
+//                  the map canvas round(box x min(dpr, 3)); sampled from their composite: Been G_HL and Want
+//                  WISH_GLOBE_RGB as lit on the sphere and under the limb/gloss, within dE 12; the same pixels with
+//                  html[data-theme] light and dark.
+//   marks_change_zoomed  (B1) k 4 on the UK at 'mid', Wales marked from a Top Picks map card: repainted at 'mid' only (no
+//                  'lo' frame), the whole UK green.
 //   drag           (round 23) a diagonal mouse drag (touch on a phone: sideways, then sideways-then-up) turns it both
 //                  ways while it moves, the place pressed on staying under the pointer sideways (within 1 px; up/down
 //                  it may sit a few px off: a sideways move never tilts it), a sideways drag never tilts it, letting go
@@ -33,14 +38,16 @@
 //   spin           6°/s ±30% over 5 s at the spin's scale; a drag stops it for good (sharp); a hidden page runs no
 //                  spin frames and resumes; WG_RM=1 (reduced motion): no spin frame ever.
 //   home           turned by a drag, ⌂ re-centres on the Been countries, sharp; the flat map's zoom untouched.
-//   fs             ⛶ in Globe view: a bigger canvas at round(box x dpr), a round disc; ✕ and Esc back to the box.
+//   fs             ⛶ in Globe view: a bigger canvas at round(box x min(dpr, 3)) (round(box x 1.5) while the spin runs over
+//                  2 MP), a round disc, canvas memory within 3 x box x dpr^2 (G10); ✕ and Esc back to the box.
 //   isolation      a plain wheel over the globe scrolls the page and shows no "⌘ + scroll" hint; after a continent
 //                  chip, a drag on the globe leaves the flat map's zoom alone; a click / tap marks nothing.
 //   marks_change_elsewhere  turned by a drag, then marks change from a Top Picks map card, Bulk add, Clear all +
 //                  Undo, an account merge: the globe repaints with them, its rotation and spin state kept, box and
 //                  switch still in the map. WG_PART=shared: a cold ?v=FR,JP with the viewer's own Want PE.
 //   resize_mid_drag  a mouse drag held through 390 -> 768 -> 1280; a touch drag through 390x844 -> 844x390 ended by
-//                  touchCancel; ⛶ open/close mid spin: canvas round(box x dpr), the disc round, the drag ends clean.
+//                  touchCancel; ⛶ open/close mid spin: canvas round(box x min(dpr, 3)) (the moving full-screen 1.5x
+//                  over 2 MP), no transform left, the disc round, the drag ends clean.
 //   heavy_traveller  120 Been (20 tiny islands, England, Scotland), 4x CPU: p90 drag frame <= 33 ms (WG_DPR=2: a 2x
 //                  desktop screen).
 //  The share image (Task 8):
@@ -65,9 +72,9 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
   const base = process.env.WG_BASE || 'http://127.0.0.1:8950', W = +(process.env.WG_W || 1280), phone = W <= 560;
   const kase = process.env.WG_CASE || 'switch', dark = process.env.WG_DARK === '1';
   const GLOBE = ['draw', 'drag', 'touch_scroll', 'spin', 'home', 'fs', 'isolation', 'marks_change_elsewhere', 'resize_mid_drag', 'heavy_traveller',
-    'share_image', 'counts'];
+    'share_image', 'counts', 'marks_change_zoomed'];
   const seedObj = process.env.WG_SEED ? JSON.parse(process.env.WG_SEED)
-    : kase === 'draw' ? { fx_visited: ['FR', 'DE', 'JP'], fx_wishlist: ['PE'], wg_wlview: 'globe' }
+    : kase === 'draw' || kase === 'marks_change_zoomed' ? { fx_visited: ['FR', 'DE', 'JP'], fx_wishlist: ['PE'], wg_wlview: 'globe' }
     : Object.assign({ fx_visited: LIST, fx_wishlist: WANT }, GLOBE.includes(kase) || kase === 'prepaint' ? { wg_wlview: 'globe' } : {});
   const rm = process.env.WG_RM === '1';
   const results = [];
@@ -352,33 +359,62 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
     // spin frames counted from the first script on (requestAnimationFrame(wlgSpin) calls)
     await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__spinRaf = 0; (function () { const r0 = window.requestAnimationFrame;
       window.requestAnimationFrame = function (f) { if (typeof wlgSpin === 'function' && f === wlgSpin) window.__spinRaf++; return r0.call(window, f); }; })();` });
+    // (B1: rest = the map canvas at box x min(dpr, 3); moving = the last frame moved, its rest redraw pending; lvl = the layer drawn)
     const gst = `(function(){ const m = document.getElementById('visitedMap'), b = _wlg.box, cv = _wlg.cv;
-      const r = b && b.getBoundingClientRect();
+      const r = b && b.getBoundingClientRect(), dpr = Math.min(devicePixelRatio || 1, 3);
       return { view: wlView(), drawn: b && b.getAttribute('data-drawn'), role: b && b.getAttribute('role'),
-        ctr: _wlg.ctr && { lon: +_wlg.ctr.lon.toFixed(3), lat: +_wlg.ctr.lat.toFixed(3) }, scale: _wlg.scale, spin: _wlg.spin, raf: !!_wlg.raf,
-        drag: !!_wlg.drag, cv: cv && [cv.width, cv.height], box: b && [b.clientWidth, b.clientHeight], dpr: Math.min(devicePixelRatio || 1, 2),
+        ctr: _wlg.ctr && { lon: +_wlg.ctr.lon.toFixed(3), lat: +_wlg.ctr.lat.toFixed(3) }, spin: _wlg.spin, raf: !!_wlg.raf,
+        drag: !!_wlg.drag, cv: cv && [cv.width, cv.height], box: b && [b.clientWidth, b.clientHeight], dpr,
+        k: _wlg.k, lvl: _wlg.lvl, moving: !!_wlg.settle, transform: _wlg.stack ? _wlg.stack.style.transform : null,
+        rest: !!(b && cv) && cv.width === Math.round(b.clientWidth * dpr) && cv.height === Math.round(b.clientHeight * dpr),
+        canvases: b ? b.querySelectorAll('canvas').length : 0,
+        shade: !!b && !!b.querySelector('canvas.wlgshade') && getComputedStyle(b.querySelector('canvas.wlgshade')).mixBlendMode,
+        mem: b && typeof canvasPx === 'function' ? +(canvasPx({ dom: [...b.querySelectorAll('canvas')], slot: 'wlg' }) / (b.clientWidth * b.clientHeight * dpr * dpr)).toFixed(3) : null,
         boxIn: !!b && b.parentElement === m, uiIn: !!_wlg.ui && _wlg.ui.parentElement === m, touch: m && getComputedStyle(m).touchAction,
         zoom: m && m._zoom ? JSON.stringify(m._zoom) : null, zoomed: !!m && m.classList.contains('zoomed'), fs: !!document.querySelector('.mapfs'),
         visited: [...visited].sort().join(','), wishlist: [...wishlist].sort().join(','), y: Math.round(scrollY), frames: window.__spinRaf,
-        rect: r && { l: r.left, t: r.top, w: r.width, h: r.height, cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2) },
-        sharp: b ? wlgSharp(b.clientWidth, b.clientHeight) : null,
-        moveScale: Math.min(WLG_MOVE_SCALE, WLG_MOVE_SCALE * 480 / Math.min(b.clientWidth, b.clientHeight), wlgSharp(b.clientWidth, b.clientHeight)),
-        sharpSpin: WLG_SPIN_SHARP }; })()`;
+        rect: r && { l: r.left, t: r.top, w: r.width, h: r.height, cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2) } }; })()`;
+    // B1: what is on screen is four canvases (halo, map, the light, limb/gloss/rim): every canvas of the box drawn in DOM
+    // order, at its place on screen, with its CSS mix-blend-mode (the light's multiply), into one offscreen canvas at the
+    // map canvas's density
+    const COMP = `const __comp = () => { const b = _wlg.box, br = b.getBoundingClientRect(), s = _wlg.cv.width / b.clientWidth;
+      const c = document.createElement('canvas'); c.width = _wlg.cv.width; c.height = _wlg.cv.height; const g = c.getContext('2d');
+      for (const k of b.querySelectorAll('canvas')) { const q = k.getBoundingClientRect(); if (!q.width || !k.width) continue;
+        g.globalCompositeOperation = getComputedStyle(k).mixBlendMode === 'multiply' ? 'multiply' : 'source-over';
+        g.drawImage(k, (q.left - br.left) * s, (q.top - br.top) * s, q.width * s, q.height * s); }
+      g.globalCompositeOperation = 'source-over'; return { c, g, s }; };`;
     // the globe's pixel (3x3 mean) at a place's centroid, or null on the far side; d = its distance from the centre in radii
-    const pxAt = (iso) => evaluate(`(function(){ const C = countryCentroids()[GUIDE_PARENT[${JSON.stringify(iso)}] || ${JSON.stringify(iso)}];
-      const b = _wlg.box, cv = _wlg.cv; if (!C || !b) return null; const v = wlgView(b.clientWidth, b.clientHeight), q = globeProject(C[0], C[1], v);
-      if (!q[2]) return null; const s = cv.width / b.clientWidth, x = Math.round(q[0] * s), y = Math.round(q[1] * s);
-      const d = cv.getContext('2d').getImageData(x - 1, y - 1, 3, 3).data; const o = [0, 0, 0];
+    // (B1: on the composite; want = rgb, if given: what that colour looks like there, lit (vgShade's Lambert grey), then under the
+    // front decoration's limb and gloss; dE = CIE76 between the two)
+    // (iso: its centroid; or a [lon, lat] point)
+    const pxAt = (iso, rgb) => evaluate(`(function(){ ${COMP} const at = ${JSON.stringify(iso)}, C = Array.isArray(at) ? at : countryCentroids()[GUIDE_PARENT[at] || at];
+      const b = _wlg.box; if (!C || !b) return null; const v = wlgView(b.clientWidth, b.clientHeight), q = globeProject(C[0], C[1], v);
+      if (!q[2]) return null; const { g, s } = __comp(), x = Math.round(q[0] * s), y = Math.round(q[1] * s);
+      const d = g.getImageData(x - 1, y - 1, 3, 3).data; const o = [0, 0, 0];
       for (let i = 0; i < 9; i++) { o[0] += d[i * 4]; o[1] += d[i * 4 + 1]; o[2] += d[i * 4 + 2]; }
-      return { c: o.map((v) => Math.round(v / 9)), d: +(Math.hypot(q[0] - v.cx, q[1] - v.cy) / v.r).toFixed(2) }; })()`);
+      const c = o.map((k) => Math.round(k / 9)), out = { c, d: +(Math.hypot(q[0] - v.cx, q[1] - v.cy) / v.r).toFixed(2) };
+      const rgb = ${JSON.stringify(rgb || null)};
+      if (rgb) {
+        const nx = (q[0] - v.cx) / v.r, ny = (v.cy - q[1]) / v.r, nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny)), lm = Math.hypot(-0.42, 0.55, 0.72);
+        const lum = Math.min(1, 0.62 + 0.42 * Math.max(0, (-0.42 * nx + 0.55 * ny + 0.72 * nz) / lm)), dd = out.d;
+        const la = dd <= 0.55 ? 0 : dd <= 0.91 ? 0.06 * (dd - 0.55) / 0.36 : 0.06 + 0.44 * (dd - 0.91) / 0.09;
+        const ex = (q[0] - (v.cx - 0.38 * v.r)) / v.r, ey = (q[1] - (v.cy - 0.48 * v.r)) / v.r, ca = Math.cos(0.5), sa = Math.sin(0.5);
+        const gx = ex * ca - ey * sa, gy = ex * sa + ey * ca, gl = (gx / 0.42) ** 2 + (gy / 0.2) ** 2 <= 1 ? 0.15 : 0;
+        const want = rgb.map((k, i) => { let u = k * lum; u = u * (1 - la) + [2, 16, 38][i] * la; return u * (1 - gl) + 255 * gl; });
+        const lab = (p) => { const f = (u) => { u /= 255; return u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4; };
+          const [R, G, B] = p.map(f), X = (0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047, Y = 0.2126 * R + 0.7152 * G + 0.0722 * B, Z = (0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883;
+          const h = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116); return [116 * h(Y) - 16, 500 * (h(X) - h(Y)), 200 * (h(Y) - h(Z))]; };
+        const A = lab(c), B2 = lab(want); out.want = want.map(Math.round); out.dE = +Math.hypot(A[0] - B2[0], A[1] - B2[1], A[2] - B2[2]).toFixed(1);
+      }
+      return out; })()`);
     const isBeen = (c) => !!c && c[1] > 40 && c[0] < c[1] * 0.2 && c[2] < c[1] * 0.6;
     const isWant = (c) => !!c && c[0] > 100 && c[1] < c[0] * 0.65 && c[2] < c[1] * 0.5;
-    // the canvas's opaque extent (the disc), device px
-    const disc = `(function(){ const cv = _wlg.cv, W = cv.width, H = cv.height, d = cv.getContext('2d').getImageData(0, 0, W, H).data;
+    // the composite's opaque extent (the disc), device px
+    const disc = `(function(){ ${COMP} const { c: cv, g } = __comp(), W = cv.width, H = cv.height, d = g.getImageData(0, 0, W, H).data;
       let x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1;
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (d[(y * W + x) * 4 + 3] >= 250) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
       return { w: x1 - x0 + 1, h: y1 - y0 + 1 }; })()`;
-    const hash = `(function(){ const cv = _wlg.cv, d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data; let h = 0x811c9dc5;
+    const hash = `(function(){ ${COMP} const { c: cv, g } = __comp(), d = g.getImageData(0, 0, cv.width, cv.height).data; let h = 0x811c9dc5;
       for (let i = 0; i < d.length; i += 7) { h ^= d[i]; h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16); })()`;
     const globeReady = async () => {
       for (let i = 0; i < 60; i++) {
@@ -388,7 +424,9 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       }
       return false;
     };
-    const sizeOK = (g) => !!g.cv && g.cv[0] === Math.round(g.box[0] * g.dpr) && g.cv[1] === Math.round(g.box[1] * g.dpr);
+    // the map canvas: round(box x min(dpr, 3)); a moving full-screen frame over 2 MP at 1.5x
+    const sizeOK = (g) => { if (!g.cv) return false; const d = g.moving && g.fs && g.box[0] * g.box[1] * g.dpr * g.dpr > 2e6 ? Math.min(g.dpr, 1.5) : g.dpr;
+      return g.cv[0] === Math.round(g.box[0] * d) && g.cv[1] === Math.round(g.box[1] * d); };
     const wrapLon = (d) => ((d % 360) + 540) % 360 - 180;
     const load = async (u = url()) => { await nav(u, 2500); ok(await ready() && await globeReady(), 'the map, its switch and the globe are drawn'); await mapInView(); };
     const tchSwipe = async (pts) => {
@@ -403,24 +441,49 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       await media(true);                    // reduced motion: no spin, so the two themes' frames are the same view
       await load();
       let g = await evaluate(gst);
-      ok(g.view === 'globe' && g.role === 'img' && g.boxIn && g.uiIn && sizeOK(g),
-         `the globe box (role ${g.role}) inside #visitedMap with the switch, canvas ${g.cv} = round(box ${g.box} x ${g.dpr})`);
-      const fr = await pxAt('FR'), de = await pxAt('DE');
-      ok(isBeen(fr && fr.c) && isBeen(de && de.c), `Been in the site green: FR ${JSON.stringify(fr)}, DE ${JSON.stringify(de)}`);
-      const L = fr ? fr.c[1] / 125 : 0;
-      ok(fr && Math.abs(fr.c[0] - 10 * L) <= 14 && Math.abs(fr.c[2] - 40 * L) <= 14, `FR is G_HL x L (L ${L.toFixed(2)}: want ~[${Math.round(10 * L)},125L,${Math.round(40 * L)}])`);
+      ok(g.view === 'globe' && g.role === 'img' && g.boxIn && g.uiIn && sizeOK(g) && g.lvl === 'lo' && g.canvases === 4 && g.shade === 'multiply',
+         `the globe box (role ${g.role}) inside #visitedMap with the switch, ${g.canvases} canvases (the light ${g.shade}), the map canvas ${g.cv} = round(box ${g.box} x ${g.dpr}), level ${g.lvl}`);
+      // B1: a mark's colour as lit on the sphere and under the front decoration's limb and gloss (pxAt's want), within dE 12
+      const fr = await pxAt('FR', [10, 125, 40]), de = await pxAt('DE', [10, 125, 40]);
+      ok(isBeen(fr && fr.c) && isBeen(de && de.c) && fr.dE <= 12 && de.dE <= 12,
+         `Been in the site green, lit: FR ${JSON.stringify(fr)}, DE ${JSON.stringify(de)} (dE <= 12)`);
       // turn to Peru to see the Want colour (a view change, painted sharp)
       await evaluate(`(function(){ const c = countryCentroids().PE; _wlg.ctr = { lon: c[0], lat: c[1] }; wlgPaint(false); return 1; })()`);
-      const pe = await pxAt('PE');
-      const L2 = pe ? pe.c[0] / 249 : 0;
-      ok(isWant(pe && pe.c) && Math.abs(pe.c[1] - 115 * L2) <= 16 && Math.abs(pe.c[2] - 22 * L2) <= 14,
-         `Want only in the warm colour: PE ${JSON.stringify(pe)} (WISH_GLOBE_RGB x ${L2.toFixed(2)})`);
+      const pe = await pxAt('PE', [249, 115, 22]);
+      ok(isWant(pe && pe.c) && pe.dE <= 12, `Want only in the warm colour, lit: PE ${JSON.stringify(pe)} (WISH_GLOBE_RGB; dE <= 12)`);
       const h1 = await evaluate(hash);
-      await evaluate(`(function(){ document.documentElement.setAttribute('data-theme', ${JSON.stringify(dark ? 'light' : 'dark')}); _wlg.baseKey = ''; wlgPaint(false); return 1; })()`);
+      await evaluate(`(function(){ document.documentElement.setAttribute('data-theme', ${JSON.stringify(dark ? 'light' : 'dark')}); wlgPaint(false); return 1; })()`);
       const h2 = await evaluate(hash);
       ok(h1 === h2, `the same pixels in the other theme (${h1} vs ${h2})`);
       if (process.env.WG_SHOT === '1') { await evaluate(`(function(){ document.documentElement.setAttribute('data-theme', ${JSON.stringify(dark ? 'dark' : 'light')}); return 1; })()`);
         console.log('  shot ' + await shot(`wg-globe-draw-${W}-${dark ? 'dark' : 'light'}`)); }
+    } else if (kase === 'marks_change_zoomed') {
+      // B1 (Review Focus 5): zoomed in to k 4 on the UK at 'mid', Wales marked Been from a Top Picks map card: the globe
+      // repaints at 'mid' with the whole UK (the four nations) green, and no frame in between draws 'lo'
+      await media(true);
+      await load();
+      await evaluate(`(function(){ _wlg.spin = false; _wlg.k = 4; _wlg.ctr = { lon: -3, lat: 54 }; wlgWantMid(); wlgPaint(false); return 1; })()`);
+      let lv = null;
+      for (let i = 0; i < 40 && lv !== 'mid'; i++) { await sleep(150); lv = await evaluate(`_wlg.lvl`); }
+      const WALES = [-3.75, 52.3], NATIONS = { WLS: WALES, ENG: [-1.5, 52.8], SCT: [-4.2, 56.8], NIR: [-7.3, 54.6] };
+      const before = await pxAt(WALES);
+      ok(lv === 'mid' && !isBeen(before && before.c), `k 4 on the UK: 'mid' drawn (${lv}), Wales unmarked ${JSON.stringify(before)}`);
+      await evaluate(`(function(){ window.__lv = []; const p0 = wlgPaint; window.wlgPaint = function (m) { p0(m); window.__lv.push([!!m, _wlg.lvl]); }; return 1; })()`);
+      await send('Network.setBlockedURLs', { urls: ['*wikimedia.org*', '*wikipedia.org*'] });
+      const card = await evaluate(`(async function(){ await activateTab('value'); for (let i = 0; i < 50 && !document.querySelector('#valueMap svg'); i++) await new Promise((r) => setTimeout(r, 200));
+        showCountryCard('GB-WLS', document.getElementById('valueMap')); let b = null;
+        for (let i = 0; i < 50 && !(b = document.querySelector('.countrycard [data-cc="visit"]')); i++) await new Promise((r) => setTimeout(r, 100));
+        if (b) b.click(); const marked = visited.has('GB-WLS'); await activateTab('visited'); return { button: !!b, marked }; })()`);
+      ok(card && card.button && card.marked, `the Top Picks map card's ✓ marked Wales ${JSON.stringify(card)}`);
+      await mapInView();
+      await sleep(600);
+      const lvs = await evaluate(`window.__lv`), g1 = await evaluate(gst);
+      const px = {}; for (const n of Object.keys(NATIONS)) px[n] = await pxAt(NATIONS[n], [10, 125, 40]);
+      ok(Array.isArray(lvs) && lvs.length >= 1 && lvs.every((x) => x[1] === 'mid') && g1.k === 4 && g1.lvl === 'mid',
+         `repainted at 'mid' only, never a 'lo' frame (${JSON.stringify(lvs)}), k ${g1.k}`);
+      ok(Object.keys(NATIONS).every((n) => isBeen(px[n] && px[n].c) && px[n].dE <= 12),
+         `the whole UK green at 'mid' (Wales, England, Scotland, Northern Ireland, lit: dE <= 12): ${JSON.stringify(px)}`);
+      if (process.env.WG_SHOT === '1') console.log('  shot ' + await shot(`wg-globe-zoomed-uk-${W}-${dark ? 'dark' : 'light'}`));
     } else if (kase === 'drag') {
       await load();
       // the place under each press (in the view as drawn then) and the pointer as last seen, box px: how far the
@@ -448,8 +511,8 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
            `a mouse drag left and up turns it ${turned.toFixed(1)}° east and tilts it as it moves (lat ${g0.ctr.lat} -> ${lats.map((v) => v.toFixed(1)).join(' ')}), the place pressed on within ${Math.max(...exs)} px of the pointer sideways (${Math.max(...errs)} px in all)`);
         ok(mid.drag && !g1.drag && g1.ctr.lat === mid.ctr.lat && g1.ctr.lon === mid.ctr.lon,
            `letting go moves nothing (${JSON.stringify(mid.ctr)} -> ${JSON.stringify(g1.ctr)})`);
-        ok(mid.scale <= mid.moveScale + 1e-9 && mid.scale >= mid.moveScale * 0.5 - 1e-9 && g1.scale === g1.sharp && g1.spin === false && !g1.raf,
-           `drawn at ${mid.scale} while moving (move scale ${mid.moveScale}), ${g1.scale} after (dpr ${g1.dpr}); the spin stopped`);
+        ok(g1.rest && sizeOK(mid) && g1.spin === false && !g1.raf,
+           `sharp after (canvas ${g1.cv} = round(box ${g1.box} x ${g1.dpr})); the spin stopped`);
         ok(g1.y === g0.y && g1.visited === g0.visited && g1.wishlist === g0.wishlist, 'the page did not scroll; nothing marked');
         // straight sideways (review B): it turns, the tilt never moves
         const s0 = await evaluate(gst), sl = [];
@@ -464,8 +527,8 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
         await tchSwipe(pts);
         const g1 = await evaluate(gst), e1 = await evaluate(grabX);
         const turned = wrapLon(g1.ctr.lon - g0.ctr.lon);
-        ok(turned > 10 && e1 <= 1 && g1.ctr.lat === g0.ctr.lat && !g1.drag && g1.spin === false && g1.scale === g1.sharp,
-           `a sideways touch drag turns it ${turned.toFixed(1)}°, never tilts it (${g0.ctr.lat} -> ${g1.ctr.lat}), the place within ${e1} px of the finger sideways, sharp after (${g1.scale}), spin stopped`);
+        ok(turned > 10 && e1 <= 1 && g1.ctr.lat === g0.ctr.lat && !g1.drag && g1.spin === false && g1.rest,
+           `a sideways touch drag turns it ${turned.toFixed(1)}°, never tilts it (${g0.ctr.lat} -> ${g1.ctr.lat}), the place within ${e1} px of the finger sideways, sharp after (${g1.cv}), spin stopped`);
         ok(Math.abs(g1.y - g0.y) <= 1 && g1.visited === g0.visited, `the page stays (${g0.y} -> ${g1.y}); nothing marked`);
         // sideways first, then up: once the drag is the globe's, its up/down tilts it as it goes (south comes up)
         await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x + 40, y }] });
@@ -518,7 +581,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       if (rm) {
         await sleep(2500);
         const g = await evaluate(gst);
-        ok(g.frames === 0 && !g.raf && g.drawn === 'globe' && g.scale === g.sharp, `reduced motion: drawn (sharp, ${g.scale}), and no spin frame ever (${g.frames})`);
+        ok(g.frames === 0 && !g.raf && g.drawn === 'globe' && g.rest && !g.moving, `reduced motion: drawn (sharp, ${g.cv}), and no spin frame ever (${g.frames})`);
       } else {
         await sleep(600);
         const a = await evaluate(gst);
@@ -526,8 +589,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
         const b = await evaluate(gst);
         const d = wrapLon(b.ctr.lon - a.ctr.lon);
         ok(d < -21 && d > -39, `it spins westward ${d.toFixed(1)}° in 5 s (6°/s ±30%: -21..-39)`);
-        const want = b.sharpSpin ? b.sharp : b.moveScale;
-        ok(b.raf && b.scale === want, `spinning, drawn at ${b.scale} (want ${want}: WLG_SPIN_SHARP ${b.sharpSpin})`);
+        ok(b.raf && b.moving && sizeOK(b), `spinning (moving frames, level ${b.lvl}), canvas ${b.cv} for box ${b.box} at ${b.dpr}x`);
         // a hidden page: no spin frames; shown again, it resumes
         const hide = (on) => evaluate(`(function(){ Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${on} });
           document.dispatchEvent(new Event('visibilitychange')); return document.hidden; })()`);
@@ -548,8 +610,8 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
         const s0 = await evaluate(gst);
         await sleep(5000);
         const s1 = await evaluate(gst);
-        ok(s0.spin === false && s1.ctr.lon === s0.ctr.lon && s1.frames === s0.frames && s1.scale === s1.sharp,
-           `after one drag: no spin for 5 s (${s0.ctr.lon} -> ${s1.ctr.lon}, frames ${s0.frames} -> ${s1.frames}), sharp (${s1.scale})`);
+        ok(s0.spin === false && s1.ctr.lon === s0.ctr.lon && s1.frames === s0.frames && s1.rest && !s1.moving,
+           `after one drag: no spin for 5 s (${s0.ctr.lon} -> ${s1.ctr.lon}, frames ${s0.frames} -> ${s1.frames}), sharp (${s1.cv})`);
       }
     } else if (kase === 'home') {
       await load();
@@ -569,7 +631,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       const hb = await evaluate(`(function(){ const b = document.querySelector('#visitedMap .mapzoom [data-z="reset"]').getBoundingClientRect(); return [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2)]; })()`);
       await press(hb[0], hb[1]);
       const g2 = await evaluate(gst);
-      ok(g2.ctr.lon === want.lon && g2.ctr.lat === want.lat && g2.scale === g2.sharp, `⌂ re-centres on the Been countries (${JSON.stringify(g2.ctr)} = ${JSON.stringify(want)}), sharp`);
+      ok(g2.ctr.lon === want.lon && g2.ctr.lat === want.lat && g2.rest, `⌂ re-centres on the Been countries (${JSON.stringify(g2.ctr)} = ${JSON.stringify(want)}), sharp`);
       ok(g1.zoomed && g2.zoom === g1.zoom && g2.zoomed && g2.spin === false && !g2.raf, `the flat map's zoom (a continent's) untouched (${g2.zoom}); the spin stays stopped`);
     } else if (kase === 'fs') {
       await load();
@@ -579,9 +641,9 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       const g1 = await evaluate(gst), d1 = await evaluate(disc);
       ok(g1.fs && g1.cv[0] * g1.cv[1] > g0.cv[0] * g0.cv[1] && sizeOK(g1) && Math.abs(d1.w - d1.h) <= 2 && g1.boxIn && g1.uiIn,
          `⛶: a bigger globe (${g0.cv} -> ${g1.cv}, box ${g1.box}), the disc round (${d1.w}x${d1.h}), box and switch in the map`);
-      // a frame at rest in this box (wlgSharp; the idle spin may still be drawing at the move scale here)
-      const px = g1.box[0] * g1.box[1] * g1.sharp * g1.sharp;
-      ok(px <= 1.4e6 * 1.01 || g1.sharp === 1, `its frame at rest ${g1.sharp.toFixed(2)}x: ${Math.round(px)} device px (at most 1.4M, or 1x); drawn now at ${g1.scale.toFixed(2)}x`);
+      // B1: the canvas round(box x min(dpr, 3)) at rest, round(box x 1.5) while the spin runs over 2 MP (sizeOK); G10: the
+      // surface's canvases (map, halo, limb/gloss/rim, the shared shade) within 3 x box x dpr^2
+      ok(g1.mem !== null && g1.mem <= 3 && g1.canvases === 4, `full screen: ${g1.canvases} canvases, canvasPx ${g1.mem} x box x dpr^2 (<= 3), level ${g1.lvl}, ${g1.moving ? 'moving' : 'at rest'}`);
       if (process.env.WG_SHOT === '1') console.log('  shot ' + await shot(`wg-globe-fs-${W}-${dark ? 'dark' : 'light'}`));
       await evaluate(`(function(){ document.querySelector('.mapfs-close').click(); return 1; })()`);
       await sleep(600);
@@ -677,12 +739,11 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
         await after('an account merge adding Want ' + iso, iso, false);
       }
     } else if (kase === 'resize_mid_drag') {
-      // (mid-drag the visible canvas is the drawing's own size, round(box x the drawing scale); box x dpr at rest)
+      // (B1: the map canvas round(box x min(dpr, 3)), mid-drag too; a moving full-screen frame over 2 MP at 1.5x)
       const check = async (label) => {
         await sleep(500);
         const g = await evaluate(gst), d = await evaluate(disc);
-        const fit = g.drag ? g.cv[0] === Math.round(g.box[0] * g.scale) && g.cv[1] === Math.round(g.box[1] * g.scale) : sizeOK(g);
-        ok(fit && Math.abs(d.w - d.h) <= 2 && g.boxIn, `${label}: canvas ${g.cv} = round(box ${g.box} x ${g.drag ? 'the drawing scale ' + g.scale : g.dpr}), the disc round (${d.w}x${d.h})`);
+        ok(sizeOK(g) && Math.abs(d.w - d.h) <= 2 && g.boxIn && !g.transform, `${label}: canvas ${g.cv} = round(box ${g.box} x ${g.moving && g.fs ? 'the moving density' : g.dpr}), the disc round (${d.w}x${d.h})`);
         return g;
       };
       if (process.env.WG_PART === 'touch') {
@@ -698,7 +759,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
         await send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
         await sleep(400);
         g = await evaluate(gst);
-        ok(!g.drag && g.scale === g.sharp, `touchCancel (pointercancel) ends the drag, sharp after (${g.scale})`);
+        ok(!g.drag && g.rest, `touchCancel (pointercancel) ends the drag, sharp after (${g.cv})`);
       } else if (process.env.WG_PART === 'fs') {
         await load();
         let g = await evaluate(gst);
@@ -727,7 +788,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
         await mouse('mouseReleased', g.rect.cx - 80, g.rect.cy, 0);
         await sleep(400);
         const g3 = await evaluate(gst);
-        ok(g2.drag && !g3.drag && g3.scale === g3.sharp && sizeOK(g3), `the drag goes on through the resizes and ends clean (sharp ${g3.scale})`);
+        ok(g2.drag && !g3.drag && g3.rest && sizeOK(g3), `the drag goes on through the resizes and ends clean (sharp ${g3.cv})`);
       }
     } else if (kase === 'heavy_traveller') {
       // WG_DPR=2: a 2x desktop screen (the 726x480 box then moves at 1.5x, Task 0's worst case)
@@ -757,7 +818,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       await send('Emulation.setCPUThrottlingRate', { rate: 1 });
       const dt = await evaluate(`window.__dt.slice().sort((a, b) => a - b)`);
       const p90 = dt.length ? dt[Math.min(dt.length - 1, Math.floor(dt.length * 0.9))] : null, med = dt.length ? dt[Math.floor(dt.length / 2)] : null;
-      console.log('  heavy: ' + JSON.stringify({ n, frames: dt.length, med: med && +med.toFixed(1), p90: p90 && +p90.toFixed(1), box: g.box, scale: g.moveScale }));
+      console.log('  heavy: ' + JSON.stringify({ n, frames: dt.length, med: med && +med.toFixed(1), p90: p90 && +p90.toFixed(1), box: g.box, lvl: g.lvl }));
       ok(n === 120 && dt.length >= 10 && p90 <= 33, `120 Been at 4x CPU: p90 drag frame ${p90 && p90.toFixed(1)} ms over ${dt.length} frames (<= 33)`);
     } else if (kase === 'share_image') {
       await load();

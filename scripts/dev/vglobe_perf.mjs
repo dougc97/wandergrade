@@ -1,0 +1,208 @@
+// vglobe_perf.mjs — the vector globes' performance gates (B1, spec §5 G1-G10) in headless Chrome, which cdp.mjs runs
+// with --disable-gpu (software raster: the pessimistic case recon D measured). Replaces the raster-only globe_perf.mjs.
+//   VP_BASE=http://127.0.0.1:12500 VP_CASE=wander VP_BOX=684x480@2 VP_K=1 CDP_TIMEOUT=50 node cdp.mjs ./vglobe_perf.mjs
+// One case at one box per command, a LOCAL server only (anything but 127.0.0.1/localhost is refused, and so is every
+// request the page makes to any other host; Wikipedia/Wikimedia come from scripts/dev/wikicache.mjs).
+// Env:
+//   VP_BASE   the local server
+//   VP_CASE   wander (G1) | zoom (G2) | rest (G3) | mem (G10) | lcp (G8) | requests (G8)   (stay, badge, share: later rounds)
+//   VP_BOX    WxH@dpr. The Wander List box: 684x480 (a 1280x900 desktop viewport) or 360x360 (a 390x844 phone: touch, a phone
+//             UA); with VP_FS=1 it is the viewport itself (390x844@3, 1280x800@2) and ⛶ is opened first. lcp/requests: the
+//             viewport's width picks 390 (phone) or 1280.
+//   VP_K      the zoom k (1..8; default 1)          VP_CPU  CPU throttle for the timed part (default 4)
+//   VP_REF    lcp: the base tree's local server (the same page, the same seed), compared median to median
+//   VP_PAGE   lcp/requests: landing | data | wander-map | wander-globe (default) | guide
+//   VP_SEED   JSON localStorage set before every load (strings stored as they are); default: 40 Been including RU, US, BR
+//             and AU, plus 3 Want (and wg_wlview=globe, except on the landing, data, wander-map and guide pages)
+//   VP_N      lcp: cold loads per server (default 5)
+// Cases (each prints one JSON line, then a PASS/FAIL line against its gate):
+//   wander    G1: 30 moving frames (wlgPaint(true), both axes turned 1.2° and 0.4° a frame, one frame per animation
+//             frame) at k, each timed with a 1 px getImageData that flushes the canvas's deferred drawing; the level
+//             each drew: {box, k, fs, dpr, levels, med, p90}; gate p90 <= 33 ms
+//   zoom      G2: a 2 s ⌘-wheel burst (CDP ctrl+wheel, 16 ms apart, deltaY -10) at the box's centre once the page has
+//             wlgWheel (B1 Task 6); before that, the same burst driven through wlgGestureFrame (k x1.05 a frame, the
+//             wheel path's own calls). Each frame's main-thread JS: rescale frames (no projection) and re-projection
+//             frames (wlgPaint, flushed): {p90Rescale, maxReproject, nReproject, n, how}; gates p90Rescale <= 2,
+//             maxReproject <= 33, at most one re-projection per 200 ms
+//   rest      G3: the sharp frame at rest (wlgPaint(false), flushed) 5 times at 4x: {med, max}; then at 1x one rest
+//             frame in its own task under a longtask observer: {longest}; gates max <= 100 ms, longest <= 50 ms
+//   mem       G10: canvasPx of the Wander List's canvases (halo, map, the light: the shared shade, limb/gloss/rim) at rest at k, over
+//             box x dpr^2: {ratio, canvases}; gate <= 3
+//   lcp       G8: LCP of VP_N cold loads of VP_PAGE here and at VP_REF: {tip, ref}; gate tip median <= ref median + 50 ms
+//   requests  G8: every /vendor/ and /geo/ request of a cold VP_PAGE load against loadEventEnd: {reqs, loadEnd}; gate: none
+//             on the landing, data, wander-map and guide pages; on wander-globe the first starts after loadEventEnd
+import { enableWikiCache } from './wikicache.mjs';
+
+const BASE = process.env.VP_BASE || 'http://127.0.0.1:12500';
+const KASE = process.env.VP_CASE || 'wander';
+const CPU = +process.env.VP_CPU || 4;
+const K = Math.max(1, Math.min(8, +process.env.VP_K || 1));
+const FS = process.env.VP_FS === '1';
+const PAGE = process.env.VP_PAGE || 'wander-globe';
+const N = Math.max(1, +process.env.VP_N || 5);
+const m = /^(\d+)x(\d+)@(\d+(?:\.\d+)?)$/.exec(process.env.VP_BOX || '684x480@2');
+const BEEN = ['RU', 'US', 'BR', 'AU', 'CA', 'CN', 'IN', 'AR', 'MX', 'FR', 'DE', 'IT', 'ES', 'PT', 'GB-ENG', 'JP', 'TH', 'VN', 'ID', 'ZA',
+  'EG', 'MA', 'KE', 'PE', 'CL', 'CO', 'NZ', 'NO', 'SE', 'FI', 'PL', 'GR', 'TR', 'IS', 'IE', 'NL', 'CH', 'AT', 'CZ', 'HU'];
+const WANT = ['NA', 'MN', 'PH'];
+
+export default async ({ send, on, evaluate, nav, sleep, errs }) => {
+  const local = (u) => { const h = new URL(u).hostname; return h === '127.0.0.1' || h === 'localhost'; };
+  if (!local(BASE) || (process.env.VP_REF && !local(process.env.VP_REF))) { console.log('VP_BASE / VP_REF must be local servers'); return; }
+  if (!m) { console.log('VP_BOX must be WxH@dpr'); return; }
+  const bw = +m[1], bh = +m[2], dpr = +m[3];
+  // the viewport: the box's own (full screen), else the one whose Wander List box is that size
+  const phone = FS ? bw <= 560 : bw <= 400;
+  const vw = FS ? bw : phone ? 390 : 1280, vh = FS ? bh : phone ? 844 : 900;
+  if (['lcp', 'requests'].includes(KASE) && !FS && !phone && bw !== 684) console.log('(lcp/requests: viewport ' + vw + 'x' + vh + ')');
+
+  // Only local servers answer; Wikipedia/Wikimedia from the disk cache; everything else refused.
+  let wiki = null;
+  await enableWikiCache((mm, p) => (mm === 'Fetch.enable' ? Promise.resolve() : send(mm, p)), (fn) => { wiki = fn; });
+  const refused = new Set();
+  on(async (d) => {
+    if (d.method !== 'Fetch.requestPaused') return;
+    const id = d.params.requestId, u = new URL(d.params.request.url);
+    if (/wikipedia\.org$|wikimedia\.org$/.test(u.hostname)) return wiki(d);
+    if (u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') { refused.add(u.hostname); return send('Fetch.failRequest', { requestId: id, errorReason: 'BlockedByClient' }); }
+    return send('Fetch.continueRequest', { requestId: id });
+  });
+  await send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+  await send('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: dpr, mobile: phone });
+  await send('Emulation.setTouchEmulationEnabled', { enabled: phone });
+  if (phone) await send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Mobile Safari/537.36' });
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });   // no idle spin under the timer
+  await send('Network.enable');
+  await send('Network.setCacheDisabled', { cacheDisabled: true });
+
+  const onPage = KASE === 'lcp' || KASE === 'requests';
+  const globePage = !onPage || PAGE === 'wander-globe';
+  const PATH = onPage ? ({ landing: '/', data: '/?tab=data', 'wander-map': '/?tab=visited', 'wander-globe': '/?tab=visited', guide: '/guide/japan' }[PAGE] || '/?tab=visited') : '/?tab=visited';
+  const seed = process.env.VP_SEED ? JSON.parse(process.env.VP_SEED)
+    : Object.assign({ fx_visited: BEEN, fx_wishlist: WANT }, globePage ? { wg_wlview: 'globe' } : {});
+  const seedJs = Object.entries(seed).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(typeof v === 'string' ? v : JSON.stringify(v))});`).join(' ');
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.clear(); ${seedJs} } catch (e) {}` });
+  const pageUrl = (b) => b + PATH + (PATH.includes('?') ? '&' : '?') + 'cb=' + Date.now();
+  const out = (o) => console.log(JSON.stringify(o));
+  const gate = (c, msg) => console.log((c ? '  PASS  ' : '  FAIL  ') + msg);
+  const p = (a, q) => { const b = a.slice().sort((x, y) => x - y); return b.length ? b[Math.min(b.length - 1, Math.ceil(q * b.length) - 1)] : null; };
+  const r1 = (v) => (v == null ? null : +v.toFixed(1));
+
+  if (KASE === 'lcp') {
+    const one = async (b) => {
+      await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__lcp = 0; new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__lcp = e.startTime; }).observe({ type: 'largest-contentful-paint', buffered: true });` });
+      const a = [];
+      for (let i = 0; i < N; i++) { await nav(pageUrl(b), 1200); a.push(await evaluate(`(function(){ return window.__lcp; })()`)); }
+      return a.filter((x) => typeof x === 'number');
+    };
+    const tip = await one(BASE), ref = process.env.VP_REF ? await one(process.env.VP_REF) : [];
+    const med = (a) => p(a, 0.5);
+    out({ case: 'lcp', page: PAGE, vw, tip: tip.map(r1), ref: ref.map(r1), tipMed: r1(med(tip)), refMed: r1(med(ref)) });
+    gate(tip.length === N && (!ref.length || med(tip) <= med(ref) + 50), `G8 lcp: ${PAGE} at ${vw}: tip median ${r1(med(tip))} ms vs base ${r1(med(ref))} (+50 allowed)`);
+    if (refused.size) console.log('refused: ' + [...refused].join(' '));
+    return;
+  }
+  if (KASE === 'requests') {
+    await nav(pageUrl(BASE), 4500);
+    const r = await evaluate(`(function(){ const n = performance.getEntriesByType('navigation')[0];
+      return { loadEnd: n ? +n.loadEventEnd.toFixed(1) : null, reqs: performance.getEntriesByType('resource').filter((e) => /\\/(vendor|geo)\\//.test(new URL(e.name).pathname))
+        .map((e) => ({ path: new URL(e.name).pathname, start: +e.startTime.toFixed(1) })) }; })()`);
+    out({ case: 'requests', page: PAGE, vw, ...r });
+    const reqs = (r && r.reqs) || [];
+    if (globePage) gate(reqs.length >= 1 && reqs.every((x) => x.start >= r.loadEnd), `G8 requests: ${PAGE}: ${reqs.length} globe requests, the first at ${reqs.length ? Math.min(...reqs.map((x) => x.start)) : '-'} ms, loadEventEnd ${r && r.loadEnd} ms`);
+    else gate(reqs.length === 0, `G8 requests: ${PAGE}: no /vendor/ or /geo/ request (${reqs.length})`);
+    if (refused.size) console.log('refused: ' + [...refused].join(' '));
+    return;
+  }
+
+  // ---- the Wander List globe: load, full screen, zoom, 'mid' in ----
+  await nav(pageUrl(BASE), 1500);
+  let ok = false;
+  for (let i = 0; i < 60 && !ok; i++) { ok = await evaluate(`(function(){ return !!(_wlg.box && _wlg.box.getAttribute('data-drawn') === 'globe'); })()`) === true; if (!ok) await sleep(200); }
+  if (!ok) { console.log('the globe never drew'); return; }
+  if (FS) {
+    await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
+    await sleep(800);
+  }
+  const setup = await evaluate(`(async function(){ _wlg.spin = false; _wlg.k = ${K}; wlgPaint(false);
+    if (${K} > 1 || ${FS}) { wlgWantMid(); for (let i = 0; i < 60 && !vgLayerNow('mid'); i++) await new Promise((r) => setTimeout(r, 150)); }
+    _wlg.ad = { ms: [], loMs: [], lockLo: false, fast: false }; wlgPaint(false);
+    const b = _wlg.box; return { box: [b.clientWidth, b.clientHeight], dpr: Math.min(devicePixelRatio, 3), mid: !!vgLayerNow('mid'), lvl: _wlg.lvl, fs: wlgFs() }; })()`);
+  if (!setup || setup.EXC) { console.log('setup failed ' + JSON.stringify(setup)); return; }
+  const flush = `_wlg.cv.getContext('2d').getImageData(0, 0, 1, 1);`;
+  const head = { box: setup.box.join('x'), want: bw + 'x' + bh, k: K, fs: setup.fs, dpr: setup.dpr, mid: setup.mid };
+
+  if (KASE === 'mem') {
+    const r = await evaluate(`(function(){ wlgPaint(false); const b = _wlg.box, d = Math.min(devicePixelRatio, 3);
+      const dom = [..._wlg.stack.children];
+      return { ratio: +(canvasPx({ dom, slot: 'wlg' }) / (b.clientWidth * b.clientHeight * d * d)).toFixed(3), canvases: dom.length, lvl: _wlg.lvl }; })()`);
+    out({ case: 'mem', ...head, ...r });
+    gate(r && r.ratio <= 3, `G10 mem: ${head.box}@${setup.dpr} k ${K}${FS ? ' full screen' : ''}: ${r && r.ratio} x box x dpr^2 (<= 3)`);
+    return;
+  }
+
+  await send('Emulation.setCPUThrottlingRate', { rate: CPU });
+  if (KASE === 'wander') {
+    const r = await evaluate(`(async function(){ const ts = [], lv = [];
+      for (let i = 0; i < 32; i++) {
+        await new Promise((res) => requestAnimationFrame(res));
+        _wlg.ctr.lon += 1.2; _wlg.ctr.lat = Math.max(-60, Math.min(60, _wlg.ctr.lat + 0.4));
+        const t = performance.now(); wlgPaint(true); ${flush} const dt = performance.now() - t;
+        if (i >= 2) { ts.push(dt); lv.push(_wlg.lvl); }
+      }
+      const ad = _wlg.ad; return { ts, levels: [...new Set(lv)], ad: { fast: ad.fast, lockLo: ad.lockLo, ms: ad.ms.map((x) => +x.toFixed(1)), lv } }; })()`);
+    await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    if (!r || r.EXC) { console.log('run failed ' + JSON.stringify(r)); return; }
+    const res = { case: 'wander', ...head, cpu: CPU, levels: r.levels, n: r.ts.length, med: r1(p(r.ts, 0.5)), p90: r1(p(r.ts, 0.9)), max: r1(Math.max(...r.ts)),
+      pacing: r.ad };
+    out(res);
+    gate(res.n === 30 && res.p90 <= 33, `G1 wander: ${head.box}@${setup.dpr} k ${K}${FS ? ' full screen' : ''}: p90 ${res.p90} ms over ${res.n} moving frames at ${CPU}x (<= 33; levels ${res.levels})`);
+  } else if (KASE === 'rest') {
+    const r = await evaluate(`(function(){ const ts = [];
+      for (let i = 0; i < 6; i++) { _wlg.ctr.lon += 3; const t = performance.now(); wlgPaint(false); ${flush} if (i) ts.push(performance.now() - t); }
+      return { ts, lvl: _wlg.lvl }; })()`);
+    await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    const lt = await evaluate(`(async function(){ const tasks = []; const po = new PerformanceObserver((l) => { for (const e of l.getEntries()) tasks.push(e.duration); });
+      po.observe({ type: 'longtask' }); await new Promise((res) => setTimeout(res, 300));
+      setTimeout(() => { _wlg.ctr.lon += 3; wlgPaint(false); ${flush} }, 0); await new Promise((res) => setTimeout(res, 800)); po.disconnect();
+      return { longest: tasks.length ? Math.max(...tasks) : 0, n: tasks.length }; })()`);
+    const res = { case: 'rest', ...head, cpu: CPU, lvl: r && r.lvl, med: r1(p(r.ts, 0.5)), max: r1(Math.max(...r.ts)), longest1x: r1(lt && lt.longest) };
+    out(res);
+    gate(res.max <= 100 && res.longest1x <= 50, `G3 rest: ${head.box}@${setup.dpr} k ${K}${FS ? ' full screen' : ''}: the frame at rest max ${res.max} ms at ${CPU}x (<= 100), longest task at 1x ${res.longest1x} ms (<= 50)`);
+  } else if (KASE === 'zoom') {
+    const real = (await evaluate(`typeof wlgWheel === 'function' && typeof wlgZoomBy === 'function'`)) === true;
+    const FN = real ? 'wlgZoomBy' : 'wlgGestureFrame';
+    // a frame = one call of the gesture's entry (wlgZoomBy, else wlgGestureFrame), its wlgPaint (flushed) a re-projection;
+    // paints outside a frame (the rest redraw after the burst) are not counted
+    await evaluate(`(function(){ const R = window.__vz = { frames: [], cur: null };
+      const f0 = window[${JSON.stringify(FN)}], p0 = window.wlgPaint;
+      window[${JSON.stringify(FN)}] = function () { if (R.cur) return f0.apply(this, arguments);
+        R.cur = { t: performance.now(), proj: false };
+        try { return f0.apply(this, arguments); } finally { R.frames.push({ ms: performance.now() - R.cur.t, proj: R.cur.proj, at: R.cur.t }); R.cur = null; } };
+      window.wlgPaint = function () { const r = p0.apply(this, arguments); if (R.cur) { ${flush} R.cur.proj = true; } return r; };
+      return 1; })()`);
+    const g = await evaluate(`(function(){ const r = _wlg.box.getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; })()`);
+    if (real) {
+      const t0 = Date.now();
+      while (Date.now() - t0 < 2000) { await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: g[0], y: g[1], deltaX: 0, deltaY: -10, modifiers: 2 }); await sleep(16); }
+    } else {
+      await evaluate(`(async function(){ const t0 = performance.now(), b = _wlg.box;
+        while (performance.now() - t0 < 2000) { await new Promise((res) => setTimeout(res, 16));
+          const f = Math.min(1.05, 8 / _wlg.k); if (f <= 1) break; _wlg.k *= f; wlgGestureFrame(f, b.clientWidth / 2, b.clientHeight / 2); }
+        return 1; })()`);
+    }
+    await sleep(400);
+    await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    const fr = (await evaluate(`window.__vz.frames`)) || [];
+    const resc = fr.filter((f) => !f.proj).map((f) => f.ms), proj = fr.filter((f) => f.proj);
+    let tight = 0; for (let i = 1; i < proj.length; i++) if (proj[i].at - proj[i - 1].at < 200 - 1) tight++;
+    const res = { case: 'zoom', how: real ? 'ctrl+wheel' : 'wlgGestureFrame (no wheel zoom yet)', ...head, cpu: CPU, n: fr.length, nRescale: resc.length,
+      p90Rescale: r1(p(resc, 0.9)), nReproject: proj.length, maxReproject: r1(proj.length ? Math.max(...proj.map((f) => f.ms)) : 0), tight };
+    out(res);
+    gate(res.n > 20 && res.p90Rescale <= 2 && res.maxReproject <= 33 && tight === 0,
+      `G2 zoom (${res.how}): ${head.box}@${setup.dpr}: rescale frames p90 ${res.p90Rescale} ms (<= 2) over ${res.nRescale}, ${res.nReproject} re-projections at most ${res.maxReproject} ms (<= 33), ${tight} closer than 200 ms`);
+  } else {
+    console.log('unknown VP_CASE ' + KASE);
+  }
+  if (refused.size) console.log('refused: ' + [...refused].join(' '));
+  if (errs.length) console.log('(console errors: see below)');
+};
