@@ -8691,6 +8691,45 @@ function vgPace(ad, ms, level) {
 const VG_SETTLE_MS = 150, VG_DPR_MAX = 3, VG_REPROJECT_MS = 200;
 // d3's resampling for moving frames (CSS px; vgPaintMap's precision)
 const VG_MOVE_PRECISION = 1;
+// Zooming an interactive globe (B1, spec 8.2): ＋/－, a double-click or
+// double-tap, ⌂ and the continent chips tween over VG_TWEEN_MS, ease-out
+// cubic, as the 2D map's buttons do; a double-tap is two taps within
+// VG_DBL_MS and VG_DBL_PX.
+const VG_TWEEN_MS = 520, VG_DBL_MS = 300, VG_DBL_PX = 24;
+// A zoom about a point: the centre at radius r2 that keeps the place under
+// (X, Y) (box px; globeInverse's) under it, north still up. On the unit disc
+// at r2 that point is (x, y, z); the latitude under it is asin(z sin(lat0) +
+// y cos(lat0)), so lat0 is a root of R sin(lat0 + c) = sin(lat) (R, c: y and
+// z as a length and an angle), the one nearer the view's among those within
+// ±90°, and the longitude follows from x. A point off the disc, or one no
+// centre at r2 can hold (zooming out near the rim: past the new disc, or
+// further from the centre than north-up allows) zooms about the centre: the
+// view's own centre. Never NaN.
+function vgZoomAbout(view, X, Y, r2) {
+  const own = { lon: view.lon, lat: view.lat }, g = globeInverse(X, Y, view);
+  if (!g || !(r2 > 0)) return own;
+  const x = (X - view.cx) / r2, y = (view.cy - Y) / r2, d2 = x * x + y * y;
+  if (!(d2 <= 1)) return own;
+  const z = Math.sqrt(1 - d2), R = Math.hypot(y, z), s = Math.sin(g[1] * G_RAD) / R, H = Math.PI / 2;
+  if (!(R > 1e-12) || !(Math.abs(s) <= 1 + 1e-12)) return own;
+  const a = Math.asin(Math.max(-1, Math.min(1, s))), c = Math.atan2(y, z), p0 = view.lat * G_RAD;
+  const wrap = (t) => Math.atan2(Math.sin(t), Math.cos(t));
+  const roots = [wrap(a - c), wrap(Math.PI - a - c)].filter((t) => Math.abs(t) <= H + 1e-12);
+  if (!roots.length) return own;
+  let lat0 = roots[0];
+  if (roots.length > 1 && Math.abs(roots[1] - p0) < Math.abs(lat0 - p0)) lat0 = roots[1];
+  lat0 = Math.max(-H, Math.min(H, lat0));
+  const lon = g[0] - Math.atan2(x, z * Math.cos(lat0) - y * Math.sin(lat0)) / G_RAD;
+  return { lon: (((lon % 360) + 540) % 360) - 180, lat: lat0 / G_RAD };
+}
+// One wheel event's zoom factor: a mouse notch (deltaY ±100) x1.25 or x0.8,
+// as the 2D map's; a trackpad's pinch (Chrome and Firefox send it as a ctrl
+// wheel, small deltas) smooth. deltaMode 1 counts lines of 40 px and 2 pages
+// of 800 (Firefox's 3-line notch would zoom 1.5% otherwise).
+function vgWheelFactor(deltaY, deltaMode) {
+  const px = (+deltaY || 0) * (deltaMode === 1 ? 40 : deltaMode === 2 ? 800 : 1);
+  return Math.max(0.8, Math.min(1.25, Math.exp(-px / 200)));
+}
 
 // Everything that depends only on the size and the centre's latitude, per
 // device pixel on the disc: where it lands in the mask (a column offset from
@@ -15611,16 +15650,19 @@ function buildVisited() {
   });
   // The Map | 🌍 Globe switch, made before the first render puts it in the map,
   // and the capture-phase listeners that keep it and the globe out of
-  // attachMapZoom's reach (wlgPress, wlgRelease; ⌂, wheel and Safari's pinch
-  // in Globe view). Once: #visitedMap itself is never replaced.
+  // attachMapZoom's reach (wlgPress, wlgRelease; in Globe view ＋/－/⌂, the
+  // wheel, Safari's pinch and a double-click zoom the globe). The wheel's is
+  // non-passive: ⌘/Ctrl + wheel is prevented, or the browser zooms the page.
+  // Once: #visitedMap itself is never replaced.
   wlgUI();
   $("visitedMap").addEventListener("pointerdown", wlgPress, true);
   $("visitedMap").addEventListener("pointerup", wlgRelease, true);
   $("visitedMap").addEventListener("pointercancel", wlgRelease, true);
-  $("visitedMap").addEventListener("click", wlgHome, true);
-  $("visitedMap").addEventListener("wheel", wlgStopInGlobe, { capture: true, passive: true });
-  $("visitedMap").addEventListener("gesturestart", wlgStopInGlobe, true);
-  $("visitedMap").addEventListener("gesturechange", wlgStopInGlobe, true);
+  $("visitedMap").addEventListener("click", wlgZoomBtn, true);
+  $("visitedMap").addEventListener("wheel", wlgWheel, { capture: true, passive: false });
+  $("visitedMap").addEventListener("gesturestart", wlgGesture, true);
+  $("visitedMap").addEventListener("gesturechange", wlgGesture, true);
+  $("visitedMap").addEventListener("dblclick", wlgDblClick, true);
   $("visitedChips").addEventListener("click", (e) => {
     const chip = e.target.closest(".rm");
     if (chip) {   // remove from whichever list it's in
@@ -15738,15 +15780,18 @@ function toggleMapMark(iso) {
 // round 23; on touch the drag starts only sideways, then its up/down tilts it
 // too), and a vertical swipe scrolls the page (the host is touch-action:
 // pan-y pinch-zoom in Globe view, which beats attachMapZoom's inline none;
-// styles.css). k zooms it (1: the whole globe). Each frame picks its level
+// styles.css). k zooms it (1: the whole globe; to 8): ⌘/Ctrl + wheel (a
+// plain wheel in full screen), Safari's trackpad pinch, ＋/－, a double-
+// click, ⌂ and the continent chips (below). Each frame picks its level
 // of detail (vgLevel: 'mid' at rest from D 10, 'lo' while moving unless
 // zoomed far in), and the sharp frame at rest follows VG_SETTLE_MS after the
 // last moving one. Untouched, it spins slowly (a turn a minute) until the
 // first drag; never under reducedMotion(), and it pauses offscreen, in a
-// hidden tab and in Map view. ⌂ re-centres it on your Been countries; ⛶
-// takes the whole map (the globe re-sizes with it). Its presses, wheels and
-// pinches never reach the flat map's zoom; no tap marks a country and
-// nothing has a hover title.
+// hidden tab and in Map view; any zoom stops it for good. ⌂ flies back to
+// the start view (your Been countries' middle, k 1); ⛶ takes the whole map
+// (the globe re-sizes with it, k and rotation kept). Its presses, wheels,
+// pinches and buttons never reach the flat map's zoom; no tap marks a
+// country and nothing has a hover title.
 // Zoom: k from 1 to the 2D map's 8x.
 const WLG_K_MAX = 8;
 const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;   // one repaint per mask column turned
@@ -15766,14 +15811,15 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;   // one repaint per m
 // drag; lastLon: the longitude last painted. drag/dragRaf: a drag in
 // progress. opened: the globe has been drawn on screen this page view (its
 // one globe_open count sent). midAsked: 'mid' asked for and not failed;
-// loWait: 'lo' asked for by wlgShow and not landed.
-// tw (a tween), ptrs (pointers down), lock (a touch's direction), lastTap:
-// the zoom and touch rounds' (Tasks 6-7).
+// loWait: 'lo' asked for by wlgShow and not landed. tw: a camera tween in
+// progress (wlgTween: from, to, about, its clock and frame); gsc: Safari's
+// pinch scale last seen (wlgGesture). ptrs (pointers down), lock (a touch's
+// direction), lastTap: the touch round's (Task 7).
 const _wlg = { ui: null, btns: null, uiPtr: null, box: null, stack: null, cv: null, back: null, front: null, decV: null,
                ro: null, io: null, vis: false, ctr: null, startCtr: null, k: 1, marks: null, marksSig: null, lvl: null,
                ad: { ms: [], loMs: [], lockLo: false, fast: false }, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, lastProj: null,
                raf: 0, spinT: null, spin: true, lastLon: null, drag: null, dragRaf: 0, opened: false, midAsked: false, loWait: false,
-               tw: null, ptrs: new Map(), lock: null, lastTap: null };
+               tw: null, gsc: 1, ptrs: new Map(), lock: null, lastTap: null };
 function wlView() { return document.documentElement.getAttribute("data-wlv") === "globe" ? "globe" : "map"; }
 const wlgDpr = () => Math.min(window.devicePixelRatio || 1, VG_DPR_MAX);
 // The Wander List's map is in full screen (openMapFullscreen).
@@ -16040,7 +16086,8 @@ function wlgShow() {
     _wlg.box = box; _wlg.stack = stack; _wlg.cv = cv;
     _wlg.vis = !window.IntersectionObserver;
     if (window.ResizeObserver) {
-      _wlg.ro = new ResizeObserver(() => wlgPaint(!!_wlg.drag || !!_wlg.raf));
+      // a new size (⛶ in or out, a rotated phone) lands a tween or a zoom gesture on its target, sharp at the new size
+      _wlg.ro = new ResizeObserver(() => { if (_wlg.tw || _wlg.gest.s !== 1) wlgSnap(); else wlgPaint(!!_wlg.drag || !!_wlg.raf); });
       _wlg.ro.observe(box);
     }
     if (window.IntersectionObserver) {
@@ -16120,6 +16167,7 @@ function wlgDragStart(e) {
     wlgDragEnd(null);
   }
   if (!_wlg.ctr) _wlg.ctr = { lon: 0, lat: 20 };
+  wlgTweenStop();                           // a press takes over from a zoom's tween, where it is
   // the spin repaints once a mask column has turned (WLG_SPIN_STEP): back to the
   // longitude on screen, so the place taken is the one under the pointer
   if (_wlg.spin && _wlg.lastLon != null) _wlg.ctr.lon = _wlg.lastLon;
@@ -16170,20 +16218,219 @@ function wlgDragEnd(ev) {
   if (st.moved) { wlgPaint(false); globeSettle(); }   // where it is, sharp: nothing was held back for the release
   wlgSpinGo();                              // a press that never moved: the spin goes on
 }
-// ⌂ in Globe view (capture phase on #visitedMap, before the zoom buttons'
-// own handler): back to the middle of your Been countries, sharp. The flat
-// map's own zoom stays as it was.
-function wlgHome(e) {
-  const t = e.target;
-  if (wlView() !== "globe" || !t || !t.closest || !t.closest('.mapzoom [data-z="reset"]')) return;
-  e.stopPropagation();
-  _wlg.ctr = wlgCentre([...(visited || [])], travelOrigin());
-  wlgPaint(false);
+// ---- the globe's zoom (B1; spec 8.2) ----
+// The pointer in box px (the box's centre for an event without one).
+function wlgAt(e) {
+  const b = _wlg.box, r = b.getBoundingClientRect();
+  if (!e || typeof e.clientX !== "number" || typeof e.clientY !== "number") return [b.clientWidth / 2, b.clientHeight / 2];
+  return [e.clientX - r.left, e.clientY - r.top];
 }
-// Wheel and Safari's pinch over the globe (capture phase): never the flat
-// map's ctrl-wheel zoom or its "⌘ + scroll" hint. Not prevented: the page
-// still scrolls.
-function wlgStopInGlobe(e) { if (wlView() === "globe") e.stopPropagation(); }
+// Where ⌂ goes, and a chip turned off: the middle of your Been countries
+// now (as today's ⌂, recomputed at each press; startCtr stays where the
+// globe first opened), the whole globe.
+function wlgStartView() {
+  const c = wlgCentre([...(visited || [])], travelOrigin());
+  return { lon: c.lon, lat: c.lat, k: 1 };
+}
+// A continent chip's view: CONT_VIEW's box, its middle at the centre
+// (Oceania's at 145E, not wrapped), zoomed until its half-extent (the
+// longer of its half-width at its middle latitude and its half-height, in
+// degrees) reaches 0.47 of the box's short side.
+function wlgContView(c, w, h) {
+  const [lo1, lo2, la1, la2] = CONT_VIEW[c], lat = (la1 + la2) / 2;
+  const half = Math.max((lo2 - lo1) / 2 * Math.cos(lat * G_RAD), (la2 - la1) / 2);
+  const k = 0.47 / (0.43 * Math.sin(Math.min(half, 90) * G_RAD));
+  return { lon: (lo1 + lo2) / 2, lat, k: Math.max(1, Math.min(WLG_K_MAX, k)) };
+}
+// Zoomed in, a finger on the globe is the globe's (styles.css .wlgzoom:
+// touch-action none). On at once when a tween zooms in, kept until one
+// zooming back out lands.
+function wlgTouchMode() {
+  const host = $("visitedMap");
+  if (host) host.classList.toggle("wlgzoom", Math.max(_wlg.k, _wlg.tw ? _wlg.tw.to.k : 1) > 1);
+}
+// Zoom by f about (X, Y) (box px), k held within 1..WLG_K_MAX. animate (＋/－,
+// a double-click): a VG_TWEEN_MS tween about that point (a press during one
+// zooms on from where it ends); else (the wheel, Safari's pinch) at once, a
+// CSS-scaled gesture frame (wlgGestureFrame) and the sharp redraw
+// VG_SETTLE_MS later. Any zoom stops the spin for good; zooming in asks for
+// 'mid' (the first zoom-in fetches it; the tween covers most of the wait).
+function wlgZoomBy(f, X, Y, animate) {
+  const box = _wlg.box;
+  _wlg.spin = false;
+  wlgSpinGo();
+  if (!box || !(f > 0)) return;
+  const w = box.clientWidth, h = box.clientHeight;
+  if (!w || !h) return;
+  if (!_wlg.ctr) _wlg.ctr = { lon: 0, lat: 20 };
+  if (f > 1) wlgWantMid();
+  // k within 1..WLG_K_MAX, a hair off either end taken as it (x1.6 then /1.6 is k 1 again, touch class off)
+  const kOf = (k) => (k < 1 + 1e-9 ? 1 : k > WLG_K_MAX - 1e-9 ? WLG_K_MAX : k), v = wlgView(w, h);
+  if (animate) {
+    const tw = _wlg.tw, k1 = kOf((tw && tw.about ? tw.to.k : _wlg.k) * f);
+    if (k1 !== _wlg.k || tw) {
+      const c = vgZoomAbout(v, X, Y, v.r * k1 / _wlg.k);
+      wlgTween({ lon: c.lon, lat: c.lat, k: k1 }, VG_TWEEN_MS, { view: v, X, Y });
+    }
+  } else {
+    wlgTweenStop();
+    const k0 = _wlg.k, k1 = kOf(k0 * f);
+    if (k1 !== k0) {
+      _wlg.ctr = vgZoomAbout(v, X, Y, v.r * k1 / k0);
+      _wlg.k = k1;
+      wlgGestureFrame(k1 / k0, X, Y);
+    }
+  }
+  wlgTouchMode();
+}
+// Fly to a view {lon, lat, k}: longitude the shortest way round, latitude
+// straight, k log-linear, over ms (⌂, the continent chips). Stops the spin
+// for good; a flight that zooms in asks for 'mid'.
+function wlgFlyTo(to, ms = VG_TWEEN_MS) {
+  _wlg.spin = false;
+  wlgSpinGo();
+  if (!_wlg.ctr) _wlg.ctr = { lon: 0, lat: 20 };
+  const k = Math.max(1, Math.min(WLG_K_MAX, to.k || 1));
+  if (k > _wlg.k) wlgWantMid();
+  wlgTween({ lon: (((to.lon % 360) + 540) % 360) - 180, lat: Math.max(-90, Math.min(90, to.lat)), k }, ms, null);
+}
+const wlgEase = (t) => 1 - Math.pow(1 - t, 3);   // ease-out cubic, the 2D map's
+// A camera tween (_wlg.tw) from where the globe is to `to` over ms, one
+// moving paint a frame: k log-linear; about {view, X, Y}: a zoom about that
+// point of the view it started from (each frame's centre vgZoomAbout's at
+// its r), else a flight (longitude the shortest way, latitude straight).
+// The last frame lands exactly on `to`; the sharp redraw follows
+// VG_SETTLE_MS after it. The decoration is that of the smaller globe of the
+// two ends (wlgDecor: zooming in keeps the one it has; zooming out builds
+// the end's now, once), CSS-scaled in between. Under reducedMotion() (or
+// with no box to draw in) it jumps there, sharp.
+function wlgTween(to, ms, about) {
+  const box = _wlg.box;
+  wlgTweenStop();
+  const from = { lon: _wlg.ctr.lon, lat: _wlg.ctr.lat, k: _wlg.k };
+  const w = box ? box.clientWidth : 0, h = box ? box.clientHeight : 0;
+  if (!w || !h || reducedMotion() || !(ms > 0)) {
+    _wlg.k = to.k; _wlg.ctr = { lon: to.lon, lat: to.lat };
+    wlgPaint(false);
+    wlgTouchMode();
+    return;
+  }
+  if (to.k < from.k) {
+    const dpr = wlgDpr();
+    wlgDecor({ lon: to.lon, lat: to.lat, r: 0.43 * Math.min(w, h) * to.k, cx: w / 2, cy: h / 2, w, h }, false, dpr);
+    wlgDecor(wlgView(w, h), true, dpr);   // ... shown at the globe on screen until the first frame
+  }
+  _wlg.tw = { from, to, about, t0: performance.now(), ms, raf: requestAnimationFrame(wlgTweenFrame) };
+  wlgTouchMode();
+}
+function wlgTweenFrame() {
+  const tw = _wlg.tw, box = _wlg.box;
+  if (!tw) return;
+  tw.raf = 0;
+  const t = Math.min(1, Math.max(0, (performance.now() - tw.t0) / tw.ms));
+  if (t >= 1 || !box) {
+    _wlg.tw = null;
+    _wlg.k = tw.to.k; _wlg.ctr = { lon: tw.to.lon, lat: tw.to.lat };
+    wlgPaint(true);
+    wlgTouchMode();
+    return;
+  }
+  const e = wlgEase(t), k = tw.from.k * Math.pow(tw.to.k / tw.from.k, e);
+  if (tw.about) {
+    const v = tw.about.view;
+    _wlg.ctr = vgZoomAbout(v, tw.about.X, tw.about.Y, v.r * k / tw.from.k);
+  } else {
+    const d = ((((tw.to.lon - tw.from.lon) % 360) + 540) % 360) - 180, lon = tw.from.lon + d * e;
+    _wlg.ctr = { lon: (((lon % 360) + 540) % 360) - 180, lat: tw.from.lat + (tw.to.lat - tw.from.lat) * e };
+  }
+  _wlg.k = k;
+  wlgPaint(true);
+  tw.raf = requestAnimationFrame(wlgTweenFrame);
+}
+// Stop a tween where it is (a drag takes over, a wheel zooms from there).
+function wlgTweenStop() {
+  if (!_wlg.tw) return;
+  if (_wlg.tw.raf) cancelAnimationFrame(_wlg.tw.raf);
+  _wlg.tw = null;
+}
+// A Map/Globe switch, ⛶ in or out, or a new box size during a tween or a
+// zoom gesture: the tween jumps to its target (k, centre), the gesture's CSS
+// transform goes, and the globe is drawn sharp at the size it has now (in
+// Map view, nothing: the box has no width).
+function wlgSnap() {
+  const tw = _wlg.tw;
+  if (tw) {
+    wlgTweenStop();
+    _wlg.k = tw.to.k; _wlg.ctr = { lon: tw.to.lon, lat: tw.to.lat };
+  }
+  _wlg.gest = { s: 1, tx: 0, ty: 0 };
+  if (_wlg.stack && _wlg.stack.style.transform) _wlg.stack.style.transform = "";
+  clearTimeout(_wlg.settle);
+  _wlg.settle = 0;
+  wlgPaint(false);
+  wlgTouchMode();
+}
+// The wheel over the map in Globe view (capture phase, non-passive): ⌘/Ctrl
+// + wheel zooms toward the pointer, and so does a plain wheel in full
+// screen (there is no page to scroll there); prevented, so the browser
+// never zooms the page. On the page a plain wheel scrolls it and shows the
+// flat map's "⌘ + scroll to zoom" hint (mapWheelHint, when it is mostly
+// vertical, as the flat map's). Never the flat map's own wheel; Map view
+// untouched. (The 2D map's full screen keeps ⌘/Ctrl only.)
+function wlgWheel(e) {
+  if (wlView() !== "globe") return;
+  e.stopPropagation();
+  if (e.ctrlKey || e.metaKey || wlgFs()) {
+    e.preventDefault();
+    const f = vgWheelFactor(e.deltaY, e.deltaMode);
+    if (_wlg.box && f !== 1) { const p = wlgAt(e); wlgZoomBy(f, p[0], p[1], false); }
+    return;
+  }
+  if (Math.abs(e.deltaY || 0) > Math.abs(e.deltaX || 0)) mapWheelHint($("visitedMap"));
+}
+// Safari's trackpad pinch (gesturestart / gesturechange; Chrome and Firefox
+// send a ctrl wheel instead): zooms by its scale's change about the
+// pointer, prevented. Desktop only: on a touch screen two fingers are the
+// pointer pinch's. Never the flat map's; Map view untouched.
+function wlgGesture(e) {
+  if (wlView() !== "globe") return;
+  e.stopPropagation();
+  if (navigator.maxTouchPoints) return;
+  e.preventDefault();
+  const sc = +e.scale || 1;
+  if (e.type === "gesturestart") { _wlg.gsc = sc; return; }
+  const f = sc / (_wlg.gsc || 1);
+  _wlg.gsc = sc;
+  if (_wlg.box && f > 0 && f !== 1) { const p = wlgAt(e); wlgZoomBy(f, p[0], p[1], false); }
+}
+// ＋/－/⌂ in Globe view (capture phase on #visitedMap, before the zoom
+// buttons' own handler, which zooms the flat map): ＋/－ x1.6 about the
+// globe's centre, ⌂ back to the start view, each a VG_TWEEN_MS tween. ⛶
+// passes (a tween in flight lands first). The flat map's zoom is never
+// touched; Map view untouched.
+function wlgZoomBtn(e) {
+  const t = e.target, b = wlView() === "globe" && _wlg.box && t && t.closest && t.closest(".mapzoom [data-z]");
+  if (!b) return;
+  const z = b.getAttribute("data-z");
+  if (z === "fs") { if (_wlg.tw) wlgSnap(); return; }
+  if (z !== "in" && z !== "out" && z !== "reset") return;
+  e.stopPropagation();
+  if (z === "reset") { wlgFlyTo(wlgStartView()); return; }
+  const box = _wlg.box;
+  wlgZoomBy(z === "in" ? 1.6 : 1 / 1.6, box.clientWidth / 2, box.clientHeight / 2, true);
+}
+// A double-click (or, Task 7, a double-tap) on the globe: x2 toward that
+// point, tweened, never past WLG_K_MAX. One on a button or the switch is
+// theirs (their own two clicks).
+function wlgDbl(X, Y) { wlgZoomBy(2, X, Y, true); }
+function wlgDblClick(e) {
+  const t = e.target;
+  if (wlView() !== "globe" || !_wlg.box || !t || !_wlg.box.contains(t)) return;
+  e.stopPropagation();
+  e.preventDefault();
+  const p = wlgAt(e);
+  wlgDbl(p[0], p[1]);
+}
 // The switch: a real two-option control (radiogroup + roving tabindex), made once.
 function wlgUI() {
   if (_wlg.ui) return _wlg.ui;
@@ -16246,6 +16493,7 @@ function setWlView(v) {
   if (v === "globe") de.setAttribute("data-wlv", "globe"); else de.removeAttribute("data-wlv");
   try { if (v === "globe") localStorage.setItem("wg_wlview", "globe"); else localStorage.removeItem("wg_wlview"); } catch (e) {}
   wlgSync();
+  if (_wlg.tw || _wlg.gest.s !== 1) wlgSnap();   // a tween or zoom gesture lands on its target (each view keeps its camera)
   if (v === "globe") wlgShow();
 }
 // Capture phase on #visitedMap, so it runs before attachMapZoom's handlers:
@@ -16380,6 +16628,13 @@ function setContFilter(c) {
   const map = $("visitedMap");
   if (map && map._zoomTo)
     map._zoomTo(contFilter ? continentZoomBox(contFilter) : { x: 0, y: 0, w: 1000, h: 386 }, true);
+  // In Globe view the globe turns and zooms to the continent too (its
+  // CONT_VIEW box, in VG_TWEEN_MS), and back to the start view when the chip
+  // goes off. Camera only: each view keeps its own (Map view leaves the
+  // globe where it was).
+  const b = _wlg.box;
+  if (b && wlView() === "globe")
+    wlgFlyTo(contFilter ? wlgContView(contFilter, b.clientWidth, b.clientHeight) : wlgStartView());
 }
 
 // "% of the world" is UN members out of UN_MEMBERS, the same basis as the

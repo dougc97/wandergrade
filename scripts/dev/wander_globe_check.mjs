@@ -11,9 +11,10 @@
 //          prepaint and the globe cases; draw: Been FR, DE, JP + Want PE). Kept across this run's
 //          reloads (seeded once per tab), except in prepaint, which is cold every load.
 // WG_CASE
-//   switch         press Globe: the box is min(width, 480) tall, the flat svg and ＋/－ hidden, ⛶/⌂ and
-//                  "Save this map" where they were, html[data-wlv] and wg_wlview set; reload: still Globe;
-//                  press Map: today's box back, attribute and key gone.
+//   switch         press Globe: the box is min(width, 480) tall, the flat svg hidden, ⛶ and "Save this map" where
+//                  they were, ＋/－ shown at every width (B1) with ⌂ under them, the stack inside the box,
+//                  html[data-wlv] and wg_wlview set; reload: still Globe; press Map: today's box back, attribute and
+//                  key gone.
 //   switch_zoomed  a continent chip zooms the map, then Globe and Map are pressed with 4px of pointer
 //                  movement between down and up: each press switches; then a pan of the zoomed flat map
 //                  and a press on Globe: it still switches (a pan's leftover click guard can't eat it).
@@ -32,16 +33,39 @@
 //                  ways while it moves, the place pressed on staying under the pointer sideways (within 1 px; up/down
 //                  it may sit a few px off: a sideways move never tilts it), a sideways drag never tilts it, letting go
 //                  moves nothing; the spin stops, the last frame sharp; the page doesn't scroll.
-//   touch_scroll   (phone) a continent chip zooms the flat map (inline touch-action none), then a vertical swipe
-//                  that starts on the globe scrolls the page and turns nothing (host touch-action pan-y); again in
-//                  full screen: nothing turns, no error.
+//   touch_scroll   (phone) a continent chip pressed in Map view zooms the flat map (inline touch-action none; B1: in
+//                  Globe view a chip zooms the globe too, which then takes every finger), then in Globe view at k 1
+//                  a vertical swipe that starts on the globe scrolls the page and turns nothing (host touch-action
+//                  pan-y); again in full screen: nothing turns, no error. (Task 7 rewrites it.)
 //   spin           6°/s ±30% over 5 s at the spin's scale; a drag stops it for good (sharp); a hidden page runs no
 //                  spin frames and resumes; WG_RM=1 (reduced motion): no spin frame ever.
-//   home           turned by a drag, ⌂ re-centres on the Been countries, sharp; the flat map's zoom untouched.
+//   home           (B1) a chip zooms both maps, a drag turns the globe; ⌂ flies it back to the start view (the Been
+//                  countries' middle, k 1) in 520 ms, sharp after; the flat map's zoom untouched; the spin stays off.
 //   fs             ⛶ in Globe view: a bigger canvas at round(box x min(dpr, 3)) (round(box x 1.5) while the spin runs over
 //                  2 MP), a round disc, canvas memory within 3 x box x dpr^2 (G10); ✕ and Esc back to the box.
-//   isolation      a plain wheel over the globe scrolls the page and shows no "⌘ + scroll" hint; after a continent
-//                  chip, a drag on the globe leaves the flat map's zoom alone; a click / tap marks nothing.
+//   isolation      (B1) a plain wheel over the globe scrolls the page and shows the "⌘ + scroll to zoom" hint, the
+//                  globe unzoomed; after a continent chip, a drag on the globe leaves the flat map's zoom alone; a
+//                  click / tap marks nothing.
+//  Zoom (B1 Task 6; the spin stopped first, so it moves nothing that is measured, except in lod_requests):
+//   zoom_wheel     ⌘/Ctrl + wheel zooms x1.25 a notch toward the pointer (the place under it within 1 px), a burst
+//                  of small deltas (a trackpad pinch) smoothly, every event the page received counted (CDP's
+//                  deltaY reaches a 2x phone halved), out to k 1 and never under; never the page (no scroll, no
+//                  page zoom, no hint); a plain wheel then scrolls the page and shows the hint.
+//   zoom_buttons   ＋/－ shown and named at 390 and 1280 inside the box (⛶ ＋ － ⌂, 38 px apart); ＋ k 1.6 about the
+//                  centre (tweened, sharp after, touch-action none while zoomed), － back to 1 and no further, eight
+//                  ＋ cap at 8; after a drag ⌂ flies back to the start view; the flat map's zoom never touched.
+//   dblclick       a mouse double-click on the globe zooms x2 toward it (tweened; the place held within 1 px),
+//                  marks and scrolls nothing; capped at 8; a double-click on ＋ is its two clicks (x1.6 twice);
+//                  under reduced motion it jumps. (Mouse events at both widths; the touch double-tap is Task 7's.)
+//   fs_zoom        ⛶: a plain wheel zooms toward the pointer (no hint, touch-action none); zoomed and turned,
+//                  ✕ carries k and rotation back to the page (canvas round(box x min(dpr, 3))), ⛶ again too.
+//   lod_requests   /geo/world-50m.json: none on a Globe load at k 1, the spin or a drag, nor for the flat map's
+//                  own zoom in Map view; once at the first zoom-in, never again; a fresh load: the first chip in
+//                  Globe view asks once, later chips never. WG_PART=fs: a 1280x800@2 full screen asks once (its
+//                  globe reaches D 10 at k 1), ✕ and ⛶ again never.
+//   cont           a chip in Globe view flies the globe to wlgContView in 520 ms (and the flat map zooms too, the
+//                  chips narrow as before); another chip flies on; the same chip again flies back to the start
+//                  view; a chip in Map view moves only the flat map, the globe staying where it was.
 //   marks_change_elsewhere  turned by a drag, then marks change from a Top Picks map card, Bulk add, Clear all +
 //                  Undo, an account merge: the globe repaints with them, its rotation and spin state kept, box and
 //                  switch still in the map. WG_PART=shared: a cold ?v=FR,JP with the viewer's own Want PE.
@@ -68,11 +92,11 @@
 const LIST = ["AR","AT","BS","BO","BA","BR","CA","CL","CN","CO","CZ","DO","GB-ENG","FR","DE","GR","GT","HU","IS","IT",
   "JP","MX","MA","PE","PL","PT","PR","SK","ES","SE","CH","TH","US","VN"];
 const WANT = ["NZ", "KE", "PE"];
-export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot }) => {
+export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, shot }) => {
   const base = process.env.WG_BASE || 'http://127.0.0.1:8950', W = +(process.env.WG_W || 1280), phone = W <= 560;
   const kase = process.env.WG_CASE || 'switch', dark = process.env.WG_DARK === '1';
   const GLOBE = ['draw', 'drag', 'touch_scroll', 'spin', 'home', 'fs', 'isolation', 'marks_change_elsewhere', 'resize_mid_drag', 'heavy_traveller',
-    'share_image', 'counts', 'marks_change_zoomed'];
+    'share_image', 'counts', 'marks_change_zoomed', 'zoom_wheel', 'zoom_buttons', 'dblclick', 'fs_zoom', 'lod_requests', 'cont'];
   const seedObj = process.env.WG_SEED ? JSON.parse(process.env.WG_SEED)
     : kase === 'draw' || kase === 'marks_change_zoomed' ? { fx_visited: ['FR', 'DE', 'JP'], fx_wishlist: ['PE'], wg_wlview: 'globe' }
     : Object.assign({ fx_visited: LIST, fx_wishlist: WANT }, GLOBE.includes(kase) || kase === 'prepaint' ? { wg_wlview: 'globe' } : {});
@@ -132,6 +156,17 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
     }
     await sleep(450);
   };
+  // The same press, without the wait after it (to look at a tween on its way).
+  const tap = async (x, y) => {
+    if (phone) {
+      await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } else {
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
+    }
+  };
   // A drag across the map (a pan once it is zoomed).
   const drag = async (x, y, dx) => {
     const steps = 8;
@@ -178,13 +213,14 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
     ok(b.attr === 'globe' && b.key === 'globe' && checked(b) === 'globe' && b.btns.find((x) => x.v === 'globe').tab === '0',
        `pressed Globe: data-wlv ${b.attr}, wg_wlview ${b.key}, ${checked(b)} checked and the Tab stop`);
     ok(Math.abs(b.map.h - Math.min(b.map.w, 480)) < 0.6, `Globe box: ${b.map.h}px tall for ${b.map.w}px wide (want ${Math.min(b.map.w, 480)})`);
-    ok(b.svgDisp === 'none' && b.zin === 'none' && b.zout === 'none', `the flat svg and ＋/－ hidden (${b.svgDisp}, ${b.zin}, ${b.zout})`);
+    ok(b.svgDisp === 'none' && b.zin === 'block' && b.zout === 'block', `the flat svg hidden, ＋/－ shown: they zoom the globe (${b.svgDisp}, ${b.zin}, ${b.zout})`);
     ok(same(a.fs, b.fs) && same(a.vsave, b.vsave) && Math.abs(a.map.t - b.map.t) < 0.6,
        `⛶ and "Save this map" where they were (fs ${JSON.stringify(a.fs)} -> ${JSON.stringify(b.fs)}, vsave ${JSON.stringify(a.vsave)} -> ${JSON.stringify(b.vsave)})`);
-    // ⌂ stays, right under ⛶ (32px + the 6px gap): where it already was below 761px (＋/－ hidden there in
-    // both views); from 761px it moves up into the slot ＋/－ leave, as on a phone.
-    ok(b.reset && Math.abs(b.reset.t - b.fs.t - 38) < 0.6 && Math.abs(b.reset.l - b.fs.l) < 0.6 && (W > 760 || same(a.reset, b.reset)),
-       `⌂ right under ⛶ (+${b.reset && (b.reset.t - b.fs.t).toFixed(1)}px; Map view +${a.reset && (a.reset.t - a.fs.t).toFixed(1)}px)`);
+    // B1: ⌂ under ＋ and － (32px buttons, 6px gaps: 3 x 38 below ⛶) at every width, where it already was from 761px
+    // (below 760 Map view hides ＋/－ and ⌂ sits right under ⛶); the whole stack inside the globe box
+    ok(b.reset && Math.abs(b.reset.t - b.fs.t - 114) < 0.6 && Math.abs(b.reset.l - b.fs.l) < 0.6 && (W <= 760 || same(a.reset, b.reset))
+       && b.reset.b <= b.map.b,
+       `⌂ under ＋/－ (+${b.reset && (b.reset.t - b.fs.t).toFixed(1)}px; Map view +${a.reset && (a.reset.t - a.fs.t).toFixed(1)}px), the stack inside the box (⌂ ends ${b.reset && b.reset.b}, box ${b.map.b})`);
     ok(same(a.wl, b.wl) && clear(b), `the switch where it was, under the pointer that pressed it (${JSON.stringify(a.wl)} -> ${JSON.stringify(b.wl)})`);
     await nav(url(), 2500);
     ok(await ready(), 'reloaded');
@@ -365,7 +401,8 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       return { view: wlView(), drawn: b && b.getAttribute('data-drawn'), role: b && b.getAttribute('role'),
         ctr: _wlg.ctr && { lon: +_wlg.ctr.lon.toFixed(3), lat: +_wlg.ctr.lat.toFixed(3) }, spin: _wlg.spin, raf: !!_wlg.raf,
         drag: !!_wlg.drag, cv: cv && [cv.width, cv.height], box: b && [b.clientWidth, b.clientHeight], dpr,
-        k: _wlg.k, lvl: _wlg.lvl, moving: !!_wlg.settle, transform: _wlg.stack ? _wlg.stack.style.transform : null,
+        k: _wlg.k, lvl: _wlg.lvl, moving: !!_wlg.settle, transform: _wlg.stack ? _wlg.stack.style.transform : null, tw: !!_wlg.tw,
+        zoomcls: !!m && m.classList.contains('wlgzoom'),
         rest: !!(b && cv) && cv.width === Math.round(b.clientWidth * dpr) && cv.height === Math.round(b.clientHeight * dpr),
         canvases: b ? b.querySelectorAll('canvas').length : 0,
         shade: !!b && !!b.querySelector('canvas.wlgshade') && getComputedStyle(b.querySelector('canvas.wlgshade')).mixBlendMode,
@@ -549,17 +586,22 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       if (!phone) { ok(false, 'touch_scroll runs at a phone width'); }
       else {
         await load();
+        // (B1 Task 6: pressed in Map view, the chip zooms only the flat map; the globe stays at k 1)
+        await evaluate(`(function(){ setWlView('map'); return 1; })()`);
+        await sleep(300);
         const chip = await evaluate(`(function(){ const c = document.querySelector('#visitedStats .contchip[data-cont="EU"]') || document.querySelector('#visitedStats .contchip:not(.clear)');
           if (!c) return null; c.click(); return c.dataset.cont; })()`);
         await sleep(900);
+        await evaluate(`(function(){ setWlView('globe'); return 1; })()`);
+        await sleep(500);
         await mapInView();
         // a short sideways drag first: the spin stops, so the longitude only moves for a turn
         let g = await evaluate(gst);
         const hs = []; for (let k = 0; k <= 6; k++) hs.push([g.rect.cx + 30 - 10 * k, g.rect.cy]);
         await tchSwipe(hs);
         const g0 = await evaluate(gst);
-        ok(chip && g0.zoomed && g0.touch === 'pan-y pinch-zoom' && g0.spin === false,
-           `a continent chip (${chip}) zoomed the flat map (inline ${await evaluate(`document.getElementById('visitedMap').style.touchAction`)}), the host's computed touch-action is ${g0.touch}`);
+        ok(chip && g0.zoomed && g0.k === 1 && g0.touch === 'pan-y pinch-zoom' && g0.spin === false,
+           `a continent chip (${chip}) zoomed the flat map (inline ${await evaluate(`document.getElementById('visitedMap').style.touchAction`)}), the globe at k ${g0.k}: the host's computed touch-action is ${g0.touch}`);
         const vs = []; for (let k = 0; k <= 12; k++) vs.push([g0.rect.cx, g0.rect.cy + 60 - 10 * k]);
         await tchSwipe(vs);
         const g1 = await evaluate(gst);
@@ -615,7 +657,7 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       }
     } else if (kase === 'home') {
       await load();
-      // a continent chip first, so the flat map's own ⌂ would have something to reset
+      // a continent chip first: the flat map's own ⌂ would have something to reset, and (B1) the globe flies to Europe
       await evaluate(`(function(){ const c = document.querySelector('#visitedStats .contchip[data-cont="EU"]') || document.querySelector('#visitedStats .contchip:not(.clear)'); if (c) c.click(); return 1; })()`);
       await sleep(900);
       await mapInView();
@@ -626,12 +668,17 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       else { await mouse('mouseMoved', x, y, 0); await mouse('mousePressed', x, y); for (let k = 1; k <= 8; k++) { await mouse('mouseMoved', x + 12 * k, y + 4 * k); await sleep(20); } await mouse('mouseReleased', x + 96, y + 32, 0); }
       await sleep(400);
       const g1 = await evaluate(gst);
-      const want = await evaluate(`(function(){ const c = wlgCentre([...visited], travelOrigin()); return { lon: +c.lon.toFixed(3), lat: +c.lat.toFixed(3) }; })()`);
-      ok(Math.abs(wrapLon(g1.ctr.lon - want.lon)) > 5, `turned away from the start (${g1.ctr.lon} vs ${want.lon})`);
+      const want = await evaluate(`(function(){ const c = wlgStartView(); return { lon: +c.lon.toFixed(3), lat: +c.lat.toFixed(3), k: c.k }; })()`);
+      ok(Math.abs(wrapLon(g1.ctr.lon - want.lon)) > 5 && g1.k > 1, `zoomed by the chip (k ${g1.k.toFixed(2)}) and turned away from the start (${g1.ctr.lon} vs ${want.lon})`);
       const hb = await evaluate(`(function(){ const b = document.querySelector('#visitedMap .mapzoom [data-z="reset"]').getBoundingClientRect(); return [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2)]; })()`);
-      await press(hb[0], hb[1]);
+      await tap(hb[0], hb[1]);
+      await sleep(150);
+      const mid = await evaluate(gst);
+      await sleep(700);
       const g2 = await evaluate(gst);
-      ok(g2.ctr.lon === want.lon && g2.ctr.lat === want.lat && g2.rest, `⌂ re-centres on the Been countries (${JSON.stringify(g2.ctr)} = ${JSON.stringify(want)}), sharp`);
+      ok(mid.tw && mid.k < g1.k && mid.k > 1, `⌂ flies back, not a jump (k ${mid.k.toFixed(2)} on the way, a tween running: ${mid.tw})`);
+      ok(g2.k === 1 && g2.ctr.lon === want.lon && g2.ctr.lat === want.lat && !g2.moving && !g2.tw && !g2.transform && !g2.zoomcls && sizeOK(g2),
+         `⌂: the start view, k ${g2.k} at the Been countries' middle (${JSON.stringify(g2.ctr)} = ${JSON.stringify(want)}), sharp, touch class off`);
       ok(g1.zoomed && g2.zoom === g1.zoom && g2.zoomed && g2.spin === false && !g2.raf, `the flat map's zoom (a continent's) untouched (${g2.zoom}); the spin stays stopped`);
     } else if (kase === 'fs') {
       await load();
@@ -662,7 +709,8 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: g0.rect.cx, y: g0.rect.cy, deltaX: 0, deltaY: 300 });
       await sleep(500);
       const g1 = await evaluate(gst), hint = await evaluate(`!!document.querySelector('#visitedMap .maphint.show')`);
-      ok(!hint && g1.y > g0.y, `a plain wheel over the globe scrolls the page (${g0.y} -> ${g1.y}), no "⌘ + scroll" hint (${hint})`);
+      ok(hint && g1.y > g0.y && g1.k === 1 && g1.zoom === g0.zoom,
+         `a plain wheel over the globe scrolls the page (${g0.y} -> ${g1.y}) and shows the "⌘ + scroll to zoom" hint (${hint}); the globe stays at k ${g1.k}, the flat map unzoomed`);
       await evaluate(`(function(){ const c = document.querySelector('#visitedStats .contchip[data-cont="EU"]') || document.querySelector('#visitedStats .contchip:not(.clear)'); if (c) c.click(); return 1; })()`);
       await sleep(900);
       await mapInView();
@@ -675,6 +723,251 @@ export default async ({ send, evaluate, setSize, scheme, nav, sleep, errs, shot 
       await press(g3.rect.cx - 40, g3.rect.cy + 20);
       const g4 = await evaluate(gst);
       ok(g4.visited === g0.visited && g4.wishlist === g0.wishlist, `a ${phone ? 'tap' : 'click'} on the globe marks nothing`);
+    } else if (['zoom_wheel', 'zoom_buttons', 'dblclick', 'fs_zoom', 'cont'].includes(kase)) {
+      // ---- zoom (B1 Task 6) ----
+      await load();
+      // the spin stopped (as any zoom does), so it moves nothing measured; every wheel event the page receives, logged
+      await evaluate(`(function(){ _wlg.spin = false; wlgSpinGo(); window.__wd = [];
+        window.addEventListener('wheel', (e) => { if (e.ctrlKey || e.metaKey || wlgFs()) window.__wd.push([e.deltaY, e.deltaMode]); }, { capture: true, passive: true }); return 1; })()`);
+      // the place under a client point, kept; held: how far it is drawn from that point now (box px)
+      const mark = (x, y) => evaluate(`(function(){ const b = _wlg.box, r = b.getBoundingClientRect(), X = ${x} - r.left, Y = ${y} - r.top;
+        window.__held = { X, Y, g: globeInverse(X, Y, wlgView(b.clientWidth, b.clientHeight)) }; return !!window.__held.g; })()`);
+      const held = `(function(){ const H = window.__held, b = _wlg.box, q = globeProject(H.g[0], H.g[1], wlgView(b.clientWidth, b.clientHeight));
+        return q[2] ? +Math.hypot(q[0] - H.X, q[1] - H.Y).toFixed(3) : 999; })()`;
+      const page = `(function(){ return { y: Math.round(scrollY), vv: window.visualViewport ? +visualViewport.scale.toFixed(3) : 1, dpr: devicePixelRatio,
+        hint: !!document.querySelector('#visitedMap .maphint.show') }; })()`;
+      const wheel = (x, y, dy, mods = 0) => send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: dy, modifiers: mods });
+      const btn = (z) => evaluate(`(function(){ const b = document.querySelector('#visitedMap .mapzoom [data-z="${z}"]').getBoundingClientRect(); return [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2)]; })()`);
+      const dbl = async (x, y) => { await mouse('mouseMoved', x, y, 0);
+        for (const c of [1, 2]) { await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: c });
+          await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: c }); } };
+      const g0 = await evaluate(gst);
+      if (kase === 'zoom_wheel') {
+        const px = g0.rect.cx + Math.round(g0.rect.w * 0.12), py = g0.rect.cy - Math.round(g0.rect.h * 0.1), p0 = await evaluate(page);
+        ok(await mark(px, py), `a place under the pointer (${px}, ${py})`);
+        await mouse('mouseMoved', px, py, 0);
+        await wheel(px, py, -100, 2);
+        await sleep(400);
+        const g1 = await evaluate(gst), h1 = await evaluate(held), p1 = await evaluate(page);
+        ok(Math.abs(g1.k - 1.25) < 1e-9 && h1 <= 1 && !g1.moving && !g1.transform && sizeOK(g1) && g1.zoomcls,
+           `⌘/Ctrl + wheel, one notch: k ${g1.k} toward the pointer (the place under it within ${h1} px), sharp after (${g1.cv}, level ${g1.lvl}), touch class on`);
+        ok(p1.y === p0.y && p1.vv === 1 && p1.dpr === p0.dpr && !p1.hint, `never the page: no scroll (${p0.y} -> ${p1.y}), no page zoom (scale ${p1.vv}, dpr ${p0.dpr} -> ${p1.dpr}), no hint`);
+        for (let i = 0; i < 8; i++) { await wheel(px, py, -30, 2); await sleep(16); }
+        await sleep(400);
+        // what the page received (a 2x phone gets CDP's deltaY halved): k = the product of their factors
+        const wd = await evaluate(`(function(){ const d = window.__wd.slice(); return { n: d.length, dy: [...new Set(d.map((x) => x[0]))],
+          k: d.reduce((k, x) => Math.max(1, Math.min(8, k * vgWheelFactor(x[0], x[1]))), 1) }; })()`);
+        const g2 = await evaluate(gst), h2 = await evaluate(held);
+        ok(wd.n === 9 && Math.abs(g2.k - wd.k) < 1e-6 && g2.k > 1.25 * 1.5 && h2 <= 1 && !g2.moving && !g2.transform && g2.spin === false,
+           `a burst of small ctrl-wheel deltas (a trackpad pinch) zooms smoothly: k ${g2.k.toFixed(4)} (want ${wd.k.toFixed(4)}: all ${wd.n} events, deltaY ${wd.dy}), the place within ${h2} px, sharp after`);
+        for (let i = 0; i < 12; i++) { await wheel(px, py, 100, 2); await sleep(30); }
+        await sleep(400);
+        const g3 = await evaluate(gst);
+        ok(g3.k === 1 && !g3.moving && !g3.transform && !g3.zoomcls && sizeOK(g3), `twelve notches out: k ${g3.k}, never under 1; the touch class off`);
+        const p2 = await evaluate(page);
+        await wheel(px, py, 300, 0);
+        await sleep(500);
+        const g4 = await evaluate(gst), p3 = await evaluate(page);
+        ok(p3.y > p2.y && p3.hint && g4.k === 1, `a plain wheel scrolls the page (${p2.y} -> ${p3.y}) and shows the "⌘ + scroll to zoom" hint (${p3.hint}); k ${g4.k}`);
+      } else if (kase === 'zoom_buttons') {
+        const zb = await evaluate(`(function(){ const m = document.getElementById('visitedMap'), box = m.getBoundingClientRect(), out = {};
+          for (const k of ['fs', 'in', 'out', 'reset']) { const b = m.querySelector('.mapzoom [data-z="' + k + '"]'), r = b.getBoundingClientRect();
+            out[k] = { disp: getComputedStyle(b).display, t: +r.top.toFixed(1), w: r.width, h: r.height, name: b.getAttribute('aria-label'),
+              inside: r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5 && r.left >= box.left - 0.5 && r.right <= box.right + 0.5 }; }
+          return out; })()`);
+        ok(zb.in.disp === 'block' && zb.out.disp === 'block' && ['fs', 'in', 'out', 'reset'].every((k) => zb[k].inside && zb[k].w >= 24 && zb[k].h >= 24)
+           && zb.in.name === 'Zoom in' && zb.out.name === 'Zoom out' && Math.abs(zb.in.t - zb.fs.t - 38) < 0.6 && Math.abs(zb.reset.t - zb.fs.t - 114) < 0.6,
+           `＋/－ shown at ${W}px ("${zb.in.name}", "${zb.out.name}"), ⛶ ＋ － ⌂ 38 px apart, all inside the box ${JSON.stringify(Object.fromEntries(Object.entries(zb).map(([k, v]) => [k, [v.disp, v.t, v.inside]])))}`);
+        let b = await btn('in');
+        await press(b[0], b[1]);
+        await sleep(300);
+        const g1 = await evaluate(gst);
+        ok(Math.abs(g1.k - 1.6) < 1e-9 && g1.ctr.lon === g0.ctr.lon && g1.ctr.lat === g0.ctr.lat && !g1.moving && !g1.transform && sizeOK(g1)
+           && g1.zoomcls && g1.touch === 'none' && g1.zoom === g0.zoom,
+           `＋: k ${g1.k} about the centre (${JSON.stringify(g1.ctr)}), sharp after (level ${g1.lvl}), touch-action ${g1.touch}; the flat map's zoom untouched`);
+        b = await btn('out');
+        await press(b[0], b[1]);
+        await sleep(300);
+        const g2 = await evaluate(gst);
+        await press(b[0], b[1]);
+        await sleep(300);
+        const g3 = await evaluate(gst);
+        ok(g2.k === 1 && g3.k === 1 && !g3.zoomcls && g3.touch !== 'none' && g3.zoom === g0.zoom, `－: back to k ${g2.k}, and no further (${g3.k}); touch-action ${g3.touch}`);
+        b = await btn('in');
+        for (let i = 0; i < 8; i++) await press(b[0], b[1]);
+        await sleep(300);
+        const g4 = await evaluate(gst);
+        ok(g4.k === 8 && !g4.moving && sizeOK(g4), `eight ＋ cap at k ${g4.k} (level ${g4.lvl})`);
+        // turned by a drag, then ⌂: the start view
+        const x = g4.rect.cx, y = g4.rect.cy;
+        if (phone) { const pts = []; for (let k = 0; k <= 6; k++) pts.push([x + 30 - 10 * k, y]); await tchSwipe(pts); }
+        else { await mouse('mouseMoved', x, y, 0); await mouse('mousePressed', x, y); for (let k = 1; k <= 6; k++) { await mouse('mouseMoved', x - 10 * k, y + 3 * k); await sleep(20); } await mouse('mouseReleased', x - 60, y + 18, 0); }
+        await sleep(300);
+        const want = await evaluate(`(function(){ const c = wlgStartView(); return { lon: +c.lon.toFixed(3), lat: +c.lat.toFixed(3) }; })()`);
+        b = await btn('reset');
+        await press(b[0], b[1]);
+        await sleep(400);
+        const g5 = await evaluate(gst);
+        ok(g5.k === 1 && g5.ctr.lon === want.lon && g5.ctr.lat === want.lat && !g5.moving && !g5.zoomcls && g5.zoom === g0.zoom && g5.visited === g0.visited,
+           `⌂ after a drag at k 8: the start view (k ${g5.k}, ${JSON.stringify(g5.ctr)} = ${JSON.stringify(want)}); the flat map's zoom untouched; nothing marked`);
+        if (process.env.WG_SHOT === '1') console.log('  shot ' + await shot(`wg-zoom-buttons-${W}-${dark ? 'dark' : 'light'}`));
+      } else if (kase === 'dblclick') {
+        const px = g0.rect.cx - Math.round(g0.rect.w * 0.1), py = g0.rect.cy + Math.round(g0.rect.h * 0.08);
+        await mark(px, py);
+        await dbl(px, py);
+        await sleep(150);
+        const mid = await evaluate(gst);
+        await sleep(700);
+        const g1 = await evaluate(gst), h1 = await evaluate(held);
+        ok(mid.tw && mid.k > 1 && mid.k < 2 && Math.abs(g1.k - 2) < 1e-9 && h1 <= 1 && !g1.moving && !g1.transform && sizeOK(g1),
+           `a double-click zooms x2 toward it, tweened (k ${mid.k.toFixed(2)} on the way, then ${g1.k}), the place within ${h1} px, sharp after`);
+        ok(g1.visited === g0.visited && g1.wishlist === g0.wishlist && g1.y === g0.y, `its clicks marked nothing, the page stayed (${g0.y} -> ${g1.y})`);
+        await evaluate(`(function(){ _wlg.k = 6; wlgPaint(false); return 1; })()`);
+        await dbl(g0.rect.cx, g0.rect.cy);
+        await sleep(800);
+        const g2 = await evaluate(gst);
+        ok(g2.k === 8, `capped at 8 (a double-click at k 6: ${g2.k})`);
+        await evaluate(`(function(){ _wlg.k = 1; wlgPaint(false); return 1; })()`);
+        const b = await btn('in');
+        await dbl(b[0], b[1]);
+        await sleep(900);
+        const g3 = await evaluate(gst);
+        ok(Math.abs(g3.k - 2.56) < 1e-9, `a double-click on ＋ is its two clicks: k ${g3.k.toFixed(4)} (1.6 x 1.6), not x2 more`);
+        await media(true);
+        await evaluate(`(function(){ _wlg.k = 1; wlgPaint(false); return 1; })()`);
+        await dbl(px, py);
+        await sleep(60);
+        const g4 = await evaluate(gst);
+        ok(Math.abs(g4.k - 2) < 1e-9 && !g4.tw, `under reduced motion a double-click jumps: k ${g4.k} at once, no tween (${g4.tw})`);
+        await media(false);
+      } else if (kase === 'fs_zoom') {
+        await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
+        await sleep(800);
+        const f0 = await evaluate(gst), q0 = await evaluate(page), px = f0.rect.cx + 30, py = f0.rect.cy - 20;
+        await mark(px, py);
+        await mouse('mouseMoved', px, py, 0);
+        await wheel(px, py, -100, 0);
+        await sleep(400);
+        const f1 = await evaluate(gst), h1 = await evaluate(held), q1 = await evaluate(page);
+        ok(f0.fs && Math.abs(f1.k - 1.25) < 1e-9 && h1 <= 1 && !q1.hint && q1.vv === 1 && !f1.moving && sizeOK(f1) && f1.touch === 'none',
+           `⛶: a plain wheel zooms the globe toward the pointer (k ${f1.k}, the place within ${h1} px), no hint, touch-action ${f1.touch}, sharp (${f1.cv})`);
+        await wheel(px, py, -100, 0); await sleep(40); await wheel(px, py, -100, 0);
+        await sleep(300);
+        const x = f1.rect.cx, y = f1.rect.cy;
+        if (phone) { const pts = []; for (let k = 0; k <= 6; k++) pts.push([x + 30 - 10 * k, y]); await tchSwipe(pts); }
+        else { await mouse('mouseMoved', x, y, 0); await mouse('mousePressed', x, y); for (let k = 1; k <= 6; k++) { await mouse('mouseMoved', x - 10 * k, y + 4 * k); await sleep(20); } await mouse('mouseReleased', x - 60, y + 24, 0); }
+        await sleep(400);
+        const f2 = await evaluate(gst);
+        ok(Math.abs(f2.k - 1.25 ** 3) < 1e-9 && Math.abs(wrapLon(f2.ctr.lon - f1.ctr.lon)) > 1, `zoomed on (k ${f2.k}) and turned (${f1.ctr.lon} -> ${f2.ctr.lon}) in full screen`);
+        await evaluate(`(function(){ document.querySelector('.mapfs-close').click(); return 1; })()`);
+        await sleep(700);
+        const p = await evaluate(gst);
+        ok(!p.fs && p.k === f2.k && p.ctr.lon === f2.ctr.lon && p.ctr.lat === f2.ctr.lat && sizeOK(p) && !p.transform && !p.moving,
+           `✕: k ${p.k} and the rotation (${JSON.stringify(p.ctr)}) carry back to the page, canvas ${p.cv} for box ${p.box}`);
+        await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
+        await sleep(800);
+        const f3 = await evaluate(gst);
+        ok(f3.fs && f3.k === p.k && f3.ctr.lon === p.ctr.lon && f3.ctr.lat === p.ctr.lat && sizeOK(f3), `⛶ again: the same k ${f3.k} and rotation (${f3.cv})`);
+        if (process.env.WG_SHOT === '1') console.log('  shot ' + await shot(`wg-globe-fs-zoom-${W}-${dark ? 'dark' : 'light'}`));
+        await evaluate(`(function(){ document.querySelector('.mapfs-close').click(); return 1; })()`);
+        await sleep(500);
+      } else if (kase === 'cont') {
+        const chip = (c) => evaluate(`(function(){ const el = document.querySelector('#visitedStats .contchip[data-cont="${c}"]'); if (!el) return null; el.click(); return el.dataset.cont; })()`);
+        const want = (c) => evaluate(`(function(){ const b = _wlg.box, v = ${c ? `wlgContView(${JSON.stringify(c)}, b.clientWidth, b.clientHeight)` : 'wlgStartView()'};
+          return { lon: +v.lon.toFixed(3), lat: +v.lat.toFixed(3), k: v.k }; })()`);
+        const at = (g, w) => Math.abs(g.k - w.k) < 1e-9 && g.ctr.lon === w.lon && g.ctr.lat === w.lat && !g.moving && !g.tw && !g.transform;
+        const c1 = await chip('EU');
+        await sleep(150);
+        const mid = await evaluate(gst);
+        await sleep(700);
+        const g1 = await evaluate(gst), w1 = await want('EU');
+        const narrowed = await evaluate(`(function(){ const shown = [...document.querySelectorAll('#visitedChips .rm')].map((b) => b.dataset.iso).sort();
+          const want = [...new Set([...visited, ...wishlist])].filter((i) => continentOf(i) === 'EU').sort(); return shown.join() === want.join() && shown.length > 0; })()`);
+        ok(c1 === 'EU' && mid.tw && mid.k > 1 && mid.k < w1.k && at(g1, w1) && g1.zoomcls,
+           `the EU chip in Globe view flies the globe to Europe in 520 ms (k ${mid.k.toFixed(2)} on the way; then k ${g1.k.toFixed(3)} at ${JSON.stringify(g1.ctr)} = ${JSON.stringify(w1)}), sharp`);
+        ok(g1.zoomed && g1.zoom !== g0.zoom && narrowed, `the flat map zoomed to Europe too and the chips narrowed as before (${narrowed})`);
+        await chip('AS');
+        await sleep(850);
+        const g2 = await evaluate(gst), w2 = await want('AS');
+        ok(at(g2, w2), `another chip (Asia) flies on: k ${g2.k.toFixed(3)} at ${JSON.stringify(g2.ctr)} = ${JSON.stringify(w2)}`);
+        await chip('AS');
+        await sleep(850);
+        const g3 = await evaluate(gst), w3 = await want(null);
+        ok(at(g3, w3) && g3.k === 1 && !g3.zoomcls && !g3.zoomed, `the same chip again: back to the start view (k ${g3.k}, ${JSON.stringify(g3.ctr)} = ${JSON.stringify(w3)}), the flat map back to the world`);
+        if (process.env.WG_SHOT === '1') { await chip('EU'); await sleep(900); console.log('  shot ' + await shot(`wg-globe-cont-eu-${W}-${dark ? 'dark' : 'light'}`)); await chip('EU'); await sleep(900); }
+        await evaluate(`(function(){ setWlView('map'); return 1; })()`);
+        await sleep(300);
+        await chip('AF');
+        await sleep(800);
+        await evaluate(`(function(){ setWlView('globe'); return 1; })()`);
+        await sleep(400);
+        const g4 = await evaluate(gst);
+        ok(g4.k === g3.k && g4.ctr.lon === g3.ctr.lon && g4.ctr.lat === g3.ctr.lat && g4.zoomed,
+           `a chip in Map view zooms only the flat map (zoomed ${g4.zoomed}); the globe where it was (k ${g4.k}, ${JSON.stringify(g4.ctr)})`);
+      }
+    } else if (kase === 'lod_requests') {
+      // every /geo/world-50m.json request the page makes (CDP, so nothing in the page is wrapped)
+      const reqs = [];
+      on((d) => { if (d.method === 'Network.requestWillBeSent' && /\/geo\/world-50m\.json/.test(d.params.request.url)) reqs.push(d.params.request.url); });
+      const midIn = `(function(){ return !!vgLayerNow('mid'); })()`;
+      if (process.env.WG_PART === 'fs') {
+        await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
+        await load();
+        await sleep(800);
+        const n0 = reqs.length;
+        await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
+        await sleep(1500);
+        const g = await evaluate(gst), D = await evaluate(`(function(){ const b = _wlg.box; return +vgD(wlgView(b.clientWidth, b.clientHeight).r, Math.min(devicePixelRatio, 3)).toFixed(2); })()`);
+        const n1 = reqs.length, m1 = await evaluate(midIn);
+        await evaluate(`(function(){ document.querySelector('.mapfs-close').click(); return 1; })()`);
+        await sleep(500);
+        await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
+        await sleep(800);
+        await evaluate(`(function(){ document.querySelector('.mapfs-close').click(); return 1; })()`);
+        await sleep(400);
+        ok(n0 === 0 && n1 === 1 && m1 && g.fs && g.k === 1 && D >= 10 && reqs.length === 1,
+           `1280x800@2 full screen at k 1 (box ${g.box}, D ${D}): 'mid' asked once (${n0} before ⛶, ${n1} after, loaded ${m1}); ✕ and ⛶ again: ${reqs.length} in all`);
+      } else {
+        await load();
+        await sleep(1500);
+        const n0 = reqs.length, g0 = await evaluate(gst);
+        const x = g0.rect.cx, y = g0.rect.cy;
+        if (phone) { const pts = []; for (let k = 0; k <= 6; k++) pts.push([x + 30 - 10 * k, y]); await tchSwipe(pts); }
+        else { await mouse('mouseMoved', x, y, 0); await mouse('mousePressed', x, y); for (let k = 1; k <= 6; k++) { await mouse('mouseMoved', x - 10 * k, y); await sleep(20); } await mouse('mouseReleased', x - 60, y, 0); }
+        await sleep(600);
+        const n1 = reqs.length, g1 = await evaluate(gst);
+        ok(g0.k === 1 && g0.raf && n0 === 0 && g1.spin === false && n1 === 0, `k 1: no 'mid' request on load, while it spins (${n0}) or after a drag (${n1})`);
+        await evaluate(`(function(){ setWlView('map'); return 1; })()`);
+        await sleep(300);
+        const m = await evaluate(`(function(){ const r = document.querySelector('#visitedMap > svg').getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; })()`);
+        await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: m[0], y: m[1], deltaX: 0, deltaY: -100, modifiers: 2 });
+        await sleep(500);
+        const n2 = reqs.length, z2 = await evaluate(gst);
+        ok(z2.view === 'map' && z2.zoomed && n2 === 0, `Map view: the flat map's own ⌘-wheel zoom (zoomed ${z2.zoomed}) asks for nothing (${n2})`);
+        await evaluate(`(function(){ setWlView('globe'); return 1; })()`);
+        await sleep(400);
+        const g2 = await evaluate(gst);
+        await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: g2.rect.cx, y: g2.rect.cy, deltaX: 0, deltaY: -100, modifiers: 2 });
+        await sleep(1500);
+        const n3 = reqs.length, m3 = await evaluate(midIn);
+        const b = await evaluate(`(function(){ const r = document.querySelector('#visitedMap .mapzoom [data-z="in"]').getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; })()`);
+        await press(b[0], b[1]); await press(b[0], b[1]);
+        await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: g2.rect.cx, y: g2.rect.cy, deltaX: 0, deltaY: -100, modifiers: 2 });
+        await sleep(600);
+        const n4 = reqs.length, g4 = await evaluate(gst);
+        ok(n3 === 1 && m3 && n4 === 1 && g4.k > 2, `the first zoom-in asks for 'mid' once (${n3}, loaded ${m3}); zooming on (k ${g4.k.toFixed(2)}, level ${g4.lvl}) never again (${n4})`);
+        // a fresh load: the first chip in Globe view
+        await load();
+        await sleep(600);
+        const c0 = reqs.length;
+        const chip = (c) => evaluate(`(function(){ const el = document.querySelector('#visitedStats .contchip[data-cont="${c}"]'); if (!el) return null; el.click(); return el.dataset.cont; })()`);
+        await chip('EU');
+        await sleep(1500);
+        const c1 = reqs.length;
+        await chip('EU'); await sleep(700); await chip('AS'); await sleep(900);
+        const c2 = reqs.length;
+        ok(c1 - c0 === 1 && c2 - c0 === 1, `a fresh load: the first chip in Globe view asks for 'mid' once (${c1 - c0}); off and another chip, never again (${c2 - c0})`);
+      }
     } else if (kase === 'marks_change_elsewhere') {
       if (process.env.WG_PART === 'shared') {
         await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { if (!sessionStorage.getItem('__wgshared')) { localStorage.clear(); localStorage.setItem('fx_wishlist', '["PE"]'); localStorage.setItem('wg_wlview', 'globe'); sessionStorage.setItem('__wgshared', '1'); } } catch (e) {}` });

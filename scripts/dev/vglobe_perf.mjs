@@ -19,11 +19,12 @@
 //   wander    G1: 30 moving frames (wlgPaint(true), both axes turned 1.2° and 0.4° a frame, one frame per animation
 //             frame) at k, each timed with a 1 px getImageData that flushes the canvas's deferred drawing; the level
 //             each drew: {box, k, fs, dpr, levels, med, p90}; gate p90 <= 33 ms
-//   zoom      G2: a 2 s ⌘-wheel burst (CDP ctrl+wheel, 16 ms apart, deltaY -10) at the box's centre once the page has
-//             wlgWheel (B1 Task 6); before that, the same burst driven through wlgGestureFrame (k x1.05 a frame, the
-//             wheel path's own calls). Each frame's main-thread JS: rescale frames (no projection) and re-projection
-//             frames (wlgPaint, flushed): {p90Rescale, maxReproject, nReproject, n, how}; gates p90Rescale <= 2,
-//             maxReproject <= 33, at most one re-projection per 200 ms
+//   zoom      G2: a 2 s ⌘-wheel burst (CDP ctrl+wheel, 16 ms apart, deltaY -4: x1.02 an event, so k is still under 8
+//             when it ends) at the box's centre once the page has wlgWheel (B1 Task 6); before that, the same burst
+//             driven through wlgGestureFrame (k x1.05 a frame, the wheel path's own calls). Each frame that changed k
+//             (wlgZoomBy's main-thread JS): rescale frames (no projection) and re-projection frames (wlgPaint,
+//             flushed): {p90Rescale, maxReproject, nReproject, n, how}; gates p90Rescale <= 2, maxReproject <= 33, at
+//             most one re-projection per 200 ms
 //   rest      G3: the sharp frame at rest (wlgPaint(false), flushed) 5 times at 4x: {med, max}; then at 1x one rest
 //             frame in its own task under a longtask observer: {longest}; gates max <= 100 ms, longest <= 50 ms
 //   mem       G10: canvasPx of the Wander List's canvases (halo, map, the light: the shared shade, limb/gloss/rim) at rest at k, over
@@ -176,14 +177,16 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
     await evaluate(`(function(){ const R = window.__vz = { frames: [], cur: null };
       const f0 = window[${JSON.stringify(FN)}], p0 = window.wlgPaint;
       window[${JSON.stringify(FN)}] = function () { if (R.cur) return f0.apply(this, arguments);
-        R.cur = { t: performance.now(), proj: false };
-        try { return f0.apply(this, arguments); } finally { R.frames.push({ ms: performance.now() - R.cur.t, proj: R.cur.proj, at: R.cur.t }); R.cur = null; } };
+        R.cur = { t: performance.now(), proj: false, k: _wlg.k };
+        try { return f0.apply(this, arguments); } finally {
+          if (R.cur.proj || _wlg.k !== R.cur.k) R.frames.push({ ms: performance.now() - R.cur.t, proj: R.cur.proj, at: R.cur.t });
+          R.cur = null; } };
       window.wlgPaint = function () { const r = p0.apply(this, arguments); if (R.cur) { ${flush} R.cur.proj = true; } return r; };
       return 1; })()`);
     const g = await evaluate(`(function(){ const r = _wlg.box.getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; })()`);
     if (real) {
       const t0 = Date.now();
-      while (Date.now() - t0 < 2000) { await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: g[0], y: g[1], deltaX: 0, deltaY: -10, modifiers: 2 }); await sleep(16); }
+      while (Date.now() - t0 < 2000) { await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: g[0], y: g[1], deltaX: 0, deltaY: -4, modifiers: 2 }); await sleep(16); }
     } else {
       await evaluate(`(async function(){ const t0 = performance.now(), b = _wlg.box;
         while (performance.now() - t0 < 2000) { await new Promise((res) => setTimeout(res, 16));
@@ -196,7 +199,8 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
     const resc = fr.filter((f) => !f.proj).map((f) => f.ms), proj = fr.filter((f) => f.proj);
     let tight = 0; for (let i = 1; i < proj.length; i++) if (proj[i].at - proj[i - 1].at < 200 - 1) tight++;
     const res = { case: 'zoom', how: real ? 'ctrl+wheel' : 'wlgGestureFrame (no wheel zoom yet)', ...head, cpu: CPU, n: fr.length, nRescale: resc.length,
-      p90Rescale: r1(p(resc, 0.9)), nReproject: proj.length, maxReproject: r1(proj.length ? Math.max(...proj.map((f) => f.ms)) : 0), tight };
+      p90Rescale: r1(p(resc, 0.9)), nReproject: proj.length, maxReproject: r1(proj.length ? Math.max(...proj.map((f) => f.ms)) : 0), tight,
+      reproject: proj.map((f) => r1(f.ms)), kEnd: r1(await evaluate(`_wlg.k`)) };
     out(res);
     gate(res.n > 20 && res.p90Rescale <= 2 && res.maxReproject <= 33 && tight === 0,
       `G2 zoom (${res.how}): ${head.box}@${setup.dpr}: rescale frames p90 ${res.p90Rescale} ms (<= 2) over ${res.nRescale}, ${res.nReproject} re-projections at most ${res.maxReproject} ms (<= 33), ${tight} closer than 200 ms`);

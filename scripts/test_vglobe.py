@@ -35,7 +35,12 @@ What it holds the code to (Task 4, the drawing primitives):
   * vgDecor: cached per slot by its key, back at 1x, front at the scale,
     gloss and rimMax honoured; canvasPx counts each canvas once;
   * vgLevel / vgPace: the level-of-detail table and the adaptive locks.
+
+What it holds the code to (Task 6, KEPT): the Wander List globe's zoom never
+changes Doug's flat-map code: attachMapZoom, openMapFullscreen, mapWheelHint
+and continentZoomBox hash as they did at 3044ba0 (test_globe_math's fn_src).
 """
+import hashlib
 import os
 import re
 import sys
@@ -354,5 +359,29 @@ ok(rs.get("n0") == 1 and rs.get("src") == ["/vendor/d3geo.js?v=" + re.search(r'c
 r = jsc_json(DRV_AFTER, SUBS, vendor=False)
 ok(r.get("after_load") == {"beforeLoad": 0, "afterLoad": 1},
    "after_load: no script before the window's load event, one after it (%s)" % r.get("after_load", r.get("error")))
+
+# ---- Task 6: Doug's flat-map code, byte for byte (sha256[:16] of test_globe_math's fn_src, computed at 3044ba0) ----
+KEPT = {"attachMapZoom": "c8c53d455f616228", "openMapFullscreen": "d5f231160e37a80e", "mapWheelHint": "515e821aedccaf7f",
+        "continentZoomBox": "e4a2746f54fe1450"}
+
+
+def fn_src(name):
+    i = APP.find("\nfunction " + name + "(")
+    if i < 0:
+        return None
+    depth, k = 0, APP.find("{", i)
+    while k < len(APP):
+        if APP[k] == "{":
+            depth += 1
+        elif APP[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return APP[i + 1:k + 1]
+        k += 1
+    return None
+
+
+got = {n: (hashlib.sha256(fn_src(n).encode("utf-8")).hexdigest()[:16] if fn_src(n) else None) for n in KEPT}
+ok(got == KEPT, "KEPT: attachMapZoom, openMapFullscreen, mapWheelHint, continentZoomBox unchanged (%s)" % got)
 
 finish()

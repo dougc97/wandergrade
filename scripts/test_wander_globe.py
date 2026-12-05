@@ -13,7 +13,8 @@ What it holds the code to (Task 6, the switch and the box):
     the map is wide up to 480px (100cqw of .vmapwrap, which is the existing
     first outside-media .vmapwrap rule made an inline-size container), 360px
     where container units are missing; full screen sizes it by the stage;
-    the flat svg is hidden and ＋/－ stay hidden even in full screen;
+    the flat svg is hidden (B1 Task 6: ＋/－ show at every width, zooming
+    the globe);
   * app.js: wlView/setWlView keep html[data-wlv] (the one source of truth)
     and wg_wlview in step, and survive a throwing localStorage; the switch
     (_wlg.ui) is a radiogroup "View" with two radio buttons "Map" and
@@ -157,11 +158,24 @@ results.append(ok(decls('html[data-wlv="globe"] .mapfs #visitedMap', "height") =
                   "full screen sizes the globe by the stage"))
 results.append(ok(decls('html[data-wlv="globe"] #visitedMap > svg', "display") == ["none"],
                   "Globe view hides the flat map's svg (the zoom buttons' own svgs are not direct children)"))
+# B1 Task 6: ＋/－ zoom the globe, shown in Globe view at every width: no rule hides them under html[data-wlv="globe"],
+# and a top-level override after the <=760px block (which hides them on every phone map) outranks that rule
 zsel = 'html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"], html[data-wlv="globe"] #visitedMap .mapzoom [data-z="out"]'
-results.append(ok(decls(zsel, "display") == ["none"]
+hide_g = [s for m, s, b in RULES if 'data-wlv="globe"' in s and re.search(r'data-z="(in|out)"', s) and re.search(r"display:\s*none", b)]
+z_at = [i for i, (m, s, b) in enumerate(RULES) if s == zsel and m == ""]
+z760 = [i for i, (m, s, b) in enumerate(RULES) if s == '.map .mapzoom [data-z="in"], .map .mapzoom [data-z="out"]' and "max-width: 760px" in m]
+results.append(ok(not hide_g and decls(zsel, "display") == ["block"] and len(z_at) == 1 and z760 and z_at[0] > z760[0]
+                  and spec('html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"]') > spec('.map .mapzoom [data-z="in"]')
                   and spec('html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"]') > spec('.mapfs .map .mapzoom [data-z="in"]'),
-                  "＋/－ hidden in Globe view and stay hidden in full screen %r > %r"
-                  % (spec('html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"]'), spec('.mapfs .map .mapzoom [data-z="in"]'))))
+                  "B1: ＋/－ shown in Globe view at every width (nothing hides them there %s; the override comes after the "
+                  "phone rule and outranks it %r > %r)" % (hide_g, spec('html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"]'),
+                                                           spec('.map .mapzoom [data-z="in"]'))))
+tsel = 'html[data-wlv="globe"] #visitedMap.wlgzoom, html[data-wlv="globe"] .mapfs #visitedMap'
+results.append(ok(decls(tsel, "touch-action") == ["none !important"]
+                  and spec('html[data-wlv="globe"] #visitedMap.wlgzoom') > spec('html[data-wlv="globe"] #visitedMap')
+                  and spec('html[data-wlv="globe"] .mapfs #visitedMap') > spec('html[data-wlv="globe"] #visitedMap'),
+                  "B1: zoomed in (.wlgzoom) or in full screen the host is touch-action none !important, more specific than "
+                  "the Globe view host rule %r" % decls(tsel, "touch-action")))
 
 # the switch's place: top left at every width and in both views (anchored to the box's top, which stays put
 # when Globe view makes the box taller: bottom-anchored it jumped 200-285px from under the pointer; top right on
@@ -347,11 +361,16 @@ results.append(ok(WLS and re.search(r"^const WLG_K_MAX = 8;", WLS, re.M) and re.
                   and re.search(r"const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_STEP = 360 / GM_W;", WLS) and not gone,
                   "B1: WLG_K_MAX 8 (Wander List), VG_SETTLE_MS 150 and VG_DPR_MAX 3 (small globes); the raster move scale, "
                   "sharp cap, drag steps and their pacing gone %s; the spin's step stays until Task 7" % gone))
-results.append(ok(bvs.count('addEventListener("click", wlgHome, true)') == 1
-                  and bvs.count('addEventListener("wheel", wlgStopInGlobe, { capture: true, passive: true })') == 1
-                  and bvs.count('addEventListener("gesturestart", wlgStopInGlobe, true)') == 1
-                  and bvs.count('addEventListener("gesturechange", wlgStopInGlobe, true)') == 1,
-                  "buildVisited: capture-phase ⌂ click, and wheel/gesture stopped while Globe is on (added once)"))
+# B1 Task 6: the zoom buttons' clicks, the wheel (non-passive: ⌘/Ctrl, and a plain wheel in full screen, zoom the
+# globe), Safari's pinch and the double-click, all capture phase on #visitedMap, before attachMapZoom's own
+results.append(ok(bvs.count('addEventListener("click", wlgZoomBtn, true)') == 1
+                  and bvs.count('addEventListener("wheel", wlgWheel, { capture: true, passive: false })') == 1
+                  and bvs.count('addEventListener("gesturestart", wlgGesture, true)') == 1
+                  and bvs.count('addEventListener("gesturechange", wlgGesture, true)') == 1
+                  and bvs.count('addEventListener("dblclick", wlgDblClick, true)') == 1
+                  and not re.search(r"\b(wlgHome|wlgStopInGlobe)\b", APP),
+                  "buildVisited: capture-phase zoom buttons, a non-passive wheel, Safari's gesture events and the double-click "
+                  "(added once); wlgHome and wlgStopInGlobe gone"))
 for fn in ("drawMap", "startGlobe", "drawGlobe", "attachMapZoom", "globeRaster", "globeDraw", "globeGeo", "globeMask"):
     body = (re.search(r"^function %s\(.*?^\}" % fn, APP, re.M | re.S) or [""])[0]
     results.append(ok(body and not re.search(r"\b(wlg\w*|_wlg|WLG_\w+)\b", body), "%s knows nothing of the Wander List globe" % fn))
@@ -470,15 +489,6 @@ T("spin", () => { const out = {}; de.setAttribute("data-wlv", "globe"); window.d
   n0 = paints.length; wlgSpin(4000); wlgSpin(4500); out.reduced = [r2(_wlg.ctr.lon), paints.length - n0]; window.matchMedia = mm;
   _wlg.spin = false; _wlg.spinT = null; wlgSpin(5000); wlgSpin(5500); out.stopped = r2(_wlg.ctr.lon);
   wlgPaint = realPaint; return out; });
-T("home", () => { visited = new Set(["FR", "DE", "IT", "ES", "PT"]); de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2; fresh(726, 480);
-  const paints = [], realPaint = wlgPaint; wlgPaint = (m) => paints.push(m);
-  _wlg.ctr = { lon: 100, lat: 0 }; const hb = {};
-  const ev = (sel) => ({ target: { closest: (s) => (s === sel ? hb : null) }, sp: 0, stopPropagation() { this.sp++; } });
-  const fsE = ev("nothing"); wlgHome(fsE); const fs = [fsE.sp, _wlg.ctr.lon];
-  const e = ev('.mapzoom [data-z="reset"]'); wlgHome(e); const c = wlgCentre([...visited], "US");
-  const home = [e.sp, r2(_wlg.ctr.lon) === r2(c.lon) && r2(_wlg.ctr.lat) === r2(c.lat), paints.slice()];
-  de.removeAttribute("data-wlv"); _wlg.ctr = { lon: 100, lat: 0 }; const m = ev('.mapzoom [data-z="reset"]'); wlgHome(m);
-  wlgPaint = realPaint; return { fs, home, map: [m.sp, _wlg.ctr.lon] }; });
 T("marks_order", () => { visited = new Set(["FR", "JP"]); wishlist = new Set(["PE", "FR", "KE"]);
   return [...wlgMarks()].map(([k, c]) => k + (c === G_HL ? "+" : "*")); });
 T("specks", () => { const sp = wlgSpecks(); return ["TO", "PW", "KI", "MH", "FM", "KY", "CV", "FR", "MT", "SG", "GB", "JP", "BS"].map((i) => i + ":" + (sp && sp.has(i) ? 1 : 0)); });
@@ -498,8 +508,6 @@ T("attach_order", () => { const h = document.createElement("div"), zoom = { cls:
     const j = ref ? this.children.indexOf(ref) : -1; if (j < 0) this.children.push(c); else this.children.splice(j, 0, c); c.parentNode = this; return c; };
   const realShow = wlgShow; wlgShow = () => {}; de.removeAttribute("data-wlv"); wlgAttach(h); wlgShow = realShow;
   return h.children.map((c) => (c === _wlg.ui ? "switch" : c === _wlg.box ? "globe" : c === zoom ? "zoom" : "?")); });
-T("stop_in_globe", () => { const ev = () => ({ sp: 0, stopPropagation() { this.sp++; } });
-  de.setAttribute("data-wlv", "globe"); const a = ev(); wlgStopInGlobe(a); de.removeAttribute("data-wlv"); const b = ev(); wlgStopInGlobe(b); return [a.sp, b.sp]; });
 print(JSON.stringify(R));
 """
 r7 = jsc_run(HARNESS + "\n" + APP + "\n" + DRIVER7.replace("WORLD_PATH", json.dumps(P("public", "world.geojson"))), 180)
@@ -588,10 +596,6 @@ results.append(ok(sp.get("first") == ["rest", 0] and sp.get("f0") == 0 and sp.ge
 results.append(ok(sp.get("off") == [-1.2, 0] and sp.get("reduced") == [-1.2, 0] and sp.get("stopped") == -1.2,
                   "offscreen it pauses (no paint: the rest redraw VG_SETTLE_MS after the last frame sharpens it, B1 "
                   "\"settle\"); never under reduced motion; never again once stopped %s" % sp))
-hm = G7("home")
-results.append(ok(hm.get("fs") == [0, 100] and hm.get("home") == [1, True, [False]] and hm.get("map") == [0, 100],
-                  "⌂ in Globe view: back to the Been countries' centre, sharp, stopped before the flat map's reset; "
-                  "⛶ and Map view untouched %s" % hm))
 results.append(ok(G7("marks_order") == ["PE*", "KE*", "FR+", "JP+"],
                   "wlgMarks: Want first, Been last, so a Been dot is drawn over a neighbour's Want dot %s" % G7("marks_order")))
 results.append(ok(G7("specks") == ["TO:1", "PW:1", "KI:1", "MH:1", "FM:1", "KY:1", "CV:1", "FR:0", "MT:0", "SG:0", "GB:0", "JP:0", "BS:0"],
@@ -605,7 +609,6 @@ results.append(ok(isinstance(dt, dict) and len(dt.get("arcs") or []) == 2 and dt
 results.append(ok(G7("attach_order") == ["globe", "switch", "zoom"],
                   "wlgAttach: the globe first, the switch just before the zoom buttons (top left, so first in the Tab "
                   "order too) %s" % G7("attach_order")))
-results.append(ok(G7("stop_in_globe") == [1, 0], "wheel and gesture events stop at the map in Globe view only %s" % G7("stop_in_globe")))
 
 # --- B1 Task 5: the Wander List draws vector ------------------------------------------------------------
 # Under scripts/vgtest.py (scripts/vg_harness.js: recording canvases, local fetch, timers; the vendored d3g), a
@@ -851,6 +854,243 @@ results.append(ok("vgPaintTiny(" in wp5 and 'tiny: "zoom"' in wp5 and "vgColorsF
                   "wlgPaint: vgColorsFor + vgPaintMap, then vgPaintTiny 'zoom' last; no wlgDots, no raster; wlgView's r has k; "
                   "wlgShow asks for 'lo' itself (a failure handled) and the ResizeObserver repaints moving while dragged or spun; "
                   "the spin's frames are moving"))
+
+# --- B1 Task 6: zoom ---------------------------------------------------------------------------------------------
+# Under the Task 5 prelude (684x480 box, dpr 2, both layers in unless a run says otherwise):
+#   * vgZoomAbout keeps the place under the pointer under it (<= 0.5 px) from k 1 to 8 by x1.25 and back by x0.8
+#     wherever a north-up centre can hold it (checked here by sampling every centre latitude), the box corner at
+#     k 8 -> 6.4 too; a point off the disc, or one no centre at the new radius can hold, zooms about the centre;
+#   * vgWheelFactor: clamp(exp(-px/200), 0.8, 1.25), lines x40 px, pages x800 px;
+#   * wlgZoomBy: k in [1, 8], the spin stopped for good, 'mid' asked on the first zoom-in (a failure lets the next
+#     zoom-in retry), a tween (＋/－, double-click) about its point, the wheel and Safari's pinch at once (a CSS-scaled
+#     gesture frame), the touch-action class while k > 1; under reduced motion a tween jumps;
+#   * the wheel: ⌘/Ctrl zooms (prevented), and so does a plain wheel in full screen; on the page a plain one scrolls
+#     and shows mapWheelHint; Safari's gesture events zoom only without touch points; in Map view nothing is touched;
+#   * ＋/－/⌂ in Globe view are the globe's (stopped before attachMapZoom's handler; the flat map's zoom untouched),
+#     ⌂ and a chip turned off fly to wlgStartView (today's ⌂ centre, k 1); a chip flies to wlgContView;
+#   * a tween builds the decoration at most once (zooming in: none until the rest redraw); a Map/Globe switch mid
+#     tween or mid gesture lands it on its target with no transform left.
+DRV6 = r"""
+const r6 = (v) => Math.round(v * 1e6) / 1e6;
+const fresh6 = () => { fresh(); if (typeof wlgTweenStop === "function") wlgTweenStop(); host.classList.remove("wlgzoom"); de.setAttribute("data-wlv", "globe");
+  navigator.maxTouchPoints = 0; wlgPaint(false); };
+const finishTween = () => { for (let i = 0; i < 200 && _wlg.tw; i++) vgFrames(1, 16); };
+const sameCentre = (a, b) => Math.abs(tgWrap(a.lon - b.lon)) < 1e-6 && Math.abs(a.lat - b.lat) < 1e-6;
+const evt = (o) => Object.assign({ stopped: false, defaultPrevented: false, stopPropagation() { this.stopped = true; }, preventDefault() { this.defaultPrevented = true; } }, o);
+// a click on a zoom button: its target's closest() finds the button for any .mapzoom / data-z selector
+const clickOn = (sel) => { const z = (/data-z="(\w+)"/.exec(sel) || [])[1], btn = { dataset: { z }, getAttribute: (k) => (k === "data-z" ? z : null) };
+  return evt({ type: "click", target: { closest: (s) => (/mapzoom|data-z/.test(s) ? btn : null) } }); };
+// the view of the 684x480 box at k
+const VB = (lon, lat, k) => ({ lon, lat, r: 0.43 * 480 * k, cx: 342, cy: 240, w: 684, h: 480 });
+let seed6 = 20261205;
+const rnd6 = () => { seed6 = (seed6 + 0x6D2B79F5) | 0; let t = Math.imul(seed6 ^ (seed6 >>> 15), 1 | seed6); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+// some north-up centre at r2 puts g under (X, Y): the latitude under that screen point, asin(z sin(lat0) + y cos(lat0)),
+// sampled over every centre latitude lat0 in [-90, 90] (the longitude can always follow); sampling only narrows the range
+const canHold = (g, X, Y, r2) => { const x = (X - 342) / r2, y = (240 - Y) / r2; if (x * x + y * y > 1) return false;
+  const z = Math.sqrt(1 - x * x - y * y); let lo = 9, hi = -9;
+  for (let p = -90; p <= 90; p += 0.05) { const s = z * Math.sin(p * G_RAD) + y * Math.cos(p * G_RAD); if (s < lo) lo = s; if (s > hi) hi = s; }
+  const sg = Math.sin(g[1] * G_RAD); return sg >= lo && sg <= hi; };
+const ZA = { n: 0, ins: 0, outs: 0, stops: 0, corners: 0 };
+// the worst f(view, X, Y, r2) over 200 seeded cases: view lat within ±60, a point within 0.9 r of the centre and
+// within ±75° latitude; zoomed in from k 1 to 8 by x1.25, then out from 8 by x0.8 while a centre can hold it; and a
+// box corner at k 8 zoomed to 6.4 where one can
+const worstPx200 = (f) => { let worst = 0;
+  for (let c = 0; c < 200; c++) {
+    let v = VB(rnd6() * 360 - 180, rnd6() * 120 - 60, 1), X, Y, g;
+    do { X = 342 + (rnd6() * 2 - 1) * 0.9 * v.r; Y = 240 + (rnd6() * 2 - 1) * 0.9 * v.r; g = globeInverse(X, Y, v); }
+    while (!g || Math.hypot(X - 342, Y - 240) > 0.9 * v.r || Math.abs(g[1]) > 75);
+    let k = 1;
+    while (k < 8) { const k2 = Math.min(8, k * 1.25), r2 = 0.43 * 480 * k2; worst = Math.max(worst, f(v, X, Y, r2)); ZA.n++; ZA.ins++;
+      const cc = vgZoomAbout(v, X, Y, r2); v = VB(cc.lon, cc.lat, k2); k = k2; }
+    while (k > 1) { const k2 = Math.max(1, k * 0.8), r2 = 0.43 * 480 * k2, gg = globeInverse(X, Y, v);
+      if (!gg || !canHold(gg, X, Y, r2)) { ZA.stops++; break; }
+      worst = Math.max(worst, f(v, X, Y, r2)); ZA.n++; ZA.outs++; const cc = vgZoomAbout(v, X, Y, r2); v = VB(cc.lon, cc.lat, k2); k = k2; }
+    const v8 = VB(rnd6() * 360 - 180, rnd6() * 120 - 60, 8), Xc = c % 2 ? 0 : 684, Yc = c % 4 < 2 ? 0 : 480, gc = globeInverse(Xc, Yc, v8);
+    if (gc && canHold(gc, Xc, Yc, 0.43 * 480 * 6.4)) { worst = Math.max(worst, f(v8, Xc, Yc, 0.43 * 480 * 6.4)); ZA.n++; ZA.corners++; }
+  }
+  return worst; };
+T("zoom_about", () => worstPx200((v, X, Y, r2) => { const c = vgZoomAbout(v, X, Y, r2), g = globeInverse(X, Y, v), q = globeProject(g[0], g[1], { ...v, ...c, r: r2 });
+  return q[2] && isFinite(q[0]) && isFinite(q[1]) ? Math.hypot(q[0] - X, q[1] - Y) : 1e9; }));
+T("zoom_about_n", () => ZA);
+T("zoom_off_disc", () => vgZoomAbout({ lon: 5, lat: 6, r: 100, cx: 100, cy: 100 }, 250, 100, 150));
+T("zoom_out_limb", () => vgZoomAbout({ lon: 0, lat: 0, r: 258, cx: 342, cy: 240 }, 342 + 245, 240, 206.4));
+// on the new disc, but past what north-up allows: looking down on the pole (lat 85), a place 0.9 r below the centre
+// (20.8N) can sit no lower than latitude asin(z) = 18.7 at 0.95 r
+T("zoom_out_northup", () => { const v = VB(0, 85, 4), X = 342, Y = 240 + 0.9 * v.r, g = globeInverse(X, Y, v), r2 = v.r * 0.95, c = vgZoomAbout(v, X, Y, r2);
+  return [Math.hypot(X - 342, Y - 240) < r2, canHold(g, X, Y, r2), c]; });
+T("wheel_factor", () => [[-100,0],[100,0],[-10,0],[-3,1],[3,1],[0.5,2]].map(([d, m]) => vgWheelFactor(d, m)));
+const kClamp = () => { fresh6(); _wlg.k = 7.9; for (let i = 0; i < 20; i++) wlgZoomBy(1.25, 342, 240, false); const a = r6(_wlg.k);
+  fresh6(); const c0 = { ..._wlg.ctr }; wlgZoomBy(0.8, 100, 100, false); return [a, r6(_wlg.k), sameCentre(c0, _wlg.ctr)]; };
+T("k_clamp", () => kClamp());
+// a wheel notch (deltaY -100) over the box centre: on the page or in full screen (mapFs), with or without ctrl
+const wheelIn = (o) => { fresh6(); mapFs = o.fs ? { host } : null; let hints = 0; const real = mapWheelHint; mapWheelHint = () => { hints++; };
+  const ev = evt({ type: "wheel", deltaY: -100, deltaX: 0, deltaMode: 0, ctrlKey: !!o.ctrl, metaKey: false, clientX: 342, clientY: 240, target: _wlg.cv });
+  try { wlgWheel(ev); } finally { mapWheelHint = real; mapFs = null; }
+  return { prevented: ev.defaultPrevented, k: r6(_wlg.k), hint: hints > 0, stopped: ev.stopped }; };
+T("fs_plain_wheel", () => [wheelIn({ fs: true, ctrl: false }), wheelIn({ fs: false, ctrl: false }), wheelIn({ fs: false, ctrl: true })]);
+T("cont_view", () => ["NA","SA","EU","AS","AF","OC"].map((c) => { const v = wlgContView(c, 684, 480); return { lon: r6(v.lon), lat: r6(v.lat), k: r6(v.k) }; }));
+fresh6(); T("home", () => { wlgZoomBy(2, 100, 100, false); wlgZoomBtn(clickOn('[data-z="reset"]')); finishTween(); return [r6(_wlg.k), sameCentre(_wlg.ctr, wlgStartView())]; });
+fresh6(); T("chip_off_home", () => { setContFilter("EU"); finishTween(); setContFilter(null); finishTween(); const a = { ..._wlg.ctr }; wlgZoomBy(2, 100, 100, false);
+  wlgZoomBtn(clickOn('[data-z="reset"]')); finishTween(); return [sameCentre(a, _wlg.ctr), r6(_wlg.k)]; });
+fresh6(); T("chip_flies", () => { setContFilter("EU"); const mid = [!!_wlg.tw, host.classList.contains("wlgzoom")]; finishTween();
+  const want = wlgContView("EU", 684, 480), at = [r6(_wlg.k) === r6(want.k), sameCentre(_wlg.ctr, want), _wlg.spin, contFilter];
+  setContFilter("EU"); finishTween(); return { mid, at, off: [r6(_wlg.k), sameCentre(_wlg.ctr, wlgStartView()), contFilter, host.classList.contains("wlgzoom")] }; });
+fresh6(); T("decor_tween", () => { _wlg.k = 1; wlgPaint(false); const d0 = vgDecorBuilds; wlgZoomBy(1.6, 342, 240, true); vgFrames(10, 16); const d1 = vgDecorBuilds; finishTween(); vgRunTimers(150); return [d1 - d0, vgDecorBuilds - d1]; });
+fresh6(); T("decor_tween_out", () => { _wlg.k = 4; wlgPaint(false); const d0 = vgDecorBuilds; wlgZoomBy(1 / 1.6, 342, 240, true); const d1 = vgDecorBuilds;
+  vgFrames(10, 16); const d2 = vgDecorBuilds; finishTween(); vgRunTimers(150); return [d1 - d0, d2 - d1, vgDecorBuilds - d2, r6(_wlg.k)]; });
+// ＋ in Globe view, then in Map view: {k after the tween, stopped, the flat map's zoom touched}
+const btnIn = (view, z) => { fresh6(); if (view !== "globe") de.removeAttribute("data-wlv");
+  const z0 = JSON.stringify(host._zoom || null), ev = clickOn('[data-z="' + z + '"]'); wlgZoomBtn(ev); finishTween();
+  de.setAttribute("data-wlv", "globe"); const out = { k: r6(_wlg.k), stopped: ev.stopped };
+  if (view === "globe") out.flatZoomTouched = JSON.stringify(host._zoom || null) !== z0; return out; };
+T("btn_capture", () => [btnIn("globe", "in"), btnIn("map", "in")]);
+T("btn_out_fs", () => { fresh6(); _wlg.k = 2.56; wlgPaint(false); const o = clickOn('[data-z="out"]'); wlgZoomBtn(o); finishTween(); const out = [r6(_wlg.k), o.stopped];
+  const f = clickOn('[data-z="fs"]'); wlgZoomBtn(f); return out.concat([f.stopped, r6(_wlg.k)]); });
+// Safari's trackpad pinch: gesturestart (scale 1) then gesturechange (scale), with navigator.maxTouchPoints = mtp
+const gestureIn = (mtp, scale) => { fresh6(); navigator.maxTouchPoints = mtp;
+  const a = evt({ type: "gesturestart", scale: 1, clientX: 342, clientY: 240, target: _wlg.cv }), b = evt({ type: "gesturechange", scale, clientX: 342, clientY: 240, target: _wlg.cv });
+  wlgGesture(a); wlgGesture(b); navigator.maxTouchPoints = 0;
+  return { k: r6(_wlg.k), prevented: a.defaultPrevented && b.defaultPrevented ? true : a.defaultPrevented || b.defaultPrevented ? "partly" : false }; };
+T("safari_gesture", () => [gestureIn(0, 1.25), gestureIn(5, 1.25)]);
+T("touch_class", () => { fresh6(); _wlg.k = 2; wlgTouchMode(); const a = host.classList.contains("wlgzoom"); _wlg.k = 1; wlgTouchMode(); return [a, host.classList.contains("wlgzoom")]; });
+T("touch_class_tween", () => { fresh6(); wlgZoomBy(2, 342, 240, true); const a = host.classList.contains("wlgzoom"); finishTween(); const b = host.classList.contains("wlgzoom");
+  wlgZoomBtn(clickOn('[data-z="reset"]')); vgFrames(3, 16); const c = host.classList.contains("wlgzoom"); finishTween(); return [a, b, c, host.classList.contains("wlgzoom")]; });
+// a double-click on the globe (the box holds its canvases) zooms x2 about its point, capped at 8; one on a zoom
+// button is left to that button's own two clicks
+T("dbl", () => { fresh6(); _wlg.box.contains = (t) => t === _wlg.cv || t === _wlg.box;
+  const v0 = wlgView(684, 480), g0 = globeInverse(400, 200, v0), e = evt({ type: "dblclick", clientX: 400, clientY: 200, target: _wlg.cv });
+  wlgDblClick(e); const mid = !!_wlg.tw; finishTween(); const q = globeProject(g0[0], g0[1], wlgView(684, 480));
+  const out = { k: r6(_wlg.k), held: r6(Math.hypot(q[0] - 400, q[1] - 200)), stopped: e.stopped, tween: mid };
+  _wlg.k = 6; wlgPaint(false); wlgDblClick(evt({ type: "dblclick", clientX: 342, clientY: 240, target: _wlg.cv })); finishTween(); out.cap = r6(_wlg.k);
+  const b = evt({ type: "dblclick", clientX: 342, clientY: 240, target: { closest: () => ({}) } }); wlgDblClick(b); finishTween(); out.onBtn = [r6(_wlg.k), b.stopped];
+  return out; });
+// Map view: none of the globe's handlers touches an event or the camera
+T("map_view_passes", () => { fresh6(); _wlg.box.contains = (t) => t === _wlg.cv; de.removeAttribute("data-wlv");
+  const w = evt({ type: "wheel", deltaY: -100, deltaX: 0, deltaMode: 0, ctrlKey: true, clientX: 342, clientY: 240, target: _wlg.cv });
+  const g = evt({ type: "gesturechange", scale: 1.5, clientX: 342, clientY: 240, target: _wlg.cv }), c = clickOn('[data-z="in"]');
+  const d = evt({ type: "dblclick", clientX: 342, clientY: 240, target: _wlg.cv });
+  wlgWheel(w); wlgGesture(g); wlgZoomBtn(c); wlgDblClick(d); finishTween(); de.setAttribute("data-wlv", "globe");
+  return { touched: [w, g, c, d].map((x) => x.stopped || x.defaultPrevented), k: r6(_wlg.k), tw: !!_wlg.tw }; });
+// a flight: longitude the shortest way (170 -> -170 crosses 180, never 0), latitude straight, k log-linear
+T("fly", () => { fresh6(); _wlg.ctr = { lon: 170, lat: 10 }; wlgPaint(false); const lons = [], lats = [], ks = [];
+  wlgFlyTo({ lon: -170, lat: 30, k: 4 }); for (let i = 0; i < 100 && _wlg.tw; i++) { vgFrames(1, 16); lons.push(_wlg.ctr.lon); lats.push(_wlg.ctr.lat); ks.push(_wlg.k); }
+  const mono = (a) => a.every((x, i) => !i || x >= a[i - 1] - 1e-9);
+  return { far: lons.every((x) => Math.abs(x) >= 170 - 1e-9), lat: mono(lats), k: mono(ks), end: [r6(_wlg.ctr.lon), r6(_wlg.ctr.lat), r6(_wlg.k)], frames: ks.length,
+           // log-linear: lat and log k move by the same eased fraction every frame
+           logk: ks.every((k, i) => Math.abs(Math.log(k) / Math.log(4) - (lats[i] - 10) / 20) < 1e-6) }; });
+T("reduced", () => { fresh6(); const mm = window.matchMedia; window.matchMedia = (q) => ({ matches: /reduce/.test(q), addEventListener() {}, addListener() {} });
+  let rest = 0; const real = wlgPaint; wlgPaint = function (m) { if (!m) rest++; return real.apply(this, arguments); };
+  try { wlgZoomBy(1.6, 342, 240, true); const a = [!!_wlg.tw, r6(_wlg.k), rest]; wlgZoomBtn(clickOn('[data-z="reset"]')); return a.concat([!!_wlg.tw, r6(_wlg.k)]); }
+  finally { wlgPaint = real; window.matchMedia = mm; } });
+// a Map/Globe switch mid tween or mid gesture lands it: the target k, no transform, no tween left
+T("snap_switch", () => { fresh6(); wlgZoomBy(2, 100, 100, true); vgFrames(3, 16); setWlView("map"); const a = [r6(_wlg.k), !!_wlg.tw, _wlg.stack.style.transform]; setWlView("globe");
+  fresh6(); wlgZoomBy(1.25, 100, 100, false); const t = _wlg.stack.style.transform; setWlView("map"); const b = [t !== "", r6(_wlg.k), _wlg.stack.style.transform, _wlg.gest.s]; setWlView("globe");
+  return [a, b]; });
+T("zoom_stops_spin", () => { fresh6(); _wlg.spin = true; wlgZoomBy(1.25, 342, 240, false); const a = _wlg.spin; _wlg.spin = true; wlgZoomBy(1.6, 342, 240, true); finishTween();
+  const b = _wlg.spin; _wlg.spin = true; wlgFlyTo(wlgStartView()); finishTween(); return [a, b, _wlg.spin]; });
+T("k_round_trip", () => { fresh6(); const out = [];
+  for (const [a, b] of [[1.6, 1 / 1.6], [1.25, 0.8], [1.1618, 1 / 1.1618]]) { wlgZoomBy(a, 300, 200, false); wlgZoomBy(b, 300, 200, false); out.push([_wlg.k, host.classList.contains("wlgzoom")]); }
+  wlgZoomBy(1.6, 342, 240, true); finishTween(); wlgZoomBy(1 / 1.6, 342, 240, true); finishTween(); out.push([_wlg.k, host.classList.contains("wlgzoom")]); return out; });
+T("errors6", () => vgErrors.slice());
+"""
+DRV6_MID = r"""
+wlgShow(); drainMicrotasks(); fresh();
+const midOnce = () => { vgFailFetch("/geo/"); wlgZoomBy(1.25, 342, 240, false); const asked = _wlg.midAsked; drainMicrotasks(); const after = _wlg.midAsked;
+  vgServeFiles({ "/geo/": GEO }); wlgZoomBy(1.25, 342, 240, false); drainMicrotasks(); wlgZoomBy(1.25, 342, 240, false); drainMicrotasks();
+  wlgZoomBy(0.8, 342, 240, false); drainMicrotasks(); return geoAsks() + "|" + !!vgLayerNow("mid") + (asked && !after ? "" : "|asked " + asked + " " + after); };
+T("mid_once", () => midOnce());
+"""
+DRV6_CHIP = r"""
+wlgShow(); drainMicrotasks(); fresh();
+T("mid_chip", () => { setContFilter("EU"); drainMicrotasks(); setContFilter(null); setContFilter("AS"); drainMicrotasks();
+  return vgFetched.filter((u) => u.startsWith("/geo/world-50m")).length; });
+"""
+DRV6_K1 = r"""
+wlgShow(); drainMicrotasks(); fresh();
+T("mid_never_k1", () => { _wlg.spin = true; wlgPaint(true); wlgPaint(true); vgRunTimers(200); wlgZoomBy(0.8, 342, 240, false); wlgZoomBtn((() => {
+  const btn = { dataset: { z: "out" }, getAttribute: () => "out" }; return { target: { closest: () => btn }, stopPropagation() {}, preventDefault() {} }; })());
+  for (let i = 0; i < 50; i++) vgFrames(1, 16); de.removeAttribute("data-wlv"); setContFilter("EU"); drainMicrotasks(); de.setAttribute("data-wlv", "globe");
+  return geoAsks(); });
+"""
+J6 = jsc_json("{" + PRE5 + LAYERS5 + HELP5 + DRV6 + "}", SUBS5, timeout=300)
+results.append(ok("error" not in J6 and not [k for k, v in J6.items() if isinstance(v, dict) and "error" in v],
+                  "B1: jsc ran every Task 6 case %s" % ({k: v for k, v in J6.items() if isinstance(v, dict) and "error" in v} or J6.get("error", ""))))
+G6 = lambda k: J6.get(k) if J6.get(k) is not None else {}
+za, zn = G6("zoom_about"), G6("zoom_about_n")
+results.append(ok(isinstance(za, (int, float)) and za <= 0.5 and zn.get("n", 0) >= 3000 and zn.get("outs", 0) >= 1000 and zn.get("corners", 0) >= 50,
+                  "vgZoomAbout keeps the place under the pointer under it: worst %s px over %s zooms (k 1 -> 8 by x1.25, back by x0.8 "
+                  "where a centre exists, box corners k 8 -> 6.4) %s" % (za, zn.get("n"), zn)))
+results.append(ok(G6("zoom_off_disc") == {"lon": 5, "lat": 6}, "a point off the disc zooms about the centre %s" % G6("zoom_off_disc")))
+results.append(ok(G6("zoom_out_limb") == {"lon": 0, "lat": 0}, "zooming out near the rim (no centre can hold it): the view's own centre, finite %s" % G6("zoom_out_limb")))
+zs = G6("zoom_out_northup")
+results.append(ok(zs == [True, False, {"lon": 0, "lat": 85}], "zooming out about a point on the new disc that no north-up centre can hold: the "
+                  "view's own centre %s" % zs))
+wf = G6("wheel_factor")
+results.append(ok(isinstance(wf, list) and len(wf) == 6 and all(abs(a - b) <= 1e-9 for a, b in zip(wf, [1.25, 0.8, math.exp(0.05), 1.25, 0.8, 0.8])),
+                  "vgWheelFactor: a mouse notch x1.25 / x0.8, a trackpad's small deltas smooth, lines x40 px, pages x800 px %s" % wf))
+results.append(ok(G6("k_clamp") == [8, 1, True], "k never past 8 (from 7.9, twenty x1.25) or under 1 (x0.8 at 1: the centre unchanged) %s" % G6("k_clamp")))
+fw = G6("fs_plain_wheel")
+results.append(ok(fw == [{"prevented": True, "k": 1.25, "hint": False, "stopped": True}, {"prevented": False, "k": 1, "hint": True, "stopped": True},
+                         {"prevented": True, "k": 1.25, "hint": False, "stopped": True}],
+                  "the wheel: in full screen a plain notch zooms (prevented, no hint); on the page it scrolls (not prevented) and "
+                  "shows the hint; ⌘/Ctrl zooms; never the flat map's %s" % fw))
+cv6 = G6("cont_view")
+cvd = dict(zip(["NA", "SA", "EU", "AS", "AF", "OC"], cv6 if isinstance(cv6, list) else []))
+results.append(ok(len(cvd) == 6 and cvd["OC"]["lon"] == 145 and cvd["OC"]["lat"] == -17 and all(1 <= v["k"] <= 8 for v in cvd.values())
+                  and cvd["EU"]["k"] > cvd["NA"]["k"],
+                  "wlgContView: CONT_VIEW's middle (Oceania 145E -17), k in [1, 8], Europe closer than North America %s" % cv6))
+results.append(ok(G6("home") == [1, True], "⌂ flies back to the start view: k 1, today's ⌂ centre %s" % G6("home")))
+results.append(ok(G6("chip_off_home") == [True, 1], "a chip turned off flies to the same start view as ⌂ %s" % G6("chip_off_home")))
+cf6 = G6("chip_flies")
+results.append(ok(cf6 == {"mid": [True, True], "at": [True, True, False, "EU"], "off": [1, True, None, False]},
+                  "a chip in Globe view flies the globe to its continent (k, centre; the spin stopped; the touch class at once), "
+                  "and off again to the start view %s" % cf6))
+results.append(ok(G6("decor_tween") == [0, 1], "a zoom-in tween builds no decoration while it runs, one at rest %s" % G6("decor_tween")))
+dto = G6("decor_tween_out")
+results.append(ok(isinstance(dto, list) and dto[:3] == [1, 0, 0] and abs(dto[3] - 2.5) < 1e-6,
+                  "a zoom-out tween builds its end's decoration once, at its start, and nothing after %s" % dto))
+results.append(ok(G6("btn_capture") == [{"k": 1.6, "stopped": True, "flatZoomTouched": False}, {"k": 1, "stopped": False}],
+                  "＋ in Globe view: k x1.6 (tweened), stopped before attachMapZoom, the flat map's zoom untouched; Map view: left "
+                  "to the flat map %s" % G6("btn_capture")))
+bo = G6("btn_out_fs")
+results.append(ok(bo == [1.6, True, False, 1.6], "－ x1/1.6 (stopped); ⛶ passes untouched %s" % bo))
+results.append(ok(G6("safari_gesture") == [{"k": 1.25, "prevented": True}, {"k": 1, "prevented": False}],
+                  "Safari's trackpad pinch zooms by its scale (prevented) without touch points; on a touch screen it is left alone "
+                  "%s" % G6("safari_gesture")))
+results.append(ok(G6("touch_class") == [True, False], "wlgTouchMode: .wlgzoom on the host while k > 1 %s" % G6("touch_class")))
+results.append(ok(G6("touch_class_tween") == [True, True, True, False],
+                  "... at once when a tween zooms in, kept while one zooms back out, off once it lands at k 1 %s" % G6("touch_class_tween")))
+db = G6("dbl")
+results.append(ok(db == {"k": 2, "held": 0, "stopped": True, "tween": True, "cap": 8, "onBtn": [8, False]},
+                  "a double-click on the globe: x2 about its point (tweened, the place held), capped at 8; one on a button is the "
+                  "button's %s" % db))
+mv = G6("map_view_passes")
+results.append(ok(mv == {"touched": [False, False, False, False], "k": 1, "tw": False},
+                  "Map view: the wheel, Safari's pinch, ＋ and a double-click pass to the flat map untouched %s" % mv))
+fl6 = G6("fly")
+results.append(ok(fl6.get("far") is True and fl6.get("lat") is True and fl6.get("k") is True and fl6.get("logk") is True
+                  and fl6.get("end") == [-170, 30, 4] and 25 <= fl6.get("frames", 0) <= 40,
+                  "wlgFlyTo: the shortest way round (170 -> -170 over 180), latitude straight, k log-linear, eased over 520 ms %s" % fl6))
+results.append(ok(G6("reduced") == [False, 1.6, 1, False, 1], "reduced motion: a tween jumps (one paint at rest) %s" % G6("reduced")))
+results.append(ok(G6("snap_switch") == [[2, False, ""], [True, 1.25, "", 1]],
+                  "a Map/Globe switch mid tween lands it on its target, mid gesture clears the transform %s" % G6("snap_switch")))
+results.append(ok(G6("zoom_stops_spin") == [False, False, False], "any zoom (wheel, ＋, a flight) stops the spin for good %s" % G6("zoom_stops_spin")))
+results.append(ok(G6("k_round_trip") == [[1, False]] * 4, "in and back out lands on k 1 exactly (a hair over is 1), the touch class off %s" % G6("k_round_trip")))
+results.append(ok(G6("errors6") == [], "no timer or frame callback threw %s" % G6("errors6")))
+J6m = jsc_json("{" + PRE5 + HELP5 + DRV6_MID + "}", SUBS5)
+results.append(ok(J6m.get("mid_once") == "2|true",
+                  "'mid' asked on a zoom-in: a failed request lets the next zoom-in retry, then never again %s" % J6m.get("mid_once", J6m.get("error"))))
+J6c = jsc_json("{" + PRE5 + HELP5 + DRV6_CHIP + "}", SUBS5)
+results.append(ok(J6c.get("mid_chip") == 1, "the first chip in Globe view asks for 'mid' once; later chips don't %s" % J6c.get("mid_chip", J6c.get("error"))))
+J6k = jsc_json("{" + PRE5 + HELP5 + DRV6_K1 + "}", SUBS5)
+results.append(ok(J6k.get("mid_never_k1") == 0, "the spin, zooming out at k 1, and a chip in Map view never ask for 'mid' %s" % J6k.get("mid_never_k1", J6k.get("error"))))
+SG6 = APP[APP.find("// ---- small globes"):APP.find("// ---- end of small globes")]
+sc6 = (re.search(r"^function setContFilter\(c\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+results.append(ok(re.search(r"^const VG_TWEEN_MS = 520, VG_DBL_MS = 300, VG_DBL_PX = 24;", SG6, re.M)
+                  and re.search(r"^function vgZoomAbout\(view, X, Y, r2\) \{", SG6, re.M) and re.search(r"^function vgWheelFactor\(deltaY, deltaMode\) \{", SG6, re.M)
+                  and "wlgFlyTo(contFilter ? wlgContView(contFilter, " in sc6 and "wlgStartView())" in sc6 and "map._zoomTo(" in sc6,
+                  "VG_TWEEN_MS 520, VG_DBL_MS 300, VG_DBL_PX 24, vgZoomAbout and vgWheelFactor in the small-globes section; "
+                  "setContFilter still moves the flat map and, in Globe view, flies the globe"))
 
 # --- Task 8: the share image with one or two globes ---------------------------------------
 dv = (re.search(r"^async function downloadVisitedImage\(.*?^\}", APP, re.M | re.S) or [""])[0]

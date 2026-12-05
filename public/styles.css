@@ -2291,7 +2291,7 @@ html[data-theme="dark"] .bars .col.best .fill { outline-color: var(--gray); }
    container units are missing), so a remembered Globe choice paints at its
    final height and only the reader's own press moves what is below. Full
    screen sizes it by the stage. The flat map's svg stays in the DOM (drawMap
-   owns it) but hidden; ＋/－ mean nothing on a globe, even in full screen.
+   owns it) but hidden; ＋/－ zoom the globe (B1; shown at every width, below).
    The box wears the flat map's own background (it came from the svg), so it
    reads as the map box before the globe draws into it. touch-action pan-y:
    a vertical swipe on the globe scrolls the page and only a sideways one
@@ -2305,7 +2305,6 @@ html[data-wlv="globe"] #visitedMap { aspect-ratio: auto; height: 360px; height: 
   background: var(--mapbg); border-radius: 8px; touch-action: pan-y pinch-zoom !important; }
 html[data-wlv="globe"] .mapfs #visitedMap { height: auto; }
 html[data-wlv="globe"] #visitedMap > svg { display: none; }
-html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"], html[data-wlv="globe"] #visitedMap .mapzoom [data-z="out"] { display: none; }
 /* The globe (app.js wlgShow) over the whole box, Globe view only; ⌂/⛶ and the
    switch (z-index 5) sit above it. Its stack holds four canvases: the halo,
    the map (the whole box), the light (multiplied over the map by the
@@ -2573,6 +2572,16 @@ button.chip2 { border: 0; }
   /* A country's three advisories are read whole, not scrolled in a box. */
   .toprow .chartcard > .panelbody > .panelscroll.detail { max-height: none; }
 }
+/* Globe view (B1): ＋/－ zoom the globe at every width (app.js wlgZoomBtn
+   takes their clicks before the flat map's own zoom), so the phone rule
+   above that hides them on every map is undone here; the globe box is 360px
+   tall at its smallest, room for the 146px stack. */
+html[data-wlv="globe"] #visitedMap .mapzoom [data-z="in"], html[data-wlv="globe"] #visitedMap .mapzoom [data-z="out"] { display: block; }
+/* Zoomed in (app.js wlgTouchMode: .wlgzoom while k > 1) or in full screen, a
+   finger on the globe is the globe's, never the page's: no scroll and no page
+   pinch under it. Both !important, this one more specific than the Globe
+   view host rule's pan-y pinch-zoom. */
+html[data-wlv="globe"] #visitedMap.wlgzoom, html[data-wlv="globe"] .mapfs #visitedMap { touch-action: none !important; }
 
 @media (max-width: 680px) {
   /* keep numeric columns readable on phones — scroll sideways instead of crushing */
