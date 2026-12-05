@@ -16042,8 +16042,9 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_FPS = 30;
 // distance, mx, my: their midpoint, moved}; dragRaf:
 // its next paint; lock: a finger's direction on a whole globe on the page
 // (vgDirLock: null, "turn" or "page"); touchUp: when a finger or a pen last
-// lifted, tapOK: its lift if it was a tap {t, x, y: client px}, which the
-// click the browser sends for it uses up (wlgClick); hov: a
+// lifted (a mouse's press forgets it), tapOK: its lift if it was a tap {t,
+// x, y: client px}, which the click the browser sends for it uses up
+// (wlgClick); hov: a
 // hovering mouse's last box px (wlgHover; null: none), hovRaf: its pending
 // frame; eatClick: when a
 // drag or pinch ended (the click that follows is eaten, wlgEatClick);
@@ -16561,9 +16562,11 @@ function wlgWantMid() {
 }
 // Globe view on (the switch, or a remembered choice after each drawMap):
 // the box made once and put first in the map, the start centre fixed the
-// first time, a sharp repaint when the marks changed (from anywhere: a map
-// card's ✓/★, an account merge, Bulk add, Clear all + Undo, a shared link),
-// the rotation and zoom kept, and the spin going; 'lo' asked for (it
+// first time, a whole repaint when the marks changed elsewhere (a map card's
+// ✓/★, an account merge, Bulk add, Clear all + Undo, a shared link), while a
+// tap's own mark repaints only what it changed, on the frame on screen
+// (wlgPaintMarks: a moving or CSS-scaled frame's own rest redraw sharpens
+// it later), the rotation and zoom kept, and the spin going; 'lo' asked for (it
 // repaints the globe when it lands: the sea disc until then). Idempotent.
 function wlgShow() {
   const host = $("visitedMap");
@@ -16637,14 +16640,20 @@ function wlgPaintMarks() {
   for (const c of colors.keys()) if (!was.has(c)) codes.add(c);
   f.colors = colors;
   // the changed boxes in device px, 2 CSS px wider (antialiasing, a border's half), on the canvas; one touching or
-  // overlapping another joins it; past 24, one box round them all
+  // overlapping another joins it, and the grown box joins any other it now touches (no box left inside or across
+  // another); past 24, one box round them all
   let rs = [];
   const add = (b) => {
     if (!b) return;
     const r = [Math.max(0, Math.floor((b[0] - 2) * s)), Math.max(0, Math.floor((b[1] - 2) * s)), Math.min(f.cw, Math.ceil((b[2] + 2) * s)), Math.min(f.ch, Math.ceil((b[3] + 2) * s))];
     if (r[2] <= r[0] || r[3] <= r[1]) return;
-    const o = rs.find((q) => r[0] <= q[2] && r[2] >= q[0] && r[1] <= q[3] && r[3] >= q[1]);
-    if (o) { o[0] = Math.min(o[0], r[0]); o[1] = Math.min(o[1], r[1]); o[2] = Math.max(o[2], r[2]); o[3] = Math.max(o[3], r[3]); } else rs.push(r);
+    for (let i = rs.length - 1; i >= 0; i--) {
+      const q = rs[i];
+      if (r[0] > q[2] || r[2] < q[0] || r[1] > q[3] || r[3] < q[1]) continue;
+      r[0] = Math.min(r[0], q[0]); r[1] = Math.min(r[1], q[1]); r[2] = Math.max(r[2], q[2]); r[3] = Math.max(r[3], q[3]);
+      rs.splice(i, 1); i = rs.length;       // grown: look again at every box left
+    }
+    rs.push(r);
   };
   const capBox = vgCapBoxes(v), seen = vgSeen(v);
   for (const c of codes) { const u = layer.units.get(c); if (u) for (const k of u.caps) if (seen(k)) add(capBox(k, 0)); }
@@ -16732,6 +16741,9 @@ function wlgDragStart(e) {
   const held = (id) => { try { return !!box.hasPointerCapture(id); } catch (x) { return false; } };
   for (const [id, q] of [...P]) if (id === e.pointerId || (q.cap && !held(id))) wlgDragEnd(null, id);   // (a pointer pressed again: its last press is over)
   const mouse = e.pointerType === "mouse", first = P.size ? P.values().next().value : null;
+  // a mouse's press: the click that follows is the mouse's, not a finger's that lifted just before (a touch laptop;
+  // a phone's tap sends its pointerdown as touch, only its compat click as "mouse")
+  if (mouse) _wlg.touchUp = null;
   if (P.size >= 2 || (first && (mouse || first.mouse))) return;
   const free = mouse || wlgFs() || (!!host && host.classList.contains("wlgzoom"));
   if (!_wlg.ctr) _wlg.ctr = { lon: 0, lat: 20 };
@@ -16833,10 +16845,14 @@ function wlgPinchMove() {
 // A pointer up, cancelled or no longer held (ev; null: every pointer, or
 // only `gone`). A drag or pinch that moved ends where it is, drawn sharp at
 // once (no transform left), and the click that follows is eaten
-// (wlgEatClick). A finger's or a pen's press that never moved is a tap
-// (tapOK): the click the browser sends for it marks (wlgClick), so a tap the
-// browser sends none for (one that stopped a fling, a long press) marks
-// nothing, as on the flat map. A pinch with one finger left goes on as that
+// (wlgEatClick). A finger's or a pen's press that never turned the globe and
+// was lifted, not cancelled, is a tap (tapOK): the click the browser sends
+// for it marks (wlgClick), so a tap the browser sends none for (one that
+// stopped a fling, a long press) marks nothing, as on the flat map. A page
+// pan cancels the pointer (pointercancel: no tap), so one lifted after its
+// first VG_LOCK_PX went the page's way, yet short of the browser's own slop,
+// is a tap too (B1-1c review pass 2: the page never scrolled, and the flat
+// map marks it). A pinch with one finger left goes on as that
 // finger's drag, any way at once. The last pointer up takes the box's
 // handlers off and lets the spin go on (if nothing stopped it).
 function wlgDragEnd(ev, gone) {
@@ -16858,7 +16874,7 @@ function wlgDragEnd(ev, gone) {
     } else if (!P.size) done = st;
   } else if (st && ids.includes(st.id)) {
     done = st;
-    if (!st.moved && !st.mouse && !st.fromPinch && ev && ev.type === "pointerup" && _wlg.lock !== "page")
+    if (!st.moved && !st.mouse && !st.fromPinch && ev && ev.type === "pointerup")
       _wlg.tapOK = { t: performance.now(), x: ev.clientX, y: ev.clientY };
   }
   if (done || !P.size) {
@@ -16974,9 +16990,10 @@ function wlgMarkAt(X, Y) {
 // A click from touch or a pen (its pointerType, sourceCapabilities, or any
 // within 800 ms of one lifting: iOS has given a tap's click no pointerType,
 // or "mouse") marks only by using up a tap the globe saw (tapOK: pressed and
-// lifted without turning it, not a pinch's last finger, not a page scroll)
-// within 800 ms and 24 px of it. One on ⛶ ＋ － ⌂ or the switch is theirs:
-// they are outside the box.
+// lifted without turning it, not a pinch's last finger, not cancelled by a
+// page pan) within 800 ms and 24 px of it. A mouse's press forgets the
+// finger's lift (wlgDragStart): its click is the mouse's (a touch laptop).
+// One on ⛶ ＋ － ⌂ or the switch is theirs: they are outside the box.
 function wlgClick(e) {
   const box = _wlg.box, t = e.target;
   if (wlView() !== "globe" || !box || !t || !box.contains(t) || e.button) return;

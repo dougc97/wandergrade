@@ -105,7 +105,9 @@
 //                  the canvas against a full repaint, as tap_mark (WG_DPR=2 at 1280: over 2 MP, spec 8's case).
 //   tap_jitter     (review pass 1) a finger's tap that rolls 5 px (as real ones do) marks France once at k 1, at k 4
 //                  and in full screen, nothing turned; one that goes 10 px sideways turns the globe and marks
-//                  nothing (1280: touch emulation on).
+//                  nothing (1280: touch emulation on). (Review pass 2) at k 1 on the page one that rolls 10 px
+//                  straight down (the page's way, short of the browser's slop: no scroll) marks France once, the
+//                  page and the globe still.
 //   tap_mark_want  ★ Want to go: a tap adds Italy to Want only (the warm colour); Germany (Been) gains Want, Been
 //                  kept; both off again; the view never moved.
 //   tap_no_gesture a drag, a flick, ＋ － ⌂, the switch, ⛶ and ✕ mark nothing; touch (1280: touch emulation on):
@@ -1202,6 +1204,16 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
              `${name}: one that goes 10 px sideways turns the globe (${g2.ctr.lon} -> ${g3.ctr.lon}) and marks nothing (${JSON.stringify(n2)})`);
         };
         await both('k 1', () => toView(8, 46));
+        // (review pass 2) k 1 on the page: 10 px straight down is the page's way (past VG_LOCK_PX) yet short of the
+        // browser's own slop, so the page never scrolls and the browser still sends the click: a tap, as on the flat map
+        await off(); await toView(8, 46);
+        // (the map's top on screen: a first mark's "Save this map" line scrolls the page by what it moved the map)
+        { const g0 = await evaluate(gst), p = await at(FR), t0 = await evaluate(mapTop);
+          await wob(p, [[0, 3], [0, 6], [0, 10]]);
+          const n = await tm(), g1 = await evaluate(gst), t1 = await evaluate(mapTop);
+          ok(n.length === 1 && n[0] === 'FR' && g1.visited.split(',').includes('FR') && Math.abs(t1 - t0) <= 1 && g1.ctr.lon === g0.ctr.lon && g1.ctr.lat === g0.ctr.lat,
+             `k 1: a tap that rolls 10 px straight down marks France once (${JSON.stringify(n)}), the page (map top ${t0} -> ${t1}) and the globe (${JSON.stringify(g0.ctr)} -> ${JSON.stringify(g1.ctr)}) still`);
+          await off(); }
         await both('k 4', () => toView(2.5, 46.5, 4));
         await evaluate(`(function(){ document.querySelector('#visitedMap .mapzoom [data-z="fs"]').click(); return 1; })()`);
         await sleep(800);

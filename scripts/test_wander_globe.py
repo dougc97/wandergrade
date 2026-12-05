@@ -1906,6 +1906,39 @@ T("sweep_mid", () => { _wlg.marks = new Map(); const flat = new Set(worldGeo.fea
   for (const u of L.mid.units.values()) { const dp = deepIn(biggest(u.geo.geometry)); if (!dp) { out.none.push(u.code); continue; }
     out.n++; const got = frameHit(dp[0], 4, "mid"); if (got !== as(u.code)) out.miss.push([u.code, as(u.code), got, dp[0].map((x) => +x.toFixed(3))]); }
   _wlg.marks = wlgMarks(); return out; });
+// (review pass 2) a coarse guard beside the sweep, against the flat map as it is drawn: an equirectangular SVG, so
+// its edges are straight in lon/lat (planar nonzero winding over each feature's rings, the last feature on top, -99
+// none, only between its 83 and -56 degree edges), not d3's great circles. A 2 degree grid off whole degrees: what
+// 'lo' at k 1 and 'mid' at k 4 hit there, each disagreement with its distance from the nearest flat edge (degrees,
+// longitude scaled by cos lat): 'lo''s are great circle against straight line, 'mid''s country swaps 50m against
+// 110m borders; land against sea on 'mid' is the drawn coast winning (counted)
+T("grid", () => { _wlg.marks = new Map(); const hasSubs = worldGeo.features.some((f) => f.properties.sub);
+  const F = worldGeo.features.filter((f) => f.geometry && !(f.properties.iso === "GB" && !f.properties.sub && hasSubs)).map((f) => {
+    const g = f.geometry, rings = [], b = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const poly of (g.type === "MultiPolygon" ? g.coordinates : [g.coordinates])) for (const r of poly) if (r.length >= 3) { rings.push(r);
+      for (const p of r) { b[0] = Math.min(b[0], p[0]); b[1] = Math.min(b[1], p[1]); b[2] = Math.max(b[2], p[0]); b[3] = Math.max(b[3], p[1]); } }
+    return { iso: f.properties.iso, rings, b }; });
+  const wind = (rings, x, y) => { let w = 0;
+    for (const r of rings) for (let i = 0, n = r.length; i < n; i++) { const a = r[i], b = r[(i + 1) % n], c = (b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1]);
+      if (a[1] <= y) { if (b[1] > y && c > 0) w++; } else if (b[1] <= y && c < 0) w--; }
+    return w; };
+  const flat = (p) => { let code = null; for (const f of F) if (p[0] >= f.b[0] && p[0] <= f.b[2] && p[1] >= f.b[1] && p[1] <= f.b[3] && wind(f.rings, p[0], p[1])) code = f.iso;
+    return code === "-99" ? null : code; };
+  const edge = (p) => { const c = Math.cos(p[1] * Math.PI / 180); let d = Infinity;
+    for (const f of F) { if (p[0] < f.b[0] - 3 || p[0] > f.b[2] + 3 || p[1] < f.b[1] - 3 || p[1] > f.b[3] + 3) continue;
+      for (const r of f.rings) for (let k = 0; k + 1 < r.length; k++) {
+        const ax = (r[k][0] - p[0]) * c, ay = r[k][1] - p[1], bx = (r[k + 1][0] - p[0]) * c, by = r[k + 1][1] - p[1];
+        const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy, t = L2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L2)) : 0;
+        d = Math.min(d, Math.hypot(ax + t * dx, ay + t * dy)); } }
+    return d; };
+  const r3 = (x) => +x.toFixed(3), out = { n: 0, land: 0, lo: { n: 0, max: 0, far: [] }, mid: { coast: 0, swaps: 0, max: 0, far: [] } };
+  for (let i = 0; i < 90; i++) { const lat = -89.9137 + 2 * i; if (lat < -56 || lat > 83) continue;
+    for (let j = 0; j < 180; j++) { const p = [-179.8613 + 2 * j, lat], want = flat(p); out.n++; if (want) out.land++;
+      const lo = frameHit(p, 1, "lo"), mid = frameHit(p, 4, "mid");
+      if (lo !== want) { const d = edge(p); out.lo.n++; out.lo.max = Math.max(out.lo.max, d); if (d > 0.05) out.lo.far.push([r3(p[0]), r3(p[1]), want, lo, r3(d)]); }
+      if (mid !== want) { if (!want || !mid) { out.mid.coast++; continue; }
+        const d = edge(p); out.mid.swaps++; out.mid.max = Math.max(out.mid.max, d); if (d > 0.6) out.mid.far.push([r3(p[0]), r3(p[1]), want, mid, r3(d)]); } } }
+  out.lo.max = r3(out.lo.max); out.mid.max = r3(out.mid.max); _wlg.marks = wlgMarks(); return out; });
 // speed: 200 taps over the disc at k 1 ('lo') and k 8 ('mid'), ms each (preciseTime: the harness's Date is its clock)
 T("speed", () => { const out = {};
   for (const [k, ctr] of [[1, { lon: 10, lat: 45 }], [8, { lon: 10, lat: 50 }], [8, { lon: -100, lat: 55 }], [8, { lon: 90, lat: 60 }]]) {
@@ -1987,6 +2020,14 @@ results.append(ok(isinstance(swm, dict) and swm.get("n", 0) >= 240 and swm.get("
                   "drawn land always marks its country: the deepest point of each of %s 'mid' units hits its flat-map code "
                   "(GB for the nations, FR for the folded regions) or, for land the flat map never marks, nothing (misses "
                   "%s, none found %s)" % (swm.get("n"), swm.get("miss"), swm.get("none"))))
+gd = G1c("grid")
+gl, gm = (gd.get("lo") or {}) if isinstance(gd, dict) else {}, (gd.get("mid") or {}) if isinstance(gd, dict) else {}
+results.append(ok(isinstance(gd, dict) and gd.get("n", 0) >= 12000 and gd.get("land", 0) >= 3000 and gl.get("far") == [] and gl.get("max", 9) <= 0.05
+                  and gl.get("n", 999) <= gd.get("land", 0) // 100 and gm.get("far") == [] and gm.get("max", 9) <= 0.6 and gm.get("swaps", 0) >= 1,
+                  "review pass 2: a 2 degree grid against the flat map as drawn (planar, straight edges in lon/lat): every 'lo' "
+                  "disagreement within 0.05 degrees of a flat edge (great circle against straight line; under 1%% of the land "
+                  "points), every 'mid' country swap within 0.6 degrees of a 110m border; land against sea on 'mid' is the "
+                  "drawn coast (counted) %s" % gd))
 sp1c = G1c("speed")
 results.append(ok(isinstance(sp1c, dict) and len(sp1c) == 4 and all(v[1] <= 0.25 and v[2] <= 1.5 for v in sp1c.values()),
                   "the hit test is quick: [level, median, max] ms over 200 taps under jsc at 1x (median <= 0.25, max <= 1.5: one "
@@ -1995,20 +2036,24 @@ results.append(ok(G1c("errors1c") == [], "no timer or frame callback threw %s" %
 
 # --- B1-1c (2: the tap marks; 4: the view stays put) -----------------------------------------
 # What it holds the code to (plan ROUND B1-1c, 1, 4, 6; review pass 1):
-#   * a finger's or a pen's tap (pressed and lifted without turning the globe; not a pinch's last finger, not a page
-#     scroll) marks on the click the browser sends for it, never on its pointerup: exactly one toggleMapMark (the
+#   * a finger's or a pen's tap (pressed and lifted without turning the globe; not a pinch's last finger, not
+#     cancelled by a page pan) marks on the click the browser sends for it, never on its pointerup: exactly one toggleMapMark (the
 #     place wlgHit finds) and one renderVisited, through wlTapMark, the flat map's own helper (the same scroll
 #     compensation); a click from touch (its pointerType, sourceCapabilities.firesTouchEvents, or any within 800 ms
 #     of a finger lifting, "mouse" or none: iOS) marks only by using up that tap (within 800 ms and 24 px), so one
 #     tap is one toggle whatever the click says it is, and a tap the browser sends no click for (it stopped a
-#     fling) marks nothing; zoomed in or in full screen a finger that rolls under 8 px is still a tap;
+#     fling) marks nothing; zoomed in or in full screen a finger that rolls under 8 px is still a tap; at k 1 one
+#     lifted after rolling 8-15 px down (the page's way, short of the browser's slop: the page never panned, no
+#     pointercancel) is a tap too, as on the flat map (review pass 2); a tap right after a drag marks (its press
+#     forgets the drag's click still to eat);
 #   * a mouse marks on its click (wlgClick, bubble phase on #visitedMap, after wlgEatClick's capture), never on its
 #     pointerup; the click after a mouse drag is eaten, so it never marks; a click outside the box (⛶ ＋ － ⌂, the
-#     switch) or in Map view marks nothing;
+#     switch) or in Map view marks nothing; a mouse's press forgets a finger's lift, so on a touch laptop its click
+#     300 ms after a finger's tap is the mouse's and marks (review pass 2);
 #   * the active list: ✓ Been toggles visited, ★ Want to go the wishlist; the UK whole (a Been Scotland, the UK
 #     tapped: every UK mark off, toggleMapMark's rule);
-#   * gestures never mark: a sideways finger drag, a vertical page scroll at k 1 (pointercancel, or a pointerup the
-#     page had), sideways-then-down, a flick, a pinch (and its last finger), a mouse drag and its click;
+#   * gestures never mark: a sideways finger drag, a vertical page scroll at k 1 (the page pans: pointercancel),
+#     sideways-then-down, a flick, a pinch (and its last finger), a mouse drag and its click;
 #   * the view stays put: centre, k, level and the stack's transform unchanged; the frame on screen repainted at
 #     once in the tap's own task, only where the mark changed it (wlgPaintMarks: no wlgPaint, no blank frame, the
 #     new colour in it, nothing scheduled), at full density in full screen too (no soft frame); inside the
@@ -2076,6 +2121,8 @@ const repaintCheck = (f, n0, before) => { const ops = f.cv.ops, after = f.colors
   const ci = ops.findIndex((o, i) => i >= n0 && o === "clip()"); out.clears = ops.slice(n0, ci < 0 ? ops.length : ci).filter((o) => /^clearRect/.test(o)).length;
   const rs = ci < 0 ? [] : ops.refs[ci].path.cmds.filter((c) => c[0] === "rect").map((c) => [c[1], c[2], c[1] + c[3], c[2] + c[4]]);
   out.rects = rs.length; out.whole = ops.slice(n0).some((o) => /^clearRect\(0,0,/.test(o) && rs.every((r) => r[2] - r[0] < f.cw));
+  // (review pass 2) rects touching or overlapping another (one inside another was cleared and clipped twice): none
+  out.overlap = rs.filter((a, i) => rs.some((b, j) => j > i && a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1])).length;
   const C = drawOps(ops, ci + 1), F = drawOps(fullPaint(f, after), 0); out.bad = ci < 0 ? ["no clip"] : sameIn(C, F, rs);
   const key = (c) => (c ? c.join() : ""), codes = [...new Set([...before.keys(), ...after.keys()])].filter((c) => key(before.get(c)) !== key(after.get(c)));
   out.codes = codes.sort(); const mark = new Map(codes.map((c) => [c, [1, 2, 3]])), U = drawOps(fullPaint(f, mark), 0);
@@ -2107,7 +2154,11 @@ T("tap_click_kinds", () => { const out = {}; let p;
   out.next = spyTap(() => tapAt("touch", 6, p[0], p[1])).mark;
   tapFresh(); p = where(2.5, 46.5); out.late = spyTap(() => { down("touch", 5, p[0], p[1]); up("touch", 5, p[0], p[1]); vgRunTimers(900); clickBox(ck(p[0], p[1], { pointerType: "touch" })); }).mark;
   tapFresh(); p = where(2.5, 46.5); out.far = spyTap(() => { down("touch", 5, p[0], p[1]); up("touch", 5, p[0], p[1]); clickBox(ck(p[0] + 30, p[1], { pointerType: "touch" })); }).mark;
-  out.lists = lists(); return out; });
+  out.lists = lists();
+  // (review pass 2) a touch laptop: a finger's tap on France, then 300 ms later a mouse's press, release and click on
+  // Spain: the mouse's press forgets the finger's lift, so its click is the mouse's and marks Spain
+  tapFresh(); p = where(2.5, 46.5); const s = where(-3.7, 40.4);
+  out.mouseAfter = spyTap(() => { tapAt("touch", 5, p[0], p[1]); vgRunTimers(300); tapAt("mouse", 1, s[0], s[1]); }).mark; return out; });
 T("tap_mouse", () => { tapFresh(); const q = where(2.5, 46.5), out = {};
   out.up = spyTap(() => { down("mouse", 1, q[0], q[1]); up("mouse", 1, q[0], q[1]); }).mark;
   out.click = spyTap(() => clickBox(ck(q[0], q[1], { pointerType: "mouse" }))); out.after = lists();
@@ -2135,11 +2186,19 @@ T("tap_scroll", () => { tapFresh(); visited = new Set(); wishlist = new Set(); s
 T("no_gesture", () => { const out = {}, q0 = () => where(2.5, 46.5), tc = (x, y) => clickBox(ck(x, y, { pointerType: "touch" }));
   // a finger sideways at k 1 (it turns the globe)
   tapFresh(); let q = q0(); out.side = spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0] + 12, q[1] + 1); vgFrames(1, 16); move("touch", 5, q[0] + 30, q[1] + 2); up("touch", 5, q[0] + 30, q[1] + 2); tc(q[0] + 30, q[1] + 2); }).mark;
-  // a vertical page scroll at k 1: the page takes it (the browser cancels the pointer), or a pointerup the page had
+  // (review pass 2, M10) a sideways drag, then a tap on France 100 ms later (a quick user): the drag left its click to
+  // eat (a mouse's would follow at once), and the tap's press forgets it, so the tap's click marks once
+  tapFresh(); q = q0(); let ate = false; out.dragTap = [spyTap(() => { down("touch", 5, q[0] - 60, q[1] + 60); move("touch", 5, q[0] - 40, q[1] + 61); vgFrames(1, 16);
+    move("touch", 5, q[0] - 20, q[1] + 62); up("touch", 5, q[0] - 20, q[1] + 62); ate = _wlg.eatClick > 0; vgRunTimers(100); const p = q0(); tapAt("touch", 6, p[0], p[1]); }).mark, ate];
+  // a vertical page scroll at k 1: the page takes it (the browser cancels the pointer)
   tapFresh(); q = q0(); out.page = spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0], q[1] + 10); move("touch", 5, q[0], q[1] + 30); up("touch", 5, q[0], q[1] + 30, true); tc(q[0], q[1] + 30); }).mark;
   // a pointer the browser cancels where it pressed (a system gesture) is no tap
   tapFresh(); q = q0(); out.cancel = spyTap(() => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1], true); tc(q[0], q[1]); }).mark;
-  tapFresh(); q = q0(); out.pageUp = spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0] + 1, q[1] + 10); up("touch", 5, q[0] + 1, q[1] + 10); tc(q[0] + 1, q[1] + 10); }).mark;
+  // (review pass 2) 10 px down, then lifted: the page's by its first 8 px (vgDirLock), yet short of the browser's own
+  // slop (Chrome's 15 px), so the page never panned (a pan cancels the pointer): a tap, and its click marks once, as
+  // on the flat map, nothing turned; the same press cancelled there (the page panned) marks nothing
+  tapFresh(); q = q0(); { const c = { ..._wlg.ctr }; out.pageUp = [spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0] + 1, q[1] + 10); up("touch", 5, q[0] + 1, q[1] + 10); tc(q[0] + 1, q[1] + 10); }).mark, _wlg.lock, turned(c)]; }
+  tapFresh(); q = q0(); out.pageCancel = spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0] + 1, q[1] + 10); up("touch", 5, q[0] + 1, q[1] + 10, true); tc(q[0] + 1, q[1] + 10); }).mark;
   // sideways then down (the globe's from its first 8 px)
   tapFresh(); q = q0(); out.sideDown = spyTap(() => { down("touch", 5, q[0], q[1]); move("touch", 5, q[0] + 9, q[1]); move("touch", 5, q[0] + 10, q[1] + 40); up("touch", 5, q[0] + 10, q[1] + 40); tc(q[0] + 10, q[1] + 40); }).mark;
   // a flick (two quick moves)
@@ -2193,6 +2252,9 @@ T("tap_exact", () => { const out = {};
   out.k1 = exact(() => tapFresh(1, { lon: 5, lat: 45 }), tapOn(2.5, 46.5));
   out.k4 = exact(() => tapFresh(4, { lon: 5, lat: 45 }), tapOn(2.5, 46.5));
   out.fs = exact(() => { tapFresh(1, { lon: 5, lat: 45 }); fsOn(); }, tapOn(10.5, 51), fsOff);
+  // (review pass 2) France in full screen with the Caribbean on show: its folded regions' caps and dots (Guadeloupe,
+  // Martinique) repainted too, no rect left inside or across another
+  out.fsFR = exact(() => { tapFresh(1, { lon: -25, lat: 30 }); fsOn(); }, tapOn(2.5, 46.5), fsOff);
   // the idle spin's moving frame in full screen: on the low canvas, its hairlines
   out.spin = exact(() => { tapFresh(1, { lon: 5, lat: 45 }); fsOn(); _wlg.spin = true; _wlg.vis = true; wlgSpinGo(); vgFrames(3, 40); }, tapOn(2.5, 46.5), fsOff);
   // a wheel zoom's gesture frame (the CSS transform): marked where it shows, the transform kept
@@ -2312,10 +2374,12 @@ results.append(ok(isinstance(tt, dict) and tt.get("up") == [] and (tt.get("tap")
                   "toggleMapMark('FR'), one renderVisited, FR off; more clicks after it (touch, none or \"mouse\" within 800 ms "
                   "of the lift, pen, firesTouchEvents) find no tap and mark nothing; a mouse's click later does %s" % tt))
 tck = G1t("tap_click_kinds")
-results.append(ok(tck == {"mouseTyped": ["FR"], "untyped": ["FR"], "fling": [], "next": ["FR"], "late": [], "far": [], "lists": [["DE", "FR", "JP"], ["PE"]]},
+results.append(ok(tck == {"mouseTyped": ["FR"], "untyped": ["FR"], "fling": [], "next": ["FR"], "late": [], "far": [], "lists": [["DE", "FR", "JP"], ["PE"]],
+                         "mouseAfter": ["FR", "ES"]},
                   "review pass 1: one tap is one toggle whatever its click says it is (\"mouse\" twice, or no pointerType); a tap "
                   "with no click (it stopped a fling) marks nothing and the next tap marks once; a touch click 900 ms after "
-                  "the lift or 30 px from it marks nothing %s" % tck))
+                  "the lift or 30 px from it marks nothing; review pass 2: a mouse's click 300 ms after a finger's tap (a "
+                  "touch laptop) is the mouse's and marks %s" % tck))
 tmo = G1t("tap_mouse")
 results.append(ok(isinstance(tmo, dict) and tmo.get("up") == [] and (tmo.get("click") or {}).get("mark") == ["FR"] and (tmo.get("click") or {}).get("render") == 1
                   and tmo.get("after") == [["DE", "JP"], ["PE"]] and tmo.get("plain") == ["FR"] and tmo.get("end") == [["DE", "FR", "JP"], ["PE"]],
@@ -2330,14 +2394,17 @@ results.append(ok(G1t("tap_scroll") == [["FR"], [[0, 40]]],
                   "the first mark opens the 'Save this map' line above the map: the page scrolls by what the map moved (40 px), "
                   "as the flat map's tap %s" % G1t("tap_scroll")))
 ng = G1t("no_gesture")
-results.append(ok(ng == {"side": [], "page": [], "cancel": [], "pageUp": [], "sideDown": [], "flick": [], "pinch": [], "pinchLast": [], "mouseDrag": [],
+results.append(ok(ng == {"side": [], "dragTap": [["FR"], True], "page": [], "cancel": [], "pageUp": [["FR"], "page", {"dLon": 0, "dLat": 0}], "pageCancel": [],
+                         "sideDown": [], "flick": [], "pinch": [], "pinchLast": [], "mouseDrag": [],
                          "outside": [], "mapView": [], "tiny": ["FR"], "roll5": ["FR"], "roll7": ["FR"], "move9": [[], True],
                          "fsRoll5": [["FR"], {"dLon": 0, "dLat": 0}], "fsMove9": [[], True], "mouse4": [[], True]},
-                  "gestures never mark, a touch click after each included: a sideways drag, a page scroll (cancelled, or lifted), a "
+                  "gestures never mark, a touch click after each included: a sideways drag, a page scroll (cancelled), a "
                   "cancelled press, sideways-then-down, a flick, a pinch and its last finger, a mouse drag and its click, a click "
                   "outside the box or in Map view; review pass 1: zoomed in (k 2) a finger that rolls (2, 1), 5 or 7 px is a tap "
                   "and marks once, 9 px turns the globe and marks nothing; in full screen 5 px marks (nothing turned), 9 px "
-                  "turns; a mouse's 4 px is a drag (3 px, spec 4) %s" % ng))
+                  "turns; a mouse's 4 px is a drag (3 px, spec 4); review pass 2: at k 1 a finger lifted after 10 px down (the "
+                  "page's way, never panned: no pointercancel) is a tap and marks once, nothing turned, and cancelled there "
+                  "nothing; a tap 100 ms after a sideways drag marks once (its press forgets the drag's click to eat) %s" % ng))
 sy = G1t("stays")
 results.append(ok(isinstance(sy, dict) and all(isinstance(sy.get(c), dict) and sy[c].get("same") is True and sy[c].get("paints") == [] and sy[c].get("sameOps") is True
                                                and sy[c].get("added") is True and sy[c].get("frLand") is True and sy[c].get("deGreen") == "rgb(10,125,40)"
@@ -2349,18 +2416,21 @@ results.append(ok(isinstance(sy, dict) and all(isinstance(sy.get(c), dict) and s
                   "kept %s" % sy))
 tx = G1t("tap_exact")
 EXACT = {"k1": (["FR"], "lo", [1368, 960], False), "k4": (["FR"], "mid", [1368, 960], False), "fs": (["DE"], "mid", [2496, 1464], False),
+         "fsFR": (["FR"], "mid", [2496, 1464], False),
          "spin": (["FR"], None, [1560, 915], True), "wheel": (["FR"], None, [1368, 960], False), "dot": (["MT"], None, [1368, 960], False),
          "uk1": (["GB"], "mid", [1368, 960], False), "uk2": (["GB"], "mid", [1368, 960], False)}
 for c, (mk, lvl, cvs, low) in EXACT.items():
     r = tx.get(c) if isinstance(tx, dict) else None
     good = (isinstance(r, dict) and r.get("mark") == mk and r.get("paints") == [] and r.get("sameOps") is True and r.get("kept") is True
             and r.get("bad") == [] and r.get("outside") == 0 and r.get("whole") is False and r.get("clears", 0) >= 1 and r.get("rects", 0) >= 1
+            and r.get("overlap") == 0 and r.get("clears") == r.get("rects")
             and r.get("shapes", 0) + r.get("dots", 0) >= 1 and r.get("few") is True and r.get("cv") == cvs and r.get("low") is low
             and (lvl is None or r.get("lvl") == lvl))
     results.append(ok(good, "review pass 1 (8: speed): a tap's repaint (%s) exact: inside its rects every subpath a full paint of that "
                             "frame draws there, in its order, styles and transform, nothing else; every changed outline and dot "
                             "inside one rect; the frame's own ops appended (no whole clear, no wlgPaint, view and projection time "
-                            "kept); under a quarter of a full paint's shapes %s" % (c, r)))
+                            "kept); under a quarter of a full paint's shapes; review pass 2: no rect touching, inside or across another "
+                            "(each cleared once) %s" % (c, r)))
 sp, wh = (tx.get("spin") or {}) if isinstance(tx, dict) else {}, (tx.get("wheel") or {}) if isinstance(tx, dict) else {}
 results.append(ok(sp.get("hair") is True and (tx.get("k1") or {}).get("hair") is False
                   and (tx.get("uk1") or {}).get("codes") == NATIONS and (tx.get("uk2") or {}).get("codes") == NATIONS and (tx.get("dot") or {}).get("dots", 0) >= 1,
