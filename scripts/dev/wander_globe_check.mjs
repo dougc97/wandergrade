@@ -485,10 +485,13 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
       }
       return false;
     };
-    // the map canvas: round(box x min(dpr, 3)); a moving full-screen frame over 2 MP at 1.25x (VG_ZOOM_DPR, B1-1b), and so
-    // is a zoom gesture's re-projection (zg: a gesture in progress, whose first frames only CSS-scale the one at rest)
+    // the map canvas: round(box x min(dpr, 3)); a moving full-screen frame over 2 MP at 1.25x (VG_ZOOM_DPR, B1-1b) where its
+    // second canvas fits G10 (wlgLowFits, ported), and so is a zoom gesture's re-projection there (zg: a gesture in progress;
+    // a zoom-in's first frames only CSS-scale the one at rest)
+    const lowFits = (w, h, d) => { const px = (s) => (Math.ceil(w * s) + 1) * (Math.ceil(h * s) + 1);
+      return d > 1.25 && 2 * px(d) + px(1) + px(1.25) + 512 * 512 <= 3 * w * h * d * d; };
     const sizeOK = (g) => { if (!g.cv) return false; const at = (d) => g.cv[0] === Math.round(g.box[0] * d) && g.cv[1] === Math.round(g.box[1] * d);
-      const big = g.moving && g.fs && g.box[0] * g.box[1] * g.dpr * g.dpr > 2e6, low = Math.min(g.dpr, 1.25);
+      const big = g.moving && g.fs && g.box[0] * g.box[1] * g.dpr * g.dpr > 2e6 && lowFits(g.box[0], g.box[1], g.dpr), low = Math.min(g.dpr, 1.25);
       return big ? at(low) || (g.zg && at(g.dpr)) : at(g.dpr) || (g.moving && g.zg && at(low)); };
     const wrapLon = (d) => ((d % 360) + 540) % 360 - 180;
     const load = async (u = url()) => { await nav(u, 2500); ok(await ready() && await globeReady(), 'the map, its switch and the globe are drawn'); await mapInView(); };

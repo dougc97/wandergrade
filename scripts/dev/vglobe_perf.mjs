@@ -27,19 +27,21 @@
 //             at VP_CPU with 'mid' in and the pacing fresh, every moving frame flushed: {moving, levels, med, p90, max,
 //             midMax, ad}; gate p90 <= 33 ms and no 'mid' frame over 33 ms (a slow device is never taken for a fast one:
 //             its zoom-out frames stay 'lo'). lockLo is on file, no gate: 4x 'lo' tween frames past 25 ms latch it, as
-//             vgPace means them to. Then (B1-1b) ten ⌘-wheel notches (CDP ctrl+wheel, deltaY -100) to k 8 and, the pacing
+//             vgPace means them to. Then (B1-1b) ⌘-wheel notches (CDP ctrl+wheel, deltaY -100, until k 8) and, the pacing
 //             kept, 30 moving frames there as in wander: {then8: {k, levels, p90}}; gate: every one 'mid' (a lock the tweens
 //             learned is not k 8's) and p90 <= 33 ms
 //   zoom      G2: a 2 s ⌘-wheel burst (CDP ctrl+wheel, 16 ms apart, deltaY VP_DY, -4: x1.02 an event, so k is still under
 //             8 when it ends; +4: /1.02, down to k 1) at the box's centre once the page has wlgWheel (B1 Task 6); before that, the same burst
 //             driven through wlgGestureFrame (k x1.05 a frame, the wheel path's own calls). Each frame that changed k
 //             (wlgZoomBy's main-thread JS): rescale frames (no projection) and re-projection frames (wlgPaint,
-//             flushed): {p90Rescale, maxReproject, nReproject, n, how}; gates p90Rescale <= 2, maxReproject <= 33, at
-//             most one re-projection per 200 ms
+//             flushed), each re-projection with the gesture's work ahead (wlgZoomAhead, wlgLowWarm: tasks of their own,
+//             canvases flushed) that starts after it and before the next animation frame (B1-1b, the browser review: the
+//             frame, not just the function): {p90Rescale, maxReproject, maxFrame, maxAhead, nReproject, n, how}; gates
+//             p90Rescale <= 2, maxFrame <= 33, at most one re-projection per 200 ms
 //   rest      G3: the sharp frame at rest (wlgPaint(false), flushed) 5 times at 4x: {med, max}; then at 1x one rest
 //             frame in its own task under a longtask observer: {longest}; gates max <= 100 ms, longest <= 50 ms
-//   mem       G10: canvasPx of the Wander List's canvases (halo, map(s), the light: the shared shade, limb/gloss/rim) at rest at k after a moving frame, over
-//             box x dpr^2: {ratio, canvases}; gate <= 3
+//   mem       G10: canvasPx of the Wander List's canvases (halo, map(s), the light: the shared shade, limb/gloss/rim) at rest at k after a moving frame
+//             (and after the next frame: a zoomed-in rest frame's low canvas), over box x dpr^2: {ratio, canvases}; gate <= 3
 //   lcp       G8: LCP of VP_N cold loads of VP_PAGE here and at VP_REF: {tip, ref}; gate tip median <= ref median + 50 ms
 //   requests  G8: every /vendor/ and /geo/ request of a cold VP_PAGE load against loadEventEnd: {reqs, loadEnd}; gate: none
 //             on the landing, data, wander-map and guide pages; on wander-globe the first starts after loadEventEnd
@@ -147,7 +149,9 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
 
   if (KASE === 'mem') {
     // after a moving frame (full screen keeps its moving frames' canvas, wlgMapCv)
-    const r = await evaluate(`(function(){ wlgPaint(true); wlgPaint(false); const b = _wlg.box, d = Math.min(devicePixelRatio, 3);
+    // (B1-1b: and after the frame, when a rest frame at k > 1 has the zoom frames' canvas made, where it fits: wlgLowWant)
+    const r = await evaluate(`(async function(){ wlgPaint(true); wlgPaint(false); await new Promise((res) => requestAnimationFrame(res));
+      await new Promise((res) => setTimeout(res, 50)); const b = _wlg.box, d = Math.min(devicePixelRatio, 3);
       const dom = [..._wlg.stack.children];
       return { ratio: +(canvasPx({ dom, slot: 'wlg' }) / (b.clientWidth * b.clientHeight * d * d)).toFixed(3), canvases: dom.length, lvl: _wlg.lvl }; })()`);
     out({ case: 'mem', ...head, ...r });
@@ -191,7 +195,8 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
     // then the wheel to k 8 (the pacing kept) and a drag there
     await send('Emulation.setCPUThrottlingRate', { rate: CPU });
     const g8 = await evaluate(`(function(){ const r = _wlg.box.getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; })()`);
-    for (let i = 0; i < 10; i++) { await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: g8[0], y: g8[1], deltaX: 0, deltaY: -100, modifiers: 2 }); await sleep(120); }
+    // notches until k 8 (at most 30): with phone emulation CDP's deltaY reaches the page scaled, so ten stopped at k 5.3 on 360x360@3
+    for (let i = 0; i < 30 && (await evaluate(`_wlg.k`)) < 8; i++) { await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: g8[0], y: g8[1], deltaX: 0, deltaY: -100, modifiers: 2 }); await sleep(120); }
     await sleep(700);
     const t8 = await evaluate(`(async function(){ window.wlgPaint = window.__zp0 || window.wlgPaint; const ts = [], lv = [], k = _wlg.k, lock0 = _wlg.ad.lockLo;
       for (let i = 0; i < 32; i++) {
@@ -235,6 +240,13 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
           if (R.cur.proj || _wlg.k !== R.cur.k) R.frames.push({ ms: performance.now() - R.cur.t, proj: R.cur.proj, at: R.cur.t });
           R.cur = null; } };
       window.wlgPaint = function () { const r = p0.apply(this, arguments); if (R.cur) { ${flush} R.cur.proj = true; } return r; };
+      // the gesture's work ahead, timed (its canvases flushed), and the animation frames' times
+      R.ahead = []; R.raf = []; R.rafOn = true;
+      for (const n of ['wlgZoomAhead', 'wlgLowWarm']) { const a0 = window[n]; if (typeof a0 !== 'function') continue;
+        window[n] = function () { if (R.inAhead) return a0.apply(this, arguments); R.inAhead = true; const t = performance.now();
+          try { return a0.apply(this, arguments); } finally { try { for (const c of [_wlg.front, _wlg.cvLow]) if (c && c.width) c.getContext('2d').getImageData(0, 0, 1, 1); } catch (e) {}
+            R.inAhead = false; R.ahead.push({ at: t, ms: performance.now() - t }); } }; }
+      (function loop() { R.raf.push(performance.now()); if (R.rafOn) requestAnimationFrame(loop); })();
       return 1; })()`);
     const g = await evaluate(`(function(){ const r = _wlg.box.getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; })()`);
     if (real) {
@@ -249,14 +261,19 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
     await sleep(400);
     await send('Emulation.setCPUThrottlingRate', { rate: 1 });
     const fr = (await evaluate(`window.__vz.frames`)) || [];
-    const resc = fr.filter((f) => !f.proj).map((f) => f.ms), proj = fr.filter((f) => f.proj);
+    const X = (await evaluate(`(function(){ const R = window.__vz; R.rafOn = false; return { ahead: R.ahead, raf: R.raf }; })()`)) || {};
+    const resc = fr.filter((f) => !f.proj).map((f) => f.ms), proj = fr.filter((f) => f.proj), ah = X.ahead || [], rf = X.raf || [];
     let tight = 0; for (let i = 1; i < proj.length; i++) if (proj[i].at - proj[i - 1].at < 200 - 1) tight++;
+    // a re-projection's frame: it, and any work ahead that starts after it and before the next animation frame
+    const frameMs = proj.map((f) => { const e = f.at + f.ms, next = rf.find((t) => t >= e);
+      return f.ms + ah.filter((a) => a.at >= e - 0.5 && (next == null || a.at < next)).reduce((q, a) => q + a.ms, 0); });
     const res = { case: 'zoom', how: real ? 'ctrl+wheel' : 'wlgGestureFrame (no wheel zoom yet)', ...head, dy: DY, cpu: CPU, n: fr.length, nRescale: resc.length,
-      p90Rescale: r1(p(resc, 0.9)), nReproject: proj.length, maxReproject: r1(proj.length ? Math.max(...proj.map((f) => f.ms)) : 0), tight,
-      reproject: proj.map((f) => r1(f.ms)), kEnd: r1(await evaluate(`_wlg.k`)) };
+      p90Rescale: r1(p(resc, 0.9)), nReproject: proj.length, maxReproject: r1(proj.length ? Math.max(...proj.map((f) => f.ms)) : 0),
+      maxFrame: r1(frameMs.length ? Math.max(...frameMs) : 0), maxAhead: r1(ah.length ? Math.max(...ah.map((a) => a.ms)) : 0), nAhead: ah.length, tight,
+      firstIsReproject: fr.length ? !!fr[0].proj : null, reproject: proj.map((f) => r1(f.ms)), kEnd: r1(await evaluate(`_wlg.k`)) };
     out(res);
-    gate(res.n > 20 && res.p90Rescale <= 2 && res.maxReproject <= 33 && tight === 0,
-      `G2 zoom (${res.how}, ${DY < 0 ? 'in' : 'out'} from k ${K}): ${head.box}@${setup.dpr}: rescale frames p90 ${res.p90Rescale} ms (<= 2) over ${res.nRescale}, ${res.nReproject} re-projections at most ${res.maxReproject} ms (<= 33), ${tight} closer than 200 ms`);
+    gate(res.n > 20 && res.p90Rescale <= 2 && res.maxFrame <= 33 && tight === 0,
+      `G2 zoom (${res.how}, ${DY < 0 ? 'in' : 'out'} from k ${K}): ${head.box}@${setup.dpr}: rescale frames p90 ${res.p90Rescale} ms (<= 2) over ${res.nRescale}, ${res.nReproject} re-projections at most ${res.maxReproject} ms, with the work ahead in their frames ${res.maxFrame} (<= 33), ${tight} closer than 200 ms`);
   } else {
     console.log('unknown VP_CASE ' + KASE);
   }
