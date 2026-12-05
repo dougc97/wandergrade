@@ -39,6 +39,10 @@ What it holds the code to (Task 4, the drawing primitives):
 What it holds the code to (Task 6, KEPT): the Wander List globe's zoom never
 changes Doug's flat-map code: attachMapZoom, openMapFullscreen, mapWheelHint
 and continentZoomBox hash as they did at 3044ba0 (test_globe_math's fn_src).
+
+What it holds the code to (Task 8 Step 1, for later rounds): VG_UNTOUCHED
+["wander"], the Wander List's draw digest (vgRecDigest of its three canvases
+after wlgPaint(false) at 684x480@2, k 1 and k 4).
 """
 import hashlib
 import os
@@ -476,5 +480,45 @@ def fn_src(name):
 
 got = {n: (hashlib.sha256(fn_src(n).encode("utf-8")).hexdigest()[:16] if fn_src(n) else None) for n in KEPT}
 ok(got == KEPT, "KEPT: attachMapZoom, openMapFullscreen, mapWheelHint, continentZoomBox unchanged (%s)" % got)
+
+# ---- Task 8 Step 1: the Wander List's draw digest, for later rounds (B1-2 and B1-3 must leave it as it is) ----
+# vgRecDigest of the three Wander List canvases (the halo behind, the map, the limb/gloss/rim in front; the halo is
+# none at k 4) after wlgPaint(false) at 684x480@2, Been FR, DE, JP, GB-SCT, Want PE, centred on (10, 45): the k 1
+# frame's canvases then the k 4 frame's, one digest (k1 and k4 alone are printed for cross-checks). Recorded at
+# B1-1b (k1 fe6f91b5, k4 60723abe, as the B1-1 gate measured at ec122d5).
+VG_UNTOUCHED = {"wander": "e296d6e1"}
+DRV_UNTOUCHED = r"""
+document.readyState = "complete"; worldGeo = JSON.parse(read(WORLD)); vgServeFiles({"/geo/": GEO}); vgRecOn();
+drainMicrotasks(); vgFetched.length = 0;
+const BOX = { w: 684, h: 480 };
+const __dom = (e) => {
+  e.insertBefore = function (c, ref) { if (c.parentNode && c.parentNode !== this) c.parentNode.removeChild(c);
+    const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1);
+    const j = ref ? this.children.indexOf(ref) : -1; if (j < 0) this.children.push(c); else this.children.splice(j, 0, c); c.parentNode = this; return c; };
+  e.appendChild = function (c) { return this.insertBefore(c, null); };
+  e.removeChild = function (c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parentNode = null; return c; };
+  Object.defineProperty(e, "firstChild", { configurable: true, get() { return this.children[0] || null; } });
+  Object.defineProperty(e, "nextElementSibling", { configurable: true, get() { const p = this.parentNode; return p ? p.children[p.children.indexOf(this) + 1] || null : null; } });
+  return e; };
+const __ce = document.createElement;
+document.createElement = function (t) { const e = __dom(__ce.apply(this, arguments));
+  if (String(t).toLowerCase() === "div") { Object.defineProperty(e, "clientWidth", { configurable: true, get: () => BOX.w });
+    Object.defineProperty(e, "clientHeight", { configurable: true, get: () => BOX.h }); }
+  return e; };
+__dom(document.getElementById("visitedMap")); document.documentElement.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2;
+visited = new Set(["FR", "DE", "JP", "GB-SCT"]); wishlist = new Set(["PE"]);
+wlgShow();
+const L = {}; vgLayer("lo").then((l) => (L.lo = l)); vgLayer("mid").then((l) => (L.mid = l)); drainMicrotasks();
+T("untouched_wander", () => {
+  const frame = (k) => { clearTimeout(_wlg.settle); Object.assign(_wlg, { k, ctr: { lon: 10, lat: 45 }, spin: false, settle: 0 }); _wlg.marks = wlgMarks();
+    wlgPaint(false); return { lvl: _wlg.lvl, cvs: [_wlg.back, _wlg.cv, _wlg.front].filter(Boolean).map((c) => c.ops.slice()) }; };
+  const a = frame(1), b = frame(4);
+  return { k1: vgRecDigest(a.cvs), k4: vgRecDigest(b.cvs), n: [a.cvs.length, b.cvs.length], lvl: [a.lvl, b.lvl],
+           each: [a.cvs.map((o) => vgRecDigest(o)), b.cvs.map((o) => vgRecDigest(o))], wander: vgRecDigest(a.cvs.concat(b.cvs)) }; });
+"""
+uw = jsc_json(DRV_UNTOUCHED, SUBS).get("untouched_wander") or {}
+ok(uw.get("wander") == VG_UNTOUCHED["wander"] and uw.get("lvl") == ["lo", "mid"] and uw.get("n") == [3, 2],
+   "VG_UNTOUCHED: the Wander List's draw digest at 684x480@2 (Been FR DE JP GB-SCT, Want PE, (10, 45), k 1 'lo' and k 4 "
+   "'mid') is %s (k1 %s, k4 %s; per canvas %s)" % (uw.get("wander"), uw.get("k1"), uw.get("k4"), uw.get("each")))
 
 finish()
