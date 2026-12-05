@@ -401,15 +401,16 @@ results.append(ok(WLS and not gone7 and re.search(r"^const VG_DEAD_PX = 3, VG_LO
                   "section names none of globeTurn, globeRebase, globeAt, globeSettle, WLG_DRAG_, WLG_SHARP_PX, WLG_MOVE_SCALE, "
                   "WLG_SPIN_STEP %s" % gone7))
 # B1 Task 6: the zoom buttons' clicks, the wheel (non-passive: ⌘/Ctrl, and a plain wheel in full screen, zoom the
-# globe), Safari's pinch and the double-click, all capture phase on #visitedMap, before attachMapZoom's own
+# globe) and Safari's pinch, all capture phase on #visitedMap, before attachMapZoom's own (B1-1c: no double-click
+# or double-tap zoom: a tap marks, so a double-tap would mark then unmark, and rapid taps on neighbours would zoom)
 results.append(ok(bvs.count('addEventListener("click", wlgZoomBtn, true)') == 1
                   and bvs.count('addEventListener("wheel", wlgWheel, { capture: true, passive: false })') == 1
                   and bvs.count('addEventListener("gesturestart", wlgGesture, true)') == 1
                   and bvs.count('addEventListener("gesturechange", wlgGesture, true)') == 1
-                  and bvs.count('addEventListener("dblclick", wlgDblClick, true)') == 1
-                  and not re.search(r"\b(wlgHome|wlgStopInGlobe)\b", APP),
-                  "buildVisited: capture-phase zoom buttons, a non-passive wheel, Safari's gesture events and the double-click "
-                  "(added once); wlgHome and wlgStopInGlobe gone"))
+                  and "dblclick" not in bvs
+                  and not re.search(r"\b(wlgHome|wlgStopInGlobe|wlgDbl|wlgDblClick|VG_DBL_MS|VG_DBL_PX|lastTap)\b", APP),
+                  "buildVisited: capture-phase zoom buttons, a non-passive wheel and Safari's gesture events (added once), no "
+                  "dblclick listener; wlgHome, wlgStopInGlobe and (B1-1c) wlgDbl, wlgDblClick, VG_DBL_MS, VG_DBL_PX, lastTap gone"))
 for fn in ("drawMap", "startGlobe", "drawGlobe", "attachMapZoom", "globeRaster", "globeDraw", "globeGeo", "globeMask"):
     body = (re.search(r"^function %s\(.*?^\}" % fn, APP, re.M | re.S) or [""])[0]
     results.append(ok(body and not re.search(r"\b(wlg\w*|_wlg|WLG_\w+)\b", body), "%s knows nothing of the Wander List globe" % fn))
@@ -1190,7 +1191,7 @@ results.append(ok("vgPaintTiny(" in wp5 and 'tiny: "zoom"' in wp5 and "vgColorsF
 #     k 8 -> 6.4 too; a point off the disc, or one no centre at the new radius can hold, zooms about the centre;
 #   * vgWheelFactor: clamp(exp(-px/200), 0.8, 1.25), lines x40 px, pages x800 px;
 #   * wlgZoomBy: k in [1, 8], the spin stopped for good, 'mid' asked on the first zoom-in (a failure lets the next
-#     zoom-in retry), a tween (＋/－, double-click) about its point, the wheel and Safari's pinch at once (a CSS-scaled
+#     zoom-in retry), a tween (＋/－) about its point, the wheel and Safari's pinch at once (a CSS-scaled
 #     gesture frame), the touch-action class while k > 1; under reduced motion a tween jumps;
 #   * the wheel: ⌘/Ctrl zooms (prevented), and so does a plain wheel in full screen; on the page a plain one scrolls
 #     and shows mapWheelHint; Safari's gesture events zoom only without touch points; in Map view nothing is touched;
@@ -1300,22 +1301,15 @@ T("safari_gesture", () => [gestureIn(0, 1.25), gestureIn(5, 1.25)]);
 T("touch_class", () => { fresh6(); _wlg.k = 2; wlgTouchMode(); const a = host.classList.contains("wlgzoom"); _wlg.k = 1; wlgTouchMode(); return [a, host.classList.contains("wlgzoom")]; });
 T("touch_class_tween", () => { fresh6(); wlgZoomBy(2, 342, 240, true); const a = host.classList.contains("wlgzoom"); finishTween(); const b = host.classList.contains("wlgzoom");
   wlgZoomBtn(clickOn('[data-z="reset"]')); vgFrames(3, 16); const c = host.classList.contains("wlgzoom"); finishTween(); return [a, b, c, host.classList.contains("wlgzoom")]; });
-// a double-click on the globe (the box holds its canvases) zooms x2 about its point, capped at 8; one on a zoom
-// button is left to that button's own two clicks
-T("dbl", () => { fresh6(); _wlg.box.contains = (t) => t === _wlg.cv || t === _wlg.box;
-  const v0 = wlgView(684, 480), g0 = globeInverse(400, 200, v0), e = evt({ type: "dblclick", clientX: 400, clientY: 200, target: _wlg.cv });
-  wlgDblClick(e); const mid = !!_wlg.tw; finishTween(); const q = globeProject(g0[0], g0[1], wlgView(684, 480));
-  const out = { k: r6(_wlg.k), held: r6(Math.hypot(q[0] - 400, q[1] - 200)), stopped: e.stopped, tween: mid };
-  _wlg.k = 6; wlgPaint(false); wlgDblClick(evt({ type: "dblclick", clientX: 342, clientY: 240, target: _wlg.cv })); finishTween(); out.cap = r6(_wlg.k);
-  const b = evt({ type: "dblclick", clientX: 342, clientY: 240, target: { closest: () => ({}) } }); wlgDblClick(b); finishTween(); out.onBtn = [r6(_wlg.k), b.stopped];
-  return out; });
+// B1-1c: no double-click zoom on the globe (a click marks; two clicks toggle twice: the B1-1c section)
+T("dbl", () => [typeof wlgDblClick, typeof wlgDbl, vgListeners(host, "dblclick").length]);
 // Map view: none of the globe's handlers touches an event or the camera
 T("map_view_passes", () => { fresh6(); _wlg.box.contains = (t) => t === _wlg.cv; de.removeAttribute("data-wlv");
   const w = evt({ type: "wheel", deltaY: -100, deltaX: 0, deltaMode: 0, ctrlKey: true, clientX: 342, clientY: 240, target: _wlg.cv });
   const g = evt({ type: "gesturechange", scale: 1.5, clientX: 342, clientY: 240, target: _wlg.cv }), c = clickOn('[data-z="in"]');
-  const d = evt({ type: "dblclick", clientX: 342, clientY: 240, target: _wlg.cv });
-  wlgWheel(w); wlgGesture(g); wlgZoomBtn(c); wlgDblClick(d); finishTween(); de.setAttribute("data-wlv", "globe");
-  return { touched: [w, g, c, d].map((x) => x.stopped || x.defaultPrevented), k: r6(_wlg.k), tw: !!_wlg.tw }; });
+  const d = evt({ type: "click", button: 0, pointerType: "mouse", clientX: 342, clientY: 240, target: _wlg.cv }), v0 = [...visited].sort().join();
+  wlgWheel(w); wlgGesture(g); wlgZoomBtn(c); wlgClick(d); finishTween(); de.setAttribute("data-wlv", "globe");
+  return { touched: [w, g, c, d].map((x) => x.stopped || x.defaultPrevented), k: r6(_wlg.k), tw: !!_wlg.tw, marks: [...visited].sort().join() === v0 }; });
 // a flight: longitude the shortest way (170 -> -170 crosses 180, never 0), latitude straight, k log-linear
 T("fly", () => { fresh6(); _wlg.ctr = { lon: 170, lat: 10 }; wlgPaint(false); const lons = [], lats = [], ks = [];
   wlgFlyTo({ lon: -170, lat: 30, k: 4 }); for (let i = 0; i < 100 && _wlg.tw; i++) { vgFrames(1, 16); lons.push(_wlg.ctr.lon); lats.push(_wlg.ctr.lat); ks.push(_wlg.k); }
@@ -1417,12 +1411,10 @@ results.append(ok(G6("touch_class") == [True, False], "wlgTouchMode: .wlgzoom on
 results.append(ok(G6("touch_class_tween") == [True, True, True, False],
                   "... at once when a tween zooms in, kept while one zooms back out, off once it lands at k 1 %s" % G6("touch_class_tween")))
 db = G6("dbl")
-results.append(ok(db == {"k": 2, "held": 0, "stopped": True, "tween": True, "cap": 8, "onBtn": [8, False]},
-                  "a double-click on the globe: x2 about its point (tweened, the place held), capped at 8; one on a button is the "
-                  "button's %s" % db))
+results.append(ok(db == ["undefined", "undefined", 0], "B1-1c: no double-click zoom on the globe: wlgDblClick, wlgDbl and the listener gone %s" % db))
 mv = G6("map_view_passes")
-results.append(ok(mv == {"touched": [False, False, False, False], "k": 1, "tw": False},
-                  "Map view: the wheel, Safari's pinch, ＋ and a double-click pass to the flat map untouched %s" % mv))
+results.append(ok(mv == {"touched": [False, False, False, False], "k": 1, "tw": False, "marks": True},
+                  "Map view: the wheel, Safari's pinch, ＋ and a click pass to the flat map untouched (the click marks nothing from the globe) %s" % mv))
 fl6 = G6("fly")
 results.append(ok(fl6.get("far") is True and fl6.get("lat") is True and fl6.get("k") is True and fl6.get("logk") is True
                   and fl6.get("end") == [-170, 30, 4] and 25 <= fl6.get("frames", 0) <= 40,
@@ -1447,10 +1439,10 @@ J6k = jsc_json("{" + PRE5 + HELP5 + DRV6_K1 + "}", SUBS5)
 results.append(ok(J6k.get("mid_never_k1") == 0, "the spin, zooming out at k 1, and a chip in Map view never ask for 'mid' %s" % J6k.get("mid_never_k1", J6k.get("error"))))
 SG6 = APP[APP.find("// ---- small globes"):APP.find("// ---- end of small globes")]
 sc6 = (re.search(r"^function setContFilter\(c\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
-results.append(ok(re.search(r"^const VG_TWEEN_MS = 520, VG_DBL_MS = 300, VG_DBL_PX = 24;", SG6, re.M)
+results.append(ok(re.search(r"^const VG_TWEEN_MS = 520;", SG6, re.M)
                   and re.search(r"^function vgZoomAbout\(view, X, Y, r2(, X2 = X, Y2 = Y)?\) \{", SG6, re.M) and re.search(r"^function vgWheelFactor\(deltaY, deltaMode\) \{", SG6, re.M)
                   and "wlgFlyTo(contFilter ? wlgContView(contFilter, " in sc6 and "wlgStartView())" in sc6 and "map._zoomTo(" in sc6,
-                  "VG_TWEEN_MS 520, VG_DBL_MS 300, VG_DBL_PX 24, vgZoomAbout and vgWheelFactor in the small-globes section; "
+                  "VG_TWEEN_MS 520 (B1-1c: no VG_DBL_*), vgZoomAbout and vgWheelFactor in the small-globes section; "
                   "setContFilter still moves the flat map and, in Globe view, flies the globe"))
 
 # --- B1 Task 7: drag, touch, pinch and the idle spin ---------------------------------------------------------------
@@ -1464,8 +1456,8 @@ results.append(ok(re.search(r"^const VG_TWEEN_MS = 520, VG_DBL_MS = 300, VG_DBL_
 #     screen) a finger turns it any way after 3 px; a mouse any way after 3 px; one paint a frame; letting go
 #     moves nothing, then one sharp paint;
 #   * two fingers pinch about their midpoint (k by their spread, the place under the midpoint kept under it, the
-#     midpoint's movement turning it), a spread asks for 'mid' once; a double-tap (300 ms, 24 px) zooms x2 there
-#     (the dblclick a touch screen sends after it zooms nothing more); a drag or pinch eats the click that follows;
+#     midpoint's movement turning it), a spread asks for 'mid' once (B1-1c: no double-tap zoom, a tap marks); a drag
+#     or pinch eats the click that follows;
 #   * the idle spin: 6°/s at k 1, a frame only every 1000/30 ms; none after a drag, a chip or a pinch, at k 2, or
 #     under reduced motion; paused offscreen, in a hidden tab and in Map view;
 #   * a Map/Globe switch mid tween lands it: no transform left, k kept, the last paint sharp.
@@ -1476,7 +1468,7 @@ const finishTween = () => { for (let i = 0; i < 200 && _wlg.tw; i++) vgFrames(1,
 const capBox = (b) => { b.cap = {}; b.setPointerCapture = (id) => { b.cap[id] = 1; }; b.hasPointerCapture = (id) => !!b.cap[id];
   b.releasePointerCapture = (id) => { delete b.cap[id]; }; };
 const fresh7 = () => { if (_wlg.drag || _wlg.ptrs.size) wlgDragEnd(null); fresh(); wlgTweenStop(); wlgSpinGo(); host.classList.remove("wlgzoom");
-  de.setAttribute("data-wlv", "globe"); mapFs = null; navigator.maxTouchPoints = 5; Object.assign(_wlg, { lastTap: null, touchUp: null, eatClick: 0, lock: null, vis: true });
+  de.setAttribute("data-wlv", "globe"); mapFs = null; navigator.maxTouchPoints = 5; Object.assign(_wlg, { touchUp: null, eatClick: 0, lock: null, vis: true });
   capBox(_wlg.box); wlgPaint(false); vgRunTimers(300); };
 const pe = (type, id, x, y, extra) => Object.assign({ type: "pointermove", pointerId: id, pointerType: type, button: 0, buttons: 1, clientX: x, clientY: y,
   target: _wlg.cv, stopped: false, defaultPrevented: false, stopPropagation() { this.stopped = true; }, preventDefault() { this.defaultPrevented = true; } }, extra || {});
@@ -1504,9 +1496,6 @@ const pinchSeq = (o, n = 10) => { const v0 = wlgView(BOX.w, BOX.h), m0 = midOf(o
   const m1 = midOf(o.to[0], o.to[1]), q = globeProject(g0[0], g0[1], wlgView(BOX.w, BOX.h));
   return { k: r6(_wlg.k), midDriftPx: q[2] ? r6(Math.hypot(q[0] - m1[0], q[1] - m1[1])) : 999, during, after }; };
 const PINCH = { from: [[150, 150], [250, 150]], to: [[100, 150], [300, 150]] };
-// two touch taps (ms apart in time, px apart sideways), then any tween finished: k
-const tapTwice = (ms, px) => { fresh7(); down("touch", 7, 300, 200); up("touch", 7, 300, 200); vgRunTimers(ms);
-  down("touch", 8, 300 + px, 200); up("touch", 8, 300 + px, 200); finishTween(); vgRunTimers(300); return r6(_wlg.k); };
 // the spin over ms of frames frameMs apart: its paints (moving ones) and how far it turned
 const spinRun = (o) => { let paints = 0; const real = wlgPaint, lon0 = _wlg.ctr.lon;
   wlgPaint = function (m) { if (m) paints++; return real.apply(this, arguments); };
@@ -1567,18 +1556,9 @@ T("pinch_pan", () => { fresh7(); _wlg.k = 2; wlgTouchMode(); wlgPaint(false); co
 T("pinch_clamp", () => { fresh7(); _wlg.k = 7; wlgTouchMode(); wlgPaint(false); const a = pinchSeq(PINCH).k; fresh7();
   const b = pinchSeq({ from: PINCH.to, to: PINCH.from }).k; return [a, b]; });
 // one finger of a pinch lifted: the other goes on turning it (any way, no dead zone); its lift is no tap
-T("pinch_then_drag", () => { fresh7(); down("touch", 1, 150, 150); down("touch", 2, 250, 150); move("touch", 2, 300, 150); up("touch", 1, 150, 150);
+T("pinch_then_drag", () => { fresh7(); const v0 = [...visited, "|", ...wishlist].join(); down("touch", 1, 150, 150); down("touch", 2, 250, 150); move("touch", 2, 300, 150); up("touch", 1, 150, 150);
   const a = [!!_wlg.drag, !!(_wlg.drag && _wlg.drag.pinch), _wlg.ptrs.size]; const c0 = { ..._wlg.ctr }; move("touch", 2, 300, 152); const t = turned(c0);
-  up("touch", 2, 300, 152); vgRunTimers(400); return { a, dLat: t.dLat > 0, tap: _wlg.lastTap, drag: _wlg.drag, size: _wlg.ptrs.size }; });
-T("dbl_tap", () => [tapTwice(200, 10), tapTwice(400, 10), tapTwice(200, 30)]);
-// the dblclick a touch screen sends after a double-tap zooms nothing more (prevented); a mouse's still does
-T("dbl_tap_dblclick", () => { const out = {}; fresh7(); _wlg.box.contains = (t) => t === _wlg.cv || t === _wlg.box;
-  down("touch", 7, 300, 200); up("touch", 7, 300, 200); vgRunTimers(200); down("touch", 8, 310, 200); up("touch", 8, 310, 200);
-  const e = { type: "dblclick", clientX: 310, clientY: 200, target: _wlg.cv, stopped: false, defaultPrevented: false, stopPropagation() { this.stopped = true; }, preventDefault() { this.defaultPrevented = true; } };
-  wlgDblClick(e); finishTween(); out.after = [r6(_wlg.k), e.stopped, e.defaultPrevented];
-  vgRunTimers(2000); const s = Object.assign({}, e, { sourceCapabilities: { firesTouchEvents: true }, stopped: false, defaultPrevented: false });
-  wlgDblClick(s); finishTween(); out.caps = [r6(_wlg.k), s.stopped];
-  const m = Object.assign({}, e, { stopped: false }); wlgDblClick(m); finishTween(); out.mouse = r6(_wlg.k); return out; });
+  up("touch", 2, 300, 152); vgRunTimers(400); return { a, dLat: t.dLat > 0, tap: [...visited, "|", ...wishlist].join() === v0, drag: _wlg.drag, size: _wlg.ptrs.size }; });
 // the click after a drag or pinch is eaten (one, straight after it); after a tap it is not
 T("eat_click", () => { const ck = (t) => ({ type: "click", target: t || _wlg.cv, stopped: false, defaultPrevented: false, stopPropagation() { this.stopped = true; }, preventDefault() { this.defaultPrevented = true; } });
   const inBox = () => { _wlg.box.contains = (t) => t === _wlg.cv || t === _wlg.box; };
@@ -1725,13 +1705,8 @@ results.append(ok(isinstance(pp, dict) and abs(pp.get("k", 0) - 2) <= 1e-6 and p
                   % (pp.get("midDriftPx"), pp)))
 results.append(ok(GV("pinch_clamp") == [8, 1], "a pinch never zooms past 8 or under 1 %s" % GV("pinch_clamp")))
 ptd = GV("pinch_then_drag")
-results.append(ok(ptd.get("a") == [True, False, 1] and ptd.get("dLat") is True and ptd.get("tap") is None and ptd.get("drag") is None and ptd.get("size") == 0,
-                  "one finger of a pinch lifted: the other goes on turning it at once, any way; its lift is no tap %s" % ptd))
-results.append(ok(GV("dbl_tap") == [2, 1, 1], "a double-tap (two taps within 300 ms and 24 px) zooms x2; 400 ms or 30 px apart, nothing %s" % GV("dbl_tap")))
-dtd = GV("dbl_tap_dblclick")
-results.append(ok(dtd == {"after": [2, True, True], "caps": [2, True], "mouse": 4},
-                  "the dblclick a touch screen sends after a double-tap zooms nothing more (stopped, prevented), nor one marked "
-                  "as from touch; a mouse's later does (x2) %s" % dtd))
+results.append(ok(ptd.get("a") == [True, False, 1] and ptd.get("dLat") is True and ptd.get("tap") is True and ptd.get("drag") is None and ptd.get("size") == 0,
+                  "one finger of a pinch lifted: the other goes on turning it at once, any way; its lift is no tap (nothing marked) %s" % ptd))
 results.append(ok(GV("eat_click") == [[True, True], False, False, True, False, [False, False]],
                   "the click straight after a drag or a pinch is eaten (one only, on the box); after a tap, long after, or on "
                   "something outside the box, it is not %s" % GV("eat_click")))
@@ -2108,6 +2083,16 @@ const stays = (k, fs) => { tapFresh(k, { lon: 5, lat: 45 }); mapFs = fs ? { host
   return { same: JSON.stringify(a) === JSON.stringify(b) && JSON.stringify(b) === JSON.stringify(c), a, paints: n.paints, newOps: ops !== ops0,
     whole: ops.some((o) => /^clearRect\(0,0,/.test(o)) && ops.some((o) => /^fill\(path\[ids=/.test(o)), frGreen: fr.FR || null, deGreen: fr.DE || null, mark: n.mark }; };
 T("stays", () => { const r = { k1: stays(1, false), k4: stays(4, false), fs1: stays(1, true) }; wlgPaint(false); return r; });
+// no double-tap or double-click zoom (B1-1c): two quick taps (200 ms, 4 px) on France toggle it twice, as on the flat
+// map; so do two clicks (a dblclick, after them, has no listener); quick taps on neighbours mark each; k stays 1
+T("quick_taps", () => { const out = {}, k0 = () => [r6(_wlg.k), !!_wlg.tw];
+  tapFresh(); let q = where(2.5, 46.5); out.twice = spyTap(() => { down("touch", 7, q[0], q[1]); up("touch", 7, q[0], q[1]); vgRunTimers(200);
+    down("touch", 8, q[0] + 4, q[1]); up("touch", 8, q[0] + 4, q[1]); finishTween(); }).mark.concat(k0(), [lists()[0].join()]);
+  tapFresh(); q = where(2.5, 46.5); out.clicks = spyTap(() => { for (let i = 0; i < 2; i++) { down("mouse", 1, q[0], q[1]); up("mouse", 1, q[0], q[1]);
+      clickBox(ck(q[0], q[1], { pointerType: "mouse" })); vgRunTimers(120); } vgFire(host, "dblclick", ck(q[0], q[1], { type: "dblclick" })); finishTween(); }).mark.concat(k0());
+  tapFresh(); const a = where(2.5, 46.5), b = where(-3.7, 40.4); out.neighbours = spyTap(() => { down("touch", 7, a[0], a[1]); up("touch", 7, a[0], a[1]); vgRunTimers(150);
+    down("touch", 8, b[0], b[1]); up("touch", 8, b[0], b[1]); finishTween(); }).mark.concat(k0());
+  return out; });
 // the idle spin goes on after a tap
 T("tap_spin", () => { tapFresh(); _wlg.spin = true; _wlg.vis = true; wlgSpinGo(); vgFrames(3, 40); const q = where(2.5, 46.5);
   const n = spyTap(() => { down("touch", 5, q[0], q[1]); up("touch", 5, q[0], q[1]); }); const a = [n.mark, _wlg.spin, !!_wlg.raf];
@@ -2155,6 +2140,10 @@ results.append(ok(isinstance(sy, dict) and all(isinstance(sy.get(c), dict) and s
                   "the view stays put (k 1 'lo', k 4 'mid', full screen 1248x732 k 1 'mid'): centre, k, level, transform and data-drawn the same "
                   "after the tap and after its timers; one sharp paint in the tap's own task, a whole map (no blank frame), FR's "
                   "green gone and DE's kept %s" % sy))
+qt = G1t("quick_taps")
+results.append(ok(qt == {"twice": ["FR", "FR", 1, False, "DE,FR,JP"], "clicks": ["FR", "FR", 1, False], "neighbours": ["FR", "ES", 1, False]},
+                  "no double-tap or double-click zoom: two quick taps on France (200 ms, 4 px) toggle it twice; two clicks and the "
+                  "dblclick after them toggle it twice; quick taps on France then Spain mark each; k stays 1, no tween %s" % qt))
 ts = G1t("tap_spin")
 results.append(ok(ts == [["FR"], True, True, True], "the idle spin goes on after a tap %s" % ts))
 tw = G1t("tap_tween")

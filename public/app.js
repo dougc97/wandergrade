@@ -8804,11 +8804,10 @@ function vgPace(ad, ms, level, lock = true, D = 0) {
 const VG_SETTLE_MS = 150, VG_DPR_MAX = 3, VG_REPROJECT_MS = 200, VG_ZOOM_DPR = 1.25;
 // d3's resampling for moving frames (CSS px; vgPaintMap's precision)
 const VG_MOVE_PRECISION = 1;
-// Zooming an interactive globe (B1, spec 8.2): ＋/－, a double-click or
-// double-tap, ⌂ and the continent chips tween over VG_TWEEN_MS, ease-out
-// cubic, as the 2D map's buttons do; a double-tap is two taps within
-// VG_DBL_MS and VG_DBL_PX.
-const VG_TWEEN_MS = 520, VG_DBL_MS = 300, VG_DBL_PX = 24;
+// Zooming an interactive globe (B1, spec 8.2): ＋/－, ⌂ and the continent
+// chips tween over VG_TWEEN_MS, ease-out cubic, as the 2D map's buttons do.
+// (B1-1c: no double-click or double-tap zoom: a tap marks.)
+const VG_TWEEN_MS = 520;
 // A zoom about a point: the centre at radius r2 that keeps the place under
 // (X, Y) (box px; globeInverse's) under it, north still up; or, given (X2,
 // Y2), that puts it there instead (a pinch whose midpoint moved). On the
@@ -15782,8 +15781,8 @@ function buildVisited() {
   // The Map | 🌍 Globe switch, made before the first render puts it in the map,
   // and the capture-phase listeners that keep it and the globe out of
   // attachMapZoom's reach (wlgPress, wlgRelease; in Globe view the click after
-  // a drag or pinch is eaten, ＋/－/⌂, the wheel, Safari's pinch and a
-  // double-click zoom the globe). The wheel's is
+  // a drag or pinch is eaten, ＋/－/⌂, the wheel and Safari's pinch zoom the
+  // globe). The wheel's is
   // non-passive: ⌘/Ctrl + wheel is prevented, or the browser zooms the page.
   // A mouse's click on the globe marks (wlgClick, bubble phase: after the
   // eater). Once: #visitedMap itself is never replaced.
@@ -15796,7 +15795,6 @@ function buildVisited() {
   $("visitedMap").addEventListener("wheel", wlgWheel, { capture: true, passive: false });
   $("visitedMap").addEventListener("gesturestart", wlgGesture, true);
   $("visitedMap").addEventListener("gesturechange", wlgGesture, true);
-  $("visitedMap").addEventListener("dblclick", wlgDblClick, true);
   $("visitedMap").addEventListener("click", wlgClick);
   $("visitedChips").addEventListener("click", (e) => {
     const chip = e.target.closest(".rm");
@@ -15931,9 +15929,9 @@ function wlTapMark(iso) {
 // finger's first 8 px decide (Doug's Q1, vgDirLock): sideways, the globe
 // takes the whole gesture and follows the finger any way; up or down, the
 // page scrolls and the globe leaves it alone. Two fingers pinch it about
-// their midpoint, and a double-tap zooms x2. k zooms it (1: the whole
-// globe; to 8): ⌘/Ctrl + wheel (a plain wheel in full screen), Safari's
-// trackpad pinch, ＋/－, a double-click, ⌂ and the continent chips (below).
+// their midpoint. k zooms it (1: the whole globe; to 8): ⌘/Ctrl + wheel (a
+// plain wheel in full screen), Safari's trackpad pinch, ＋/－, ⌂ and the
+// continent chips (below); never a double-click or double-tap (B1-1c).
 // Each frame picks its level of detail (vgLevel: 'mid' at rest from D 10,
 // 'lo' while moving unless zoomed far in), and the sharp frame at rest
 // follows VG_SETTLE_MS after the last moving one. Untouched, it spins
@@ -15979,9 +15977,8 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_FPS = 30;
 // fromPinch} or two fingers' pinch {pinch: true, a, b: their ids, d: their
 // distance, mx, my: their midpoint, moved}; dragRaf:
 // its next paint; lock: a finger's direction on a whole globe on the page
-// (vgDirLock: null, "turn" or "page"); lastTap: the last touch tap {t, x, y}
-// (a double-tap's first); touchUp: when a finger last lifted (the dblclick a
-// touch screen sends after a double-tap is the taps'); eatClick: when a
+// (vgDirLock: null, "turn" or "page"); touchUp: when a finger last lifted
+// (the click a touch screen sends after a tap is the tap's: wlgClick); eatClick: when a
 // drag or pinch ended (the click that follows is eaten, wlgEatClick).
 // opened: the globe has been drawn on screen this page view (its one
 // globe_open count sent). midAsked: 'mid' asked for and not failed; loWait:
@@ -15993,7 +15990,7 @@ const _wlg = { ui: null, btns: null, uiPtr: null, box: null, stack: null, cv: nu
                ad: { ms: [], loMs: [], lockLo: false, fast: false, D: 0 }, pm: null, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, lastProj: null, lastView: null, zg: null, ahead: 0,
                raf: 0, spinT: null, spinCost: 0, spin: true, lastLon: null,
                drag: null, dragRaf: 0, opened: false, midAsked: false, loWait: false,
-               tw: null, gsc: 1, ptrs: new Map(), lock: null, lastTap: null, touchUp: null, eatClick: 0 };
+               tw: null, gsc: 1, ptrs: new Map(), lock: null, touchUp: null, eatClick: 0 };
 function wlView() { return document.documentElement.getAttribute("data-wlv") === "globe" ? "globe" : "map"; }
 const wlgDpr = () => Math.min(window.devicePixelRatio || 1, VG_DPR_MAX);
 // The Wander List's map is in full screen (openMapFullscreen).
@@ -16701,11 +16698,10 @@ function wlgPinchMove() {
 // A pointer up, cancelled or no longer held (ev; null: every pointer, or
 // only `gone`). A drag or pinch that moved ends where it is, drawn sharp at
 // once (no transform left), and the click that follows is eaten
-// (wlgEatClick). A finger's press that never moved is a tap: two within
-// VG_DBL_MS and VG_DBL_PX are a double-tap, x2 there (wlgDbl; a mouse's is
-// the dblclick's). A pinch with one finger left goes on as that finger's
-// drag, any way at once. The last pointer up takes the box's handlers off
-// and lets the spin go on (if nothing stopped it).
+// (wlgEatClick). A finger's press that never moved is a tap, which marks
+// (wlgTap; a mouse's click marks, wlgClick). A pinch with one finger left
+// goes on as that finger's drag, any way at once. The last pointer up takes
+// the box's handlers off and lets the spin go on (if nothing stopped it).
 function wlgDragEnd(ev, gone) {
   const box = _wlg.box, P = _wlg.ptrs, st = _wlg.drag;
   if (!box) { P.clear(); _wlg.drag = null; return; }
@@ -16717,7 +16713,7 @@ function wlgDragEnd(ev, gone) {
     try { if (box.hasPointerCapture(id)) box.releasePointerCapture(id); } catch (x) {}
   }
   if (p && !p.mouse && ev.type === "pointerup") _wlg.touchUp = performance.now();
-  let done = null, tap = null;              // the gesture that ended; a finger's tap
+  let done = null, tap = false;             // the gesture that ended; a finger's tap
   if (st && st.pinch) {
     if (P.size === 1) {
       const [id, q] = [...P.entries()][0];
@@ -16725,7 +16721,7 @@ function wlgDragEnd(ev, gone) {
     } else if (!P.size) done = st;
   } else if (st && ids.includes(st.id)) {
     done = st;
-    if (!st.moved && !st.mouse && !st.fromPinch && ev && ev.type === "pointerup" && _wlg.lock !== "page") tap = st;
+    if (!st.moved && !st.mouse && !st.fromPinch && ev && ev.type === "pointerup" && _wlg.lock !== "page") tap = true;
   }
   if (done || !P.size) {
     _wlg.drag = null;
@@ -16740,7 +16736,7 @@ function wlgDragEnd(ev, gone) {
     box.removeEventListener("lostpointercapture", wlgDragEnd);
   }
   wlgSpinGo();                              // a press that never moved: the spin goes on
-  if (tap) wlgTap(ev, tap);                 // last: its mark draws the whole list again
+  if (tap) wlgTap(ev);                      // last: its mark draws the whole list again
 }
 // A finger's move over the globe (touchmove, non-passive): once its first
 // VG_LOCK_PX made the gesture the globe's (Doug's Q1: a sideways start) or two
@@ -16754,18 +16750,9 @@ function wlgTouchMove(e) {
   if (!e.cancelable || !st || st.mouse) return;
   if (st.pinch || (st.moved && !st.free && _wlg.lock === "turn")) e.preventDefault();
 }
-// A finger's tap on the globe (ev its pointerup, st its press): the second
-// of two, pressed within VG_DBL_MS of the first's lift and VG_DBL_PX of it,
-// zooms x2 there; else it is the first.
-function wlgTap(ev, st) {
-  const t = _wlg.lastTap;
-  if (t && st.t0 - t.t <= VG_DBL_MS && Math.hypot(ev.clientX - t.x, ev.clientY - t.y) <= VG_DBL_PX) {
-    _wlg.lastTap = null;
-    const b = _wlg.box.getBoundingClientRect();
-    wlgDbl(ev.clientX - b.left, ev.clientY - b.top);
-    return;
-  }
-  _wlg.lastTap = { t: performance.now(), x: ev.clientX, y: ev.clientY };
+// A finger's tap on the globe (ev its pointerup): it marks the place under
+// it (wlgMarkAt). Two quick taps toggle it twice, as on the flat map.
+function wlgTap(ev) {
   const p = wlgAt(ev);
   wlgMarkAt(p[0], p[1]);
 }
@@ -16883,8 +16870,8 @@ function wlgTouchMode() {
   const host = $("visitedMap");
   if (host) host.classList.toggle("wlgzoom", Math.max(_wlg.k, _wlg.tw ? _wlg.tw.to.k : 1) > 1);
 }
-// Zoom by f about (X, Y) (box px), k held within 1..WLG_K_MAX. animate (＋/－,
-// a double-click): a VG_TWEEN_MS tween about that point (a press during one
+// Zoom by f about (X, Y) (box px), k held within 1..WLG_K_MAX. animate (＋/－):
+// a VG_TWEEN_MS tween about that point (a press during one
 // zooms on from where it ends); else (the wheel, Safari's pinch) at once, a
 // CSS-scaled gesture frame (wlgGestureFrame) and the sharp redraw
 // VG_SETTLE_MS later. Any zoom stops the spin for good; zooming in asks for
@@ -17053,21 +17040,6 @@ function wlgZoomBtn(e) {
   if (z === "reset") { wlgFlyTo(wlgStartView()); return; }
   const box = _wlg.box;
   wlgZoomBy(z === "in" ? 1.6 : 1 / 1.6, box.clientWidth / 2, box.clientHeight / 2, true);
-}
-// A double-click (or a double-tap, wlgTap) on the globe: x2 toward that
-// point, tweened, never past WLG_K_MAX. One on a button or the switch is
-// theirs (their own two clicks). The dblclick a touch screen sends after a
-// double-tap (marked as from touch, or within 500 ms of a finger lifting)
-// zooms nothing more: the taps have.
-function wlgDbl(X, Y) { wlgZoomBy(2, X, Y, true); }
-function wlgDblClick(e) {
-  const t = e.target;
-  if (wlView() !== "globe" || !_wlg.box || !t || !_wlg.box.contains(t)) return;
-  e.stopPropagation();
-  e.preventDefault();
-  if ((e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) || (_wlg.touchUp != null && performance.now() - _wlg.touchUp < 500)) return;
-  const p = wlgAt(e);
-  wlgDbl(p[0], p[1]);
 }
 // The switch: a real two-option control (radiogroup + roving tabindex), made once.
 function wlgUI() {
