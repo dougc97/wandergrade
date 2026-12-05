@@ -15777,18 +15777,7 @@ function buildVisited() {
   $("visitedMap").addEventListener("click", (e) => {
     const p = e.target.closest("path");
     const iso = p && p.getAttribute("data-iso");
-    if (iso && iso !== "-99") {
-      // On phones the "Save this map" line above the map (styles.css .vsave)
-      // comes with the first mark and goes with the last: 40px that slid the
-      // map under the finger, so a second tap at the same spot hit the
-      // country below the one just marked. Scroll by what the map moved and
-      // it stays put while the line opens above it. Over the map (561px up)
-      // and in full screen the map doesn't move, so this scrolls nothing.
-      const map = $("visitedMap"), y0 = map.getBoundingClientRect().top;
-      toggleMapMark(iso); renderVisited();
-      const dy = map.getBoundingClientRect().top - y0;
-      if (dy) window.scrollBy(0, dy);
-    }
+    if (iso && iso !== "-99") wlTapMark(iso);
   });
   // The Map | 🌍 Globe switch, made before the first render puts it in the map,
   // and the capture-phase listeners that keep it and the globe out of
@@ -15796,7 +15785,8 @@ function buildVisited() {
   // a drag or pinch is eaten, ＋/－/⌂, the wheel, Safari's pinch and a
   // double-click zoom the globe). The wheel's is
   // non-passive: ⌘/Ctrl + wheel is prevented, or the browser zooms the page.
-  // Once: #visitedMap itself is never replaced.
+  // A mouse's click on the globe marks (wlgClick, bubble phase: after the
+  // eater). Once: #visitedMap itself is never replaced.
   wlgUI();
   $("visitedMap").addEventListener("pointerdown", wlgPress, true);
   $("visitedMap").addEventListener("pointerup", wlgRelease, true);
@@ -15807,6 +15797,7 @@ function buildVisited() {
   $("visitedMap").addEventListener("gesturestart", wlgGesture, true);
   $("visitedMap").addEventListener("gesturechange", wlgGesture, true);
   $("visitedMap").addEventListener("dblclick", wlgDblClick, true);
+  $("visitedMap").addEventListener("click", wlgClick);
   $("visitedChips").addEventListener("click", (e) => {
     const chip = e.target.closest(".rm");
     if (chip) {   // remove from whichever list it's in
@@ -15904,6 +15895,19 @@ function toggleMapMark(iso) {
   for (const k of ["GB", "GB-ENG", "GB-SCT", "GB-WLS"]) on.delete(k);
   if (on === visited) saveVisited(); else saveWishlist();
 }
+// A mark from the Wander List's map or its globe (wlgMarkAt): toggled in the
+// active list, the list drawn again. On phones the "Save this map" line above
+// the map (styles.css .vsave) comes with the first mark and goes with the
+// last: 40px that slid the map under the finger, so a second tap at the same
+// spot hit the country below the one just marked. Scroll by what the map
+// moved and it stays put while the line opens above it. Over the map (561px
+// up) and in full screen the map doesn't move, so this scrolls nothing.
+function wlTapMark(iso) {
+  const map = $("visitedMap"), y0 = map.getBoundingClientRect().top;
+  toggleMapMark(iso); renderVisited();
+  const dy = map.getBoundingClientRect().top - y0;
+  if (dy) window.scrollBy(0, dy);
+}
 
 // ---- Wander List: Map | 🌍 Globe (round 20) ---------------------------------
 // html[data-wlv="globe"] is the one source of truth for the view: index.html's
@@ -15938,8 +15942,9 @@ function toggleMapMark(iso) {
 // Map view and while pressed; any drag, pinch or zoom stops it for good. ⌂
 // flies back to the start view (your Been countries' middle, k 1); ⛶ takes
 // the whole map (the globe re-sizes with it, k and rotation kept). Its
-// presses, wheels, pinches and buttons never reach the flat map's zoom; no
-// tap marks a country and nothing has a hover title.
+// presses, wheels, pinches and buttons never reach the flat map's zoom. A
+// tap or a click marks the country under it, as the flat map's does
+// (wlgMarkAt, B1-1c); nothing has a hover title.
 // Zoom: k from 1 to the 2D map's 8x.
 const WLG_K_MAX = 8;
 // The idle spin: 6°/s westward, a frame at most WLG_SPIN_FPS times a second (battery).
@@ -16712,7 +16717,7 @@ function wlgDragEnd(ev, gone) {
     try { if (box.hasPointerCapture(id)) box.releasePointerCapture(id); } catch (x) {}
   }
   if (p && !p.mouse && ev.type === "pointerup") _wlg.touchUp = performance.now();
-  let done = null;                          // the gesture that ended
+  let done = null, tap = null;              // the gesture that ended; a finger's tap
   if (st && st.pinch) {
     if (P.size === 1) {
       const [id, q] = [...P.entries()][0];
@@ -16720,7 +16725,7 @@ function wlgDragEnd(ev, gone) {
     } else if (!P.size) done = st;
   } else if (st && ids.includes(st.id)) {
     done = st;
-    if (!st.moved && !st.mouse && !st.fromPinch && ev && ev.type === "pointerup" && _wlg.lock !== "page") wlgTap(ev, st);
+    if (!st.moved && !st.mouse && !st.fromPinch && ev && ev.type === "pointerup" && _wlg.lock !== "page") tap = st;
   }
   if (done || !P.size) {
     _wlg.drag = null;
@@ -16735,6 +16740,7 @@ function wlgDragEnd(ev, gone) {
     box.removeEventListener("lostpointercapture", wlgDragEnd);
   }
   wlgSpinGo();                              // a press that never moved: the spin goes on
+  if (tap) wlgTap(ev, tap);                 // last: its mark draws the whole list again
 }
 // A finger's move over the globe (touchmove, non-passive): once its first
 // VG_LOCK_PX made the gesture the globe's (Doug's Q1: a sideways start) or two
@@ -16760,6 +16766,8 @@ function wlgTap(ev, st) {
     return;
   }
   _wlg.lastTap = { t: performance.now(), x: ev.clientX, y: ev.clientY };
+  const p = wlgAt(ev);
+  wlgMarkAt(p[0], p[1]);
 }
 // The click straight after a drag or pinch on the globe (capture phase on
 // #visitedMap; within 250 ms: a mouse's click follows its release at once,
@@ -16821,6 +16829,32 @@ function wlgHit(X, Y) {
     if (e <= VG_TAP_SLOP / g.s && e < bd) { best = d; bd = e; }
   }
   return best ? wlgFlatCode(best.code) : null;
+}
+// A tap on the globe marks (B1-1c): the place under it (wlgHit) toggled as
+// the flat map's tap toggles it (wlTapMark: the active list, the UK whole,
+// the scroll by what the map moved). A finger's or a pen's tap marks on its
+// pointerup (wlgDragEnd: pressed and lifted without turning the globe, not a
+// pinch's last finger, not a page scroll); a mouse's on its click (wlgClick;
+// a drag's click is eaten first, wlgEatClick). The sea, and land the flat
+// map never marks, mark nothing and draw nothing. The view stays where it
+// is: the list's redraw repaints the globe sharp at once (wlgShow).
+function wlgMarkAt(X, Y) {
+  const iso = wlgHit(X, Y);
+  if (iso) wlTapMark(iso);
+  return iso;
+}
+// A click on the globe (bubble phase on #visitedMap): a mouse's marks. The
+// click a touch screen sends after a tap is the tap's (it marked on its
+// pointerup): from touch or a pen (pointerType, or sourceCapabilities), or
+// with no pointerType within 800 ms of a finger lifting (iOS), it marks
+// nothing. One on ⛶ ＋ － ⌂ or the switch is theirs: they are outside the box.
+function wlgClick(e) {
+  const box = _wlg.box, t = e.target;
+  if (wlView() !== "globe" || !box || !t || !box.contains(t) || e.button) return;
+  if ((e.pointerType && e.pointerType !== "mouse") || (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents)
+      || (!e.pointerType && _wlg.touchUp != null && performance.now() - _wlg.touchUp < 800)) return;
+  const p = wlgAt(e);
+  wlgMarkAt(p[0], p[1]);
 }
 // Where ⌂ goes, and a chip turned off: the middle of your Been countries
 // now (as today's ⌂, recomputed at each press; startCtr stays where the

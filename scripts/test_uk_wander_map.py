@@ -251,8 +251,10 @@ results.append(ok(tap == ["FR", "FR,GB", "FR", "IE", "GB-ENG|GB", "GB-ENG|", "",
                   "a tap on the UK takes off every mark that paints it, else marks the UK; others toggle (%s)" % tap))
 m = re.search(r'\$\("visitedMap"\)\.addEventListener\("click", \(e\) => \{(.*?)\n  \}\);', APP, re.S)
 body = m.group(1) if m else ""
-results.append(ok("toggleMapMark(iso)" in body and "toggleMark(" not in body,
-                  "the Wander List map's click listener taps through toggleMapMark"))
+# (B1-1c: through wlTapMark, the helper the globe's tap shares: toggleMapMark, renderVisited, the scroll)
+helper = (re.search(r"^function wlTapMark\(iso\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+results.append(ok("wlTapMark(iso)" in body and "toggleMark(" not in body + helper and "toggleMapMark(iso)" in helper,
+                  "the Wander List map's click listener taps through toggleMapMark (wlTapMark)"))
 
 # --- the globes still paint Northern Ireland -------------------------------------------------
 mask = G("mask") or {}
