@@ -570,7 +570,7 @@ results.append(ok(G7("attach_order") == ["globe", "switch", "zoom"],
 #     last projection; the rest redraw clears the transform;
 #   * no archipelago specks (wlgDots) on the live globe; a tiny marked place is a dot until its shape is 4 px;
 #   * canvas memory (canvasPx, G10) <= 3 x box x dpr^2 at k 1, 4, 8, a phone and full screen;
-#   * density: box x min(dpr, 3), a moving full-screen frame over 2 MP at 1.5x; no paint with no width or
+#   * density: box x min(dpr, 3), a moving full-screen frame over 2 MP at 1.25x; no paint with no width or
 #     out of the page; data-drawn "disc" before 'lo' is built, "globe" after; globe_open once a page view;
 #   * marks changed while zoomed in repaint at 'mid' (no flash to 'lo'); 'mid' asked once at a time (a failure
 #     lets the next ask retry); full screen asks for it once its globe reaches D 10, inline waits.
@@ -602,8 +602,8 @@ de.setAttribute("data-wlv", "globe"); window.devicePixelRatio = 2;
 const pings = [], __f0 = fetch;
 fetch = function (u, o) { if (String(u) === "/api/count") pings.push(o && o.body); return __f0.apply(this, arguments); };
 const newAd = () => ({ ms: [], loMs: [], lockLo: false, fast: false });
-const fresh = () => { BOX.w = 684; BOX.h = 480; window.devicePixelRatio = 2; mapFs = null; clearTimeout(_wlg.settle);
-  Object.assign(_wlg, { k: 1, ad: newAd(), ctr: { lon: 10, lat: 45 }, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, drag: null, spin: false });
+const fresh = () => { BOX.w = 684; BOX.h = 480; window.devicePixelRatio = 2; mapFs = null; clearTimeout(_wlg.settle); clearTimeout(_wlg.ahead);
+  Object.assign(_wlg, { k: 1, ad: newAd(), ctr: { lon: 10, lat: 45 }, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, drag: null, spin: false, zg: null, ahead: 0, lowKeep: false });
   if (_wlg.stack) _wlg.stack.style.transform = ""; };
 const geoAsks = () => vgFetched.filter((u) => u.startsWith("/geo/world-50m")).length;
 visited = new Set(["FR", "DE", "JP"]); wishlist = new Set(["PE"]);
@@ -666,8 +666,37 @@ fresh(); T("settle", () => { _wlg.k = 1.6; wlgPaint(true); const a = [_wlg.lvl, 
 fresh(); T("gesture_no_project", () => { wlgPaint(false); const n = spyCount("vgPaintMap", () => { wlgGestureFrame(1.25, 100, 100); wlgGestureFrame(1.25, 300, 200); }); return [n, _wlg.stack.style.transform]; });
 fresh(); T("gesture_settle", () => { wlgPaint(false); wlgGestureFrame(1.25, 100, 100); const a = [_wlg.stack.style.transform !== "", vgLastTimeout().ms];
   const n = spyCount("vgPaintMap", () => vgRunTimers(150)); return a.concat([n, _wlg.stack.style.transform, _wlg.gest.s]); });
-fresh(); T("gesture_reproject", () => { wlgPaint(false); wlgGestureFrame(1.25, 100, 100); _wlg.lastProj -= 200; _wlg.k = 1.25;
+fresh(); T("gesture_reproject", () => { wlgPaint(false); wlgGestureFrame(1.25, 100, 100); _wlg.lastProj -= 200; _wlg.zg.t0 -= 200; _wlg.k = 1.25;
   const n = spyCount("vgPaintMap", () => wlgGestureFrame(1.25, 100, 100)); return [n, _wlg.stack.style.transform, _wlg.gest.s, vgLastTimeout().ms]; });
+// B1-1b fixer (G2): a zoom gesture's first frame only scales (CSS), however long ago the last projection was; a task
+// of its own then makes the low canvas (inline 684x480@2: 855x600, hidden) and, zooming out, builds the decoration
+// ahead (1x, for a globe 1.3 times smaller, placed for the view the stack shows); the next re-projection comes 200 ms
+// into the gesture (wheel frames 16 ms apart, /1.015 each), on the low canvas, building nothing; another ahead task
+// follows it; the rest frame draws on the main canvas at 2x, the low one kept hidden
+fresh(); T("gesture_first", () => { const out = {}, r2 = (x) => Math.round(x * 100) / 100; _wlg.k = 2; wlgPaint(false); vgRunTimers(1000);
+  const b0 = vgDecorBuilds, f0 = sty(_wlg.front), n0 = spyCount("vgPaintMap", () => { _wlg.k = 2 / 1.015; wlgGestureFrame(1 / 1.015, 342, 240); });
+  out.first = [n0, !!_wlg.zg, _wlg.stack.style.transform !== "", !!_wlg.ahead, vgDecorBuilds - b0];
+  vgRunTimers(0);
+  const lo = _wlg.cvLow;
+  out.ahead = [lo && [lo.width, lo.height], lo && lo.className, lo && lo.parentNode === _wlg.stack, vgDecorBuilds - b0, r2(_wlg.decV.r), _wlg.cv === _wlg.cvMain,
+    JSON.stringify(f0) === JSON.stringify(sty(_wlg.front))];
+  const b1 = vgDecorBuilds; let n = 0, t = 0;
+  while (!n && t < 400) { vgClock.t += 16; t += 16; _wlg.k /= 1.015; n = spyCount("vgPaintMap", () => wlgGestureFrame(1 / 1.015, 342, 240)); }
+  out.reproj = [t, _wlg.cv === lo, _wlg.cv.width, vgDecorBuilds - b1, _wlg.stack.style.transform, !!_wlg.zg, !!_wlg.ahead];
+  vgRunTimers(0); out.ahead2 = [vgDecorBuilds - b1, r2(_wlg.decV.r), r2(_wlg.lastView.r / 1.3)];
+  vgRunTimers(150); out.rest = [_wlg.cv === _wlg.cvMain, _wlg.cvMain.width, lo.className, _wlg.cvLow === lo, _wlg.zg];
+  return out; });
+// ... a zoom-in's ahead makes the low canvas only (no decoration: the one it has is CSS-scaled up); a pinch's first
+// frame only scales too; Map view drops the low canvas
+fresh(); T("gesture_first_in", () => { _wlg.k = 1.5; wlgPaint(false); vgRunTimers(1000); const b0 = vgDecorBuilds;
+  _wlg.k = 1.5 * 1.02; wlgGestureFrame(1.02, 342, 240); vgRunTimers(0); const a = [vgDecorBuilds - b0, !!_wlg.cvLow, _wlg.lowKeep];
+  vgRunTimers(300); setWlView("map"); const b = [_wlg.cvLow, _wlg.lowKeep, _wlg.cv === _wlg.cvMain, _wlg.cvMain.className]; setWlView("globe");
+  return a.concat([b]); });
+// ... G10 with the low canvas: after a zoom-out gesture's ahead (the 1x decoration) and after its rest frame (low kept)
+fresh(); T("mem_zoomed", () => [[684,480,2,1.25],[684,480,2,4],[684,480,2,8],[360,360,3,1.25],[1280,800,2,1.25]].map(([w, h, d, k]) => {
+  BOX.w = w; BOX.h = h; window.devicePixelRatio = d; _wlg.k = k; wlgPaint(false); vgRunTimers(300);
+  _wlg.k = k / 1.02; wlgGestureFrame(1 / 1.02, w / 2, h / 2); vgRunTimers(0);
+  const px = () => +(canvasPx({ dom: [..._wlg.stack.children], slot: "wlg" }) / (w * h * d * d)).toFixed(3), a = px(); vgRunTimers(300); return [a, px()]; }));
 // B1-1b fixer: the 'lo' lock is the zoom's it was learned at. (a) 30 ms moving frames at k 1.3 (the whole globe's
 // never lock) lock 'lo' there; (b) at k 8 (D 57.6, past twice the lock's 9.4) cheap 12 ms frames draw 'mid', every
 // one, and the lock is gone; (c) a device slow at every zoom: the lock from k 1.3, then 40 ms frames at k 8: 'mid'
@@ -719,7 +748,7 @@ fresh(); T("density", () => { const out = {}, snap = () => [_wlg.cv.width, _wlg.
   BOX.w = 0; const w0 = _wlg.cv.width; out.hidden = [spyCount("vgPaintMap", () => wlgPaint(false)), _wlg.cv.width === w0];
   BOX.w = 684; _wlg.box.isConnected = false; out.gone = spyCount("vgPaintMap", () => wlgPaint(false)); _wlg.box.isConnected = true;
   return out; });
-// B1-1 fixer pass 2: full screen's moving frames (1.5x) on a second map canvas kept while full screen, so a gesture's
+// B1-1 fixer pass 2: full screen's moving frames (1.25x since B1-1b) on a second map canvas kept while full screen, so a gesture's
 // first and last frames resize nothing (one canvas resized cost 11-19 ms at 4x CPU in a zoom-out's first re-projection)
 fresh(); T("fs_low_canvas", () => { const out = {}, st = _wlg.stack, main = _wlg.cvMain;
   const name = (c) => (c === _wlg.back ? "back" : c === main ? "map" : c === _wlg.cvLow ? "low" : c === _wlg.front ? "front" : c === vgShade() ? "shade" : "?");
@@ -828,8 +857,25 @@ gs = G5("gesture_settle")
 results.append(ok(gs == [True, 150, 1, "", 1], "a gesture frame schedules the rest redraw 150 ms on, which re-projects once and clears the "
                   "transform %s" % gs))
 gr = G5("gesture_reproject")
-results.append(ok(gr == [1, "", 1, 150], "200 ms after the last projection a gesture frame re-projects (moving) instead, the transform "
-                  "reset %s" % gr))
+results.append(ok(gr == [1, "", 1, 150], "200 ms after the last projection (and the gesture's first frame) a gesture frame re-projects "
+                  "(moving) instead, the transform reset %s" % gr))
+gf = G5("gesture_first") or {}
+results.append(ok(gf == {"first": [0, True, True, True, 0],
+                         "ahead": [[855, 600], "wlgmap wlgoff", True, 1, 317.54, True, False],
+                         "reproj": [208, True, 855, 0, "", True, True],
+                         "ahead2": [1, round(412.8 / 1.015 ** 14 / 1.3, 2), round(412.8 / 1.015 ** 14 / 1.3, 2)],
+                         "rest": [True, 1368, "wlgmap wlgoff", True, None]},
+                  "B1-1b (G2): a zoom gesture's first frame only scales, however long since the last projection; its work ahead "
+                  "(a task of its own) makes the low canvas (855x600 at 1.25x, hidden) and builds a zoom-out's decoration ahead "
+                  "(1x, r 412.8 / 1.3, placed for the view on screen); the first re-projection comes 200 ms into the gesture, "
+                  "on the low canvas, building nothing, and another ahead follows; the rest frame on the main canvas at 2x %s" % gf))
+gfi = G5("gesture_first_in")
+results.append(ok(gfi == [0, True, True, [None, False, True, "wlgmap"]],
+                  "B1-1b: a zoom-in's ahead makes the low canvas only (no decoration built); Map view drops it %s" % gfi))
+mz = G5("mem_zoomed")
+results.append(ok(isinstance(mz, list) and len(mz) == 5 and all(isinstance(x, list) and len(x) == 2 and max(x) <= 2.8 for x in mz),
+                  "B1-1b: G10 with a zoom gesture's low canvas (after its ahead, and kept after its rest frame) <= 2.8 x box x "
+                  "dpr^2 at 684x480@2 k 1.25/4/8, 360x360@3, 1280x800@2 %s" % mz))
 lz = G5("lock_zoom") or {}
 results.append(ok(lz == {"a": [True, 9.37, "lo"], "b": [",".join(["mid"] * 10), False, 57.64],
                          "c": [True, ",".join(["mid"] * 8 + ["lo"] * 2), True, 57.64]},
@@ -878,23 +924,23 @@ dn = G5("density")
 results.append(ok(dn.get("dpr2") == [1368, 960, "globe"] and dn.get("move2") == [1368, 960, "globe"]
                   and dn.get("dpr3") == [1080, 1080, "globe"] and dn.get("dpr4") == [1080, 1080, "globe"] and dn.get("dpr1") == [360, 360, "globe"],
                   "density: box x min(dpr, 3), moving or at rest (inline) %s" % dn))
-results.append(ok(dn.get("fsMove") == [1920, 1200, "globe"] and dn.get("fsRest") == [2560, 1600, "globe"] and dn.get("fsSmall") == [1280, 800, "globe"],
-                  "full screen: a moving frame over 2 MP at 1.5x, sharp at rest; under 2 MP at the screen's density %s"
+results.append(ok(dn.get("fsMove") == [1600, 1000, "globe"] and dn.get("fsRest") == [2560, 1600, "globe"] and dn.get("fsSmall") == [1280, 800, "globe"],
+                  "full screen: a moving frame over 2 MP at 1.25x, sharp at rest; under 2 MP at the screen's density %s"
                   % {k: dn.get(k) for k in ("fsMove", "fsRest", "fsSmall")}))
 fl = G5("fs_low_canvas") or {}
 results.append(ok(re.search(r"^\.wlgstack > \.wlgoff \{ visibility: hidden; \}$", CSS, re.M) is not None,
                   "styles.css hides the map canvas not in use (.wlgoff: full screen's other one)"))
-results.append(ok(fl.get("first") == ["back map low shade front", True, [1920, 1200], ["wlgmap wlgoff", "wlgmap"]]
+results.append(ok(fl.get("first") == ["back map low shade front", True, [1600, 1000], ["wlgmap wlgoff", "wlgmap"]]
                   and fl.get("left") == ["back map shade front", None, False, 0, True, 2560, ["wlgmap", None]]
                   and fl.get("inline") == ["back map shade front", True, 2560, False]
                   and fl.get("rest0") == ["back map shade front", True, 2560, ["wlgmap", None], True]
-                  and fl.get("warm") == ["back map low shade front", [1920, 1200], ["wlgmap", "wlgmap wlgoff"], True, False, True]
-                  and fl.get("move") == [True, True, [2560, 1920, 1200], True, "true", ["wlgmap wlgoff", "wlgmap"]]
-                  and fl.get("rest") == [True, 2560, True, 1920, ["wlgmap", "wlgmap wlgoff"], False]
+                  and fl.get("warm") == ["back map low shade front", [1600, 1000], ["wlgmap", "wlgmap wlgoff"], True, False, True]
+                  and fl.get("move") == [True, True, [2560, 1600, 1000], True, "true", ["wlgmap wlgoff", "wlgmap"]]
+                  and fl.get("rest") == [True, 2560, True, 1600, ["wlgmap", "wlgmap wlgoff"], False]
                   and isinstance(fl.get("mem"), (int, float)) and fl["mem"] <= 3
-                  and fl.get("again") == [True, True, 1920, 2560, "back map low shade front"]
+                  and fl.get("again") == [True, True, 1600, 2560, "back map low shade front"]
                   and fl.get("late") == [True, None, "back map shade front", ["wlgmap", None]],
-                  "full screen over 2 MP: moving frames draw on a second map canvas (1.5x, under the light, the rest one hidden "
+                  "full screen over 2 MP: moving frames draw on a second map canvas (1.25x, under the light, the rest one hidden "
                   "and untouched), made by a rest frame's own later task (or the first moving frame, if that comes first), the rest "
                   "frame on the first (the moving one hidden, kept: the next gesture makes and resizes nothing); G10 with both <= 3; "
                   "leaving full screen drops it, and a making still pending makes none %s" % fl))
@@ -919,7 +965,7 @@ results.append(ok(fm == {"inline": [0, False, "lo"], "fs": [True, "lo"], "landed
                   "full screen asks for 'mid' once its globe reaches D 10 at rest (1280x800@2), even from a moving frame; landing "
                   "while that frame's rest redraw is due, the redraw draws it (no second sharp paint); inline 684x480@3 (D 10.8) "
                   "waits for a zoom-in %s" % (fm or J5f.get("error"))))
-wp5 = (re.search(r"^function wlgPaint\(moving\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+wp5 = (re.search(r"^function wlgPaint\(moving(?:, zoom)?\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
 ws5 = (re.search(r"^function wlgShow\(\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
 sp5 = (re.search(r"^function wlgSpin\(now\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
 results.append(ok("vgPaintTiny(" in wp5 and 'tiny: "zoom"' in wp5 and "vgColorsFor(" in wp5 and "wlgDots(" not in wp5 and "globeDraw(" not in wp5
@@ -1510,10 +1556,11 @@ results.append(ok(isinstance(dl45, list) and len(dl45) == 3 and abs(dl45[0] - 20
                   "B1 fixer: a sideways drag at 45N keeps the place under the pointer (20 px moves it %s px); near the pole "
                   "the rate is capped at cos 0.2 (%s deg for 20 px at 89.9N) %s" % (dl45[0] if dl45 else None, dl45[2] if dl45 else None, dl45)))
 pod = GV("pinch_off_disc")
-results.append(ok(isinstance(pod, dict) and isinstance(pod.get("centre"), list) and abs(pod["centre"][0] - (342 + 2.5 * 40 / 35)) <= 1e-3
+results.append(ok(isinstance(pod, dict) and isinstance(pod.get("centre"), list) and abs(pod["centre"][0] - (342 + 2.5 * (40 / 35) * (1 - 35 / 30))) <= 1e-3
                   and pod["centre"][1] == 240 and abs(pod.get("k", 0) - 40 / 30) <= 1e-6,
                   "B1 fixer: a pinch off the disc (fingers 30 -> 40 px apart about (25, 10)) zooms about the centre: the preview "
-                  "keeps the disc where it is but for the midpoint's own 2.5 px x scale %s" % pod))
+                  "keeps the disc where it is but for the midpoint's own moves (-2.5 then +2.5 px), each scaled by the frames "
+                  "after it (B1-1b: the pinch's first frame only scales too, so both moves compose) %s" % pod))
 tlt = GV("touch_late_turn")
 results.append(ok(tlt == {"page": ["page", {"dLon": 0, "dLat": 0}], "turn": ["turn", False, True], "down": ["page", {"dLon": 0, "dLat": 0}]},
                   "B1 fixer: a finger the page took at 8 px that the globe still hears past 16 px, mostly sideways, turns it "
@@ -2134,7 +2181,7 @@ results.append(ok(wc and 'fetch("/api/count", {' in wc and 'method: "POST"' in w
                   "errors swallowed"))
 pings = re.findall(r'\bwlCount\("([^"]*)"\)', APP)
 results.append(ok(sorted(pings) == ["globe_image", "globe_open"], "two pings in all of app.js, one per event %s" % pings))
-wp = (re.search(r"^function wlgPaint\(moving\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
+wp = (re.search(r"^function wlgPaint\(moving(?:, zoom)?\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
 results.append(ok(re.search(r'if \(!_wlg\.opened\) \{ _wlg\.opened = true; wlCount\("globe_open"\); \}', wp)
                   and "vgPaintMap(" in wp and wp.index("wlCount(") > wp.rindex("vgPaintMap(") and wp.index("wlCount(") > wp.rindex("VG_OCEAN"),
                   "globe_open: once per page view, at the globe's first visible paint (the switch or the remembered "

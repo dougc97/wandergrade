@@ -8756,8 +8756,13 @@ function vgPace(ad, ms, level, lock = true, D = 0) {
 // The interactive globes' timing and density: the sharp frame at rest comes
 // VG_SETTLE_MS after the last moving one; canvases hold at most VG_DPR_MAX
 // device px per CSS px (vector cost barely grows with it); a zoom gesture
-// re-projects at most once per VG_REPROJECT_MS, CSS-scaling in between.
-const VG_SETTLE_MS = 150, VG_DPR_MAX = 3, VG_REPROJECT_MS = 200;
+// re-projects at most once per VG_REPROJECT_MS, CSS-scaling in between, its
+// first frame included (its first re-projection comes VG_REPROJECT_MS into
+// it), each at no more than VG_ZOOM_DPR device px per CSS px (it is shown
+// CSS-scaled anyway; the sharp frame at rest follows), as are full screen's
+// moving frames over 2 MP (wlgBig). 1.25, not 1.5 (B1-1b): a 1280x800@2 full-
+// screen zoom-out's re-projection is 23-27 ms at 4x CPU, 26-30 at 1.5 (G2).
+const VG_SETTLE_MS = 150, VG_DPR_MAX = 3, VG_REPROJECT_MS = 200, VG_ZOOM_DPR = 1.25;
 // d3's resampling for moving frames (CSS px; vgPaintMap's precision)
 const VG_MOVE_PRECISION = 1;
 // Zooming an interactive globe (B1, spec 8.2): ＋/－, a double-click or
@@ -15904,9 +15909,13 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_FPS = 30;
 // attachMapZoom (the switch's, or one over nothing in Globe view), whose
 // release is stopped too. box: the globe's box; stack: its canvases (CSS-
 // transformed during a zoom gesture: gest, the scale s and the translate
-// tx/ty composed since the last projection, lastProj its time); cv: the map
-// canvas drawn last (cvMain, wlgShow's, or cvLow, a full-screen moving
-// frame's: wlgMapCv; lowT: cvLow's making, pending); back/front: the
+// tx/ty composed since the last projection, lastProj its time, lastView its
+// view; zg: a zoom gesture in progress {t0: its first frame's time}, until a
+// frame that is not its own; ahead: its work ahead pending, wlgZoomAhead);
+// cv: the map canvas drawn last (cvMain, wlgShow's, or cvLow, at
+// VG_ZOOM_DPR: a full-screen moving frame's or a zoom gesture's, wlgMapCv;
+// lowT: cvLow's making, pending; lowKeep: a zoom gesture made it, kept
+// while Globe view is on); back/front: the
 // decoration canvases in the stack (vgDecor slot
 // "wlg"; decV: the view they were built for, and their rects); ro/io/vis:
 // its observers and whether it's on screen. ctr: the view's centre {lon,
@@ -15935,9 +15944,9 @@ const WLG_SPIN_DEG_PER_S = 6, WLG_SPIN_FPS = 30;
 // 'lo' asked for by wlgShow and not landed. tw: a camera tween in progress
 // (wlgTween: from, to, about, its clock and frame); gsc: Safari's pinch
 // scale last seen (wlgGesture).
-const _wlg = { ui: null, btns: null, uiPtr: null, box: null, stack: null, cv: null, cvMain: null, cvLow: null, lowT: 0, back: null, front: null, decV: null,
+const _wlg = { ui: null, btns: null, uiPtr: null, box: null, stack: null, cv: null, cvMain: null, cvLow: null, lowT: 0, lowKeep: false, back: null, front: null, decV: null,
                ro: null, io: null, vis: false, ctr: null, startCtr: null, k: 1, marks: null, marksSig: null, lvl: null,
-               ad: { ms: [], loMs: [], lockLo: false, fast: false, D: 0 }, pm: null, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, lastProj: null,
+               ad: { ms: [], loMs: [], lockLo: false, fast: false, D: 0 }, pm: null, settle: 0, gest: { s: 1, tx: 0, ty: 0 }, lastProj: null, lastView: null, zg: null, ahead: 0,
                raf: 0, spinT: null, spinCost: 0, spin: true, lastLon: null,
                drag: null, dragRaf: 0, opened: false, midAsked: false, loWait: false,
                tw: null, gsc: 1, ptrs: new Map(), lock: null, lastTap: null, touchUp: null, eatClick: 0 };
@@ -16032,7 +16041,8 @@ function wlgView(w, h) {
 // coarser VG_MOVE_PRECISION and hairline borders and graticule, vgPaintMap's
 // lines "hair") and lit by the shade layer (wlgShadeAt): the
 // map canvas at box x the screen's density (VG_DPR_MAX at most; a moving
-// full-screen frame over 2 MP at 1.5x), the level vgLevel picks (D = r
+// full-screen frame over 2 MP, and a zoom gesture's re-projection (zoom),
+// at VG_ZOOM_DPR), the level vgLevel picks (D = r
 // pi/180 dpr) drawn from that layer if it's in, else 'lo' (inline, 'mid'
 // waits for the first zoom-in; full screen asks for it once its globe needs
 // it at rest), your marks through vgColorsFor (Doug's whole-UK rule at every
@@ -16041,21 +16051,22 @@ function wlgView(w, h) {
 // Before 'lo' is built: the decoration and the sea disc (data-drawn
 // "disc"). A moving frame is timed for the level's pacing (vgPace; below)
 // and sets the rest redraw VG_SETTLE_MS on; any frame drops a zoom
-// gesture's CSS transform (it draws the gesture's k).
+// gesture's CSS transform (it draws the gesture's k), and any but the
+// gesture's own (zoom) ends it (_wlg.zg).
 // Nothing while the box has no width (Map view, a hidden tab) or is out of
 // the page.
-function wlgPaint(moving) {
+function wlgPaint(moving, zoom) {
   const box = _wlg.box, stack = _wlg.stack;
   if (!box || !_wlg.cv || !stack || !box.isConnected) return;
   const w = box.clientWidth, h = box.clientHeight;
   if (!w || !h) return;
   const view = wlgView(w, h), fs = wlgFs(), dpr0 = wlgDpr(), whole = view.r <= Math.min(w, h) / 2;
-  const big = wlgBig(w, h, dpr0), dpr = moving && big ? 1.5 : dpr0;
+  const big = wlgBig(w, h, dpr0), low = !!moving && dpr0 > VG_ZOOM_DPR && (big || !!zoom), dpr = low ? VG_ZOOM_DPR : dpr0;
   if (fs && !vgLayerNow("mid") && vgLevel(vgD(view.r, dpr0), false, _wlg.ad, whole) === "mid") wlgWantMid();
   const t0 = performance.now();
   if (_wlg.pm) wlgPaced(t0);                // the last moving frame's cost ends where this paint starts, at the latest
   const D = vgD(view.r, dpr), layer = vgLayerNow(vgLevel(D, moving, _wlg.ad, whole)) || vgLayerNow("lo");
-  const cw = Math.round(w * dpr), ch = Math.round(h * dpr), cv = wlgMapCv(stack, moving && big, big);
+  const cw = Math.round(w * dpr), ch = Math.round(h * dpr), cv = wlgMapCv(stack, low, big || _wlg.lowKeep);
   if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
   const x = cv.getContext("2d");
   if (!x) return;
@@ -16078,7 +16089,9 @@ function wlgPaint(moving) {
   _wlg.lvl = layer ? layer.name : null;
   _wlg.lastLon = view.lon;
   _wlg.lastProj = t0;
+  _wlg.lastView = view;
   _wlg.gest = { s: 1, tx: 0, ty: 0 };
+  if (!zoom) _wlg.zg = null;
   if (stack.style.transform) stack.style.transform = "";
   clearTimeout(_wlg.settle);
   _wlg.settle = 0;
@@ -16105,16 +16118,18 @@ function wlgPaint(moving) {
   // choice; a build behind another tab has no width and waits for its paint)
   if (!_wlg.opened) { _wlg.opened = true; wlCount("globe_open"); }
 }
-// Full screen over 2 MP: moving frames at 1.5x, on their own canvas (wlgMapCv).
-function wlgBig(w, h, dpr0) { return wlgFs() && dpr0 > 1.5 && w * h * dpr0 * dpr0 > 2e6; }
+// Full screen over 2 MP: moving frames at VG_ZOOM_DPR (1.25x), on their own canvas (wlgMapCv).
+function wlgBig(w, h, dpr0) { return wlgFs() && dpr0 > VG_ZOOM_DPR && w * h * dpr0 * dpr0 > 2e6; }
 // The map canvas a paint draws into, shown and the other hidden: wlgShow's
-// (cvMain), or, for a full-screen moving frame over 2 MP (low: at 1.5x), a
-// second canvas (cvLow) kept while the globe is that big (keep), dropped
-// after; a rest frame there that finds none has it made, sized and drawn
-// once in a task of its own (wlgLowWarm). A canvas made, or resized between
+// (cvMain), or, for a full-screen moving frame over 2 MP or a zoom
+// gesture's re-projection (low: at VG_ZOOM_DPR), a second canvas (cvLow)
+// kept while the globe is that big or a zoom gesture made it (keep),
+// dropped after; a full-screen rest frame that finds none has it made, sized
+// and drawn once in a task of its own (wlgLowWarm), and so does a zoom
+// gesture's first frame (wlgZoomAhead). A canvas made, or resized between
 // the two densities, in a gesture's first frame cost 11-19 ms at 4x CPU in
 // a zoom-out's first re-projection (G2); G10 counts the second (+0.56 of
-// the box at its density). _wlg.cv: the one drawn last, what is on screen.
+// the box at 2x, +0.25 at 3x). _wlg.cv: the one drawn last, what is on screen.
 function wlgMapCv(stack, low, keep) {
   const main = _wlg.cvMain && _wlg.cvMain.parentNode === stack ? _wlg.cvMain : (_wlg.cvMain = _wlg.cv);
   let m = _wlg.cvLow;
@@ -16137,16 +16152,37 @@ function wlgLowCv(stack, main) {
   stack.insertBefore(m, main.nextElementSibling);
   return m;
 }
-function wlgLowWarm() {
+// cvLow made (or re-sized) at box x VG_ZOOM_DPR, ahead of the frames that
+// draw into it: for a full-screen globe over 2 MP, or (zoom) for a zoom
+// gesture on a screen denser than VG_ZOOM_DPR (then kept while Globe view is
+// on: lowKeep).
+function wlgLowWarm(zoom) {
   _wlg.lowT = 0;
   const box = _wlg.box, st = _wlg.stack, main = _wlg.cvMain;
-  if (!box || !st || !main || main.parentNode !== st || _wlg.cvLow || !box.isConnected) return;
-  const w = box.clientWidth, h = box.clientHeight;
-  if (!w || !h || !wlgBig(w, h, wlgDpr())) return;
-  const m = wlgLowCv(st, main);
-  m.width = Math.round(w * 1.5); m.height = Math.round(h * 1.5);
+  if (!box || !st || !main || main.parentNode !== st || !box.isConnected) return;
+  const w = box.clientWidth, h = box.clientHeight, d0 = wlgDpr();
+  if (!w || !h || !(wlgBig(w, h, d0) || (zoom && d0 > VG_ZOOM_DPR))) return;
+  if (zoom) _wlg.lowKeep = true;
+  let m = _wlg.cvLow;
+  if (m && m.parentNode !== st) m = null;
+  if (!m) m = wlgLowCv(st, main);
+  const cw = Math.round(w * VG_ZOOM_DPR), ch = Math.round(h * VG_ZOOM_DPR);
+  if (m.width === cw && m.height === ch) return;
+  m.width = cw; m.height = ch;
   const x = m.getContext("2d");
   if (x) x.clearRect(0, 0, 1, 1);
+}
+// Map view drops cvLow (the next Globe view paint draws on cvMain, shown).
+function wlgLowDrop() {
+  const m = _wlg.cvLow;
+  _wlg.lowKeep = false;
+  clearTimeout(_wlg.lowT);
+  _wlg.lowT = 0;
+  if (!m) return;
+  if (m.parentNode) m.parentNode.removeChild(m);
+  m.width = m.height = 0;
+  _wlg.cvLow = null;
+  if (_wlg.cvMain) { _wlg.cv = _wlg.cvMain; _wlg.cvMain.className = "wlgmap"; }
 }
 // A CSS length in px, to 0.001 (no float noise in the inline styles)
 const wlgPx = (v) => Math.round(v * 1000) / 1000 + "px";
@@ -16191,29 +16227,49 @@ function wlgPaced(end) {
 // cut): a smaller globe in the same box (a wheel or a pinch zooming out) at
 // 1x, a quarter of the pixels, for a globe WLG_DECOR_AHEAD times smaller
 // still (no smaller than the whole globe), so the zoom-out's next
-// re-projections show it CSS-scaled up as a zoom-in does (about one build
-// in three re-projections of a wheel burst, not one each: 3-6 ms off each
-// at 4x CPU), until the rest frame builds it sharp. A tween builds its at
-// the smaller r of its two ends (wlgTween). Its look: wlgDecorLook.
+// re-projections show it CSS-scaled up as a zoom-in does (a zoom gesture
+// builds it ahead, in a task of its own after the frame: wlgDecorAhead; a
+// re-projection builds it only if it outran that), until the rest frame
+// builds it sharp. A tween builds its at the smaller r of its two ends
+// (wlgTween). Its look: wlgDecorLook.
 const WLG_DECOR_AHEAD = 1.3;
 function wlgDecor(view, moving, dpr) {
-  const d = _wlg.decV, st = _wlg.stack, same = !!d && d.w === view.w && d.h === view.h;
-  let dv = d;
+  const d = _wlg.decV, same = !!d && d.w === view.w && d.h === view.h;
   if (!(moving && same && _wlg.front && view.r >= d.r - 1e-9)) {
     // shrinking while moving: built (at 1x) for a globe WLG_DECOR_AHEAD times smaller (not under the whole globe's),
     // so a zoom-out's next re-projections reuse it, CSS-scaled up by that at most
     const shrink = moving && same && !!_wlg.front;
-    const bv = shrink ? Object.assign({}, view, { r: Math.max(view.r / WLG_DECOR_AHEAD, 0.43 * Math.min(view.w, view.h)) }) : view;
-    const e = vgDecor(bv, Object.assign({ scale: shrink ? 1 : dpr, slot: "wlg" }, wlgDecorLook(bv)));
-    dv = _wlg.decV = { r: bv.r, cx: bv.cx, cy: bv.cy, w: bv.w, h: bv.h, rect: e.rect };
-    if (e.back !== _wlg.back || e.front !== _wlg.front) {
-      for (const c of [_wlg.back, _wlg.front]) if (c && c !== e.back && c !== e.front && c.parentNode === st) st.removeChild(c);
-      if (e.back) { e.back.setAttribute("aria-hidden", "true"); st.insertBefore(e.back, _wlg.cvMain && _wlg.cvMain.parentNode === st ? _wlg.cvMain : _wlg.cv); }
-      e.front.setAttribute("aria-hidden", "true");
-      st.appendChild(e.front);
-      _wlg.back = e.back; _wlg.front = e.front;
-    }
+    wlgDecorBuild(shrink ? Object.assign({}, view, { r: Math.max(view.r / WLG_DECOR_AHEAD, 0.43 * Math.min(view.w, view.h)) }) : view, shrink ? 1 : dpr);
   }
+  wlgDecorPlace(view);
+}
+// The decoration built for the view bv at scale (vgDecor slot "wlg"), put in
+// the stack in place of the one it had.
+function wlgDecorBuild(bv, scale) {
+  const st = _wlg.stack, e = vgDecor(bv, Object.assign({ scale, slot: "wlg" }, wlgDecorLook(bv)));
+  _wlg.decV = { r: bv.r, cx: bv.cx, cy: bv.cy, w: bv.w, h: bv.h, rect: e.rect };
+  if (e.back !== _wlg.back || e.front !== _wlg.front) {
+    for (const c of [_wlg.back, _wlg.front]) if (c && c !== e.back && c !== e.front && c.parentNode === st) st.removeChild(c);
+    if (e.back) { e.back.setAttribute("aria-hidden", "true"); st.insertBefore(e.back, _wlg.cvMain && _wlg.cvMain.parentNode === st ? _wlg.cvMain : _wlg.cv); }
+    e.front.setAttribute("aria-hidden", "true");
+    st.appendChild(e.front);
+    _wlg.back = e.back; _wlg.front = e.front;
+  }
+}
+// A zoom-out's decoration, built ahead (wlgZoomAhead) for a globe
+// WLG_DECOR_AHEAD times smaller than pv (the last projection's view, which
+// the stack shows CSS-scaled; no smaller than the whole globe), at 1x, and
+// placed for pv, unless the one it has is that small already.
+function wlgDecorAhead(pv) {
+  const d = _wlg.decV, r = Math.max(pv.r / WLG_DECOR_AHEAD, 0.43 * Math.min(pv.w, pv.h));
+  if (!d || !_wlg.front || d.w !== pv.w || d.h !== pv.h || d.r <= r + 1e-9) return;
+  wlgDecorBuild(Object.assign({}, pv, { r }), 1);
+  wlgDecorPlace(pv);
+}
+// back and front at their rects, CSS-scaled from the r they were built for to view's.
+function wlgDecorPlace(view) {
+  const dv = _wlg.decV;
+  if (!dv) return;
   const f = view.r / dv.r;
   const place = (c, rc) => {
     if (!c || !rc) return;
@@ -16244,12 +16300,23 @@ function wlgDecorLook(v) {
 // by f about (X, Y) (box px) with a CSS transform on the stack, nothing
 // projected (t <- t + (dx, dy); s <- f s; t <- f t + (1 - f) (X, Y); origin
 // 0 0), and the rest redraw set VG_SETTLE_MS on. VG_REPROJECT_MS or more
-// after the last projection it re-projects at the moving level instead (so
-// a long pinch never stays a blur); any paint resets the transform.
+// after the last projection and the gesture's first frame it re-projects at
+// the moving level instead (so a long pinch never stays a blur), at
+// VG_ZOOM_DPR (wlgPaint's zoom); any paint resets the transform. Its first
+// frame (no gesture in progress: _wlg.zg) only scales, whenever the last
+// projection was, and its work ahead (wlgZoomAhead) follows in a task of
+// its own, as it does after each re-projection that zooms out.
 function wlgGestureFrame(f, X, Y, dx = 0, dy = 0) {
   const st = _wlg.stack;
   if (!st) return;
-  if (_wlg.lastProj == null || performance.now() - _wlg.lastProj >= VG_REPROJECT_MS) { wlgPaint(true); return; }
+  if (_wlg.lastProj == null) { wlgPaint(true, true); return; }   // nothing on screen to scale
+  const now = performance.now();
+  let z = _wlg.zg;
+  if (!z) { z = _wlg.zg = { t0: now, out: f < 1 }; wlgAheadSoon(); }
+  else {
+    if (f !== 1) z.out = f < 1;
+    if (now - Math.max(z.t0, _wlg.lastProj) >= VG_REPROJECT_MS) { wlgPaint(true, true); if (z.out) wlgAheadSoon(); return; }
+  }
   const g = _wlg.gest;
   g.tx += dx; g.ty += dy;
   g.s *= f; g.tx = f * g.tx + (1 - f) * X; g.ty = f * g.ty + (1 - f) * Y;
@@ -16257,6 +16324,19 @@ function wlgGestureFrame(f, X, Y, dx = 0, dy = 0) {
   clearTimeout(_wlg.settle);
   _wlg.settle = setTimeout(wlgRest, VG_SETTLE_MS);
 }
+// A zoom gesture's work ahead, in a task of its own (wlgAheadSoon): the low
+// canvas made or sized for its re-projections (wlgLowWarm), and, zooming
+// out (zg.out: its last frame's way), the decoration its next
+// re-projections need (wlgDecorAhead), so they do neither (3-19 ms at 4x
+// CPU in a frame's 33). Nothing once the gesture is over or the box changed.
+function wlgZoomAhead() {
+  _wlg.ahead = 0;
+  const box = _wlg.box, pv = _wlg.lastView, z = _wlg.zg;
+  if (!z || !box || !box.isConnected || !pv || box.clientWidth !== pv.w || box.clientHeight !== pv.h) return;
+  wlgLowWarm(true);
+  if (z.out) wlgDecorAhead(pv);
+}
+function wlgAheadSoon() { if (!_wlg.ahead) _wlg.ahead = setTimeout(wlgZoomAhead, 0); }
 // The detail layer, asked for once at a time (the first zoom-in, or a full-
 // screen globe that needs it): its landing repaints the globe at rest if
 // nothing moves it (mid tween, wheel, pinch, drag or spin, their own rest
@@ -16844,7 +16924,7 @@ function setWlView(v) {
   try { if (v === "globe") localStorage.setItem("wg_wlview", "globe"); else localStorage.removeItem("wg_wlview"); } catch (e) {}
   wlgSync();
   if (_wlg.tw || _wlg.gest.s !== 1) wlgSnap();   // a tween or zoom gesture lands on its target (each view keeps its camera)
-  if (v === "globe") wlgShow();
+  if (v === "globe") wlgShow(); else wlgLowDrop();
 }
 // Capture phase on #visitedMap, so it runs before attachMapZoom's handlers:
 // a press on the switch never starts a pan (once a continent chip has zoomed
