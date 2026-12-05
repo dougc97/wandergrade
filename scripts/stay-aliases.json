@@ -102,6 +102,15 @@
    "title": "Troodos Mountains"
   }
  },
+ "ER": {
+  "Massawa": {
+   "label": "Massawa",
+   "ll": [
+    15.60318,
+    39.4637
+   ]
+  }
+ },
  "ES": {
   "Ibiza": {
    "label": "Ibiza",

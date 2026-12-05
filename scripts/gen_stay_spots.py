@@ -484,7 +484,9 @@ def review_problems(iso, blocks, skip=None):
 # description. Its regional list opens "Do Not Travel to:" and runs to the
 # next tier ("Reconsider travel to", "Exercise increased caution in") or to
 # the staff rules and summary that follow it.
-US_LEAD = re.compile(r"\bdo not travel (?:to|within|in)\b", re.I)
+# Egypt's row (reissued late November 2026) words its list "Americans should
+# not travel to:", so "should" opens a list as "do" does.
+US_LEAD = re.compile(r"\b(?:do|should) not travel (?:to|within|in)\b", re.I)
 US_STOP = re.compile(r"\b(?:reconsider travel|exercise (?:increased|normal) caution|advisory summary"
                      r"|u\.s\. government employee|read the (?:entire|full))", re.I)
 
