@@ -22,11 +22,11 @@ What it holds the code to:
     plus feature 177 at index 177): the five other drawMap hosts (map,
     advMap, affMap, valueMap, flightMap) draw byte-identical markup; the
     Wander List map has the same number of paths, its GB path now carries
-    Great Britain's ring as well as Northern Ireland's; globeMask has the
-    same iso under every pixel, Northern Ireland's pixels (Omagh, Armagh,
-    the land next to Belfast, whose own pixel is Belfast Lough's sea on
-    main too) now the UK feature's, and globeRaster's bytes for UK views
-    are unchanged (the round 16 globes still paint Northern Ireland);
+    Great Britain's ring as well as Northern Ireland's; the small globes'
+    layer, 'lo' (vgBuildLo, B1-3: the badge, the Trip globe and Where to
+    stay's corner globe draw it), has one GB unit holding Omagh, Armagh, the
+    land west of Belfast and London, Dublin Ireland's (the round 16 globes
+    still paint Northern Ireland);
   * renderVisited paints the UK in the Been colour for Been {GB-ENG, FR}
     and in the Want colour for Want {GB-SCT}, Ireland untouched;
     buildVisitedShareSVG (story and landscape) gives the UK the same fill
@@ -79,8 +79,7 @@ DRIVER = r"""
 const NEW = JSON.parse(read(WORLD_PATH)), OLD = JSON.parse(read(OLD_PATH));
 const out = {};
 const T = (name, f) => { try { out[name] = f(); } catch (e) { out[name] = { error: String(e && e.stack || e) }; } };
-const swap = (g) => { worldGeo = g; _centroids = null; _placeSpans = null; _gMask = null; };
-const fnv = (d) => { let h = 0x811c9dc5; for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16); };
+const swap = (g) => { worldGeo = g; _centroids = null; _placeSpans = null; };
 const plain = (f) => ({ fill: "#123456", title: f.properties.name });
 const drawn = (host) => { drawMap(host, plain, "x"); return $(host).innerHTML; };
 const nPaths = (s) => (s.match(/<path /g) || []).length;
@@ -154,32 +153,6 @@ T("tap", () => {
   visitMode = "visited"; visited = new Set(["FR"]);
   toggleMapMark("FR"); o.push(st(visited));
   toggleMapMark("IE"); o.push(st(visited));
-  return o;
-});
-T("mask", () => {
-  const nameAt = (g, id) => (id ? g.features[id - 1].properties.name : "");
-  swap(OLD); const a = globeMask(), aIds = a.ids.slice(), aIso = a.isoAt.slice();
-  swap(NEW); const b = globeMask();
-  let diff = 0, ni = 0, niUk = 0;
-  for (let p = 0; p < b.ids.length; p++) {
-    if (b.isoAt[b.ids[p]] !== aIso[aIds[p]]) diff++;
-    if (nameAt(OLD, aIds[p]) === "Northern Ireland") { ni++; if (nameAt(NEW, b.ids[p]) === "United Kingdom") niUk++; }
-  }
-  const at = (m, g, lon, lat) => { const x = Math.floor((lon + 180) / 360 * m.w) & (m.w - 1), y = Math.min(m.h - 1, Math.floor((90 - lat) / 180 * m.h));
-    const id = m.ids[y * m.w + x]; return [m.isoAt[id], nameAt(g, id)]; };
-  const pts = { omagh: [-7.30, 54.60], armagh: [-6.65, 54.35], belfast: [-5.93, 54.60],
-                belfastW: [-6.15, 54.60], london: [-0.13, 51.51], dublin: [-6.26, 53.35] }, o = { diff, ni, niUk };
-  for (const k in pts) o[k] = at(b, NEW, pts[k][0], pts[k][1]);
-  swap(OLD); const a2 = globeMask(); o.belfastMain = at(a2, OLD, -5.93, 54.60); swap(NEW);
-  return o;
-});
-T("raster", () => {
-  const o = {};
-  for (const [iso, hl, px] of [["GB", "GB", 104], ["GB-ENG", "GB-ENG", 72], ["GB", "GB-SCT", 104], ["IE", "IE", 104], ["IE", "GB", 72], ["FR", "GB", 104]]) {
-    swap(OLD); const va = globeViewFor(iso, px), a = fnv(globeRaster(va, px * 2, px * 2, { highlight: new Set([hl]) }));
-    swap(NEW); const vb = globeViewFor(iso, px), b = fnv(globeRaster(vb, px * 2, px * 2, { highlight: new Set([hl]) }));
-    o[iso + ">" + hl + "@" + px] = a === b && JSON.stringify(va) === JSON.stringify(vb);
-  }
   return o;
 });
 print(JSON.stringify(out));
@@ -257,22 +230,25 @@ results.append(ok("wlTapMark(iso)" in body and "toggleMark(" not in body + helpe
                   "the Wander List map's click listener taps through toggleMapMark (wlTapMark)"))
 
 # --- the globes still paint Northern Ireland -------------------------------------------------
-mask = G("mask") or {}
-UKF = ["GB", "United Kingdom"]
-results.append(ok(mask.get("diff") == 0 and mask.get("ni", 0) >= 10 and mask.get("niUk") == mask.get("ni"),
-                  "globeMask: the same iso under every pixel; all %s of Northern Ireland's feature's pixels (1024x512) are now the UK feature's (%s)"
-                  % (mask.get("ni"), {k: mask.get(k) for k in ("diff", "ni", "niUk")})))
-results.append(ok(all(mask.get(k) == UKF for k in ("omagh", "armagh", "belfastW", "london"))
-                  and (mask.get("dublin") or [None])[0] == "IE",
-                  "globeMask: Omagh, Armagh, the land pixel west of Belfast and London are the UK feature, Dublin Ireland (%s)"
-                  % {k: mask.get(k) for k in ("omagh", "armagh", "belfastW", "london", "dublin")}))
-# Belfast's own pixel centre (-5.80, 54.67 at 1024x512) lies just past the
-# coarse coastline, in Belfast Lough: sea on main as well
-results.append(ok(mask.get("belfast") == mask.get("belfastMain") == ["", ""],
-                  "globeMask: Belfast's own pixel is the sea of Belfast Lough, as on main (%s, main %s)"
-                  % (mask.get("belfast"), mask.get("belfastMain"))))
-ras = G("raster") or {}
-results.append(ok(len(ras) == 6 and all(ras.values()), "globeRaster bytes and views for UK/Ireland views unchanged (%s)" % ras))
+# B1-3 Task 15: the small globes (the postcard badge, the Trip globe, Where to stay's corner globe) draw 'lo', the
+# layer vgBuildLo makes from this file: one GB unit, the UK feature, so a UK highlight or mark fills Northern Ireland
+# too. d3's own geoContains on the unit's shape, under jsc on app.js + vg.js (scripts/vgtest.py).
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from vgtest import jsc_json  # noqa: E402
+LO = r"""
+document.readyState = "complete"; worldGeo = JSON.parse(read(WORLD)); vgRecOn(); drainMicrotasks();
+vgLayer("lo"); drainMicrotasks();
+T("lo_uk", () => { const L = vgLayerNow("lo"), gb = L.units.get("GB"), ie = L.units.get("IE"), o = {};
+  const pts = { omagh: [-7.30, 54.60], armagh: [-6.65, 54.35], belfastW: [-6.15, 54.60], london: [-0.13, 51.51], dublin: [-6.26, 53.35] };
+  for (const k in pts) o[k] = [d3g.geoContains(gb.geo, pts[k]), d3g.geoContains(ie.geo, pts[k]), (vgUnitAt(L, pts[k]) || {}).code || ""];
+  o.gbUnits = [...L.units.keys()].filter((c) => c.indexOf("GB") === 0);
+  return o; });
+"""
+lo = jsc_json(LO, {"WORLD": P("public", "world.geojson")}).get("lo_uk") or {}
+results.append(ok(all(lo.get(k) == [True, False, "GB"] for k in ("omagh", "armagh", "belfastW", "london"))
+                  and lo.get("dublin") == [False, True, "IE"] and lo.get("gbUnits") == ["GB"],
+                  "'lo': one GB unit (the UK feature), holding Omagh, Armagh, the land west of Belfast and London; Dublin is"
+                  " Ireland's (d3g.geoContains, vgUnitAt) (%s)" % lo))
 
 print("\n%d/%d passed" % (sum(1 for x in results if x), len(results)))
 sys.exit(0 if all(results) else 1)

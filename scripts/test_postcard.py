@@ -731,6 +731,51 @@ results.append(ok(gb and "requestAnimationFrame" not in gb and "requestAnimation
 results.append(ok(re.search(r"function globeBadge\(iso, size\)", APP) and re.search(r"key = iso \+ \"\|\" \+ dpr \+ \"\|\" \+ size", gb)
                   and re.search(r"globeBadge\(iso, \w+\)", body("pcBadge")),
                   "globeBadge draws the size asked for, cached per country, screen density and size; pcBadge asks for the shown size"))
+# B1-3 Task 15: the badge is vector, drawn from 'lo' (d3 and vg.js, asked for when the first postcard opens, never on
+# a cold landing: postcard_check no_prefetch): pcBadge's retry waits for 'lo' (vgLayer, memoised: no request loop),
+# never for world.geojson or the raster mask; the rest of the postcard byte for byte (sha256[:16], test_globe_math's
+# fn_src for the functions, the line and the block as their source text), as at 3044ba0 and 9aaf61a (Appendix B 27).
+import hashlib
+def _src_block(start):
+    i = APP.find(start)
+    if i < 0:
+        return None
+    depth, k = 0, APP.find("{", i)
+    while k < len(APP):
+        if APP[k] == "{":
+            depth += 1
+        elif APP[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return APP[i:k + 1]
+        k += 1
+    return None
+_h = lambda s_: hashlib.sha256(s_.encode("utf-8")).hexdigest()[:16] if s_ else None
+_pbx = next((l for l in APP.split("\n") if l.lstrip().startswith("const pcBadgePx")), None)
+PC_KEPT = {"postcardHTML": "80583dd38fca6bfa", "pcPin": "06eb5a171d409190", "pcBadgePx": "2b34c90d018237c7", "PC_BADGE_MQ": "3505a15c196e36f1"}
+got_kept = {"postcardHTML": _h(_src_block("\nfunction postcardHTML(")[1:] if _src_block("\nfunction postcardHTML(") else None),
+            "pcPin": _h(_src_block("\nfunction pcPin(")[1:] if _src_block("\nfunction pcPin(") else None),
+            "pcBadgePx": _h(_pbx), "PC_BADGE_MQ": _h(_src_block("if (PC_BADGE_MQ) {"))}
+results.append(ok(got_kept == PC_KEPT, "postcardHTML, pcPin, the pcBadgePx line and the PC_BADGE_MQ listener block unchanged (%s)" % got_kept))
+pcb = APP[APP.find("\nfunction pcBadge("):APP.find("\nif (PC_BADGE_MQ) {")]
+results.append(ok('vgLayer("lo").then(' in pcb and "globeMask" not in pcb and "ensureWorld" not in pcb,
+                  "pcBadge's retry waits for 'lo' (vgLayer), not world.geojson (ensureWorld) or the raster mask (globeMask)"))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from vgtest import jsc_json  # noqa: E402
+# pc_retry (a run of its own, 'lo' not built yet): pcBadge on a row postcard's canvas (a recording canvas in the card)
+# draws nothing until 'lo' is in, then the badge, once: data-drawn null, then "JP|72"; the run ends (no microtask loop)
+PC_RETRY = r"""
+document.readyState = "complete"; worldGeo = JSON.parse(read(WORLD)); vgRecOn(); window.devicePixelRatio = 2; drainMicrotasks();
+const __cv = vgRecCanvas(10, 10), __root = { querySelector: (q) => (q === "canvas.pcglobe" ? __cv : null) };
+__cv.isConnected = true; __cv.attrs = {}; __cv.getAttribute = (k) => (k in __cv.attrs ? __cv.attrs[k] : null); __cv.setAttribute = (k, v) => { __cv.attrs[k] = String(v); };
+const pcCanvas = () => __cv;
+T("pc_retry", () => { pcBadge(__root, "JP"); const a = pcCanvas().getAttribute("data-drawn"); drainMicrotasks(); return [a, pcCanvas().getAttribute("data-drawn"), __cv.width, vgDrawn(__cv.ops).length]; });
+T("pc_errors", () => vgErrors.slice());
+"""
+pr = jsc_json(PC_RETRY, {"WORLD": P("public", "world.geojson")}, timeout=120)
+results.append(ok(pr.get("pc_retry") == [None, "JP|72", 144, 1] and pr.get("pc_errors") == [],
+                  "pc_retry: before 'lo' is in, the badge waits; once it lands, drawn (JP|72, 144px at 2x, the badge copied in"
+                  " once) and the run ends (%s)" % (pr.get("pc_retry") or pr.get("error"))))
 
 # The delegate's decision
 results.append(ok(js.get("click") == ["toggle", "toggle", "browser", "toggle", ""],

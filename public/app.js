@@ -4414,13 +4414,19 @@ function stayGlobeMount(host, iso, spots, idx) {
   vgAfterLoad().then(() => (live() ? stayNear(box) : Promise.reject(null))).then(() => {
     if (!live()) return;
     // the light (vgShade, about 15 ms at 4x CPU) and the corner globe at its
-    // full size (globeBadge, about 14 ms cold), each built in a task of its
-    // own while the files load, not in the first draw (B1-2 review 2)
+    // full size (globeBadge), each built in a task of its own while the files
+    // load, not in the first draw (B1-2 review 2). The corner globe is drawn
+    // from 'lo' (B1-3): built once 'lo' is in, in a task of its own while the
+    // guide file is still out; 'lo' landing after the map redraws the
+    // overlay alone, with it.
     setTimeout(() => {
       if (live() && box.clientWidth && box.clientHeight) vgShade(wlgShadePx(box.clientWidth, box.clientHeight, Math.min(window.devicePixelRatio || 1, VG_DPR_MAX)));
     }, 0);
-    setTimeout(() => { if (live()) globeBadge(GUIDE_PARENT[iso] || iso, stayPhone() ? 64 : 76); }, 0);
-    vgLayer("lo").then(() => { if (live() && _sg.layer) stayGlobePaint(false, true); }, () => {});
+    vgLayer("lo").then(() => {
+      if (!live()) return;
+      if (_sg.layer) stayGlobePaint(false, true);
+      else setTimeout(() => { if (live()) globeBadge(GUIDE_PARENT[iso] || iso, stayPhone() ? 64 : 76); }, 0);
+    }, () => {});
     // the guide file failing: 'lo', once d3 is in (d3 or vg.js failing is not asked for again here: B1-2 review 1)
     const ready = vgReady();
     return Promise.all([ready, vgLayer("g:" + iso).catch(() => ready.then(() => vgLayer("lo")))]).then(([, layer]) => {
@@ -8075,7 +8081,7 @@ const GEO_LIB_V = "007e54e9";
 const GEO_DATA_V = "ce2100ff";
 // /vg.js (public/vg.js, B1-2 Task 9a): the first 8 hex of vg.min.js's sha256,
 // written by scripts/build_min_js.py (never by hand), so its ?v= is immutable.
-const VG_CODE_V = "b455bacc";
+const VG_CODE_V = "b9df90e0";
 let _gMask = null;
 // The country under each pixel centre of a 1024x512 lon/lat grid: feature
 // index + 1 (0 = sea), isoAt[id] its iso (the UK's feature covers Northern
@@ -8262,7 +8268,8 @@ function vgLayerNow(name) { return _vgLayerOk.get(name) || null; }
 // vgCapBoxes, vgBuildLo, vgLoRepeats, vgLoMesh, vgBuildTopo, vgColorsFor,
 // vgCodesFor; the drawing: vgProjection, vgGrat, vgSeen, vgFastOf, vgSplit,
 // vgPaintMap, vgTinyDots, vgUnitAt, vgPaintTiny; the Wander List globe's
-// tap repaint, wlgPaintMarks. What runs before d3 stays
+// tap repaint, wlgPaintMarks; vgComposite, and vgGlobe, globeDraw's drawing
+// once 'lo' is in (B1-3). What runs before d3 stays
 // here: the loading above, the constants app.js's own code reads too (below),
 // the light and the decoration (vgShade, vgDecor), canvasPx, the level of
 // detail, the pacing and the gestures' maths.
@@ -8677,163 +8684,58 @@ function globeRaster(view, devW, devH, opts, out) {
 }
 
 // One globe on a canvas whose CSS size is view.w x view.h (its width/height
-// attributes in device pixels, DPR capped at 2 by the caller). opts:
-// {highlight: Set<iso>, colors: Map<iso, [r, g, b]> (0-255: a country
-// filled in its colour, no outline; a place too small to see gets a dot in
-// it; highlight wins for the same place; no colors or an empty Map draws as
-// before), dots: ([lon, lat] | {ll, label})[], arcs: {a, b, dashed,
-// label}[], home: [lon, lat], gloss: false (no gloss highlight; default
-// true), rimMax: the rim's widest in CSS px (default none: R/26), moving:
-// a frame of a globe being turned (globeRaster's; the same pixels)}. Before
-// world.geojson is in: a plain sea disc in the same place. Static: the
-// caller decides when to redraw.
-let _gScratch = null, _gImg = null;
+// attributes in device pixels, DPR capped at 2 by the caller), in vector
+// since B1-3 (Task 15: vg.js vgGlobe, a vgComposite). opts: {highlight:
+// Set<iso>, colors: Map<iso, [r, g, b]> (0-255: a country filled in its
+// colour, no outline; a place too small to see gets a dot in it; highlight
+// wins for the same place; no colors or an empty Map draws as none), dots:
+// ([lon, lat] | {ll, label})[], arcs: {a, b, dashed}[], home: [lon, lat],
+// gloss: false (no gloss highlight; default true), rimMax: the rim's widest
+// in CSS px (default none: R/26), level: "lo" (default) | "mid" | "g:XX"
+// (drawn from 'lo' until that layer is in: the caller asks for it and draws
+// again), scale: device px per CSS px (given: drawn over the canvas, not
+// cleared; default the canvas's width over view.w, the canvas cleared),
+// borders: "auto" | "none", graticule (default true), tiny: "spans"
+// (default) | "zoom" | "none"}; opts.moving is no longer read. Before 'lo'
+// is in it asks for it (vgLayer: once, memoised; the caller draws again
+// when it lands) and draws the sea disc inside the decoration, and returns
+// false. Static: the caller decides when to redraw.
 function globeDraw(canvas, view, opts) {
   opts = opts || {};
-  const ctx = canvas && canvas.getContext && canvas.getContext("2d");
-  if (!ctx) return;
-  const W = view.w || view.cx * 2, H = view.h || view.cy * 2, dw = canvas.width, dh = canvas.height, dpr = dw / W;
-  const cx = view.cx, cy = view.cy, R = view.r, TAU = Math.PI * 2;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, dw, dh);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  let g = ctx.createRadialGradient(cx, cy, R * 0.9, cx, cy, R * 1.2);   // atmosphere halo
-  g.addColorStop(0, "rgba(120,190,255,.33)");
-  g.addColorStop(1, "rgba(120,190,255,0)");
-  ctx.fillStyle = g;
-  ctx.beginPath(); ctx.arc(cx, cy, R * 1.2, 0, TAU); ctx.fill();
-  if (!globeMask()) {
-    ctx.fillStyle = "rgb(38,122,202)";
-    ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fill();
-  } else {
-    if (!_gScratch) _gScratch = document.createElement("canvas");
-    const s = _gScratch, sc = s.getContext("2d");
-    if (s.width !== dw || s.height !== dh) { s.width = dw; s.height = dh; _gImg = null; }
-    if (!_gImg) _gImg = sc.createImageData(dw, dh);
-    globeRaster(view, dw, dh, opts, _gImg.data);
-    sc.putImageData(_gImg, 0, 0);
-    ctx.drawImage(s, 0, 0, W, H);
-  }
-  ctx.save();
-  ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.clip();
-  // graticule (30 degrees), the near side only
-  ctx.strokeStyle = "rgba(255,255,255,.14)";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  const line = (pts) => {
-    let pen = false;
-    for (const p of pts) {
-      const q = globeProject(p[0], p[1], view);
-      if (!q[2]) { pen = false; continue; }
-      pen ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]);
-      pen = true;
-    }
-  };
-  for (let lo = -180; lo < 180; lo += 30) { const pts = []; for (let la = -85; la <= 85; la += 5) pts.push([lo, la]); line(pts); }
-  for (let la = -60; la <= 60; la += 30) { const pts = []; for (let lo = -180; lo <= 180; lo += 5) pts.push([lo, la]); line(pts); }
-  ctx.stroke();
-  g = ctx.createRadialGradient(cx, cy, R * 0.55, cx, cy, R);            // limb darkening
-  g.addColorStop(0, "rgba(2,16,38,0)");
-  g.addColorStop(0.8, "rgba(2,16,38,.06)");
-  g.addColorStop(1, "rgba(2,16,38,.5)");
-  ctx.fillStyle = g;
-  ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fill();
-  ctx.restore();
-  if (opts.gloss !== false) {                                           // gloss + rim light
-    ctx.beginPath();
-    ctx.ellipse(cx - R * 0.38, cy - R * 0.48, R * 0.42, R * 0.2, -0.5, 0, TAU);
-    ctx.fillStyle = "rgba(255,255,255,.15)";
-    ctx.fill();
-  }
-  ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU);
-  ctx.strokeStyle = "rgba(195,228,255,.7)";
-  ctx.lineWidth = Math.min(opts.rimMax || Infinity, Math.max(1, R / 26));
-  ctx.stroke();
-  const ring = (x, y, rad) => {
-    ctx.beginPath(); ctx.arc(x, y, rad, 0, TAU);
-    ctx.lineWidth = 3.4; ctx.strokeStyle = "rgba(6,26,52,.4)"; ctx.stroke();
-    ctx.lineWidth = 1.8; ctx.strokeStyle = "#fff"; ctx.stroke();
-  };
-  // a highlighted place too small to see at world scale (the flat maps' rule):
-  // a ring round it, a quarter of the radius on the 72px badge (7.5px) but
-  // never over 9px: on the Trip globe's 120-190px radius it drew an 80px
-  // white circle over Monaco's neighbours and the route.
-  if (globeMask()) {
-    const spans = placeSpans(), C = countryCentroids();
-    for (const iso0 of opts.highlight || []) {
-      const iso = GUIDE_PARENT[iso0] || iso0, c = C[iso];
-      if (iso === "-99" || !c || (spans[iso] != null && spans[iso] >= 1.5)) continue;
-      const q = globeProject(c[0], c[1], view);
-      if (!q[2]) continue;
-      ring(q[0], q[1], Math.min(9, Math.max(5, R * 0.26)));
-      ctx.beginPath(); ctx.arc(q[0], q[1], 1.8, 0, TAU); ctx.fillStyle = "rgb(10,125,40)"; ctx.fill();
-    }
-    // a coloured place too small to see: a dot in its colour, no ring
-    // (a Wander List of Caribbean islands would be a field of 9px circles)
-    const cols = globeColorsOf(opts);
-    if (cols.size) {
-      const hlP = new Set([...(opts.highlight || [])].map((i) => GUIDE_PARENT[i] || i)), rad = Math.min(4, Math.max(2.5, R * 0.04));
-      for (const [iso, c] of cols) {
-        const p = C[iso];
-        if (hlP.has(iso) || !p || (spans[iso] != null && spans[iso] >= 1.5)) continue;
-        const q = globeProject(p[0], p[1], view);
-        if (!q[2]) continue;
-        ctx.beginPath(); ctx.arc(q[0], q[1], rad, 0, TAU);
-        ctx.fillStyle = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")"; ctx.fill();
-        ctx.lineWidth = 1.2; ctx.strokeStyle = "#fff"; ctx.stroke();
-      }
-    }
-  }
-  // route arcs: great circles, the near side only, dashed when estimated
-  for (const a of opts.arcs || []) {
-    const ang = distKm(a.a, a.b) / 111.2;
-    const pts = gcPoints(a.a, a.b, Math.max(8, Math.ceil(ang / 2)));
-    ctx.save();
-    ctx.lineCap = "round"; ctx.lineJoin = "round";
-    ctx.setLineDash(a.dashed ? [3, 4] : []);
-    ctx.beginPath(); line(pts);
-    ctx.lineWidth = 3.6; ctx.strokeStyle = "rgba(6,26,52,.35)"; ctx.stroke();
-    ctx.lineWidth = 1.8; ctx.strokeStyle = "#fff"; ctx.stroke();
-    ctx.restore();
-  }
-  const label = (x, y, t) => {
-    ctx.font = "800 10px system-ui, sans-serif";
-    ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillStyle = "#fff";
-    ctx.fillText(String(t), x, y + 0.5);
-  };
-  if (opts.home) {
-    const q = globeProject(opts.home[0], opts.home[1], view);
-    if (q[2]) {
-      ctx.beginPath(); ctx.arc(q[0], q[1], 4.5, 0, TAU);
-      ctx.fillStyle = "#fff"; ctx.fill();
-      ctx.lineWidth = 2; ctx.strokeStyle = "rgba(6,26,52,.75)"; ctx.stroke();
-    }
-  }
-  for (const dt of opts.dots || []) {
-    const ll = Array.isArray(dt) ? dt : dt.ll, t = Array.isArray(dt) ? null : dt.label;
-    if (!ll) continue;
-    const q = globeProject(ll[0], ll[1], view);
-    if (!q[2]) continue;
-    ctx.beginPath(); ctx.arc(q[0], q[1], t != null ? 7 : 4, 0, TAU);
-    ctx.fillStyle = "rgb(10,125,40)"; ctx.fill();
-    ctx.lineWidth = 1.5; ctx.strokeStyle = "#fff"; ctx.stroke();
-    if (t != null) label(q[0], q[1], t);
-  }
+  const lo = vgLayerNow("lo");
+  if (lo) return vgGlobe(canvas, view, vgLayerNow(opts.level || "lo") || lo, opts);
+  vgLayer("lo").catch(() => {});
+  const x = canvas && canvas.getContext && canvas.getContext("2d");
+  if (!x) return false;
+  const s = opts.scale || canvas.width / (view.w || view.cx * 2);
+  const d = vgDecor(view, { scale: s, gloss: opts.gloss, rimMax: opts.rimMax, slot: opts.slot || "gd", ring: true });
+  const put = (c, rc) => { if (c && rc) x.drawImage(c, rc.x, rc.y, rc.w, rc.h); };
+  x.save();
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  if (!opts.scale) x.clearRect(0, 0, canvas.width, canvas.height);
+  x.setTransform(s, 0, 0, s, 0, 0);
+  put(d.back, d.rect.back);
+  x.fillStyle = VG_OCEAN;
+  x.beginPath(); x.arc(view.cx, view.cy, view.r, 0, Math.PI * 2); x.fill();
+  put(d.front, d.rect.front);
+  x.restore();
+  return false;
 }
 // A still globe of a place, size x size CSS px (72 if not said: the
 // postcard's phone badge), drawn once per place, screen density (DPR capped
-// at 2) and size, and kept (the 24 most recent): the postcard copies it in.
-// Null until world.geojson is in.
+// at 2) and size, and kept (the 24 most recent): the postcard and Where to
+// stay's corner copy it in. Vector (B1-3), no borders. Null until 'lo' is
+// in, which it asks for (the caller draws again when it lands).
 const _gBadges = new Map();
 function globeBadge(iso, size) {
-  if (!globeMask()) return null;
+  if (!vgLayerNow("lo")) { vgLayer("lo").catch(() => {}); return null; }
   size = Math.round(size) || 72;
   const dpr = Math.min(window.devicePixelRatio || 1, 2), key = iso + "|" + dpr + "|" + size;
   let cv = _gBadges.get(key);
   if (cv) { _gBadges.delete(key); _gBadges.set(key, cv); return cv; }
   cv = document.createElement("canvas");
   cv.width = cv.height = Math.round(size * dpr);
-  globeDraw(cv, globeViewFor(iso, size), { highlight: new Set([iso]) });
+  globeDraw(cv, globeViewFor(iso, size), { highlight: new Set([iso]), borders: "none" });
   _gBadges.set(key, cv);
   if (_gBadges.size > 24) _gBadges.delete(_gBadges.keys().next().value);
   return cv;
@@ -10303,9 +10205,9 @@ const TG_DRAWIN_MS = 1400;
 // [lon, lat]; route: {legs: [{a, b, dashed}], stops: [{ll, label}]} once the
 // legs are in; base: the globe without the route (cached by baseKey); t: the
 // draw-in, 0..1; drawn: done (once a page); frames: draw-in frames and
-// marks: the markers as last placed (tests).
+// marks: the markers as last placed (tests); lo: the wait for 'lo' (B1-3).
 const _tg = { el: null, ro: null, io: null, vis: false, ctr: null, fitSig: "", hl: [], home: null, route: null,
-              base: null, baseKey: "", t: 0, drawn: false, raf: 0, drag: null, dragRaf: 0, frames: 0, marks: [] };
+              base: null, baseKey: "", t: 0, drawn: false, raf: 0, drag: null, dragRaf: 0, frames: 0, marks: [], lo: null };
 const tgWrap = (lon) => (((lon % 360) + 540) % 360) - 180;
 const tgVec = (p) => { const l = p[0] * G_RAD, f = p[1] * G_RAD; return [Math.cos(f) * Math.cos(l), Math.cos(f) * Math.sin(l), Math.sin(f)]; };
 // The view's centre: the 3-degree grid point whose farthest place is the
@@ -10440,7 +10342,11 @@ function tgDrawIn() {
   _tg.raf = requestAnimationFrame(step);
 }
 // One frame: the globe (redrawn only when its view, size or countries
-// change; at 1x while dragged), then the route over it.
+// change; at 1x while dragged), then the route over it. The globe is vector
+// from 'lo' (B1-3): asked for by the first paint with a size (a box bound
+// while its tab is hidden asks for nothing), the sea disc until it lands,
+// then painted again; data-drawn "disc" until then, "route" (the globe and
+// its route) or "globe" after.
 function tgPaint(fast) {
   const el = _tg.el, cv = el && el.isConnected && el.querySelector("canvas");
   if (!cv) return;
@@ -10448,14 +10354,15 @@ function tgPaint(fast) {
   if (!w || !h) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2), dw = Math.round(w * dpr), dh = Math.round(h * dpr);
   if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; }
-  const view = tgView(w, h), bd = fast ? 1 : dpr;
-  const key = [w, h, bd, view.lon, view.lat, view.r, _tg.hl.join(","), globeMask() ? 1 : 0].join("|");
+  const view = tgView(w, h), bd = fast ? 1 : dpr, lo = !!vgLayerNow("lo");
+  const key = [w, h, bd, view.lon, view.lat, view.r, _tg.hl.join(","), lo ? 1 : 0].join("|");
   if (_tg.baseKey !== key || !_tg.base) {
     const b = _tg.base || (_tg.base = document.createElement("canvas"));
     b.width = Math.round(w * bd); b.height = Math.round(h * bd);
     globeDraw(b, view, fast ? { highlight: new Set(_tg.hl), moving: true } : { highlight: new Set(_tg.hl) });
     _tg.baseKey = key;
   }
+  if (!lo && !_tg.lo) _tg.lo = vgLayer("lo").then(() => { _tg.lo = null; tgPaint(!!_tg.drag); }, () => { _tg.lo = null; });
   const x = cv.getContext("2d");
   if (!x) return;
   x.setTransform(1, 0, 0, 1, 0, 0);
@@ -10463,7 +10370,7 @@ function tgPaint(fast) {
   x.drawImage(_tg.base, 0, 0, dw, dh);
   x.setTransform(dpr, 0, 0, dpr, 0, 0);
   tgOverlay(x, view, _tg.drawn ? 1 : _tg.t);
-  const was = _tg.route ? "route" : globeMask() ? "globe" : "disc";
+  const was = !lo ? "disc" : _tg.route ? "route" : "globe";
   if (el.getAttribute("data-drawn") !== was) el.setAttribute("data-drawn", was);
 }
 function tgOverlay(x, view, prog) {
@@ -12824,9 +12731,9 @@ new MutationObserver(pcXlateCheck).observe(document.documentElement, { attribute
 // a redraw of the card costs nothing. At the size styles.css shows it
 // (.pcglobe: 104px beside the words from 960px, a 72px badge on the photo
 // below); a screen that crosses 960px with a card open redraws it at the
-// other size (the listener below). Before world.geojson is in (Top Picks
-// waits for it, so rarely) it appears when it lands; the canvas holds its
-// place either way.
+// other size (the listener below). Vector since B1-3: before 'lo' is in
+// (d3 and vg.js, asked for when the first postcard opens, never before) it
+// appears when it lands; the canvas holds its place either way.
 const PC_BADGE_MQ = window.matchMedia ? window.matchMedia("(min-width: 960px)") : null;
 const pcBadgePx = () => (PC_BADGE_MQ && PC_BADGE_MQ.matches ? 104 : 72);
 function pcBadge(root, iso) {
@@ -12834,7 +12741,7 @@ function pcBadge(root, iso) {
   if (!c || c.getAttribute("data-drawn") === iso + "|" + px) return;
   const b = globeBadge(iso, px);
   if (!b) {
-    ensureWorld().then(() => { if (c.isConnected && globeMask()) pcBadge(root, iso); }).catch(() => {});
+    vgLayer("lo").then(() => { if (c.isConnected) pcBadge(root, iso); }).catch(() => {});
     return;
   }
   if (c.width !== b.width || c.height !== b.height) { c.width = b.width; c.height = b.height; }

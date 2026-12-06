@@ -720,5 +720,34 @@ results.append(ok("display: flex" in rule(".tbrow:not(.tbhdr):not(.tbins) > .tbn
 new_classes = set(_re.findall(r"\.(trip[a-z]+|tb[a-z]+|ts[a-z]+)", CSS))
 results.append(ok(not [c for c in new_classes if _re.match(r"(ad|adv|sponsor|banner|promo)", c)], "no class name an ad blocker hides"))
 
+# B1-3 Task 15: the route's globe draws vector, from 'lo' (d3 and vg.js, asked for by its first paint with a size: a
+# Trip box bound while its tab is hidden asks for nothing). trip_lo_wait (a run of its own, 'lo' not built yet): a box
+# bound and painted before 'lo' is in shows the sea disc (data-drawn "disc"); when 'lo' lands it paints again, the
+# globe ("globe": "route" means the globe with its route, only once 'lo' is in).
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from vgtest import jsc_json  # noqa: E402
+TRIP_LO = r"""
+document.readyState = "complete"; worldGeo = JSON.parse(read(WORLD)); vgRecOn(); window.devicePixelRatio = 2; drainMicrotasks();
+let __tg = null;
+const tgEl = () => __tg;
+function tgBox(w, h) { const cv = vgRecCanvas(10, 10), attrs = {};
+  return { cv, clientWidth: w, clientHeight: h, isConnected: true, querySelector: (q) => (q === "canvas" ? cv : null), addEventListener() {},
+    setAttribute: (k, v) => { attrs[k] = String(v); }, getAttribute: (k) => (k in attrs ? attrs[k] : null), classList: { add() {}, remove() {} } }; }
+// a Trip box bound (tgBind) and painted at 280x280 for a trip with no route yet
+function tgBindSync(o) { __tg = tgBox(280, 280); tgBind(__tg); _tg.ctr = { lon: 100, lat: 15, z: 1 }; _tg.hl = ["TH", "VN"]; _tg.route = o.route; _tg.drawn = false; tgPaint(false); }
+T("trip_lo_wait", () => { tgBindSync({ route: null }); const a = tgEl().getAttribute("data-drawn"); drainMicrotasks(); return [a, tgEl().getAttribute("data-drawn")]; });
+T("trip_lo_globe", () => vgDrawn(tgEl().cv.ops).map((b) => vgPaths(b.ops).filter((p) => /^fill\(path\[/.test(p.op) && (vgStateAt(b.ops, p.i) || {}).fillStyle === "rgb(10,125,40)").flatMap((p) => p.ids).sort().join(",")));
+T("trip_hidden", () => { _vgLayerP.clear(); _vgLayerOk.clear(); vgFetched.length = 0; const n0 = vgScripts.length; _tg.el = null;
+  __tg = tgBox(0, 0); tgBind(__tg); _tg.route = null; tgPaint(false); drainMicrotasks(); return [_vgLayerP.size, vgScripts.length - n0, tgEl().getAttribute("data-drawn")]; });
+T("trip_errors", () => vgErrors.slice());
+"""
+tl = jsc_json(TRIP_LO, {"WORLD": P("public", "world.geojson")}, timeout=120)
+results.append(ok(tl.get("trip_lo_wait") == ["disc", "globe"] and tl.get("trip_errors") == [],
+                  "trip_lo_wait: painted before 'lo' is in, the sea disc (disc); when it lands, painted again (globe) (%s)"
+                  % (tl.get("trip_lo_wait") or tl.get("error"))))
+results.append(ok(tl.get("trip_lo_globe") == ["TH,VN"], "  ... the globe it paints then is vector: the trip's countries one green fill (%s)" % tl.get("trip_lo_globe")))
+results.append(ok(tl.get("trip_hidden") == [0, 0, None],
+                  "a Trip box bound with no size (its tab hidden) asks for no map layer and no script, and paints nothing (%s)" % tl.get("trip_hidden")))
+
 print("\n%d/%d passed" % (sum(1 for x in results if x), len(results)))
 sys.exit(0 if all(results) else 1)

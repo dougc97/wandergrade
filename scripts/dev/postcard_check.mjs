@@ -4,7 +4,7 @@
 //   PC_BASE   the local server (never production)
 //   PC_CASE   rows | keys | gems | served | filters | ratesdown | ratesslow | advdown | visa | photo | maps | maps2 | layout
 //             | cut | shots | net | cls | globe | still | gap | monthsw | lategeo | trip | tripw | band | frompick | owed
-//             | geohidden | xlate | wrapfix | visalab
+//             | geohidden | xlate | wrapfix | visalab | no_prefetch
 //             (PC_DROP=1 with visa: the late table has no entry for the country;
 //             PC_BASELINE=1 with globe: a base tree without the badge, only the open's layout shift)
 //   PC_DPR    the screen's density (default 1; a phone 2)
@@ -818,6 +818,22 @@ export default async (ctx) => {
     return finish();
   }
 
+  if (CASE === 'no_prefetch') {
+    // B1-3 Task 15: the badge is vector, drawn from 'lo': d3 (/vendor/d3geo.js) and /vg.js are asked for when the first
+    // postcard opens, never by a cold landing (no trip, no Wander List globe: nothing else on Top Picks draws a globe);
+    // then the badge draws. Resource timing: every /vendor/, /geo/ and /vg.js request of this page view.
+    const reqs = `performance.getEntriesByType('resource').map((e) => new URL(e.name).pathname).filter((p) => /^\\/(vendor|geo)\\/|^\\/vg\\.js$/.test(p))`;
+    await sleep(2500);   // past the load event and the page's own idle work
+    const before = await evaluate(reqs), load = await evaluate(`(() => { const n = performance.getEntriesByType('navigation')[0]; return n ? Math.round(n.loadEventEnd) : null; })()`);
+    ok(Array.isArray(before) && before.length === 0 && load > 0, `${tag}: a cold landing asks for no /vendor/, /geo/ or /vg.js, 2.5 s after it is ready (load ${load} ms) (${JSON.stringify(before)})`);
+    const a = list[0], PX = W >= 960 ? 104 : 72;
+    await click(`#topCards tr[data-iso="${a}"] td.rank`);
+    const d = await waitFor(`(() => { const c = document.querySelector('tr.pcrow canvas.pcglobe'); return c && c.getAttribute('data-drawn'); })()`, 10000);
+    const after = await evaluate(reqs);
+    ok(d === a + '|' + PX && after.filter((x) => x === '/vendor/d3geo.js').length === 1 && after.filter((x) => x === '/vg.js').length === 1,
+       `${tag}: the first postcard (${a}) asks for /vendor/d3geo.js and /vg.js, once each, and draws its badge (${d}; ${JSON.stringify(after)})`);
+    return finish();
+  }
   if (CASE === 'globe') {
     // The globe badge (round 16; round 18 moved it, round 24 to right after the words): drawn (opaque
     // pixels, some the highlight green); from 960px a 104x104 box 24-32px after the words (the spare room

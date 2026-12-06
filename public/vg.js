@@ -652,6 +652,79 @@ function vgComposite(canvas, view, layer, opts) {
   return !!layer;
 }
 
+// ---- the small globes (B1-3, Task 15): app.js globeDraw once 'lo' is in ------
+// The postcard's badge (globeBadge), the Trip route's globe and the share
+// images: vgComposite (slot opts.slot, default "gd") with globeDraw's opts:
+// the colours as the layer has them (vgColorsFor: a guide-only place as its
+// parent, -99 never), borders ("auto": vgPaintMap's, from r 60), the
+// graticule (default on), tiny ("spans", default: round 16's ring and dots),
+// over the canvas uncleared when opts.scale is given; the shared light at
+// least wlgShadePx of the canvas (never made smaller for it: a badge drawn
+// first builds a 128 px one, not the 512; G5). Then, in a pass of their
+// own over the decoration and the tiny places, round 16's route marks:
+// arcs (great circles a -> b, the near side only, dashed [3, 4] when
+// estimated: 3.6 CSS px rgba(6,26,52,.35) under 1.8 px white, round caps),
+// home (a white dot r 4.5 in a 2 px rgba(6,26,52,.75) edge) and dots (stop
+// markers: r 7 with a label, else 4, the site green in a 1.5 px white edge,
+// the label 800 10px white, centred). true.
+function vgGlobe(canvas, view, layer, opts) {
+  opts = opts || {};
+  const W = view.w || view.cx * 2, H = view.h || view.cy * 2, s = opts.scale || canvas.width / W;
+  const sh = _vgShadeCv, want = wlgShadePx(W, H, s);
+  if (!sh || sh.width < want) vgShade(want);
+  const o = Object.assign({}, opts, { colors: opts.colors && vgColorsFor(layer, opts.colors), slot: opts.slot || "gd", scale: s,
+                                      clear: !opts.scale, tiny: opts.tiny || "spans" });
+  if (!vgComposite(canvas, view, layer, o)) return false;
+  const arcs = opts.arcs || [], dots = opts.dots || [];
+  if (!arcs.length && !opts.home && !dots.length) return true;
+  const x = canvas.getContext("2d"), TAU = Math.PI * 2;
+  const line = (pts) => {
+    let pen = false;
+    for (const p of pts) {
+      const q = globeProject(p[0], p[1], view);
+      if (!q[2]) { pen = false; continue; }
+      if (pen) x.lineTo(q[0], q[1]); else x.moveTo(q[0], q[1]);
+      pen = true;
+    }
+  };
+  x.save();
+  x.setTransform(s, 0, 0, s, 0, 0);
+  for (const a of arcs) {
+    const pts = gcPoints(a.a, a.b, Math.max(8, Math.ceil(distKm(a.a, a.b) / 111.2 / 2)));
+    x.save();
+    x.lineCap = "round"; x.lineJoin = "round";
+    x.setLineDash(a.dashed ? [3, 4] : []);
+    x.beginPath(); line(pts);
+    x.lineWidth = 3.6; x.strokeStyle = "rgba(6,26,52,.35)"; x.stroke();
+    x.lineWidth = 1.8; x.strokeStyle = "#fff"; x.stroke();
+    x.restore();
+  }
+  if (opts.home) {
+    const q = globeProject(opts.home[0], opts.home[1], view);
+    if (q[2]) {
+      x.beginPath(); x.arc(q[0], q[1], 4.5, 0, TAU);
+      x.fillStyle = "#fff"; x.fill();
+      x.lineWidth = 2; x.strokeStyle = "rgba(6,26,52,.75)"; x.stroke();
+    }
+  }
+  for (const dt of dots) {
+    const ll = Array.isArray(dt) ? dt : dt.ll, t = Array.isArray(dt) ? null : dt.label;
+    if (!ll) continue;
+    const q = globeProject(ll[0], ll[1], view);
+    if (!q[2]) continue;
+    x.beginPath(); x.arc(q[0], q[1], t != null ? 7 : 4, 0, TAU);
+    x.fillStyle = VG_HLC; x.fill();
+    x.lineWidth = 1.5; x.strokeStyle = "#fff"; x.stroke();
+    if (t != null) {
+      x.font = "800 10px system-ui, sans-serif";
+      x.textAlign = "center"; x.textBaseline = "middle"; x.fillStyle = "#fff";
+      x.fillText(String(t), q[0], q[1] + 0.5);
+    }
+  }
+  x.restore();
+  return true;
+}
+
 // ---- Where to stay (B1-2): the view that fits the country --------------------
 // The rule (spec 8.3; scripts/build_geo.py fit_view is the same code, line for
 // line, and test_stay_globe holds the two to 1e-4 degree for every guide at

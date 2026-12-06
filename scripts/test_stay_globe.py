@@ -449,7 +449,7 @@ T("prebuilt", () => { fresh(); _sg.iso = ""; _gBadges.clear(); _vgShadeCv = null
   const s1 = vgShadeBuilds, b1 = _gBadges.size; vgReleaseFetch("/geo/g/EG"); drainMicrotasks(); vgFrames(2); vgRunTimers(200);
   return { sync, mid, paint: { shade: vgShadeBuilds - s1, badge: _gBadges.size - b1, drawn: HOST.box.dataset.drawn || null } }; });
 // before 'lo' (world.geojson) is in, globeBadge is null: no corner globe; 'lo' landing redraws the overlay alone with it
-T("locator_after_lo", () => { const w0 = worldGeo; worldGeo = null; _worldReq = null; _gMask = null; _gBadges.clear(); fresh(); _vgLayerP.delete("lo"); _vgLayerOk.delete("lo");
+T("locator_world_late", () => { const w0 = worldGeo; worldGeo = null; _worldReq = null; _gBadges.clear(); fresh(); _vgLayerP.delete("lo"); _vgLayerOk.delete("lo");
   vgServeFiles({ "/world.geojson": WORLD }); vgHoldFetch("/world.geojson");
   mountSync("PT", 480, 300); const before = { loc: _sg.loc, img: _sg.ov.ops.filter((o) => /^drawImage\(/.test(o)).length, drawn: HOST.box.dataset.drawn };
   const b0 = _sg.base.ops; vgReleaseFetch("/world.geojson"); drainMicrotasks(); vgFrames(2);
@@ -555,7 +555,7 @@ ok(pb.get("sync") == {"shade": 0, "badge": 0} and pb.get("mid", {}).get("shade")
    and pb.get("paint") == {"shade": 0, "badge": 0, "drawn": "globe"},
    "prebuilt: the light (at the box's wlgShadePx) and the corner globe (EG, 76 px at 2x) built in the mount's own timer"
    " tasks while the guide file is held, none in the mount's task; the first draw builds neither (%s)" % pb)
-la = r12.get("locator_after_lo") or {}
+la = r12.get("locator_world_late") or {}
 ok(la.get("before") == {"loc": None, "img": 0, "drawn": "globe"} and la.get("after") == {"loc": True, "img": 1, "baseSame": True, "world": True},
    "locator: while world.geojson is out (globeBadge null) the map and pins draw without it; 'lo' landing redraws the"
    " overlay alone with it (%s)" % la)
@@ -565,6 +565,27 @@ ok(fl.get("first") == 1 and fl.get("late") is True and fl.get("afterTap") == 2 a
    "font_late: the font not in yet: labels drawn in the fallback, document.fonts.load asked once, one overlay redraw when"
    " it lands (%s)" % fl)
 ok(r12.get("errors12") == [], "no error thrown in a timer or a frame (%s)" % r12.get("errors12"))
+
+# B1-3 Task 15: the corner globe is globeBadge's vector badge, drawn from 'lo' (built here from the world.geojson
+# already in: no request). locator_after_lo, a run of its own ('lo' not built yet; only /geo/g/ served): Egypt's block
+# mounts, its guide file and 'lo' land in whatever order, and the overlay ends with the corner globe drawn at _sg.loc:
+# a 152 px badge (76 at 2x) whose own ops fill Egypt in the site green (vector, not the raster's pixels).
+DRV12B = r"""
+document.readyState = "complete"; worldGeo = JSON.parse(read(WORLD)); vgServeFiles({"/geo/g/": GEO + "g/"}); vgRecOn();
+drainMicrotasks(); vgFetched.length = 0; window.devicePixelRatio = 2;
+const SC = JSON.parse(read(STAY));
+""" + DOM + r"""
+const badgeDrawn = (ops) => { const imgs = ops.filter((o) => /^drawImage\(/.test(o)), b = vgDrawn(ops).filter((c) => c.width === 152 && c.height === 152);
+  return imgs.length === 1 && b.length === 1 && highlightFillCodes(b[0].ops).join() === "EG"; };
+T("locator_after_lo", () => { mountSync("EG", 480, 300); drainMicrotasks(); return [!!_sg.loc, badgeDrawn(_sg.ov.ops)]; });
+T("lo_asked", () => [!!vgLayerNow("lo"), vgFetched.filter((u) => u.indexOf("/geo/g/") !== 0)]);
+T("errors12b", () => vgErrors.slice());
+"""
+r12b = jsc_json(DRV12B, SUBS12, timeout=200)
+ok(r12b.get("locator_after_lo") == [True, True] and r12b.get("lo_asked") == [True, []] and r12b.get("errors12b") == [],
+   "locator_after_lo: 'lo' not built when Egypt's block mounts: once it and the guide file are in, the overlay holds the"
+   " corner globe at _sg.loc, the vector badge (Egypt one green fill, 152 px); 'lo' built from the world already in, no"
+   " other request (%s, %s, %s)" % (r12b.get("locator_after_lo") or r12b.get("error"), r12b.get("lo_asked"), r12b.get("errors12b")))
 
 # ---- Task 13: tapping a pin chooses its place (Doug's Q2) ------------------------------------------------------
 # renderGuideStay under jsc as test_hostelworld_link runs it (its host the harness's #guideStay stub, the files in

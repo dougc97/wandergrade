@@ -6,8 +6,8 @@
 // Env:
 //   VP_BASE   the local server
 //   VP_CASE   wander (G1) | zoomtween (G1, tweens) | zoom (G2) | rest (G3) | mem (G10) | lcp (G8) | requests (G8) | hit | tap |
-//             flattap (B1-1c) | stay (G4, B1-2)
-//             (badge, share: later rounds)
+//             flattap (B1-1c) | stay (G4, B1-2) | badge (G5, B1-3)
+//             (share: a later round)
 //   VP_BOX    WxH@dpr. The Wander List box: 684x480 (a 1280x900 desktop viewport) or 360x360 (a 390x844 phone: touch, a phone
 //             UA); with VP_FS=1 it is the viewport itself (390x844@3, 1280x800@2) and ⛶ is opened first. lcp/requests: the
 //             viewport's width picks 390 (phone) or 1280.
@@ -22,6 +22,11 @@
 //   VP_GUIDE  stay: the guide's key (any: EG, JP, ID, RU, CL, GB-ENG, SG, ...; default EG). stay's VP_BOX is the stays box: up to
 //             400 wide a 390x844 phone (358x240), up to 480 a 768x1024 tablet (480x300), else a 1280x900 desktop (its right
 //             column x 300); the box's own size is reported
+//   VP_ISOS   badge: the countries drawn, in order (default JP,FR,BR,AU,MC,ZA; the first is the page's first badge). badge's
+//             VP_BOX is the badge itself: 72x72 (a 390x844 phone's) or 104x104 (beside the words from 960px: a 1280x900
+//             desktop), at the screen's dpr (globeBadge caps it at 2)
+//   VP_BADGEX badge: global functions to time inside the page's first badge as well (comma list; inclusive ms: firstX; the
+//             canvas's flush after it: firstFlush)
 //   VP_COLD   stay: 1 = the reader's real first draw on VP_N fresh pages (B1-2 review 2; on file, no gate), not the warm redraws;
 //             VP_COLDX: global functions to time inside it as well (comma list; medians, inclusive: x; x.flush: the two
 //             canvases' flush after the paint)
@@ -85,7 +90,8 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
   if (!m) { console.log('VP_BOX must be WxH@dpr'); return; }
   const bw = +m[1], bh = +m[2], dpr = +m[3];
   // the viewport: the box's own (full screen), else the one whose Wander List box is that size
-  const phone = FS ? bw <= 560 : bw <= 400;
+  const BADGE = KASE === 'badge';
+  const phone = FS ? bw <= 560 : BADGE ? bw < 100 : bw <= 400;
   const STAY = KASE === 'stay', tablet = STAY && !phone && bw <= 480;
   const vw = FS ? bw : phone ? 390 : tablet ? 768 : 1280, vh = FS ? bh : phone ? 844 : tablet ? 1024 : 900;
   if (['lcp', 'requests'].includes(KASE) && !FS && !phone && bw !== 684) console.log('(lcp/requests: viewport ' + vw + 'x' + vh + ')');
@@ -113,13 +119,13 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
   await send('Network.setCacheDisabled', { cacheDisabled: true });
 
   const onPage = KASE === 'lcp' || KASE === 'requests';
-  const globePage = !onPage || PAGE === 'wander-globe';
+  const globePage = !BADGE && (!onPage || PAGE === 'wander-globe');
   const GUIDE = process.env.VP_GUIDE || 'EG';
   // any guide: its slug from public/slugs.json
   const SLUG = Object.fromEntries(Object.entries(JSON.parse(readFileSync(new URL('../../public/slugs.json', import.meta.url), 'utf8'))).map(([s, iso]) => [iso, s]));
-  const PATH = STAY ? '/guide/' + (SLUG[GUIDE] || 'egypt')
+  const PATH = BADGE ? '/' : STAY ? '/guide/' + (SLUG[GUIDE] || 'egypt')
     : onPage ? ({ landing: '/', data: '/?tab=data', 'wander-map': '/?tab=visited', 'wander-globe': '/?tab=visited', guide: '/guide/japan' }[PAGE] || '/?tab=visited') : '/?tab=visited';
-  const seed = process.env.VP_SEED ? JSON.parse(process.env.VP_SEED)
+  const seed = process.env.VP_SEED ? JSON.parse(process.env.VP_SEED) : BADGE ? {}
     : Object.assign({ fx_visited: BEEN, fx_wishlist: WANT }, globePage ? { wg_wlview: 'globe' } : {});
   const seedJs = Object.entries(seed).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(typeof v === 'string' ? v : JSON.stringify(v))});`).join(' ');
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.clear(); ${seedJs} } catch (e) {}` });
@@ -298,6 +304,42 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
     return;
   }
 
+  if (BADGE) {
+    // G5 (B1-3 Task 15): the postcard's globe badge, vector from 'lo'. A cold Top Picks landing (no marks, no trip:
+    // nothing on the page has drawn a globe); 'lo' asked for at 1x and awaited, as the first postcard's open does (d3,
+    // vg.js, vgBuildLo: the layer, not the badge); then at VP_CPU each badge of VP_ISOS (none drawn before on this page)
+    // timed from the call to its canvas flushed (a 1 px getImageData), 60 ms apart. The first is the page's first badge:
+    // the light (a 128 px one, vgGlobe), the decoration, the layer's first projection tables (vgFastOf) and V8's first
+    // runs of the drawing code all in it. {first, rest, max}; gate first <= 20 ms (and every one).
+    await nav(pageUrl(BASE), 1500);
+    const isos = (process.env.VP_ISOS || 'JP,FR,BR,AU,MC,ZA').split(',').filter(Boolean), size = bw;
+    const pre = await evaluate(`(async function(){ for (let i = 0; i < 100 && !(document.readyState === 'complete' && typeof globeBadge === 'function'); i++) await new Promise((r) => setTimeout(r, 100));
+      if (typeof globeBadge !== 'function') return { EXC: 'no globeBadge' };
+      const asked = !!vgLayerNow('lo'), t = performance.now(); await vgLayer('lo'); const lo = performance.now() - t;
+      return { asked, lo: Math.round(lo), badges: _gBadges.size, shade: _vgShadeCv ? _vgShadeCv.width : 0, dpr: Math.min(devicePixelRatio || 1, 2) }; })()`);
+    if (!pre || pre.EXC) { console.log('setup failed ' + JSON.stringify(pre)); return; }
+    await sleep(400);
+    await send('Emulation.setCPUThrottlingRate', { rate: CPU });
+    const r = await evaluate(`(async function(){ const ms = [], x = {}, X = ${JSON.stringify((process.env.VP_BADGEX || '').split(',').filter(Boolean))};
+      let on = true, flush = 0;
+      for (const f of X) { const o = window[f]; if (typeof o !== 'function') continue;
+        window[f] = function () { if (!on) return o.apply(this, arguments); const t = performance.now(); try { return o.apply(this, arguments); } finally { x[f] = (x[f] || 0) + performance.now() - t; } }; }
+      for (const iso of ${JSON.stringify(isos)}) { await new Promise((res) => setTimeout(res, 60));
+        const t = performance.now(), c = globeBadge(iso, ${size}), tf = performance.now(); c.getContext('2d').getImageData(0, 0, 1, 1); ms.push(performance.now() - t);
+        if (on) flush = performance.now() - tf; on = false; }
+      for (const f in x) x[f] = Math.round(x[f] * 10) / 10;
+      return { ms, x, flush: Math.round(flush * 10) / 10, px: _gBadges.values().next().value.width, shade: _vgShadeCv ? _vgShadeCv.width : 0, decor: typeof vgDecorBuilds === 'number' ? vgDecorBuilds : null }; })()`);
+    await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    if (!r || r.EXC) { console.log('run failed ' + JSON.stringify(r)); return; }
+    const res = { case: 'badge', size, vw, dpr: pre.dpr, px: r.px, cpu: CPU, isos, first: r1(r.ms[0]), rest: r.ms.slice(1).map(r1), max: r1(Math.max(...r.ms)),
+      loMs1x: pre.lo, loBefore: pre.asked, badgesBefore: pre.badges, shadeBefore: pre.shade, shade: r.shade, firstFlush: r.flush, ...(Object.keys(r.x).length ? { firstX: r.x } : {}) };
+    out(res);
+    gate(r.ms.length === isos.length && !pre.asked && pre.badges === 0 && res.max <= 20,
+      `G5 badge: ${size}px at ${pre.dpr}x (${r.px} px canvas): the page's first badge ${res.first} ms, then ${res.rest.join(', ')} (max ${res.max}) at ${CPU}x (<= 20)`);
+    if (refused.size) console.log('refused: ' + [...refused].join(' '));
+    if (errs.length) console.log('(console errors: see below)');
+    return;
+  }
   // ---- the Wander List globe: load, full screen, zoom, 'mid' in ----
   await nav(pageUrl(BASE), 1500);
   let ok = false;
