@@ -185,13 +185,22 @@ function vgLoMesh(geo) {
 }
 // A TopoJSON layer ('mid', a guide's 'g:XX'): units from the object
 // "units" (id = code), the borders d3 finds between two different units,
-// lakes and rivers when the file has them.
+// lakes and rivers when the file has them. A guide layer's unit works its
+// centroid (c, d3's geoCentroid) out when first read, and keeps it: Where to
+// stay never reads it, and it was half of vgBuildTopo, 3-5 ms of a big
+// guide's first draw at 4x CPU (RU 4.6, CA 3.0, ID 2.8; B1-2 gate 1). 'mid'
+// works it out here, as before.
 function vgBuildTopo(topo, name) {
-  const d3 = window.d3g, units = new Map();
+  const d3 = window.d3g, units = new Map(), lazy = String(name).startsWith("g:");
   for (const f of d3.feature(topo, topo.objects.units).features) {
     if (!f.geometry || f.id == null) continue;
     const code = String(f.id);
-    units.set(code, vgUnit(code, f, d3.geoCentroid(f)));
+    if (!lazy) { units.set(code, vgUnit(code, f, d3.geoCentroid(f))); continue; }
+    const u = vgUnit(code, f, [0, 0]);
+    let c = null;
+    Object.defineProperty(u, "c", { configurable: true, enumerable: true,
+      get: () => c || (c = d3.geoCentroid(f)), set: (v) => { c = v; } });
+    units.set(code, u);
   }
   const o = topo.objects;
   const layer = { name, units, land: { type: "GeometryCollection", geometries: [...units.values()].map((u) => u.geo.geometry) },
@@ -625,7 +634,7 @@ function vgComposite(canvas, view, layer, opts) {
   opts = opts || {};
   const W = view.w || view.cx * 2, s = opts.scale || canvas.width / W, x = canvas.getContext("2d");
   if (!x) return false;
-  const d = vgDecor(view, { scale: s, gloss: opts.gloss, rimMax: opts.rimMax, slot: opts.slot });
+  const d = vgDecor(view, { scale: s, gloss: opts.gloss, rimMax: opts.rimMax, slot: opts.slot, ring: true });
   const put = (c, rc) => { if (c && rc) x.drawImage(c, rc.x, rc.y, rc.w, rc.h); };
   x.save();
   x.setTransform(1, 0, 0, 1, 0, 0);

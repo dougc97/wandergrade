@@ -274,6 +274,25 @@ T("decor_fade", () => { const gl = (e) => e.front.ops.map((op, i) => [op, i]).fi
 T("decor_look", () => { const a = vgDecor(W, { scale: 2, slot: "u" }), k8 = vgDecor({ ...W, r: 1651.2 }, { scale: 2, slot: "v" });
   return { gloss: hasGloss(a.front.ops), rim: rimWidth(a.front.ops), rect: a.rect, back: a.back.ops.filter((op) => op.startsWith("grad.") || op.startsWith("createRadial")),
            k8back: k8.back, k8front: [k8.front.width, k8.front.height], k8rect: k8.rect.front }; });
+// B1-2 gate 1: opts.ring (vgComposite's, Where to stay): the limb filled only outside 0.55 r less 1 CSS px (a moveTo, then
+// the hole's arc anticlockwise), the rim and the canvas as without it, "|ring" in the key; with no gloss, a box wholly
+// inside that has no front (Egypt's 480x300 view: r 1561.5); a glossy one keeps it; without ring, as before
+T("decor_ring", () => { const RUv = { lon: 92, lat: 66, r: 384, cx: 240, cy: 150, w: 480, h: 300 }, EGv = { lon: 31, lat: 27, r: 1561.5, cx: 240, cy: 150, w: 480, h: 300 };
+  const o = { scale: 2, gloss: false, rimMax: 4 }, rd = (c) => c.map((v) => (typeof v === "number" ? Math.round(v * 100) / 100 : v));
+  const limb = (e) => { const p = vgPaths(e.front.ops)[0]; return p ? p.cmds.map(rd) : null; };
+  const ring = vgDecor(RUv, { ...o, slot: "r1", ring: true }), plain = vgDecor(RUv, { ...o, slot: "r2" });
+  const eg = vgDecor(EGv, { ...o, slot: "r3", ring: true }), egPlain = vgDecor(EGv, { ...o, slot: "r4" }), egGloss = vgDecor(EGv, { scale: 2, slot: "r5", ring: true });
+  return { keys: [ring.key.endsWith("|ring"), plain.key.endsWith("|ring"), ring.key.slice(0, -5) === plain.key], ring: limb(ring), plain: limb(plain),
+           rim: [rimWidth(ring.front.ops), rimWidth(plain.front.ops)], size: [ring.front.width, ring.front.height, plain.front.width, plain.front.height],
+           eg: [eg.front, eg.rect.front, _vgDecor.get("r3") === eg, !!egPlain.front, !!egGloss.front && hasGloss(egGloss.front.ops)] }; });
+// B1-2 gate 1: a guide layer's units work their centroid out when it is first read (d3's geoCentroid, the same value, once);
+// building the layer calls it for none of them. 'mid' still works it out for every unit while it builds.
+T("lazy_centroid", () => { const g0 = window.d3g.geoCentroid; let n = 0; window.d3g.geoCentroid = function () { n++; return g0.apply(this, arguments); };
+  try { const lay = vgBuildTopo(JSON.parse(read(GEO + "g/RU.json")), "g:RU"), built = n, ru = lay.units.get("RU");
+    const c1 = ru.c, after1 = n, c2 = ru.c, after2 = n, want = g0(ru.geo);
+    const mid = vgBuildTopo(JSON.parse(read(GEO + "world-50m.json")), "mid"), midN = n - after2;
+    return { units: lay.units.size, built, after1, after2, same: c1 === c2 && c1[0] === want[0] && c1[1] === want[1], keys: Object.keys(ru).join(","), midN, midUnits: mid.units.size, midC: mid.units.get("FR").c.length };
+  } finally { window.d3g.geoCentroid = g0; } });
 T("canvas_px", () => { const a = vgRecCanvas(10, 10), b = vgRecCanvas(5, 4), e = vgDecor(W, { scale: 2, slot: "p" });
   const want = 100 + 20 + e.back.width * e.back.height + e.front.width * e.front.height + 512 * 512;
   return [canvasPx({ dom: [a, e.back, e.front], slot: "p", extra: [b, a] }), want]; });
@@ -467,6 +486,17 @@ ok(dl.get("gloss") is True and dl.get("rim") == round(206.4 / 26, 2) and dl.get(
    and (dl.get("rect") or {}).get("back") == {"x": 94, "y": 0, "w": 496, "h": 480}
    and dl.get("back") == ["createRadialGradient(342,240,185.76,342,240,247.68)", "grad.addColorStop(0,rgba(120,190,255,.33))", "grad.addColorStop(1,rgba(120,190,255,0))"],
    "decor: halo R 0.9-1.2 at 1x, rim R/26, gloss on; at k 8 no back and a box-sized front (%s)" % dl)
+dr = r.get("decor_ring") or {}
+ok(dr.get("keys") == [True, False, True] and dr.get("ring") == [["arc", 240, 150, 384, 0, 6.28], ["moveTo", 450.2, 150], ["arc", 240, 150, 210.2, 0, 6.28, True]]
+   and dr.get("plain") == [["arc", 240, 150, 384, 0, 6.28]] and dr.get("rim", [0])[0] == dr.get("rim", [0, 1])[1] and dr.get("rim", [None])[0]
+   and dr.get("size") == [960, 600, 960, 600] and dr.get("eg") == [None, None, True, True, True],
+   "decor_ring: the limb only outside 0.55 r less 1 px (the hole a moveTo and an anticlockwise arc), the same rim and canvas, '|ring' "
+   "in the key; Egypt's view (inside the hole, no gloss) has no front, a glossy one keeps it, no ring as before (%s)" % dr)
+lc = r.get("lazy_centroid") or {}
+ok(lc.get("built") == 0 and lc.get("after1") == 1 and lc.get("after2") == 1 and lc.get("same") is True and lc.get("units", 0) > 50
+   and lc.get("keys") == "code,geo,caps,big,c" and lc.get("midN") == lc.get("midUnits") and lc.get("midC") == 2,
+   "lazy_centroid: building 'g:RU' calls geoCentroid for none of its units; reading a unit's c calls it once, d3's own value, "
+   "kept; the unit's keys as before; 'mid' works out every unit's while it builds (%s)" % lc)
 cp = r.get("canvas_px")
 ok(isinstance(cp, list) and cp[0] == cp[1], "canvasPx counts the DOM, the slot's decor, the shade and extras once each (%s)" % cp)
 ok(r.get("lod") == ["lo", "mid", "lo", "mid", "lo"], "lod table (%s)" % r.get("lod"))
@@ -574,8 +604,10 @@ ok(uw.get("wander") == VG_UNTOUCHED["wander"] and uw.get("lvl") == ["lo", "mid"]
 # vgRecDigest of _sg.base alone (the base map: the decoration's back, the guide layer 'g:EG' with its highlight, lakes
 # and rivers, the decoration's front; not the overlay, whose corner locator turns vector in B1-3) after Egypt's stays
 # block mounts at 480x300@2 with its first place chosen, its guide file and 'lo' in. Recorded at B1-2 Task 14.
-VG_UNTOUCHED["stay"] = "70d272dc"   # B1-2 review 2: the highlight's outline one path, joins bevelled (7866909c before;
-                                    # 0ebf336e before review 1 rebuilt EG.json)
+VG_UNTOUCHED["stay"] = "b2803252"   # B1-2 gate 1 fix: the decoration's front only where its limb shows (Egypt's 480x300
+                                    # box lies inside its clear middle: no front at all); every guide's base canvas measured
+                                    # pixel for pixel the same in Chrome at 390@3, 768@2 and 1280@2 (70d272dc before; 7866909c
+                                    # before review 2's one-path outline; 0ebf336e before review 1 rebuilt EG.json)
 # Drawn from a frozen copy of Egypt's guide file and spots (scripts/fixtures/stay_untouched_2026-12-06: EG.json as
 # built 2026-12-06, spots.json its stay-coords), so a rebuilt guide file or a moved spot leaves the digest as it is
 # and only a change to the drawing code moves it (B1-2 review 1).

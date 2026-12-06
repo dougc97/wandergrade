@@ -8075,7 +8075,7 @@ const GEO_LIB_V = "007e54e9";
 const GEO_DATA_V = "ce2100ff";
 // /vg.js (public/vg.js, B1-2 Task 9a): the first 8 hex of vg.min.js's sha256,
 // written by scripts/build_min_js.py (never by hand), so its ?v= is immutable.
-const VG_CODE_V = "7e6ffce8";
+const VG_CODE_V = "b455bacc";
 let _gMask = null;
 // The country under each pixel centre of a 1024x512 lon/lat grid: feature
 // index + 1 (0 = sea), isoAt[id] its iso (the UK's feature covers Northern
@@ -8315,8 +8315,13 @@ function vgShade(n) {
 // globe's), the rim rgba(195,228,255,.7) min(rimMax, max(1, r/26)) wide
 // (rimW). Each canvas covers only its content within the box, at rect (CSS
 // px, snapped to its own pixels). Kept one per slot (default "x"), keyed by
-// (w, h, scale, r, cx, cy, gloss, rimMax, halo): a new key replaces the
-// slot's.
+// (w, h, scale, r, cx, cy, gloss, rimMax, halo, ring): a new key replaces
+// the slot's.
+// opts.ring (vgComposite's: Where to stay, B1-2 gate 1): the limb is filled
+// only where it can show, the ring outside 0.55 r less 1 CSS px (inside
+// 0.55 r its gradient is clear, so the pixels are the same), and with no
+// gloss a box wholly inside that is no front at all. Rasterising the clear
+// middle of a box-sized limb was 6-9 ms of a first draw at 4x CPU.
 const _vgDecor = new Map();
 let vgDecorBuilds = 0;
 function vgDecor(view, opts) {
@@ -8324,7 +8329,8 @@ function vgDecor(view, opts) {
   const s = opts.scale || 1, slot = opts.slot || "x", W = view.w || view.cx * 2, H = view.h || view.cy * 2, hs = opts.halo || 1;
   const R = view.r, cx = view.cx, cy = view.cy, rimMax = opts.rimMax == null ? Infinity : +opts.rimMax;
   const ga = opts.gloss === false ? 0 : opts.glossA == null ? 1 : +Math.max(0, Math.min(1, opts.glossA)).toFixed(3), gloss = ga > 0;
-  const key = [W, H, s, R, cx, cy].map((v) => (+v).toFixed(3)).join("|") + "|" + ga + "|" + rimMax + "|" + hs;
+  const ring = !!opts.ring, hole = R * 0.55 - 1;
+  const key = [W, H, s, R, cx, cy].map((v) => (+v).toFixed(3)).join("|") + "|" + ga + "|" + rimMax + "|" + hs + (ring ? "|ring" : "");
   const hit = _vgDecor.get(slot);
   if (hit && hit.key === key) return hit;
   vgDecorBuilds++;
@@ -8352,12 +8358,19 @@ function vgDecor(view, opts) {
     x.beginPath(); x.arc(cx, cy, R * 1.2, 0, TAU); x.fill();
     back = c;
   }
+  if (ring && !gloss && far <= hole) {
+    const e = { back, front: null, key, rect: { back: rb, front: null }, rimW };
+    _vgDecor.set(slot, e);
+    return e;
+  }
   const rf = rect(R + rimW / 2 + 1, s), [front, x] = canvas(rf, s), g = x.createRadialGradient(cx, cy, R * 0.55, cx, cy, R);
   g.addColorStop(0, "rgba(2,16,38,0)");
   g.addColorStop(0.8, "rgba(2,16,38,.06)");
   g.addColorStop(1, "rgba(2,16,38,.5)");
   x.fillStyle = g;
-  x.beginPath(); x.arc(cx, cy, R, 0, TAU); x.fill();
+  x.beginPath(); x.arc(cx, cy, R, 0, TAU);
+  if (ring && hole > 0) { x.moveTo(cx + hole, cy); x.arc(cx, cy, hole, 0, TAU, true); }
+  x.fill();
   if (gloss) {
     x.beginPath();
     x.ellipse(cx - R * 0.38, cy - R * 0.48, R * 0.42, R * 0.2, -0.5, 0, TAU);

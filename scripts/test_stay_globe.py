@@ -186,8 +186,13 @@ const near = (a, b) => ["lon", "lat", "r", "cx", "cy"].every((k) => Math.abs(a[k
 
 DRV11 = PRELUDE + DOM + r"""
 window.devicePixelRatio = 2; vgLayer("lo"); drainMicrotasks();
+// (B1-2 gate 1: Egypt's 480x300 box lies inside the limb's clear middle, so its base draws no decoration front: the rim
+// and the limb are checked on a view whose box reaches the limb, Canada's shape on 'lo', through vgComposite as the base is)
 T("base_eg", () => { mountSync("EG", 480, 300); const b = _sg.base.ops, d = vgDrawn(b);
-  return { hl: highlightFillCodes(b), outline: outlineWidth(b), grat: hasGraticule(b), gloss: d.some((x) => hasGloss(x.ops)), rim: Math.max(...d.map((x) => rimWidth(x.ops))), water: [lakeFills(b) > 0, riverStrokes(b) > 0] }; });
+  const rc = vgRecCanvas(960, 600); vgComposite(rc, { lon: -95, lat: 60, r: 384, cx: 240, cy: 150, w: 480, h: 300 }, vgLayerNow("lo"), { highlight: new Set(["CA"]), hlLine: 1.5, graticule: false, gloss: false, rimMax: 4, tiny: "none", slot: "t-rim", scale: 2 });
+  const rd = vgDrawn(rc.ops); _vgDecor.delete("t-rim");
+  return { hl: highlightFillCodes(b), outline: outlineWidth(b), grat: hasGraticule(b), gloss: d.some((x) => hasGloss(x.ops)), front: d.filter((x) => rimWidth(x.ops) > 0).length,
+           rim: Math.max(...rd.map((x) => rimWidth(x.ops))), rimGloss: rd.some((x) => hasGloss(x.ops)), water: [lakeFills(b) > 0, riverStrokes(b) > 0] }; });
 T("base_facts", () => ({ layer: _sg.layer && _sg.layer.name, dom: boxCanvases().map((c) => c === _sg.base ? "base" : c === _sg.ov ? "ov" : "?"), size: boxCanvases().map((c) => [c.width, c.height, c.style.width, c.style.height]),
   drawn: HOST.box.dataset.drawn, iso: HOST.box.dataset.iso, on: boxCanvases().map((c) => c.classList.contains("on")), view: [_sg.view.w, _sg.view.h],
   same: near(_sg.view, stayFitView(_sg.layer.wg.core, SC.EG, 480, 300)), pins: _sg.pins.map((p) => [p.members, p.on]), urls: vgFetched.filter((u) => /\/geo\/g\//.test(u)),
@@ -254,10 +259,10 @@ ok("error" not in r11, "the Task 11 cases ran under jsc %s" % (r11.get("error", 
 errs = {k: v["error"] for k, v in r11.items() if isinstance(v, dict) and "error" in v}
 ok(not errs, "every Task 11 case ran %s" % (json.dumps(errs)[:1200] if errs else ""))
 be = r11.get("base_eg") or {}
-ok(be.get("hl") == ["EG"] and be.get("outline") == 1.5 and be.get("grat") is False and be.get("gloss") is False
-   and isinstance(be.get("rim"), (int, float)) and 1 <= be["rim"] <= 4 and be.get("water") == [True, True],
-   "base_eg: EG's base from its guide file: the highlight EG, its outline 1.5 CSS px, no graticule, no gloss, a rim of 1-4 px,"
-   " its lakes and rivers (%s)" % be)
+ok(be.get("hl") == ["EG"] and be.get("outline") == 1.5 and be.get("grat") is False and be.get("gloss") is False and be.get("front") == 0
+   and isinstance(be.get("rim"), (int, float)) and 1 <= be["rim"] <= 4 and be.get("rimGloss") is False and be.get("water") == [True, True],
+   "base_eg: EG's base from its guide file: the highlight EG, its outline 1.5 CSS px, no graticule, no gloss, no decoration front "
+   "(its box inside the limb's clear middle), its lakes and rivers; a box that reaches the limb gets a rim of 1-4 px, no gloss (%s)" % be)
 bf = r11.get("base_facts") or {}
 ok(bf.get("layer") == "g:EG" and bf.get("dom") == ["base", "ov"] and bf.get("size") == [[960, 600, "480px", "300px"]] * 2
    and bf.get("drawn") == "globe" and bf.get("iso") == "EG" and bf.get("on") == [True, True] and bf.get("view") == [480, 300]
