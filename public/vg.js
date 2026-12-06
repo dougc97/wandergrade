@@ -233,13 +233,15 @@ function vgColorsFor(layer, colors) {
   return out;
 }
 // Highlighted places as a layer has them: the code itself, else its
-// GUIDE_PARENT; GB on a layer with the four nations is all four. -99 and
-// X-* never.
+// GUIDE_PARENT; GB on a layer with the four nations is all four. -99
+// never; an X-* unit (land that is no site country) only as named itself,
+// by a guide's hl (B1-2, spec 8.3: Akrotiri, X-WSB, which holds Cyprus's
+// Kourion, in Cyprus's).
 function vgCodesFor(layer, codes) {
   const out = new Set();
   for (const c0 of codes || []) {
     const c = layer.units.has(c0) ? c0 : GUIDE_PARENT[c0] || c0;
-    if (c === "-99" || c.startsWith("X-")) continue;
+    if (c === "-99" || (c.startsWith("X-") && c !== c0)) continue;
     if (c === "GB" && layer.units.has("GB-ENG")) { for (const n of VG_UK) if (layer.units.has(n)) out.add(n); }
     else if (layer.units.has(c)) out.add(c);
   }
@@ -598,6 +600,36 @@ function wlgPaintMarks() {
   return true;
 }
 
+// ---- one globe into one canvas (B1-2) -----------------------------------------
+// The decoration's back (the halo: vgDecor, opts' scale, gloss, rimMax and
+// slot), the map layer (vgPaintMap with opts, shaded), the decoration's front
+// (limb, gloss, rim), then the tiny places (vgPaintTiny, opts.tiny, default
+// "none"), each at its rect, at opts.scale device px per CSS px (default the
+// canvas's width over the view's). opts.clear (default true): the canvas
+// cleared first. A null layer: the sea disc inside the decoration, false.
+// Where to stay's base (B1-2); B1-3's badge, Trip and share images.
+function vgComposite(canvas, view, layer, opts) {
+  opts = opts || {};
+  const W = view.w || view.cx * 2, s = opts.scale || canvas.width / W, x = canvas.getContext("2d");
+  if (!x) return false;
+  const d = vgDecor(view, { scale: s, gloss: opts.gloss, rimMax: opts.rimMax, slot: opts.slot });
+  const put = (c, rc) => { if (c && rc) x.drawImage(c, rc.x, rc.y, rc.w, rc.h); };
+  x.save();
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  if (opts.clear !== false) x.clearRect(0, 0, canvas.width, canvas.height);
+  x.setTransform(s, 0, 0, s, 0, 0);
+  put(d.back, d.rect.back);
+  if (!layer) { x.fillStyle = VG_OCEAN; x.beginPath(); x.arc(view.cx, view.cy, view.r, 0, Math.PI * 2); x.fill(); }
+  x.restore();
+  if (layer) vgPaintMap(x, view, layer, Object.assign({}, opts, { scale: s }));
+  x.save();
+  x.setTransform(s, 0, 0, s, 0, 0);
+  put(d.front, d.rect.front);
+  x.restore();
+  if (layer) vgPaintTiny(x, view, layer, { tiny: opts.tiny || "none", colors: opts.colors, highlight: opts.highlight, scale: s });
+  return !!layer;
+}
+
 // ---- Where to stay (B1-2): the view that fits the country --------------------
 // The rule (spec 8.3; scripts/build_geo.py fit_view is the same code, line for
 // line, and test_stay_globe holds the two to 1e-4 degree for every guide at
@@ -692,6 +724,39 @@ function stayCoreLo(iso, spots) {
   }
   const r3 = (x) => Math.round(x * 1000) / 1000;
   return [...best.keys()].sort((a, b) => a - b).map((k) => [r3(best.get(k)[1]), r3(best.get(k)[2])]);
+}
+
+// Where to stay's overlay (app.js stayGlobePaint): the spots' pins at their
+// true coordinates over the base (never snapped to land: 72 spots are
+// offshore on purpose), cleared and drawn again alone for a chip tap; at dpr
+// device px per CSS px. Unchosen: a 9 px white dot in a 1.5 px dark ring;
+// the chosen one (idx), drawn last: a 13 px green (#0a7d28) dot in a 2.5 px
+// white ring with a soft shadow. -> the pins as drawn, {x, y, members (spot
+// indexes, chip order), on (holds idx)}. (Task 12 groups near ones into
+// shared pins, labels them and adds the corner globe.) The context's state
+// is left as drawn (each pin sets what it uses).
+function stayOverlay(cv, view, spots, idx, dpr) {
+  const pins = [];
+  spots.forEach((s, i) => { const q = globeProject(s.ll[1], s.ll[0], view); if (q[2]) pins.push({ x: q[0], y: q[1], members: [i], on: i === idx }); });
+  const x = cv.getContext("2d");
+  if (!x) return pins;
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  x.clearRect(0, 0, cv.width, cv.height);
+  x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const TAU = Math.PI * 2;
+  for (const p of pins.filter((q) => !q.on).concat(pins.filter((q) => q.on))) {
+    x.beginPath(); x.arc(p.x, p.y, p.on ? 6.5 : 4.5, 0, TAU);
+    if (p.on) {
+      x.shadowColor = "rgba(6,26,52,.45)"; x.shadowBlur = 4 * dpr; x.shadowOffsetY = dpr;
+      x.fillStyle = "#0a7d28"; x.fill();
+      x.shadowColor = "rgba(0,0,0,0)"; x.shadowBlur = 0; x.shadowOffsetY = 0;
+      x.lineWidth = 2.5; x.strokeStyle = "#fff"; x.stroke();
+    } else {
+      x.fillStyle = "#fff"; x.fill();
+      x.lineWidth = 1.5; x.strokeStyle = "rgba(6,26,52,.7)"; x.stroke();
+    }
+  }
+  return pins;
 }
 
 // Everything above has run: vgReady may resolve.

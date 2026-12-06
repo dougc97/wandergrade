@@ -620,13 +620,14 @@ sgb, sgc = rule(".stayglobe"), rule(".stayglobe canvas")
 m561, m900 = media_rules("@media (min-width: 561px)", ".stayglobe"), media_rules("@media (min-width: 900px)", ".stayglobe")
 results.append(ok(all(x in sgb for x in ("height: 240px", "margin: 0 0 10px", "contain: size layout paint",
                                           "background: var(--mapbg)", "overflow: hidden", "position: relative"))
-                  and "position: absolute" in sgc and "inset: 0" in sgc
+                  and all(x in sgc for x in ("position: absolute", "left: 50%", "top: 50%", "transform: translate(-50%, -50%)"))
                   and len(m561) == 1 and all(x in m561[0][0] for x in ("width: min(100%, 480px)", "height: 300px",
                                                                       "margin-left: auto", "margin-right: auto"))
                   and len(m900) == 1 and all(x in m900[0][0] for x in ("width: auto", "margin-left: 0", "margin-right: 0"))
                   and not any(c in blk for _r, blk in m561 + m900 for c in (".guidegrid", ".staycol", ".farecol")),
                   "styles.css: the globe box 240px on a phone, 300 from 561px centred up to 480 wide, the column's width"
-                  " from 900px; contained, on the maps' ground, the canvas laid over it; its media blocks its own (%s | %s"
+                  " from 900px; contained, on the maps' ground, the canvases laid over it, centred (B1-2: sized in CSS px"
+                  " by app.js, never stretched); its media blocks its own (%s | %s"
                   " | %s | %s)" % (sgb, sgc, [r for r, _b in m561], [r for r, _b in m900])))
 
 print("\n%d/%d passed" % (sum(bool(r) for r in results), len(results)))

@@ -6,8 +6,8 @@
 // Env:
 //   VP_BASE   the local server
 //   VP_CASE   wander (G1) | zoomtween (G1, tweens) | zoom (G2) | rest (G3) | mem (G10) | lcp (G8) | requests (G8) | hit | tap |
-//             flattap (B1-1c)
-//             (stay, badge, share: later rounds)
+//             flattap (B1-1c) | stay (G4, B1-2)
+//             (badge, share: later rounds)
 //   VP_BOX    WxH@dpr. The Wander List box: 684x480 (a 1280x900 desktop viewport) or 360x360 (a 390x844 phone: touch, a phone
 //             UA); with VP_FS=1 it is the viewport itself (390x844@3, 1280x800@2) and ⛶ is opened first. lcp/requests: the
 //             viewport's width picks 390 (phone) or 1280.
@@ -19,6 +19,9 @@
 //   VP_SEED   JSON localStorage set before every load (strings stored as they are); default: 40 Been including RU, US, BR
 //             and AU, plus 3 Want (and wg_wlview=globe, except on the landing, data, wander-map and guide pages)
 //   VP_N      lcp: cold loads per server (default 5)
+//   VP_GUIDE  stay: the guide's key (EG, JP, ID, RU, CL, GB-ENG, SG, PT; default EG). stay's VP_BOX is the stays box: up to
+//             400 wide a 390x844 phone (358x240), up to 480 a 768x1024 tablet (480x300), else a 1280x900 desktop (its right
+//             column x 300); the box's own size is reported
 // Cases (each prints one JSON line, then a PASS/FAIL line against its gate):
 //   wander    G1: 30 moving frames (wlgPaint(true), both axes turned 1.2° and 0.4° a frame, one frame per animation
 //             frame) at k, each timed with a 1 px getImageData that flushes the canvas's deferred drawing; the level
@@ -45,8 +48,9 @@
 //             (and after the next frame: a zoomed-in rest frame's low canvas), over box x dpr^2: {ratio, canvases}; gate <= 3
 //   lcp       G8: LCP of VP_N cold loads of VP_PAGE here and at VP_REF: {tip, ref}; gate tip median <= ref median + 50 ms
 //   requests  G8: every /vendor/, /geo/ and /vg.js (B1-2 Task 9a) request of a cold VP_PAGE load against loadEventEnd:
-//             {reqs, loadEnd}; gate: none on the landing, data, wander-map and guide pages; on wander-globe the first starts
-//             after loadEventEnd, and /vg.js is asked for beside /vendor/d3geo.js (once each)
+//             {reqs, loadEnd}; gate: none on the landing, data and wander-map pages; on wander-globe the first starts
+//             after loadEventEnd, and /vg.js is asked for beside /vendor/d3geo.js (once each); on the guide (Japan: its
+//             stays map, B1-2 Task 11) every one starts after loadEventEnd (on a phone, none until the box is near)
 //   hit       B1-1c: wlgHit (a tap's hit test) at a 10 x 10 grid over the box, Europe in the middle, at k; the page's first
 //             call timed on its own, 300 ms after the frame: {cold, med, p90, max}; gate max <= 2 ms at VP_CPU (cold on file:
 //             it holds V8 compiling the functions on their first use, 1.4-2.2 ms at 4x)
@@ -77,7 +81,8 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
   const bw = +m[1], bh = +m[2], dpr = +m[3];
   // the viewport: the box's own (full screen), else the one whose Wander List box is that size
   const phone = FS ? bw <= 560 : bw <= 400;
-  const vw = FS ? bw : phone ? 390 : 1280, vh = FS ? bh : phone ? 844 : 900;
+  const STAY = KASE === 'stay', tablet = STAY && !phone && bw <= 480;
+  const vw = FS ? bw : phone ? 390 : tablet ? 768 : 1280, vh = FS ? bh : phone ? 844 : tablet ? 1024 : 900;
   if (['lcp', 'requests'].includes(KASE) && !FS && !phone && bw !== 684) console.log('(lcp/requests: viewport ' + vw + 'x' + vh + ')');
 
   // Only local servers answer; Wikipedia/Wikimedia from the disk cache; everything else refused.
@@ -102,7 +107,11 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
 
   const onPage = KASE === 'lcp' || KASE === 'requests';
   const globePage = !onPage || PAGE === 'wander-globe';
-  const PATH = onPage ? ({ landing: '/', data: '/?tab=data', 'wander-map': '/?tab=visited', 'wander-globe': '/?tab=visited', guide: '/guide/japan' }[PAGE] || '/?tab=visited') : '/?tab=visited';
+  const GUIDE = process.env.VP_GUIDE || 'EG';
+  const SLUG = { EG: 'egypt', JP: 'japan', ID: 'indonesia', RU: 'russia', CL: 'chile', 'GB-ENG': 'england', SG: 'singapore', PT: 'portugal',
+    GL: 'greenland', CN: 'china' };
+  const PATH = STAY ? '/guide/' + (SLUG[GUIDE] || 'egypt')
+    : onPage ? ({ landing: '/', data: '/?tab=data', 'wander-map': '/?tab=visited', 'wander-globe': '/?tab=visited', guide: '/guide/japan' }[PAGE] || '/?tab=visited') : '/?tab=visited';
   const seed = process.env.VP_SEED ? JSON.parse(process.env.VP_SEED)
     : Object.assign({ fx_visited: BEEN, fx_wishlist: WANT }, globePage ? { wg_wlview: 'globe' } : {});
   const seedJs = Object.entries(seed).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(typeof v === 'string' ? v : JSON.stringify(v))});`).join(' ');
@@ -137,8 +146,64 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
     const one = (q) => reqs.filter((x) => x.path === q).length === 1;
     if (globePage) gate(reqs.length >= 2 && reqs.every((x) => x.start >= r.loadEnd) && one('/vg.js') && one('/vendor/d3geo.js'),
       `G8 requests: ${PAGE}: ${reqs.length} globe requests (${reqs.map((x) => x.path).join(' ')}), /vg.js beside /vendor/d3geo.js, the first at ${reqs.length ? Math.min(...reqs.map((x) => x.start)) : '-'} ms, loadEventEnd ${r && r.loadEnd} ms`);
+    else if (PAGE === 'guide') gate(reqs.every((x) => x.start >= r.loadEnd) && (!phone || reqs.length === 0 || reqs.length >= 3),
+      `G8 requests: guide: ${reqs.length} map requests (${reqs.map((x) => x.path).join(' ')}), every one after loadEventEnd ${r && r.loadEnd} ms (the first at ${reqs.length ? Math.min(...reqs.map((x) => x.start)) : '-'} ms)`);
     else gate(reqs.length === 0, `G8 requests: ${PAGE}: no /vendor/, /geo/ or /vg.js request (${reqs.length})`);
     if (refused.size) console.log('refused: ' + [...refused].join(' '));
+    return;
+  }
+  if (STAY) {
+    // G4 (B1-2): Where to stay's first draw = its file's JSON.parse + vgBuildTopo + the base (vgComposite) + the
+    // overlay, through stayGlobePaint with a new layer object (nothing of the last one reused), both canvases flushed;
+    // 5 times, at VP_CPU (split: the medians of parse, vgBuildTopo and the paint). Then a chip tap's redraw = the overlay alone (stayGlobePaint, the base kept), the chosen
+    // spot stepped each time, flushed; 12 times. {first, med, max, tap: {med, max}}; gates max <= 60 and tap max <= 8.
+    // A guide with no bookings (do not travel: Russia for a US reader) has no stays box: its file and spots are timed in
+    // Egypt's box instead (host EG), the same code on the same size.
+    const drawnFrom = async (key, dntKey) => { let st = null;
+      for (let i = 0; i < 75 && !st; i++) {
+        st = await evaluate(`(function(){ try { if (${JSON.stringify(dntKey || '')} && guideNoBookings(${JSON.stringify(dntKey || '')}) === true) return 'dnt'; } catch (e) {}
+          const b = document.querySelector('#guideStay .stayglobe'); if (!b) return null;
+          if (b.dataset.drawn !== 'globe') { const r = b.getBoundingClientRect(); if (r.top > innerHeight + 700 || r.bottom < -700) scrollTo(0, Math.max(0, r.top + scrollY - 120)); }
+          return b.dataset.drawn === 'globe' && !!_sg.layer && _sg.layer.name === ${JSON.stringify('g:' + key)} ? 'drawn' : null; })()`);
+        if (!st) await sleep(200);
+      }
+      return st; };
+    await nav(pageUrl(BASE), 1500);
+    let host = GUIDE, st = await drawnFrom(GUIDE, GUIDE);
+    if (st === 'dnt') { host = 'EG'; await nav(BASE + '/guide/egypt?cb=' + Date.now(), 1500); st = await drawnFrom('EG'); }
+    if (st !== 'drawn') { console.log('the stays map never drew from ' + host + "'s file"); return; }
+    await sleep(400);
+    const prep = await evaluate(`(async function(){ window.__stTxt = await fetch('/geo/g/${GUIDE}.json?v=' + GEO_DATA_V).then((r) => r.text());
+      if (${JSON.stringify(host)} !== ${JSON.stringify(GUIDE)}) { const s = _stayCoords[${JSON.stringify(GUIDE)}]; _sg.iso = ${JSON.stringify(GUIDE)}; _sg.idx = 0;
+        _sg.spots = (Array.isArray(s) ? s : s ? [{ n: s.near, ll: s.ll }] : []).filter((x) => x && x.ll && x.n); }
+      const b = _sg.box; return { box: [b.clientWidth, b.clientHeight], dpr: Math.min(devicePixelRatio || 1, VG_DPR_MAX), kb: Math.round(window.__stTxt.length / 1024), spots: _sg.spots.length }; })()`);
+    await send('Emulation.setCPUThrottlingRate', { rate: CPU });
+    const r = await evaluate(`(async function(){ const first = [], tap = [], flush = () => { _sg.base.getContext('2d').getImageData(0, 0, 1, 1); _sg.ov.getContext('2d').getImageData(0, 0, 1, 1); };
+      const split = [];
+      for (let i = 0; i < 5; i++) {
+        await new Promise((res) => setTimeout(res, 60));
+        const t = performance.now(), j = JSON.parse(window.__stTxt), t1 = performance.now();
+        _sg.layer = vgBuildTopo(j, ${JSON.stringify('g:' + GUIDE)}); const t2 = performance.now(); _sg.baseKey = ''; _sg.viewKey = '';
+        stayGlobePaint(true); flush(); const t3 = performance.now(); first.push(t3 - t); split.push([t1 - t, t2 - t1, t3 - t2]);
+      }
+      const n = _sg.spots.length, i0 = _sg.idx;
+      for (let i = 0; i < 12; i++) {
+        await new Promise((res) => requestAnimationFrame(res));
+        const t = performance.now(); _sg.idx = (i0 + i + 1) % n; stayGlobePaint(); _sg.ov.getContext('2d').getImageData(0, 0, 1, 1); tap.push(performance.now() - t);
+      }
+      _sg.idx = i0; stayGlobePaint();
+      return { first, tap, split, base: _sg.baseKey.split('|').slice(0, 5).join('|'), pins: _sg.pins.length }; })()`);
+    await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    if (!r || r.EXC) { console.log('run failed ' + JSON.stringify(r)); return; }
+    const res = { case: 'stay', guide: GUIDE, host, vw, box: prep.box.join('x'), want: bw + 'x' + bh, dpr: prep.dpr, kb: prep.kb, spots: prep.spots, pins: r.pins, cpu: CPU,
+      first: r1(r.first[0]), med: r1(p(r.first, 0.5)), max: r1(Math.max(...r.first)), all: r.first.map(r1),
+      split: { parse: r1(p(r.split.map((x) => x[0]), 0.5)), layer: r1(p(r.split.map((x) => x[1]), 0.5)), paint: r1(p(r.split.map((x) => x[2]), 0.5)) },
+      tap: { med: r1(p(r.tap, 0.5)), p90: r1(p(r.tap, 0.9)), max: r1(Math.max(...r.tap)) }, base: r.base };
+    out(res);
+    gate(r.first.length === 5 && res.max <= 60, `G4 stay first draw: ${GUIDE}${host !== GUIDE ? ' (in ' + host + "'s box: no bookings)" : ''} ${res.box}@${res.dpr} (${res.kb} KB file): parse + layer + base + pins max ${res.max} ms (median ${res.med}) at ${CPU}x (<= 60)`);
+    gate(r.tap.length === 12 && res.tap.max <= 8, `G4 stay tap redraw: ${GUIDE} ${res.box}@${res.dpr}: the pins alone max ${res.tap.max} ms (median ${res.tap.med}) at ${CPU}x (<= 8)`);
+    if (refused.size) console.log('refused: ' + [...refused].join(' '));
+    if (errs.length) console.log('(console errors: see below)');
     return;
   }
 
