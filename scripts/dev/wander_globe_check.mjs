@@ -136,6 +136,12 @@
 //   share_image    Globe view: 📸 saves wandergrade-wander-list-story-globe.png, 4320x7680, globe pixels (sea, land,
 //                  Been, Want) in the band y 3320-5400 at each globe's centre, the flags band as full as Map view's;
 //                  Map view: wandergrade-wander-list-story.png as before, a Want-only place #fb923c.
+//                  B1-3 Task 17 (vector, straight into the card): every globe globeDraw on the card from 'mid' at 4x, tiny
+//                  "zoom"; no card pixel the globes changed lies beyond 1.2R + 2 px of a centre; Been and Want at their
+//                  centroids (their own, clear of borders, the graticule and the gloss, within 0.9 R) within CIE76 dE 10
+//                  of colour x the light (and the limb); then Been France + Want Tonga, Palau, the Marshalls, Cayman: Tonga's centroid pixel within dE 10
+//                  of WISH_GLOBE_RGB (its dot), the other three dotted too; then a one-globe Europe list: across Portugal's
+//                  west coast at 39.5N, ocean to land within 3 output px (the stretched raster was 8-10).
 //  Accessibility (Task 10; Map by default):
 //   a11y           Tab reaches the switch once, on its checked button (roving tabindex), and leaves it with the
 //                  next Tab; arrows switch views and move focus, aria-checked following; the accessibility tree
@@ -1658,13 +1664,14 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
       console.log('  heavy: ' + JSON.stringify({ n, frames: dt.length, med: med && +med.toFixed(1), p90: p90 && +p90.toFixed(1), box: g.box, lvl: g.lvl }));
       ok(n === 120 && dt.length >= 10 && p90 <= 33, `120 Been at 4x CPU: p90 drag frame ${p90 && p90.toFixed(1)} ms over ${dt.length} frames (<= 33)`);
     } else if (kase === 'share_image') {
+      const t00 = Date.now(), lap = [];
       await load();
       // the saved file, caught at the download link (no share sheet), and read back
       // (the page's CSP refuses fetch() of a blob: URL, so the PNG Blob itself is kept as it gets its URL)
-      const make = () => evaluate(`(async function(){ navigator.canShare = () => false; window.__dl = null; window.__png = null;
+      const make = async () => { const t = Date.now(); const r = await evaluate(`(async function(){ navigator.canShare = () => false; window.__dl = null; window.__png = null;
         if (!window.__c0) { window.__c0 = URL.createObjectURL; URL.createObjectURL = function (b) { if (b && b.type === 'image/png') window.__png = b; return window.__c0.call(URL, b); }; }
         HTMLAnchorElement.prototype.click = function () { if (this.download) window.__dl = { name: this.download, href: this.href }; };
-        await downloadVisitedImage('story'); return window.__dl && window.__png && window.__dl.name; })()`);
+        await downloadVisitedImage('story'); return window.__dl && window.__png && window.__dl.name; })()`); lap.push(Date.now() - t); return r; };
       // classes of pixels in [x0, x1) x [y0, y1) of the saved image: sea blue, land/Been green, Want orange, the dark card
       const read = (boxes) => evaluate(`(async function(){ const bmp = await createImageBitmap(window.__png);
         const out = { w: bmp.width, h: bmp.height, boxes: [] };
@@ -1679,8 +1686,64 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
             if (bb > r + 30 && bb > gg) k.blue++; else if (gg > r + 30 && gg > bb) k.green++; else if (r > gg + 40 && r > bb + 60) k.orange++; }
           k.mean = k.mean.map((v) => Math.round(v / k.n)); out.boxes.push(k); }
         bmp.close(); return out; })()`);
+      // B1-3 Task 17: the saved image's own pixels at points and along rows ([x0, x1) at y), output px
+      const pix = (rows) => evaluate(`(async function(){ const bmp = await createImageBitmap(window.__png), out = [];
+        for (const [x0, x1, y] of ${JSON.stringify(rows)}) { const c = document.createElement('canvas'); c.width = x1 - x0; c.height = 1; const g = c.getContext('2d');
+          g.drawImage(bmp, x0, y, x1 - x0, 1, 0, 0, x1 - x0, 1); const d = g.getImageData(0, 0, x1 - x0, 1).data, r = [];
+          for (let i = 0; i < d.length; i += 4) r.push([d[i], d[i + 1], d[i + 2]]); out.push(r); }
+        bmp.close(); return out; })()`);
+      // B1-3 Task 17: the globes' own pass, watched. wlgShareGlobes (and the globeDraw calls in it) wrapped: the layout, each
+      // globe's level, every pixel of the card the globes changed in the band y 3000-5700 (before and after them) and how far
+      // past 1.2R of the nearest centre it lies; and, on the layer drawn, the marks' sample points: each shape's centroid that
+      // is its own (vgUnitAt), 0.5 deg clear of its borders and of the 30 deg graticule, within 0.9 R and off the gloss,
+      // with its colour x the light there (vgShade's lum, quantised as its canvas is, under the limb's darkening); each mark drawn as
+      // a dot (vgTinyDots' rule: 2 big R < 4), its centre. Output px.
+      const hook = () => evaluate(`(function(){ if (window.__wsgReal) return 1; const real = window.__wsgReal = wlgShareGlobes, gd = globeDraw;
+        wlgShareGlobes = function (ctx) {
+          const c = ctx.canvas, x = c.getContext('2d'), Y0 = 3000, Y1 = 5700, S = c.width / 1080, before = x.getImageData(0, Y0, c.width, Y1 - Y0).data, lv = [];
+          globeDraw = function (cv, view, opts) { lv.push([opts && opts.level, opts && opts.scale, opts && opts.tiny, cv === c]); return gd.apply(this, arguments); };
+          let n; const t0 = performance.now(); try { n = real.apply(this, arguments); } finally { globeDraw = gd; } const ms = performance.now() - t0;
+          const after = x.getImageData(0, Y0, c.width, Y1 - Y0).data;
+          let cs = wlgShareSplit(); if (!cs.length) cs = [wlgCentre([], travelOrigin())]; const lay = wlgShareLayout(cs);
+          let changed = 0, worst = -1e9, worstAt = null;
+          for (let i = 0, W = c.width; i < after.length; i += 4) {
+            if (after[i] === before[i] && after[i + 1] === before[i + 1] && after[i + 2] === before[i + 2] && after[i + 3] === before[i + 3]) continue;
+            changed++; const p = i / 4, px = p % W + 0.5, py = Y0 + Math.floor(p / W) + 0.5;
+            let e = 1e9; for (const g of lay) e = Math.min(e, Math.hypot(px - g.cx * S, py - g.cy * S) - 1.2 * g.R * S);
+            if (e > worst) { worst = e; worstAt = [Math.round(px), Math.round(py)]; } }
+          const layer = vgLayerNow(lv[0] && lv[0][0]) || vgLayerNow('lo'), marks = vgColorsFor(layer, wlgMarks()), samples = [], dots = [], skip = {};
+          const lm = Math.hypot(-0.42, 0.55, 0.72), L = [-0.42 / lm, 0.55 / lm, 0.72 / lm], ca = Math.cos(0.5), sa = Math.sin(0.5);
+          const offGrat = (v, k) => Math.abs(v / 30 - Math.round(v / 30)) * 30 * k >= 0.5;
+          lay.forEach((g, gi) => { const view = { lon: g.lon, lat: g.lat, r: g.R, cx: g.cx, cy: g.cy, w: 1080, h: 1920 };
+            for (const [code, col] of marks) { const u = layer.units.get(code); if (!u || !u.c) continue;
+              const q = globeProject(u.c[0], u.c[1], view); if (!q[2]) { skip[code + gi] = 'far'; continue; }
+              if (2 * u.big * g.R < 4) { dots.push({ iso: code, g: gi, x: q[0] * S, y: q[1] * S, col }); continue; }
+              const cc = u.c, k0 = Math.cos(cc[1] * Math.PI / 180) || 1;
+              if (vgUnitAt(layer, cc) !== u) { skip[code + gi] = 'not its own'; continue; }
+              if ([[0.5, 0], [-0.5, 0], [0, 0.5], [0, -0.5]].some(([a, b]) => vgUnitAt(layer, [cc[0] + a / k0, cc[1] + b]) !== u)) { skip[code + gi] = 'border'; continue; }
+              if (!offGrat(cc[0], k0) || (Math.abs(cc[1]) <= 60.5 && !offGrat(cc[1], 1))) { skip[code + gi] = 'graticule'; continue; }
+              const X = (q[0] - g.cx) / g.R, Y = (g.cy - q[1]) / g.R, d = Math.hypot(X, Y); if (d > 0.9) { skip[code + gi] = 'limb'; continue; }
+              const ex = q[0] - (g.cx - 0.38 * g.R), ey = q[1] - (g.cy - 0.48 * g.R), ux = ex * ca - ey * sa, uy = ex * sa + ey * ca;
+              if ((ux / (0.42 * g.R * 1.2)) ** 2 + (uy / (0.2 * g.R * 1.2 + 3)) ** 2 <= 1) { skip[code + gi] = 'gloss'; continue; }
+              const Z = Math.sqrt(Math.max(0, 1 - d * d)), lum = Math.min(1, 0.62 + 0.42 * Math.max(0, L[0] * X + L[1] * Y + L[2] * Z)), gr = Math.round(255 * lum);
+              // the limb's darkening over it (vgDecorFront: rgba(2,16,38, a), a 0 at 0.55 R, .06 at 0.8 of the way to R, .5 at R)
+              const t = Math.max(0, (d - 0.55) / 0.45), al = t < 0.8 ? 0.06 * t / 0.8 : 0.06 + 0.44 * (t - 0.8) / 0.2, LIMB = [2, 16, 38];
+              samples.push({ iso: code, g: gi, x: q[0] * S, y: q[1] * S, col, exp: col.map((v, k) => (v * gr / 255) * (1 - al) + LIMB[k] * al), d: +d.toFixed(2) }); } });
+          window.__share = { n, ms: Math.round(ms), lv, lay, S, changed, worst: +worst.toFixed(2), worstAt, samples, dots, skip, been: G_HL, want: WISH_GLOBE_RGB };
+          return n; };
+        return 1; })()`);
+      const share = () => evaluate(`(function(){ return window.__share; })()`);
+      const marksTo = (v, w) => evaluate(`(function(){ visited = new Set(${JSON.stringify(v)}); wishlist = new Set(${JSON.stringify(w)}); setWlView('globe'); return [visited.size, wishlist.size, wlView()]; })()`);
+      // CIE76 dE between two sRGB colours (D65)
+      const lab = (c) => { const f = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+        const [r, g, b] = c.map(f), X = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047, Y = 0.2126 * r + 0.7152 * g + 0.0722 * b, Z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883;
+        const h = (t) => (t > 216 / 24389 ? Math.cbrt(t) : (24389 / 27 * t + 16) / 116);
+        return [116 * h(Y) - 16, 500 * (h(X) - h(Y)), 200 * (h(Y) - h(Z))]; };
+      const dE = (a, b) => { const p = lab(a), q = lab(b); return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); };
+      await hook();
       const lay = await evaluate(`(function(){ let cs = wlgSplit(wlgSharePoints()); if (!cs.length) cs = [wlgCentre([], travelOrigin())]; return wlgShareLayout(cs); })()`);
       const nameG = await make();
+      const sh = await share();
       const flagsBox = [240, (1352 - 46) * 4, 4080, (1352 + 150) * 4];
       const gBoxes = lay.map((g) => [Math.round((g.cx - 0.9 * g.R) * 4), 3320, Math.round((g.cx + 0.9 * g.R) * 4), 5400].map((v, i) => i % 2 ? v : Math.max(0, Math.min(4320, v))));
       const G = await read(gBoxes.concat([flagsBox]));
@@ -1689,6 +1752,18 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
       const gk = G.boxes.slice(0, lay.length);
       ok(gk.every((k) => k.blue > k.n * 0.15 && k.green > k.n * 0.03) && gk.some((k) => k.orange > 50),
          `${lay.length} globe(s) in the band y 3320-5400: sea, land and Been green, Want orange ${JSON.stringify(gk.map((k) => [k.blue, k.green, k.orange]))}`);
+      // B1-3 Task 17: drawn straight into the card, in vector, from 'mid', at 4x, tiny "zoom"
+      ok(sh && sh.n === lay.length && sh.lv.length === lay.length && sh.lv.every((v) => v[0] === 'mid' && v[1] === 4 && v[2] === 'zoom' && v[3] === true),
+         `each globe drawn by globeDraw on the card itself, from 'mid' at 4x, tiny "zoom" ${JSON.stringify(sh && sh.lv)} (${sh && sh.ms} ms)`);
+      ok(sh && sh.changed > 0 && sh.worst <= 2, `no globe pixel beyond 1.2R + 2 px of a centre: ${sh && sh.changed} card px changed, the farthest ${sh && sh.worst} px past 1.2R ${JSON.stringify(sh && sh.worstAt)}`);
+      if (sh) {
+        const P = await pix(sh.samples.map((q) => [Math.floor(q.x), Math.floor(q.x) + 1, Math.floor(q.y)]));
+        const de = sh.samples.map((q, i) => ({ iso: q.iso, kind: q.col.join() === sh.been.join() ? 'been' : 'want', d: q.d, got: P[i][0], exp: q.exp.map(Math.round), dE: +dE(P[i][0], q.exp).toFixed(1) }));
+        const been = de.filter((q) => q.kind === 'been'), want = de.filter((q) => q.kind === 'want'), worstDE = Math.max(...de.map((q) => q.dE));
+        console.log('  marks at their centroids: ' + JSON.stringify({ n: de.length, been: been.length, want: want.length, worst: worstDE, list: de.map((q) => q.iso + ':' + q.dE), skipped: sh.skip }));
+        ok(been.length >= 5 && want.length >= 1 && de.every((q) => q.dE <= 10),
+           `Been (${been.length}) and Want (${want.length}) at their centroids within CIE76 dE 10 of colour x shade (worst ${worstDE}: ${JSON.stringify(de.filter((q) => q.dE === worstDE))})`);
+      }
       if (process.env.WG_SHOT === '1') {
         const p = await evaluate(`(async function(){ const b = window.__png; const r = new FileReader();
           return await new Promise((res) => { r.onload = () => res(r.result.split(',')[1]); r.readAsDataURL(b); }); })()`);
@@ -1713,6 +1788,41 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
       ok(fM.lit > 2000 && Math.abs(fG.lit - fM.lit) <= fM.lit * 0.05, `the flags band as full in the globe image as in Map view's (${fG.lit} vs ${fM.lit} bright px)`);
       if (seedObj.fx_wishlist && seedObj.fx_wishlist.includes('KE') && !(seedObj.fx_visited || []).includes('KE'))
         ok(Math.abs(kp[0] - 251) <= 14 && Math.abs(kp[1] - 146) <= 14 && Math.abs(kp[2] - 60) <= 14, `Map view: Kenya (Want only) in #fb923c ${JSON.stringify(kp)}`);
+      // B1-3 Task 17: the archipelagos (Been France; Want Tonga, Palau, the Marshalls, Cayman: each spans 1.5 deg or more,
+      // under 4 story px drawn): Tonga's centroid pixel is the Want colour (its dot's centre)
+      await marksTo(['FR'], ['TO', 'PW', 'MH', 'KY']);
+      await make();
+      const st = await share();
+      if (st) {
+        const P = await pix(st.dots.map((q) => [Math.floor(q.x), Math.floor(q.x) + 1, Math.floor(q.y)]));
+        const dd = st.dots.map((q, i) => ({ iso: q.iso, got: P[i][0], dE: +dE(P[i][0], q.col).toFixed(1) })), to = dd.filter((q) => q.iso === 'TO');
+        console.log('  dots: ' + JSON.stringify({ globes: st.n, lv: st.lv.map((v) => v[0]), dots: dd }));
+        ok(to.length >= 1 && to.every((q) => q.dE <= 10) && ['PW', 'MH', 'KY'].every((i) => dd.some((q) => q.iso === i && q.dE <= 10)),
+           `Tonga's centroid pixel within dE 10 of WISH_GLOBE_RGB (${JSON.stringify(to)}); Palau, the Marshalls and Cayman dotted too`);
+      } else ok(false, 'the archipelago story drew no globes');
+      // B1-3 Task 17: crisp coasts. A one-globe Europe list: across Portugal's west coast at 39.5N (where 'mid' turns from
+      // sea to Portugal along the parallel), the change from ocean to land completes within 3 output px (the 10%/90% points
+      // of the way from the sea's colour 12-20 px west to the land's 12-20 px east)
+      await marksTo(['FR', 'DE', 'IT', 'ES', 'PT'], []);
+      await make();
+      const ce = await share();
+      const coast = await evaluate(`(function(){ const s = window.__share, layer = vgLayerNow(s.lv[0][0]) || vgLayerNow('mid') || vgLayerNow('lo'), g = s.lay[0];
+        const at = (lon) => { const u = vgUnitAt(layer, [lon, 39.5]); return u ? u.code : null; };
+        let lo = -10.5, hi = null; for (let x = -10.5; x <= -8; x += 0.01) { if (at(x) === 'PT') { hi = x; break; } lo = x; }
+        if (hi == null) return null; for (let i = 0; i < 30; i++) { const m = (lo + hi) / 2; if (at(m) === 'PT') hi = m; else lo = m; }
+        const q = globeProject(hi, 39.5, { lon: g.lon, lat: g.lat, r: g.R, cx: g.cx, cy: g.cy, w: 1080, h: 1920 });
+        return { n: s.n, lon: +hi.toFixed(4), x: q[0] * s.S, y: q[1] * s.S }; })()`);
+      if (coast && coast.n === 1) {
+        const x0 = Math.round(coast.x) - 20, y = Math.floor(coast.y), row = (await pix([[x0, x0 + 41, y]]))[0];
+        const avg = (a) => [0, 1, 2].map((k) => a.reduce((s, p) => s + p[k], 0) / a.length);
+        const sea = avg(row.slice(0, 9)), land = avg(row.slice(32)), v = land.map((c, k) => c - sea[k]), vv = v.reduce((s, c) => s + c * c, 0);
+        const t = row.map((p) => p.reduce((s, c, k) => s + (c - sea[k]) * v[k], 0) / vv);
+        let a10 = -1, a90 = -1; for (let i = 0; i < t.length; i++) { if (t[i] <= 0.1) a10 = i; if (t[i] >= 0.9 && a10 >= 0 && a90 < 0 && i > a10) a90 = i; }
+        const width = a90 - a10;
+        console.log('  coast: ' + JSON.stringify({ lon: coast.lon, x: +coast.x.toFixed(1), y, lv: ce && ce.lv.map((q) => q[0]), sea: sea.map(Math.round), land: land.map(Math.round), t: t.map((q) => +q.toFixed(2)) }));
+        ok(vv > 2000 && a10 >= 0 && a90 > a10 && width <= 3, `Portugal's west coast at 39.5N (${coast.lon}): ocean to land in ${width} output px (<= 3)`);
+      } else ok(false, `the Europe list's one globe and Portugal's coast ${JSON.stringify(coast)}`);
+      console.log('  share_image times: ' + JSON.stringify({ makes: lap, all: Date.now() - t00 }));
     } else if (kase === 'lazy_fail') {
       // B1-2 Task 9a: the vg code that runs only once d3 has loaded comes from /vg.js, beside /vendor/d3geo.js. It fails to
       // load: the globe takes the d3-failure path (vgReady rejects: the sea disc, no layer), and nothing else breaks.

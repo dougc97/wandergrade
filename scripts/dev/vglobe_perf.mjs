@@ -6,8 +6,7 @@
 // Env:
 //   VP_BASE   the local server
 //   VP_CASE   wander (G1) | zoomtween (G1, tweens) | zoom (G2) | rest (G3) | mem (G10) | lcp (G8) | requests (G8) | hit | tap |
-//             flattap (B1-1c) | stay (G4, B1-2) | badge (G5, B1-3)
-//             (share: a later round)
+//             flattap (B1-1c) | stay (G4, B1-2) | badge (G5, B1-3) | share (G6, B1-3)
 //   VP_BOX    WxH@dpr. The Wander List box: 684x480 (a 1280x900 desktop viewport) or 360x360 (a 390x844 phone: touch, a phone
 //             UA); with VP_FS=1 it is the viewport itself (390x844@3, 1280x800@2) and ⛶ is opened first. lcp/requests: the
 //             viewport's width picks 390 (phone) or 1280.
@@ -30,6 +29,7 @@
 //   VP_COLD   stay: 1 = the reader's real first draw on VP_N fresh pages (B1-2 review 2; on file, no gate), not the warm redraws;
 //             VP_COLDX: global functions to time inside it as well (comma list; medians, inclusive: x; x.flush: the two
 //             canvases' flush after the paint)
+//   VP_SHAREX share: global functions to time inside the page's first share as well (comma list; inclusive ms: firstX)
 // Cases (each prints one JSON line, then a PASS/FAIL line against its gate):
 //   wander    G1: 30 moving frames (wlgPaint(true), both axes turned 1.2° and 0.4° a frame, one frame per animation
 //             frame) at k, each timed with a 1 px getImageData that flushes the canvas's deferred drawing; the level
@@ -67,6 +67,12 @@
 //             showing it), sync = to the end of renderVisited: {med, p90, syncMed}; gate median <= 100 ms (VP_REFMS: and
 //             <= that + 20, the flat map's median)
 //   flattap   B1-1c: the same presses on the flat map's Germany (Map view; VP_FS: the flat map's own ⛶): the reference
+//   share     G6 (B1-3 Task 17): the Wander List's story image's globes in Globe view (the seed's 40 Been and 3 Want: two
+//             globes): wlgShareGlobes onto a 4320x7680 card (downloadVisitedImage's: scaled to story units by SHARE_SCALE,
+//             its background filled first) with 'mid' in (asked for and awaited at 1x, as 📸 does), at VP_CPU, timed from the
+//             call to the card flushed (a 1 px getImageData); toBlob not included. The page's first share (the light sized for
+//             the card, the decoration at 4x, V8's first runs of the 4x drawing), then 2 more, 400 ms apart, each on a fresh
+//             card: {first, all, max, n, lv}; gate every one <= 800 ms
 import { readFileSync } from 'fs';
 import { enableWikiCache } from './wikicache.mjs';
 
@@ -356,6 +362,37 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
   if (!setup || setup.EXC) { console.log('setup failed ' + JSON.stringify(setup)); return; }
   const flush = `_wlg.cv.getContext('2d').getImageData(0, 0, 1, 1);`;
   const head = { box: setup.box.join('x'), want: bw + 'x' + bh, k: K, fs: setup.fs, dpr: setup.dpr, mid: setup.mid };
+
+  if (KASE === 'share') {
+    const pre = await evaluate(`(async function(){ const t = performance.now(); await Promise.all([vgLayer('lo'), vgLayer('mid')]);
+      return { ms: Math.round(performance.now() - t), mid: !!vgLayerNow('mid'), shade: _vgShadeCv ? _vgShadeCv.width : 0 }; })()`);
+    if (!pre || pre.EXC || !pre.mid) { console.log('setup failed ' + JSON.stringify(pre)); return; }
+    await sleep(400);
+    await send('Emulation.setCPUThrottlingRate', { rate: CPU });
+    const r = await evaluate(`(async function(){ const ms = [], x = {}, X = ${JSON.stringify((process.env.VP_SHAREX || '').split(',').filter(Boolean))}, lv = [];
+      let on = true; const gd = globeDraw;
+      for (const f of X) { const o = window[f]; if (typeof o !== 'function') continue;
+        window[f] = function () { if (!on) return o.apply(this, arguments); const t = performance.now(); try { return o.apply(this, arguments); } finally { x[f] = (x[f] || 0) + performance.now() - t; } }; }
+      let n = 0;
+      for (let i = 0; i < 3; i++) { await new Promise((res) => setTimeout(res, 400));
+        const c = document.createElement('canvas'); c.width = 1080 * SHARE_SCALE; c.height = 1920 * SHARE_SCALE; const ctx = c.getContext('2d');
+        ctx.scale(SHARE_SCALE, SHARE_SCALE); ctx.fillStyle = '#0b1424'; ctx.fillRect(0, 0, 1080, 1920); ctx.getImageData(0, 0, 1, 1);
+        if (i === 0) globeDraw = function (cv, view, opts) { lv.push([opts && opts.level, opts && opts.scale, opts && opts.tiny]); return gd.apply(this, arguments); };
+        const t = performance.now(); n = wlgShareGlobes(ctx); ctx.getImageData(0, 0, 1, 1); ms.push(performance.now() - t);
+        globeDraw = gd; on = false; c.width = c.height = 0; }
+      for (const f in x) x[f] = Math.round(x[f] * 10) / 10;
+      return { ms, n, lv, x, shade: _vgShadeCv ? _vgShadeCv.width : 0 }; })()`);
+    await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    if (!r || r.EXC) { console.log('run failed ' + JSON.stringify(r)); return; }
+    const res = { case: 'share', ...head, cpu: CPU, n: r.n, lv: r.lv, first: r1(r.ms[0]), all: r.ms.map(r1), max: r1(Math.max(...r.ms)),
+      midMs1x: pre.ms, shadeBefore: pre.shade, shade: r.shade, ...(Object.keys(r.x).length ? { firstX: r.x } : {}) };
+    out(res);
+    gate(r.ms.length === 3 && r.n >= 1 && r.lv.length === r.n && r.lv.every((v) => v[0] === 'mid' && v[1] === 4) && res.max <= 800,
+      `G6 share: ${r.n} globe(s) from 'mid' onto the 4320x7680 card: the page's first ${res.first} ms, then ${res.all.slice(1).join(', ')} (max ${res.max}) at ${CPU}x, toBlob not included (<= 800)`);
+    if (refused.size) console.log('refused: ' + [...refused].join(' '));
+    if (errs.length) console.log('(console errors: see below)');
+    return;
+  }
 
   if (KASE === 'mem') {
     // after a moving frame (full screen keeps its moving frames' canvas, wlgMapCv)

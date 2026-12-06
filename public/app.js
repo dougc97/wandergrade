@@ -15575,40 +15575,6 @@ function wlgMarks() {
   }
   return new Map([...out].sort((a, b) => (a[1] === G_HL) - (b[1] === G_HL)));
 }
-// Marked places the globe would leave with no mark at all: an archipelago
-// spread over 1.5° or more (so globeDraw gives it no dot) whose islands
-// barely reach its 1024x512 mask (fewer than 6 cells: Tonga, Palau, Kiribati,
-// the Marshalls, Micronesia and Cayman none; Cape Verde 2). Counted once.
-let _wlgSpecks = null;
-function wlgSpecks() {
-  if (_wlgSpecks) return _wlgSpecks;
-  const m = globeMask();
-  if (!m) return null;
-  const perId = new Uint32Array(m.isoAt.length + 1), px = {}, spans = placeSpans();
-  for (let i = 0; i < m.ids.length; i++) perId[m.ids[i]]++;
-  m.isoAt.forEach((iso, id) => { if (id && iso) px[iso] = (px[iso] || 0) + perId[id]; });
-  _wlgSpecks = new Set(Object.keys(spans).filter((iso) => spans[iso] >= 1.5 && (px[iso] || 0) < 6));
-  return _wlgSpecks;
-}
-// ... a dot for each of them in its mark's colour, in globeDraw's own dot
-// style (radius 4 at most, a white 1.2px edge), over a canvas just drawn with
-// this view (CSS px; the canvas's density from its width).
-function wlgDots(canvas, view, marks) {
-  const sp = wlgSpecks(), ctx = canvas && canvas.getContext && canvas.getContext("2d");
-  if (!sp || !ctx || !marks || !marks.size) return;
-  const C = countryCentroids(), d = canvas.width / (view.w || view.cx * 2), rad = Math.min(4, Math.max(2.5, view.r * 0.04));
-  ctx.setTransform(d, 0, 0, d, 0, 0);
-  for (const [iso, c] of marks) {
-    const p = sp.has(iso) && C[iso];
-    if (!p) continue;
-    const q = globeProject(p[0], p[1], view);
-    if (!q[2]) continue;
-    ctx.beginPath(); ctx.arc(q[0], q[1], rad, 0, Math.PI * 2);
-    ctx.fillStyle = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")"; ctx.fill();
-    ctx.lineWidth = 1.2; ctx.strokeStyle = "#fff"; ctx.stroke();
-  }
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-}
 // Where the globe faces: the middle of these places (the normalised mean of
 // their centroids' unit vectors; places spread evenly round the Earth have
 // none, so then the point nearest the farthest of them, tgFit); with none,
@@ -18244,9 +18210,8 @@ function milestoneInfo(n) {
 // with globes where the flat map was: one when the marked places fit on one
 // side of the Earth, two side by side (west first) when they don't, so
 // nothing marked is hidden round the back of both. Each globe is globeDraw
-// with the marks' colours (wlgMarks), drawn at SHARE_GLOBE_SCALE device px per
-// story unit and copied onto the card after its SVG, before the flags.
-const SHARE_GLOBE_SCALE = 2;
+// with the marks' colours (wlgMarks), drawn in vector straight onto the card
+// at SHARE_SCALE after its SVG, before the flags (wlgShareGlobes).
 // The split (round 20b). A mark is a marked place's points: its centroid, and
 // for a big place the edge of its main land (wlgExtent), so Canada's,
 // Russia's or Alaska's far edges count, not just a dot in the middle. A mark's
@@ -18786,20 +18751,27 @@ function wlgShareLayout(centres) {
   const c = centres[0] || { lon: 0, lat: 20 };
   return [{ cx: 540, cy: 1080, R: 205, lon: c.lon, lat: c.lat }];
 }
-// The globes onto the story's canvas (ctx in story units); with no place to
-// centre on, one globe facing the From country. Returns how many.
+// The globes onto the story's canvas (ctx: its context, in story units at
+// SHARE_SCALE), each drawn straight into it in vector (B1-3): globeDraw on
+// the whole 1080x1920 story at SHARE_SCALE device px per unit, over the
+// card (not cleared), from 'mid' when it is in (downloadVisitedImage waits
+// for it; failed, 'lo', still crisp), a marked place drawn under 4 story px
+// a dot in its colour (tiny "zoom": Tonga, Palau, Kiribati, the Marshalls,
+// Micronesia, Cayman); their decoration in a slot of its own, let go after
+// (the card is made once). The light is the shared one, sized for the card:
+// a Wander List light it replaced (its box's, smaller: a 1x screen, a 2x
+// phone) goes back in its stack. With no place to centre on, one globe
+// facing the From country. Returns how many.
 function wlgShareGlobes(ctx) {
   let cs = wlgShareSplit();
   if (!cs.length) cs = [wlgCentre([], travelOrigin())];
-  const colors = wlgMarks(), lay = wlgShareLayout(cs);
-  for (const g of lay) {
-    const s = 2.4 * g.R, oc = document.createElement("canvas"), view = { lon: g.lon, lat: g.lat, r: g.R, cx: 1.2 * g.R, cy: 1.2 * g.R, w: s, h: s };
-    oc.width = oc.height = Math.round(s * SHARE_GLOBE_SCALE);
-    globeDraw(oc, view, { colors });
-    wlgDots(oc, view, colors);
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(oc, g.cx - 1.2 * g.R, g.cy - 1.2 * g.R, s, s);
-  }
+  const colors = wlgMarks(), lay = wlgShareLayout(cs), level = vgLayerNow("mid") ? "mid" : "lo";
+  const sh = _vgShadeCv, lit = !!sh && !!_wlg.stack && sh.parentNode === _wlg.stack;
+  for (const g of lay)
+    globeDraw(ctx.canvas, { lon: g.lon, lat: g.lat, r: g.R, cx: g.cx, cy: g.cy, w: STORY_W, h: STORY_H },
+              { colors, level, scale: SHARE_SCALE, tiny: "zoom", slot: "share" });
+  _vgDecor.delete("share");
+  if (lit && _vgShadeCv !== sh && _wlg.lastView) wlgShadeAt(_wlg.lastView);
   return lay.length;
 }
 
@@ -19312,8 +19284,11 @@ async function downloadVisitedImage(orientation) {
   try {
     await ensureWorld();
     loadVisited(); loadWishlist();
-    // Globe view shares globes (the story only), named -globe
+    // Globe view shares globes (the story only), named -globe, drawn from the
+    // map layers: 'lo', and 'mid' (the 50m world, asked for here if no zoom
+    // has; failing, the globes draw from 'lo')
     const globe = orientation === "story" && wlView() === "globe";
+    if (globe) await Promise.all([vgLayer("lo"), vgLayer("mid").catch(() => null)]);
     const { svg, W, H, flag } = buildVisitedShareSVG(orientation, SHARE_PINS, globe);
     const blobUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
     const img = new Image();

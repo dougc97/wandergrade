@@ -491,15 +491,6 @@ T("press7", () => { de.setAttribute("data-wlv", "globe"); fresh(726, 480);
   wlgDragStart = realStart; return { onGlobe, onZoom, onOther, inMap }; });
 T("marks_order", () => { visited = new Set(["FR", "JP"]); wishlist = new Set(["PE", "FR", "KE"]);
   return [...wlgMarks()].map(([k, c]) => k + (c === G_HL ? "+" : "*")); });
-T("specks", () => { const sp = wlgSpecks(); return ["TO", "PW", "KI", "MH", "FM", "KY", "CV", "FR", "MT", "SG", "GB", "JP", "BS"].map((i) => i + ":" + (sp && sp.has(i) ? 1 : 0)); });
-T("dots", () => { const arcs = []; let fill = null;
-  const ctx = { setTransform() {}, beginPath() {}, arc(x, y, r) { arcs.push([r2(x), r2(y), r2(r), null]); }, fill() { arcs[arcs.length - 1][3] = this.fillStyle; }, stroke() {} };
-  const cv = { width: 800, getContext: () => ctx }, to = countryCentroids().TO;
-  const view = { lon: to[0], lat: to[1], r: 172, cx: 200, cy: 200, w: 400, h: 400 };
-  wlgDots(cv, view, new Map([["TO", WISH_GLOBE_RGB], ["FR", G_HL], ["PW", G_HL], ["MT", G_HL]]));
-  const away = []; ctx.arc = (x, y, r) => away.push(1);
-  wlgDots(cv, { lon: to[0] + 180, lat: -to[1], r: 172, cx: 200, cy: 200, w: 400, h: 400 }, new Map([["TO", WISH_GLOBE_RGB]]));
-  return { arcs, away: away.length }; });
 T("attach_order", () => { const h = document.createElement("div"), zoom = { cls: "mapzoom" };
   h.children.length = 0; h.children.push(zoom);
   h.querySelector = (q) => (q === ".mapzoom" ? zoom : null);
@@ -569,14 +560,6 @@ results.append(ok(p7 == {"onGlobe": [1, 1], "onZoom": [1, 0], "onOther": [1, 1, 
                   "with its release; Map view never drags %s" % p7))
 results.append(ok(G7("marks_order") == ["PE*", "KE*", "FR+", "JP+"],
                   "wlgMarks: Want first, Been last, so a Been dot is drawn over a neighbour's Want dot %s" % G7("marks_order")))
-results.append(ok(G7("specks") == ["TO:1", "PW:1", "KI:1", "MH:1", "FM:1", "KY:1", "CV:1", "FR:0", "MT:0", "SG:0", "GB:0", "JP:0", "BS:0"],
-                  "wlgSpecks: the archipelagos the globe leaves unmarked (spread 1.5° or more, under 6 mask cells); not "
-                  "big countries, nor tiny places globeDraw already dots %s" % G7("specks")))
-dt = G7("dots")
-results.append(ok(isinstance(dt, dict) and len(dt.get("arcs") or []) == 2 and dt["arcs"][0][:3] == [200, 200, 4]
-                  and dt["arcs"][0][3] == "rgb(249,115,22)" and dt["arcs"][1][3] == "rgb(10,125,40)" and dt.get("away") == 0,
-                  "wlgDots: a dot in the mark's colour for each such place on the near side (Tonga at the centre, "
-                  "Palau), radius 4; none for big or already-dotted places, none round the back %s" % dt))
 results.append(ok(G7("attach_order") == ["globe", "switch", "zoom"],
                   "wlgAttach: the globe first, the switch just before the zoom buttons (top left, so first in the Tab "
                   "order too) %s" % G7("attach_order")))
@@ -864,7 +847,7 @@ fresh(); T("tween_then_k8", () => { _wlg.k = 1; wlgPaint(false); vgRunTimers(300
   for (let i = 0; i < 10; i++) { wlgZoomBy(1.25, 342, 240, false); vgRunTimers(16); }
   vgRunTimers(300); const k = _wlg.k;
   return [tweenLock, Math.round(k * 100) / 100, lockRun(8, 12, 10).join(",")]; });
-fresh(); T("no_specks", () => spyCount("wlgDots", () => wlgPaint(false)));
+fresh(); T("no_specks", () => [typeof wlgDots, typeof wlgSpecks, typeof _wlgSpecks]);
 fresh(); T("tiny_dot", () => { wishlist = new Set(["TO"]); return [tongaDot(1), tongaDot(8)]; });
 fresh(); T("mem", () => [[684,480,2,1],[684,480,2,4],[684,480,2,8],[360,360,3,1],[1280,800,2,1]].map(([w, h, d, k]) => canvasPx(wlgSurface(w, h, d, k)) / (w * h * d * d)));
 fresh(); T("marks_change_zoomed", () => { _wlg.k = 4; _wlg.ctr = { lon: -3, lat: 54 }; wlgPaint(false); visited.add("GB-WLS"); wlgShow(); return [_wlg.lvl, colourFills("mid")]; });
@@ -1094,7 +1077,7 @@ tk8 = G5("tween_then_k8")
 results.append(ok(isinstance(tk8, list) and len(tk8) == 3 and tk8[1] == 8 and tk8[2] == ",".join(["mid"] * 10),
                   "B1-1b: ＋ ＋ － － on a slow device (28 ms 'lo' tween frames; locked: %s), then a wheel to k 8 and a drag of "
                   "12 ms frames: every moving frame at k 8 draws 'mid' %s" % (tk8[0] if isinstance(tk8, list) and tk8 else None, tk8)))
-results.append(ok(G5("no_specks") == 0, "the live globe never draws wlgDots' archipelago specks %s" % G5("no_specks")))
+results.append(ok(G5("no_specks") == ["undefined"] * 3, "no archipelago specks anywhere: wlgDots, wlgSpecks and _wlgSpecks are gone (B1-3 Task 17) %s" % G5("no_specks")))
 results.append(ok(G5("tiny_dot") == [1, 0], "Tonga (Want) a dot at k 1, its own shape at k 8 %s" % G5("tiny_dot")))
 mm = G5("mem")
 results.append(ok(isinstance(mm, list) and len(mm) == 5 and all(isinstance(x, (int, float)) and x <= 3 for x in mm),
@@ -2561,15 +2544,22 @@ results.append(ok(bvs.count('addEventListener("click", wlgClick)') == 1
 
 # --- Task 8: the share image with one or two globes ---------------------------------------
 dv = (re.search(r"^async function downloadVisitedImage\(.*?^\}", APP, re.M | re.S) or [""])[0]
-results.append(ok(re.search(r"const SHARE_GLOBE_SCALE = 2;", APP)
-                  and 'orientation === "story" && wlView() === "globe"' in dv
+SG17 = (re.search(r"^function wlgShareGlobes\(.*?^\}", APP, re.M | re.S) or [""])[0]
+WAIT17 = 'if (globe) await Promise.all([vgLayer("lo"), vgLayer("mid").catch(() => null)]);'
+results.append(ok('orientation === "story" && wlView() === "globe"' in dv
                   and '"wandergrade-wander-list-story-globe.png"' in dv
                   and '"wandergrade-wander-list-story.png"' in dv and '"wandergrade-wander-list-map.png"' in dv
                   and "buildVisitedShareSVG(orientation, SHARE_PINS, globe)" in dv
-                  and re.search(r'imageSmoothingQuality = "high"', (re.search(r"^function wlgShareGlobes\(.*?^\}", APP, re.M | re.S) or [""])[0])
-                  and dv.index("drawImage(img") < dv.index("wlgShareGlobes(") < dv.index("fitFlagRows("),
-                  "downloadVisitedImage: Globe view's story gets the globes (after the SVG, before the flags) and a "
-                  "-globe file name; Map view's image and names as before"))
+                  and WAIT17 in dv and dv.index(WAIT17) < dv.index("drawImage(img") < dv.index("wlgShareGlobes(") < dv.index("fitFlagRows("),
+                  "downloadVisitedImage: Globe view's story waits for 'lo' and 'mid' (a failed 'mid' is null: the globes draw "
+                  "from 'lo'), then gets the globes (after the SVG, before the flags) and a -globe file name; Map view's image "
+                  "and names as before"))
+# B1-3 Task 17: the story's globes are vector, drawn straight into the card at SHARE_SCALE: no 2x copy, no specks
+results.append(ok(not re.search(r"\b(SHARE_GLOBE_SCALE|wlgSpecks|wlgDots|_wlgSpecks)\b", APP)
+                  and SG17 and "globeDraw(ctx.canvas," in SG17 and "drawImage(" not in SG17 and 'createElement("canvas")' not in SG17
+                  and "imageSmoothingQuality" not in SG17,
+                  "B1-3 Task 17: no SHARE_GLOBE_SCALE, wlgSpecks, wlgDots or _wlgSpecks left; wlgShareGlobes draws into the "
+                  "story's own canvas (no offscreen canvas, no stretched copy)"))
 
 DRIVER8 = r"""
 worldGeo = JSON.parse(read(WORLD_PATH));
@@ -2609,14 +2599,19 @@ T("svg_landscape", () => { const a = buildVisitedShareSVG("map", true).svg, b = 
 T("points", () => { visited = new Set(["FR", "GB-ENG", "AQ", "ZZ"]); wishlist = new Set(["GB", "PE", "FR"]);
   return wlgSharePoints().map((m) => [m[0].join(",") === C[["FR", "GB", "PE"][0]].join(",") ? "FR" : m[0].join(",") === C.GB.join(",") ? "GB" : m[0].join(",") === C.PE.join(",") ? "PE" : "?", m.length]); });
 T("globes", () => {
-  // what downloadVisitedImage draws: one offscreen canvas per globe, round(2.4R x 2) square, copied at 2.4R
-  visited = new Set(["US", "FR", "JP"]); wishlist = new Set(); const calls = [], made = [];
-  const mk0 = document.createElement; document.createElement = function (t) { const e = mk0.apply(this, arguments); if (t === "canvas") made.push(e); return e; };
-  const gd = globeDraw; globeDraw = (cv, view, opts) => calls.push({ w: cv.width, h: cv.height, view, colors: [...opts.colors.keys()].sort().join(",") });
-  const draws = []; const ctx = { set imageSmoothingQuality(v) { this.q = v; }, get imageSmoothingQuality() { return this.q; },
-    drawImage(c, x, y, w, h) { draws.push([made.indexOf(c), Math.round(x), Math.round(y), Math.round(w), Math.round(h), this.q]); } };
-  let n = 0; try { n = wlgShareGlobes(ctx); } finally { globeDraw = gd; document.createElement = mk0; }
-  return { n, calls: calls.map((c) => [c.w, c.h, c.view.r, c.view.cx, c.view.w, c.colors]), draws }; });
+  // B1-3 Task 17: what downloadVisitedImage draws: each layout globe straight into the story's canvas (globeDraw on
+  // ctx.canvas, the whole 1080x1920 story as the view's box, at SHARE_SCALE, tiny "zoom"), 'mid' when it is in, else 'lo'
+  visited = new Set(["US", "FR", "JP"]); wishlist = new Set(); const out = {};
+  const gd = globeDraw, ln = vgLayerNow, made = []; const mk0 = document.createElement;
+  document.createElement = function (t) { const e = mk0.apply(this, arguments); if (t === "canvas") made.push(e); return e; };
+  const canvas = { width: 4320, height: 7680 }, ctx = { canvas, drawImage() { out.drew = 1; } };
+  for (const mid of [true, false]) { const calls = [];
+    globeDraw = (cv, view, opts) => { calls.push({ same: cv === canvas, view, opts: Object.assign({}, opts, { colors: [...opts.colors].map(([k, c]) => k + ":" + c.join(",")).sort().join(" ") }) }); return true; };
+    vgLayerNow = (n) => (n === "mid" ? (mid ? { name: "mid" } : null) : ln(n));
+    let n = 0; try { n = wlgShareGlobes(ctx); } finally { globeDraw = gd; vgLayerNow = ln; }
+    out[mid ? "mid" : "lo"] = { n, calls }; }
+  document.createElement = mk0; out.made = made.length; out.marks = [...wlgMarks()].map(([k, c]) => k + ":" + c.join(",")).sort().join(" ");
+  return out; });
 print(JSON.stringify(R));
 """
 r8 = jsc_run(HARNESS + "\n" + APP + "\n" + DRIVER8.replace("WORLD_PATH", json.dumps(P("public", "world.geojson"))), 180)
@@ -2690,13 +2685,20 @@ results.append(ok(isinstance(pt, list) and [x[0] for x in pt] == ["FR", "GB", "P
                   "the split's marks: each Been and Want place once, its centroid first (England as the UK; Antarctica "
                   "and places without a centroid left out) %s" % pt))
 gl = G8("globes")
-cal, drw = gl.get("calls") or [], gl.get("draws") or []
-want_cal = [[round(2.4 * 195 * 2), round(2.4 * 195 * 2), 195, 1.2 * 195, 2.4 * 195, "FR,JP,US"]] * 2
-results.append(ok(gl.get("n") == 2 and cal == want_cal
-                  and [d[1:] for d in drw] == [[305 - 234, 1090 - 234, 468, 468, "high"], [775 - 234, 1090 - 234, 468, 468, "high"]]
-                  and [d[0] for d in drw] == [0, 1],
-                  "wlgShareGlobes: each globe drawn at SHARE_GLOBE_SCALE into its own canvas round(2.4R x 2) square "
-                  "with the marks' colours, copied at 2.4R round its centre, smoothing high %s" % gl))
+def _share_calls(lvl):
+    o = gl.get(lvl) or {}
+    return o.get("n"), [[c.get("same"), c.get("view"), c.get("opts")] for c in (o.get("calls") or [])]
+for lvl in ("mid", "lo"):
+    n_, cs_ = _share_calls(lvl)
+    want_cs = [[True, {"lon": v["lon"], "lat": v["lat"], "r": 195, "cx": cx, "cy": 1090, "w": 1080, "h": 1920},
+                {"colors": gl.get("marks"), "level": lvl, "scale": 4, "tiny": "zoom", "slot": "share"}]
+               for v, cx in zip([c[1] for c in cs_], (305, 775))] if len(cs_) == 2 else None
+    results.append(ok(n_ == 2 and cs_ == want_cs and not gl.get("drew") and gl.get("made") == 0
+                      and cs_[0][1]["lon"] < cs_[1][1]["lon"],
+                      "wlgShareGlobes ('%s' %s): US, France, Japan: two globes, each globeDraw on the story's own canvas, view "
+                      "{lon, lat, r: R, cx, cy, w: 1080, h: 1920} from wlgShareLayout (305 and 775, cy 1090, R 195, west first), "
+                      "opts {colors: wlgMarks(), level, scale: SHARE_SCALE (4), tiny: \"zoom\", slot \"share\"}; no offscreen "
+                      "canvas, nothing copied %s" % (lvl, "in" if lvl == "mid" else "not in (failed): 'lo'", gl.get(lvl))))
 
 
 # --- Round 20b: the share image's globe centres -----------------------------------------------------
@@ -3141,6 +3143,120 @@ results.append(ok(tm.get("marks") == 200 and tm.get("max", 99) <= 20,
                   "200 places split in %s ms at most under jsc (first %s, median %s; random lists p50/p95/max %s ms, the "
                   "round 20 split %s ms)" % (tm.get("max"), tm.get("first"), tm.get("median"), dz.get("ms"), dz.get("msOld"))))
 results.append(ok(G8B("determinism") is True, "the same marks give the same centres"))
+
+# --- B1-3 Task 17: the story's globes in vector, at 4x from 'mid' -------------------------------------------------
+# Under scripts/vgtest.py (PRE5's stub DOM, a recording 4320x7680 card): wlgShareGlobes draws each globe straight into
+# the card (no clear: the card's own drawing is kept), at setTransform(4...), from 'mid'; a marked place drawn under
+# 4 story px is a dot in its colour (tiny "zoom": the archipelagos wlgDots used to mark, Tonga, Palau, the Marshalls,
+# Cayman, each spanning 1.5 degrees or more, so "spans" would drop them) at its drawn centroid on each globe that shows
+# it; downloadVisitedImage in Globe view asks for 'lo' and 'mid' and waits for both (a failed 'mid' draws from 'lo',
+# the card still saved), Map view asks for neither; the share leaves the Wander List's light as its box sized it.
+PRE17 = r"""
+const STUBS17 = () => {
+  globalThis.Blob = function (parts, o) { this.parts = parts; this.type = o && o.type; };
+  globalThis.File = function (parts, name, o) { this.name = name; this.type = o && o.type; };
+  globalThis.URL = { createObjectURL: () => "blob:vgtest", revokeObjectURL() {} };
+  globalThis.Image = function () { const o = { width: 1080, height: 1920 };
+    Object.defineProperty(o, "src", { set() { Promise.resolve().then(() => o.onload && o.onload()); } }); return o; };
+};
+const said = []; const __st = status; status = function (m, k) { said.push([k, String(m).slice(0, 40)]); return __st.apply(this, arguments); };
+const spyShare = () => { const seen = [], real = wlgShareGlobes, gd = globeDraw;
+  wlgShareGlobes = function (ctx) { seen.push({ lo: !!vgLayerNow("lo"), mid: !!vgLayerNow("mid"), levels: [] });
+    globeDraw = function (cv, view, opts) { seen[seen.length - 1].levels.push(opts.level); return gd.apply(this, arguments); };
+    try { return real.apply(this, arguments); } finally { globeDraw = gd; } };
+  return { seen, off() { wlgShareGlobes = real; } }; };
+const share17 = () => { STUBS17(); const sp = spyShare(); downloadVisitedImage("story"); const sync = sp.seen.length;
+  for (let i = 0; i < 12; i++) { drainMicrotasks(); vgRunTimers(0); } sp.off();
+  return { sync, seen: sp.seen, said: said.slice(), geo: vgFetched.filter((u) => u.indexOf("/geo/") === 0).map((u) => u.split("?")[0]),
+           lo: !!vgLayerNow("lo"), mid: !!vgLayerNow("mid") }; };
+"""
+DRV17_WAIT = r"""
+visited = new Set(["FR", "JP"]); wishlist = new Set(["PE"]); vgFetched.length = 0;
+T("dl_wait", () => [!!vgLayerNow("lo"), !!vgLayerNow("mid")].concat([share17()]));
+"""
+DRV17_FAIL = r"""
+visited = new Set(["FR", "JP"]); wishlist = new Set(["PE"]); vgFailFetch("/geo/world-50m"); vgFetched.length = 0;
+T("dl_mid_failed", () => share17());
+"""
+DRV17_MAP = r"""
+visited = new Set(["FR", "JP"]); wishlist = new Set(["PE"]); de.removeAttribute("data-wlv"); vgFetched.length = 0;
+T("dl_map", () => share17());
+"""
+DRV17 = r"""
+// the card: a recording 4320x7680 canvas, scaled to story units as downloadVisitedImage's, one op of its own first
+const card = () => { const cv = vgRecCanvas(4320, 7680), x = cv.getContext("2d"); x.scale(4, 4); x.fillStyle = "#123"; x.fillRect(0, 0, 1080, 1920); return [cv, x]; };
+const near = (lay, isos) => { const mid = vgLayerNow("mid"), C = countryCentroids(), out = [];
+  lay.forEach((g, gi) => { const view = { lon: g.lon, lat: g.lat, r: g.R, cx: g.cx, cy: g.cy, w: 1080, h: 1920 };
+    for (const iso of isos) { const u = mid.units.get(iso); if (!u) continue; const q = globeProject(u.c[0], u.c[1], view), k = C[iso] ? globeProject(C[iso][0], C[iso][1], view) : q;
+      if (q[2]) out.push({ iso, g: gi, x: q[0], y: q[1], off: Math.hypot(q[0] - k[0], q[1] - k[1]) }); } });
+  return out; };
+const arcFills = (ops, style) => vgPaths(ops).filter((p) => /^fill\(/.test(p.op) && p.cmds.length === 1 && p.cmds[0][0] === "arc"
+  && vgStateAt(ops, p.i).fillStyle === style).map((p) => ({ x: p.cmds[0][1], y: p.cmds[0][2], r: p.cmds[0][3], m: vgStateAt(ops, p.i).m.join(",") }));
+T("share_tiny", () => { visited = new Set(["FR"]); wishlist = new Set(["TO", "PW", "MH", "KY"]);
+  const [cv, x] = card(), n = wlgShareGlobes(x), lay = wlgShareLayout(wlgShareSplit()), want = near(lay, ["TO", "PW", "MH", "KY"]);
+  const dots = arcFills(cv.ops, "rgb(249,115,22)"), hit = want.map((w) => dots.filter((d) => Math.hypot(d.x - w.x, d.y - w.y) < 0.01));
+  const fr = cv.ops.some((op, i) => /^fill\(path\[ids=[^\]]*\bFR\b/.test(op) && vgStateAt(cv.ops, i).fillStyle === "rgb(10,125,40)");
+  return { n, isos: [...new Set(want.map((w) => w.iso))].sort(), want: want.length, dots: dots.length,
+           each: hit.map((h) => h.length), rad: [...new Set(dots.map((d) => d.r))], m: [...new Set(dots.map((d) => d.m))],
+           off: Math.max(...want.map((w) => w.off)), fr,
+           // Been green dots: France's own overseas regions only (VG_FOLD: drawn in its colour on 'mid'), never France
+           frDots: arcFills(cv.ops, "rgb(10,125,40)").map((d) => { const m = near(lay, ["FR"].concat(VG_FOLD.FR)).filter((w) => Math.hypot(d.x - w.x, d.y - w.y) < 0.01);
+             return m.length ? m[0].iso : "?"; }).sort() }; });
+T("share_card", () => { visited = new Set(["US", "FR", "JP"]); wishlist = new Set(["PE"]);
+  const [cv, x] = card(), n = wlgShareGlobes(x), ops = cv.ops;
+  return { n, first: ops.slice(0, 3), clears: ops.filter((o) => o.startsWith("clearRect")).length, s4: ops.filter((o) => o === "setTransform(4,0,0,4,0,0)").length > 0,
+           ids: [...new Set(vgPaths(ops).flatMap((p) => p.ids))].filter((i) => i.startsWith("GB-")).sort(), slot: _vgDecor.has("share"),
+           decor: vgDrawn(ops).map((c) => c.width + "x" + c.height), last: ops[ops.length - 1] }; });
+// a 1x desktop box (684x480@1: the Wander List's light is 256 px, wlgShadePx): the share sizes the light for the card
+// (512) and puts the Wander List's back as its box sized it, in its stack
+T("share_shade", () => { fresh(); window.devicePixelRatio = 1; visited = new Set(["FR"]); wishlist = new Set(); wlgPaint(false);
+  const a = [_vgShadeCv.width, _vgShadeCv.parentNode === _wlg.stack], sizes = [], real = vgShade;
+  vgShade = function (k) { const c = real.apply(this, arguments); sizes.push(c.width); return c; };
+  try { wlgShareGlobes(card()[1]); } finally { vgShade = real; }
+  return a.concat([[...new Set(sizes)], _vgShadeCv.width, _vgShadeCv.parentNode === _wlg.stack, _vgShadeCv.nextElementSibling === _wlg.front]); });
+"""
+J17w = jsc_json("{" + PRE5 + HELP5 + PRE17 + DRV17_WAIT + "}", SUBS5, timeout=240)
+J17f = jsc_json("{" + PRE5 + HELP5 + PRE17 + DRV17_FAIL + "}", SUBS5, timeout=240)
+J17m = jsc_json("{" + PRE5 + HELP5 + PRE17 + DRV17_MAP + "}", SUBS5, timeout=240)
+J17 = jsc_json("{" + PRE5 + LAYERS5 + HELP5 + PRE17 + DRV17 + "}", SUBS5, timeout=300)
+for nm, jj in (("wait", J17w), ("mid failed", J17f), ("map view", J17m), ("drawing", J17)):
+    e17 = jj.get("error") or {k: v["error"] for k, v in jj.items() if isinstance(v, dict) and "error" in v}
+    results.append(ok(jj and not e17, "jsc ran the B1-3 Task 17 %s cases %s" % (nm, e17 or "")))
+dw = J17w.get("dl_wait") or []
+d0 = dw[2] if len(dw) > 2 and isinstance(dw[2], dict) else {}
+results.append(ok(dw[:2] == [False, False] and d0.get("sync") == 0 and d0.get("seen") == [{"lo": True, "mid": True, "levels": ["mid", "mid"]}]
+                  and d0.get("geo") == ["/geo/world-50m.json"] and d0.get("lo") and d0.get("mid")
+                  and (d0.get("said") or [[None]])[-1][0] == "ok",
+                  "📸 in Globe view with no layer in yet: it asks for 'lo' and 'mid' (once) and waits; both globes then draw "
+                  "from 'mid'; the card is saved %s" % dw))
+df = J17f.get("dl_mid_failed") or {}
+results.append(ok(df.get("sync") == 0 and df.get("seen") == [{"lo": True, "mid": False, "levels": ["lo", "lo"]}]
+                  and df.get("geo") == ["/geo/world-50m.json"] and df.get("mid") is False and (df.get("said") or [[None]])[-1][0] == "ok",
+                  "'mid' failing: the globes draw from 'lo' and the card is still saved (no error) %s" % df))
+dm = J17m.get("dl_map") or {}
+results.append(ok(dm.get("seen") == [] and dm.get("geo") == [] and dm.get("lo") is False and dm.get("mid") is False
+                  and (dm.get("said") or [[None]])[-1][0] == "ok",
+                  "Map view's story: no globes, no layer asked for (no d3 work, no /geo/ request) %s" % dm))
+stn = J17.get("share_tiny") or {}
+results.append(ok(stn.get("n") == 2 and stn.get("isos") == ["KY", "MH", "PW", "TO"] and stn.get("want", 0) >= 4
+                  and stn.get("each") == [1] * stn.get("want", -1) and stn.get("dots") == stn.get("want")
+                  and stn.get("rad") == [4] and stn.get("m") == ["4,0,0,4,0,0"] and stn.get("off", 99) < 1.5
+                  and stn.get("fr") is True and stn.get("frDots") and set(stn["frDots"]) <= {"GP", "MQ", "RE", "YT"},
+                  "share_tiny: Been France, Want Tonga, Palau, the Marshalls and Cayman: a rgb(249,115,22) dot (r 4 story px, "
+                  "at 4x) at each one's drawn centroid on every globe that shows it, and no other (all four shown; within "
+                  "1.5 story px of countryCentroids'); France filled in the Been green, no dot (its tiny overseas regions, drawn as "
+                  "France on 'mid', are Been dots) %s" % stn))
+sc = J17.get("share_card") or {}
+results.append(ok(sc.get("n") == 2 and sc.get("first") == ["scale(4,4)", "fillStyle=#123", "fillRect(0,0,1080,1920)"]
+                  and sc.get("clears") == 0 and sc.get("s4") is True and sc.get("slot") is False
+                  and sc.get("ids") == ["GB-ENG", "GB-NIR", "GB-SCT", "GB-WLS"],
+                  "the globes draw over the card (its own ops kept, no clearRect), at setTransform(4,0,0,4,0,0), from 'mid' "
+                  "(the four nations' units), the decoration's \"share\" slot let go after %s" % sc))
+ss = J17.get("share_shade") or []
+results.append(ok(ss == [256, True, [512, 256], 256, True, True],
+                  "the share on a 1x desktop (684x480: the Wander List's light 256 px) builds the 512 light for the card and "
+                  "puts the Wander List's 256 back in its stack, under its front %s" % ss))
+
 
 # --- Task 9: the two anonymous pings -------------------------------------------------------------
 wc = (re.search(r"^function wlCount\(ev\) \{.*?^\}", APP, re.M | re.S) or [""])[0]
