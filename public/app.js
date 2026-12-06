@@ -8021,7 +8021,7 @@ const GEO_LIB_V = "007e54e9";
 const GEO_DATA_V = "dff9a3c6";
 // /vg.js (public/vg.js, B1-2 Task 9a): the first 8 hex of vg.min.js's sha256,
 // written by scripts/build_min_js.py (never by hand), so its ?v= is immutable.
-const VG_CODE_V = "6f2e0be6";
+const VG_CODE_V = "db06f68c";
 let _gMask = null;
 // The country under each pixel centre of a 1024x512 lon/lat grid: feature
 // index + 1 (0 = sea), isoAt[id] its iso (the UK's feature covers Northern

@@ -115,6 +115,9 @@
 //                  whose fingers lift one at a time nothing.
 //   tap_tiny       Malta Been: a tap 5 px off its middle (inside its dot's radius + 6 px) takes it off; unmarked,
 //                  the same tap marks nothing (search-only); marked again, a tap on the dot's middle toggles once.
+//                  (B1-2 Task 13b) Caribbean Netherlands Been at k 1 ('lo', which has no BQ shape): its dot at
+//                  countryCentroids' point (the flat map's), a tap on it takes it off; unmarked, the same tap
+//                  marks nothing.
 //   hover_title    1280: the mouse at rest over France: the box's title is the flat map's (wlMapLook), cursor
 //                  pointer; ocean: no title, grab; a click updates the title at once; a drag: no title, grabbing,
 //                  marks nothing. WG_SHOT=1 (with WG_DPR=2): wg-hover-title, the title drawn by the test (headless
@@ -1155,6 +1158,20 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
         await press(c[0], c[1]);
         const n3 = await tm(), g3 = await evaluate(gst);
         ok(n3.length === 1 && n3[0] === 'MT' && !g3.visited.split(',').includes('MT'), `marked again: a ${phone ? 'tap' : 'click'} on the dot's middle toggles it once (${JSON.stringify(n3)})`);
+        // (B1-2 Task 13b) Caribbean Netherlands, Been, at k 1 on 'lo' (world.geojson has no BQ shape): its dot at
+        // countryCentroids' point, the flat map's; a tap on it takes it off; unmarked, the same tap marks nothing
+        await evaluate(`(function(){ if (!visited.has('BQ')) toggleMapMark('BQ'); renderVisited(); window.__tm.splice(0); return 1; })()`);
+        const bq = await evaluate(`(function(){ return countryCentroids().BQ; })()`);
+        await toView(bq[0] + 6, bq[1] + 4);
+        const bl = await evaluate(`(function(){ return [_wlg.lvl, vgLayerNow('lo').units.has('BQ'), visited.has('BQ')]; })()`), bp = await at(bq), bd0 = await pxAt('BQ');
+        await sleep(900);
+        await press(bp[0], bp[1]);
+        const nb = await tm(), gb = await evaluate(gst), bd1 = await pxAt('BQ');
+        ok(bl[0] === 'lo' && bl[1] === false && bl[2] === true && isBeen(bd0 && bd0.c) && nb.length === 1 && nb[0] === 'BQ' && !gb.visited.split(',').includes('BQ') && !isBeen(bd1 && bd1.c),
+           `k 1 ('lo', no BQ shape: ${JSON.stringify(bl)}): a Been Caribbean Netherlands has its dot at the flat map's point, and a ${phone ? 'tap' : 'click'} on it takes it off (${JSON.stringify(nb)}; ${JSON.stringify(bd0)} -> ${JSON.stringify(bd1)})`);
+        await press(bp[0], bp[1]);
+        const nb2 = await tm(), gb2 = await evaluate(gst);
+        ok(nb2.length === 0 && gb2.visited === gb.visited, `unmarked, no BQ dot: the same ${phone ? 'tap' : 'click'} marks nothing (${JSON.stringify(nb2)})`);
       } else if (kase === 'hover_title') {
         await toView(8, 46);
         const p = await at(FR), s = await at(SEA);

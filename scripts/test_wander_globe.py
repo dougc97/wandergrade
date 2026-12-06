@@ -2360,6 +2360,31 @@ T("hover_mode", () => { tapFresh(); const q = where(-3.7, 40.4); hovMove(q[0], q
 T("map_look", () => { visited = new Set(["FR", "GB-ENG"]); wishlist = new Set(["FR", "PE"]); const f = (iso, name) => wlMapLook({ properties: { iso, name } });
   const out = [f("FR", "France"), f("GB", "United Kingdom"), f("PE", "Peru"), f("ES", "Spain")]; visitMode = "wishlist"; out.push(f("ES", "Spain").title); visitMode = "visited";
   return out; });
+// B1-2 Task 13b: a marked Caribbean Netherlands (BQ). world.geojson has no BQ shape, so 'lo' has no BQ unit; at k 1
+// its dot is at countryCentroids' BQ point, the one drawMap dots on the flat map. vgTinyDots holds it there, it is
+// drawn on the canvas once, wlgHit reads it as "BQ", and a tap takes BQ off: the tap's repaint (exact) covers the old
+// dot. Unmarked: no dot, and the same tap marks nothing (the sea there). On 'mid' (k 2) its dot is where it was before
+// Task 13b: at 'mid''s own BQ unit's centre (d3's centroid of its 50m shape, [-68.2843, 12.2219]), not at
+// countryCentroids' point, and it is the only dot drawn
+const bqC = () => countryCentroids().BQ;
+const bqDots = () => { const l = vgLayerNow(_wlg.lvl); return vgTinyDots(_wlg.lastView, l, vgColorsFor(l, _wlg.marks)).filter((d) => d.code === "BQ"); };
+const nearQ = (a, q) => Math.hypot(a.x - q[0], a.y - q[1]) < 1e-6;
+T("bq_lo_dot", () => { const c = bqC(), ctr = { lon: c[0] + 6, lat: c[1] + 4 }, out = {};
+  out.tap = exact(() => { tapFresh(1, ctr); visited.add("BQ"); saveVisited(); renderVisited(); const q = where(c[0], c[1]);
+      out.lvl = _wlg.lvl; out.unit = vgLayerNow("lo").units.has("BQ"); out.flat = placeSpans().BQ >= 0;
+      out.dot = bqDots().map((d) => [nearQ(d, q), d.rad, d.c.join()]); out.drawn = drawnDots().filter((d) => nearQ(d, q)).map((d) => d.c); out.all = drawnDots().length;
+      out.hit = wlgHit(q[0], q[1]); },
+    () => { const q = where(c[0], c[1]); tapAt("touch", 5, q[0], q[1]); });
+  out.off = [visited.has("BQ"), bqDots().length];
+  tapFresh(1, ctr); const q = where(c[0], c[1]);
+  out.unmarked = { dots: bqDots().length, drawn: drawnDots().filter((d) => nearQ(d, q)).length, hit: wlgHit(q[0], q[1]),
+    mark: spyTap(() => tapAt("touch", 6, q[0], q[1])).mark, lists: lists() };
+  tapFresh(); return out; });
+T("bq_mid_unchanged", () => { const c = bqC(); tapFresh(2, { lon: c[0] + 1, lat: c[1] }); visited = new Set(["BQ"]); wishlist = new Set();
+  saveVisited(); saveWishlist(); renderVisited(); const u = vgLayerNow(_wlg.lvl).units.get("BQ"), q = where(u.c[0], u.c[1]), p = where(c[0], c[1]);
+  const out = { lvl: _wlg.lvl, c: u.c.map((x) => +x.toFixed(4)), dots: bqDots().map((d) => nearQ(d, q)), drawn: drawnDots().map((d) => [nearQ(d, q), d.rad, d.c]),
+    notCentroid: Math.hypot(q[0] - p[0], q[1] - p[1]) > 0.1, hit: wlgHit(q[0], q[1]) };
+  tapFresh(); return out; });
 T("errors1t", () => vgErrors.slice());
 """
 J1t = jsc_json("{" + PRE5 + LAYERS5 + HELP5 + HELP7 + HELP1C + HELP1T + DRV1C_TAP + "}", SUBS5, timeout=300)
@@ -2495,6 +2520,24 @@ results.append(ok(ml == [{"fill": "#0a7d28", "cls": "been both", "title": "Franc
                          {"fill": "#d9480f", "cls": "want", "title": "Peru — want to go ★ (click to remove)"},
                          {"fill": "#e0e4e8", "title": "Spain — click to mark been"}, "Spain — click to mark want to go"],
                   "wlMapLook: the flat map's colours, classes and titles by your marks, word for word as before %s" % ml))
+bq = G1t("bq_lo_dot")
+bqt = (bq.get("tap") or {}) if isinstance(bq, dict) else {}
+results.append(ok(isinstance(bq, dict) and bq.get("lvl") == "lo" and bq.get("unit") is False and bq.get("flat") is False
+                  and bq.get("dot") == [[True, 4, "10,125,40"]] and bq.get("drawn") == ["rgb(10,125,40)"] and bq.get("all") == 1 and bq.get("hit") == "BQ"
+                  and bqt.get("mark") == ["BQ"] and bqt.get("lvl") == "lo" and bqt.get("codes") == ["BQ"] and bqt.get("dots") == 1 and bqt.get("shapes") == 1
+                  and bqt.get("bad") == [] and bqt.get("outside") == 0 and bqt.get("paints") == [] and bqt.get("kept") is True and bqt.get("whole") is False
+                  and bqt.get("overlap") == 0 and bqt.get("clears") == bqt.get("rects") and bqt.get("rects", 0) >= 1
+                  and bq.get("off") == [False, 0]
+                  and bq.get("unmarked") == {"dots": 0, "drawn": 0, "hit": None, "mark": [], "lists": [["DE", "FR", "JP"], ["PE"]]},
+                  "B1-2 Task 13b (bq_lo_dot): a Been Caribbean Netherlands at k 1 on 'lo' (no BQ unit there, no flat-map shape): "
+                  "vgTinyDots holds its dot at countryCentroids' BQ point (drawMap's), radius 4, Been green, drawn once (the only "
+                  "dot); wlgHit there is BQ and a finger's tap takes it off, the old dot repainted exactly (one rect each, nothing "
+                  "else drawn, no wlgPaint; its one shape in the mark's colour is that dot: no BQ unit); unmarked: no dot, the "
+                  "same tap marks nothing %s" % bq))
+bm = G1t("bq_mid_unchanged")
+results.append(ok(bm == {"lvl": "mid", "c": [-68.2843, 12.2219], "dots": [True], "drawn": [[True, 4, "rgb(10,125,40)"]], "notCentroid": True, "hit": "BQ"},
+                  "B1-2 Task 13b (bq_mid_unchanged): on 'mid' (k 2) a Been BQ's dot is where it was: at 'mid''s own BQ unit's "
+                  "centre [-68.2843, 12.2219] (not countryCentroids' point), the only dot drawn, and a tap there is BQ %s" % bm))
 rv1c = (re.search(r"^function renderVisited\(\).*?^\}", APP, re.M | re.S) or [""])[0]
 results.append(ok('drawMap("visitedMap", wlMapLook, "Your travel map");' in rv1c and "f.properties.name" not in rv1c,
                   "renderVisited draws the flat map with wlMapLook (its colour callback, moved out word for word; drawMap untouched)"))

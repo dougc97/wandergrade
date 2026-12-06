@@ -205,7 +205,8 @@ function vgBuildTopo(topo, name) {
 // four nations, GB's colour on all four (Doug's whole-UK rule: Been or Want
 // to go anywhere in the UK colours the UK, at every level of detail, so no
 // colour changes when detail loads). -99, X-* and codes the layer lacks are
-// dropped. The places a detailed layer splits off from a site country that
+// dropped, but for 'lo''s dot-only places (vgLoDot: BQ, its dot alone). The
+// places a detailed layer splits off from a site country that
 // world.geojson draws as part of it, or not at all (VG_FOLD: France's
 // overseas regions, French Guiana, Guadeloupe, Martinique, Reunion and
 // Mayotte; Appendix B 15), take that country's colour unless they have
@@ -222,7 +223,7 @@ function vgColorsFor(layer, colors) {
   }
   const out = new Map(), uk = layer.units.has("GB-ENG") && by.get("GB");
   for (const [iso, c] of by) {
-    if (iso === "-99" || iso.startsWith("X-") || !layer.units.has(iso) || (uk && VG_UK.includes(iso))) continue;
+    if (iso === "-99" || iso.startsWith("X-") || !(layer.units.has(iso) || vgLoDot(layer, iso)) || (uk && VG_UK.includes(iso))) continue;
     out.set(iso, c);
   }
   if (uk) for (const n of VG_UK) if (layer.units.has(n)) out.set(n, uk);
@@ -243,10 +244,18 @@ function vgCodesFor(layer, codes) {
     const c = layer.units.has(c0) ? c0 : GUIDE_PARENT[c0] || c0;
     if (c === "-99" || (c.startsWith("X-") && c !== c0)) continue;
     if (c === "GB" && layer.units.has("GB-ENG")) { for (const n of VG_UK) if (layer.units.has(n)) out.add(n); }
-    else if (layer.units.has(c)) out.add(c);
+    else if (layer.units.has(c) || vgLoDot(layer, c)) out.add(c);
   }
   return out;
 }
+// A place 'lo' has no shape for but the flat map dots once it is marked
+// (drawMap's geometry-less place: Caribbean Netherlands, BQ; B1-2 Task 13b,
+// flat-map parity for the globe's tap). On 'lo' a mark or a highlight keeps
+// it (vgColorsFor, vgCodesFor: a code with no unit, which vgPaintMap never
+// fills) and vgTinyDots dots it at countryCentroids' point, drawMap's own;
+// a layer with its unit ('mid') draws that, as before.
+const VG_LO_DOTS = ["BQ"];
+function vgLoDot(layer, code) { return layer.name === "lo" && VG_LO_DOTS.includes(code) && !layer.units.has(code); }
 
 // ---- the vector globes (B1): drawing -----------------------------------------
 // A view is today's {lon, lat, r, cx, cy, w, h} (CSS px). d3's orthographic
@@ -459,14 +468,15 @@ function vgPaintMap(ctx, view, layer, opts) {
 }
 // The "zoom" dots (vgPaintTiny) a view shows, in drawing order (the last on
 // top): {code, x, y (CSS px), rad, c}. The Wander List globe's tap reads
-// them here too (wlgHit), so it hits what is drawn.
+// them here too (wlgHit), so it hits what is drawn. A place 'lo' has no
+// shape for (vgLoDot: BQ) is always a dot there, at countryCentroids' point.
 function vgTinyDots(view, layer, colors, highlight) {
   const R = view.r, rad = Math.min(4, Math.max(2.5, R * 0.04)), cols = new Map(colors || []), out = [];
   for (const code of vgCodesFor(layer, highlight)) cols.set(code, G_HL);
   for (const [code, c] of cols) {
-    const u = layer.units.get(code);
-    if (!u || 2 * u.big * R >= 4) continue;
-    const q = globeProject(u.c[0], u.c[1], view);
+    const u = layer.units.get(code), p = u ? u.c : vgLoDot(layer, code) && countryCentroids()[code];
+    if (!p || (u && 2 * u.big * R >= 4)) continue;
+    const q = globeProject(p[0], p[1], view);
     if (q[2]) out.push({ code, x: q[0], y: q[1], rad, c });
   }
   return out;
