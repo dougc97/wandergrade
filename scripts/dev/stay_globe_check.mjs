@@ -132,7 +132,7 @@ const RECORDER = `if (location.protocol.startsWith('http')) {
       if (k !== last) { window.__rec.push([Math.round(performance.now())].concat(r)); last = k; }
     }
     try { if (_sg.labels && _sg.labels.length && _sg.labels !== window.__ovLast) { window.__ovLast = _sg.labels;
-      window.__ovDraws.push([Math.round(performance.now()), document.fonts.check('800 13px "Plus Jakarta Sans"', _sg.spots.map((p) => p.n).join('')), !!_sg.fontLate, _sg.labels.map((l) => +l.w.toFixed(1)), _sg.iso]); } } catch (e) {}
+      window.__ovDraws.push([Math.round(performance.now()), document.fonts.check('800 13px "PJS Map"', _sg.spots.map((p) => p.n).join('')), !!_sg.fontLate, _sg.labels.map((l) => +l.w.toFixed(1)), _sg.iso, _sg.labels.map((l) => [l.text, !!l.pin.on])]); } } catch (e) {}
     const de = document.documentElement;
     if (SY && !window.__scrolled && de && de.scrollHeight >= SY + innerHeight) { scrollTo(0, SY); window.__scrolled = [Math.round(performance.now()), Math.round(scrollY)]; }
     if (performance.now() < 40000) requestAnimationFrame(tick);
@@ -503,23 +503,31 @@ export default async (ctx) => {
         await nav(url(slug), 1500);
         await wait(evaluate, sleep, drawnGlobe);
         await evaluate(`(() => { const e = document.getElementById('guideStay'); scrollTo(0, e.getBoundingClientRect().top + scrollY - 60); return 1; })()`);
+        // the labels' face asked for and landed (or failed), then one frame: a late face redraws the overlay alone
+        await evaluate(`(async () => { try { await document.fonts.load('800 13px "PJS Map"', _sg.spots.map((p) => p.n).join('') + ' ·+…0123456789'); } catch (e) {}
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); return 1; })()`);
         await sleep(600);
         const r = await evaluate(`(() => { const e = document.getElementById('guideStay').getBoundingClientRect(); const th = getComputedStyle(document.querySelector('.stayglobe')).backgroundColor;
-          // the box's canvases composited in DOM order (base, overlay), hashed
-          const cvs = [...document.querySelectorAll('#guideStay .stayglobe canvas')], c = document.createElement('canvas'); c.width = cvs[0].width; c.height = cvs[0].height;
-          const x = c.getContext('2d'); for (const k of cvs) x.drawImage(k, 0, 0);
-          const d = x.getImageData(0, 0, c.width, c.height).data; let h = 0x811c9dc5;
-          for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 0x01000193) >>> 0; }
+          // the base alone, then the base and the overlay composited in DOM order, hashed; the overlay's face as drawn
+          // (B1-2 review 1: the labels' font could differ between two loads, a flaky whole-box hash)
+          const cvs = [...document.querySelectorAll('#guideStay .stayglobe canvas')], hash = (list) => { const c = document.createElement('canvas'); c.width = cvs[0].width; c.height = cvs[0].height;
+            const x = c.getContext('2d'); for (const k of list) x.drawImage(k, 0, 0);
+            const d = x.getImageData(0, 0, c.width, c.height).data; let h = 0x811c9dc5;
+            for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16); };
+          const face = document.fonts.check('800 13px "PJS Map"', _sg.spots.map((p) => p.n).join('')) && !_sg.fontLate;
           // the screenshot's clip is in the document's coordinates, not the viewport's
-          return { x: e.left + scrollX, y: e.top + scrollY, w: e.width, h: e.height, bg: th, px: h.toString(16), n: cvs.length, dark: matchMedia('(prefers-color-scheme: dark)').matches }; })()`);
+          return { x: e.left + scrollX, y: e.top + scrollY, w: e.width, h: e.height, bg: th, base: hash(cvs.slice(0, 1)), px: hash(cvs), face, n: cvs.length, dark: matchMedia('(prefers-color-scheme: dark)').matches }; })()`);
         const shot = await send('Page.captureScreenshot', { format: 'png', clip: { x: Math.max(0, r.x - 8), y: Math.max(0, r.y - 8), width: Math.min(W, r.w + 16), height: r.h + 16, scale: 1 } });
         const p = `${dir.replace(/\/$/, '')}/stayglobe-${slug}-${W}-${dark ? 'dark' : 'light'}.png`;
         fs.writeFileSync(p, Buffer.from(shot.result.data, 'base64'));
         console.log('SHOT ' + p + ' ' + JSON.stringify(r));
         px[dark ? 'dark' : 'light'] = r;
       }
-      ok(px.light && px.dark && px.light.n === 2 && px.light.px === px.dark.px && px.light.bg !== px.dark.bg && px.dark.dark,
-        `${tag} ${slug}: the map's pixels (base + pins) the same in both themes (${px.light && px.light.px}), the box on the theme's ground (${px.light && px.light.bg} / ${px.dark && px.dark.bg})`);
+      const sameFace = px.light && px.dark && px.light.face === px.dark.face;
+      ok(px.light && px.dark && px.light.n === 2 && px.light.base === px.dark.base && px.light.bg !== px.dark.bg && px.dark.dark,
+        `${tag} ${slug}: the map's pixels (the base) the same in both themes (${px.light && px.light.base}), the box on the theme's ground (${px.light && px.light.bg} / ${px.dark && px.dark.bg})`);
+      ok(!sameFace || px.light.px === px.dark.px,
+        `${tag} ${slug}: with the pins too, the same in both themes (${sameFace ? px.light.px + ' / ' + px.dark.px : 'not compared: the labels\' face ' + (px.light && px.light.face) + ' / ' + (px.dark && px.dark.face)})`);
     }
   } else if (CASE === 'slice_fail') {
     // The guide's map file answers 404: the coarse world layer ('lo', world.geojson, loaded on guides anyway) at
@@ -724,6 +732,15 @@ export default async (ctx) => {
       `${tag} ${slug}: the overlay drawn first with the face still out (${JSON.stringify(draws.slice(0, 1).map((d) => d.slice(0, 3)))})`);
     ok(draws.length === 2 && draws[1][1] && !draws[1][2] && (!late.length || draws[1][0] >= Math.max(...late.map((f) => f[1]))),
       `${tag} ${slug}: one overlay redraw once it landed, none after (${draws.length} draws; widths ${JSON.stringify(draws.map((d) => d[3]))})`);
+    // the redraw is in the face (B1-2 review 1: with font-display optional it drew the fallback again): its labels as
+    // wide as Plus Jakarta Sans 800's own advances say (pjs800_widths.json, within 1 px: the box is the text + 4, the
+    // chosen pill + 14), and an accented name's label not as wide as in the first draw's fallback
+    const PX = W <= 560 ? 12 : 13, want = (t, on) => [...t].reduce((a, c) => a + (PJ.w[c] || 0) * PX / 100, 0) + (on ? 14 : 4);
+    const second = draws[1] || [], off = (second[5] || []).map(([t, on], i) => [t, +(second[3][i] - want(t, on)).toFixed(2)]).filter(([, d]) => Math.abs(d) > 1);
+    const firstW = new Map(((draws[0] || [])[5] || []).map(([t], i) => [t, draws[0][3][i]]));
+    const accented = (second[5] || []).map(([t], i) => [t, firstW.get(t), second[3][i]]).filter(([t, a]) => /[^\x00-\x7f·…+]/.test(t) && a != null);
+    ok(second.length && !off.length && accented.length > 0 && accented.some(([, a, b]) => Math.abs(a - b) > 0.5),
+      `${tag} ${slug}: the redraw in the face: every label within 1 px of the face's advances (off: ${JSON.stringify(off)}), an accented name's width changed from the first draw (${JSON.stringify(accented)})`);
     ok(!labelProblems(s).length && s.drawn === 'globe', `${tag} ${slug}: the labels still in the box (${labelProblems(s).slice(0, 3)})`);
   }
   // slice_fail's 404 is the browser's own log line for the file it was told to fail

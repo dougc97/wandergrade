@@ -4,7 +4,7 @@ v5.1.2. Run by hand; the outputs under public/geo/ are committed, so Render
 needs no Node and nothing here runs on the server.
 
     /usr/bin/python3 scripts/build_geo.py --mid       # public/geo/world-50m.json, then the manifest
-    /usr/bin/python3 scripts/build_geo.py --guides    # public/geo/g/<KEY>.json for every stay guide (about 2 minutes), then the manifest
+    /usr/bin/python3 scripts/build_geo.py --guides    # public/geo/g/<KEY>.json for every stay guide (5 to 7 minutes), then the manifest
     /usr/bin/python3 scripts/build_geo.py --guides EG JP   # only these guides, then the manifest
     /usr/bin/python3 scripts/build_geo.py --manifest  # no network: manifest + app.js GEO_DATA_V from the committed files
     /usr/bin/python3 scripts/build_geo.py --verify    # no network: the checks below, exit 1 on any miss
@@ -42,20 +42,29 @@ key of public/stay-coords.json, TopoJSON, quantization 10000):
   * Doug's Q3: each country's shape from ne_10m_admin_0_countries_usa (Natural
     Earth's US point of view: Crimea in UA, Somaliland in SO, North Cyprus and
     the buffer zone in CY, Western Sahara whole, Gaza and the West Bank in PS),
-    keyed by code_of (its -99 units X-*, Aland in FI, Svalbard in NO as the
-    file has it); GB replaced by England, Scotland, Wales and Northern Ireland
-    from ne_10m_admin_0_map_units, clipped to the US-view GB; lakes and rivers
-    from ne_10m_lakes and ne_10m_rivers_lake_centerlines;
-  * per guide: core_of (its own polygons holding a spot or within 800 km of one,
-    thinned to 120 points), fit_view at the five BOX_SHAPES (the rule app.js's
-    stayFitView mirrors), hl_of, spots_hash; the file is cut to the union of
-    those views' boxes plus 10% a side (clip_rings);
-  * mapshaper on the sphere first (-dissolve iso, -simplify keep-shapes at
-    round(1000 max(0.15, 111.32 / (ppd 2))) metres, ppd = the 480x300 view's
-    CSS px per degree; rivers min_zoom <= min(z + 0.3, 4.7), lakes
+    keyed by code_of (its -99 units X-*, Aland in FI); GB replaced by England,
+    Scotland, Wales and Northern Ireland, and Svalbard taken out of NO as SJ
+    (the map units' NSV, as 'mid' has it; Jan Mayen stays NO), from
+    ne_10m_admin_0_map_units clipped to the US-view GB and NO; the 5 places the
+    US-view file leaves in no country (GAP_FILL: Adjara to GE; Abyei, the Ilemi
+    Triangle, Siachen, the Southern Patagonian Ice Field and two slivers of
+    Bir Tawil and the Paracels neutral X-*) taken from the map units, any
+    other unclaimed piece over 1 km2 failing the build (B1-2 review 1); lakes
+    and rivers from ne_10m_lakes and ne_10m_rivers_lake_centerlines;
+  * per guide: core_of (its own polygons holding a spot, or within 800 km of
+    one and at least 1% of the largest spot-holding one's area, thinned to 120
+    points), fit_view at the five BOX_SHAPES (the rule app.js's stayFitView
+    mirrors), hl_of, spots_hash; the file is cut to the union of those views'
+    boxes plus 10% a side (clip_rings);
+  * mapshaper on the sphere first (-dissolve iso, -simplify variable
+    keep-shapes: the hl units at round(1000 max(0.15, 111.32 / (ppd 2)))
+    metres, half a CSS px, ppd = the 480x300 view's CSS px per degree; every
+    other unit and the water at nb_k (2) times that, one CSS px, an arc shared
+    with the hl keeping the hl's; rivers min_zoom <= min(z + 0.3, 4.7), lakes
     <= min(z + 0.3, 5.5), z = log2(ppd 360 / 256)), the outlines inside small
-    squares round border spots and in a 0.2-degree band either side of 180 kept
-    as they are; then RU's and FJ's pieces shifted past 180 and merged, then the
+    squares round border spots, round a spot's island under 12 CSS px across
+    (island_zones: holding it or within 2 px of it) and in a 0.2-degree band
+    either side of 180 kept as they are; then RU's and FJ's pieces shifted past 180 and merged, then the
     clip (planar, with the region's copies 360 degrees either side);
   * top-level "wg": {key, hl, spots (the hash), core}; spots outside their hl
     in the unsimplified data must be exactly BORDER_OK, and none may move
@@ -130,12 +139,23 @@ FIT = {"pad": 18, "floor": 0.43, "km": 40, "core_km": 800, "R_E": 6371.0}
 BOX_SHAPES = [(320, 240), (360, 240), (430, 240), (480, 300), (565, 300)]
 GUIDE = {"quantization": 10000, "clip_pad": 0.10, "core_max": 120, "sector_deg": 3, "core_round": 3,
          "ref_shape": (480, 300), "dpr": 2, "interval_floor_km": 0.15, "zoom_slack": 0.3, "river_zoom": 4.7, "lake_zoom": 5.5,
-         "densify": 0.004, "protect": 2, "seam_band": 0.2, "gzip_max": 32 * 1024, "gzip_median": 8 * 1024}
+         "densify": 0.004, "protect": 2, "seam_band": 0.2, "gzip_max": 32 * 1024, "gzip_median": 8 * 1024,
+         "core_share": 0.01, "island_px": 12, "island_near_px": 2, "nb_k": 2}
 # Stay spots that sit just inside a neighbouring site country even in the unsimplified 10m data (US point of
 # view). They are drawn where they are (true coordinates); any other spot outside its guide's hl fails the build.
 BORDER_OK = {("AR", "Iguazú Falls"), ("BY", "Białowieża"), ("DJ", "Lake Abbe"), ("LS", "Sani Pass"),
              ("LT", "Curonian Spit"), ("LU", "Moselle"), ("NP", "Everest"), ("ZM", "Devil's Pool")}
 HOME_NATIONS = ("GB-ENG", "GB-SCT", "GB-WLS")
+# Land Natural Earth's US-view countries file leaves in no country (B1-2 review pass 1): the 10m map units erased
+# by every US-view unit leave these pieces over GAP_MIN_KM2, each claimed by the nearest pin within GAP_KM of its
+# vertex mean. Adjara (2,958 km2) is an error in that file: it is Georgian in every point of view ('mid', from the
+# default map units, has it in GE; Batumi's pin sat in a sea where it should be). The rest the US view really leaves
+# unassigned, so they are neutral X-* land, as Bir Tawil is: Abyei (10,945 km2), the Ilemi Triangle (three pieces,
+# 3,441 km2), Siachen (2,093 km2: spec 8.3's "unclaimed land"), the Southern Patagonian Ice Field's unsplit part
+# (1,407 km2), a 3.8 km2 sliver on Bir Tawil's south edge, a Paracel islet (1.7 km2).
+GAP_FILL = {"GE": (42.09, 41.64), "X-ABY": (28.57, 9.63), "X-ILE": (35.10, 4.75), "X-KAS": (77.22, 35.51),
+            "X-SPI": (-73.41, -49.51), "X-BRT": (33.65, 21.72), "X-PFA": (111.20, 15.78)}
+GAP_KM, GAP_MIN_KM2 = 150, 1.0
 D2R = math.pi / 180.0
 R2D = 180.0 / math.pi
 
@@ -273,20 +293,35 @@ def _own(key):
     return sorted(GB_NATIONS.values()) if key == "GB" else [key]
 
 
+def ring_km2(ring):
+    """A lon/lat ring's area in km2: the shoelace on the sinusoidal projection (equal-area) about its first
+    vertex's meridian; plenty for comparing an islet with a mainland."""
+    lon0, k = ring[0][0], 111.32
+    pts = [(_wrap(p[0] - lon0) * math.cos(p[1] * D2R) * k, p[1] * k) for p in ring]
+    return abs(sum(pts[i - 1][0] * pts[i][1] - pts[i][0] * pts[i - 1][1] for i in range(len(pts)))) / 2
+
+
 def core_of(key, units, spots):
     """The guide's fit core, [[lon, lat], ...]: its own unit's polygons (the GB guide's: the four nations';
-    a home nation's: its own unit) that hold a spot or have a vertex within 800 km of one, thinned to the vertex
-    farthest from the spots' mean in each 3-degree bearing sector (so at most 120 points, in sector order),
-    rounded to 0.001 degree. Remote empty parts (France's overseas regions, Alaska, Hawaii, the Canaries) drop out."""
+    a home nation's: its own unit) that hold a spot, or have a vertex within 800 km of one and are at least
+    1% of the largest polygon holding a spot (of the largest such polygon when none holds one), thinned to the
+    vertex farthest from the spots' mean in each 3-degree bearing sector (so at most 120 points, in sector
+    order), rounded to 0.001 degree. Remote empty parts (France's overseas regions, Alaska, Hawaii, the
+    Canaries) drop out, and so do the 10m data's far islets with no spot (Rockall off Scotland, Rotuma off
+    Fiji, Cocos Island off Costa Rica, Annobon off Equatorial Guinea), which zoomed the map out for nothing
+    (B1-2 review pass 1; spec 8.3's simulation ran on 110m data, which has none of them)."""
     S = [_unit(s["ll"][1], s["ll"][0]) for s in spots]
     cos_km = math.cos(FIT["core_km"] / FIT["R_E"])
-    keep = []
+    cand = []                                   # (ring, holds a spot), in the units' order
     for code in _own(key):
         for poly in units.get(code):
             ring = poly[0]
-            if any(in_polygon(s["ll"][1], s["ll"][0], poly) for s in spots) or any(
-                    _dot(_unit(p[0], p[1]), s) >= cos_km for p in ring for s in S):
-                keep.append(ring)
+            if any(in_polygon(s["ll"][1], s["ll"][0], poly) for s in spots):
+                cand.append((ring, True))
+            elif any(_dot(_unit(p[0], p[1]), s) >= cos_km for p in ring for s in S):
+                cand.append((ring, False))
+    big = max([ring_km2(r) for r, h in cand if h] or [ring_km2(r) for r, h in cand] or [0.0])
+    keep = [r for r, h in cand if h or ring_km2(r) >= GUIDE["core_share"] * big]
     mx, my, mz = sum(v[0] for v in S), sum(v[1] for v in S), sum(v[2] for v in S)
     n = math.sqrt(mx * mx + my * my + mz * mz) or 1.0
     m = (mx / n, my / n, mz / n)
@@ -341,20 +376,26 @@ def sha256_file(path):
 
 def ne_file(name):
     """The cached Natural Earth file, downloaded from the pinned tag if missing;
-    either way it must match NE_SHA256."""
+    either way it must match NE_SHA256. A download is checked before it is
+    cached (a truncated or wrong file is deleted, never kept: the next run
+    downloads it again)."""
     path = os.path.join(CACHE, name + ".geojson")
     if not os.path.isfile(path):
         os.makedirs(CACHE, exist_ok=True)
         url = NE_URL.format(name=name)
         with urllib.request.urlopen(url, timeout=120) as r:
             data = r.read()
+        got = hashlib.sha256(data).hexdigest()
+        if NE_SHA256.get(name) != got:
+            sys.exit("%s (downloaded, not cached): sha256 %s %s" % (url, got, "does not match the pin" if name in NE_SHA256
+                                                                    else "is not pinned yet: add it to NE_SHA256 once checked"))
         with open(path + ".tmp", "wb") as f:
             f.write(data)
         os.replace(path + ".tmp", path)
     got = sha256_file(path)
     if NE_SHA256.get(name) != got:
-        sys.exit("%s: sha256 %s %s" % (rel(path), got, "does not match the pin" if name in NE_SHA256
-                                       else "is not pinned yet: add it to NE_SHA256 once checked"))
+        sys.exit("%s: sha256 %s %s (delete it to download it again)" % (rel(path), got, "does not match the pin" if name in NE_SHA256
+                                                                          else "is not pinned yet: add it to NE_SHA256 once checked"))
     return path
 
 
@@ -613,28 +654,73 @@ def _geom_bbox(geom):
     return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)) if pts else None
 
 
+def _gap_code(lon, lat):
+    """The GAP_FILL code for a gap piece whose vertex mean is (lon, lat): the nearest pin within GAP_KM, else None."""
+    best = None
+    for code, (plon, plat) in GAP_FILL.items():
+        d = math.acos(max(-1.0, min(1.0, _dot(_unit(lon, lat), _unit(plon, plat))))) * FIT["R_E"]
+        if d <= GAP_KM and (best is None or d < best[0]):
+            best = (d, code)
+    return best and best[1]
+
+
 def guide_sources(tmp):
     """The unsimplified 10m layers every guide file is cut from: (Units, lakes, rivers). Units: the US
     point-of-view countries keyed by code_of (its -99 units X-*, Aland in FI), with GB replaced by England,
     Scotland, Wales and Northern Ireland from the map units, clipped to the US-view GB so the pieces meet
-    exactly. Lakes and rivers: [(min_zoom, bbox, geometry)]."""
+    exactly; Svalbard (the map units' NSV) cut out of the US-view NO as SJ, as 'lo', 'mid' and the rest of
+    the site have it (Jan Mayen stays NO, as in 'mid'); and the land the US-view file leaves in no country
+    (the map units erased by every US-view unit, pieces over GAP_MIN_KM2) given its GAP_FILL code: Adjara
+    to GE, the rest neutral X-* land (drawn as land, never highlighted). A piece no GAP_FILL pin claims,
+    or a pin no piece meets, fails the build. Lakes and rivers: [(min_zoom, bbox, geometry)]."""
     countries = json.load(open(ne_file(GUIDE_NE["countries"]), encoding="utf-8"))["features"]
-    nations = [f for f in json.load(open(ne_file(GUIDE_NE["map_units"]), encoding="utf-8"))["features"]
-               if code_of(f["properties"]) in GB_NATIONS.values()]
+    mu = json.load(open(ne_file(GUIDE_NE["map_units"]), encoding="utf-8"))["features"]
+    nations = [f for f in mu if code_of(f["properties"]) in GB_NATIONS.values()]
     if sorted(code_of(f["properties"]) for f in nations) != sorted(GB_NATIONS.values()):
         sys.exit("the 10m map units should hold the four home nations once each")
+    sval = [f for f in mu if code_of(f["properties"]) == "SJ"]
+    if len(sval) != 1:
+        sys.exit("the 10m map units should hold Svalbard (SJ) once")
     write_json(os.path.join(tmp, "nations.geojson"), {"type": "FeatureCollection", "features": [
-        {"type": "Feature", "properties": {"iso": code_of(f["properties"])}, "geometry": f["geometry"]} for f in nations]})
+        {"type": "Feature", "properties": {"iso": code_of(f["properties"])}, "geometry": f["geometry"]} for f in nations + sval]})
     write_json(os.path.join(tmp, "gb.geojson"), {"type": "FeatureCollection", "features": [
-        {"type": "Feature", "properties": {}, "geometry": f["geometry"]} for f in countries if code_of(f["properties"]) == "GB"]})
+        {"type": "Feature", "properties": {}, "geometry": f["geometry"]} for f in countries if code_of(f["properties"]) in ("GB", "NO")]})
+    write_json(os.path.join(tmp, "no.geojson"), {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {"iso": "NO"}, "geometry": f["geometry"]} for f in countries if code_of(f["properties"]) == "NO"]})
+    write_json(os.path.join(tmp, "sj.geojson"), {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {}, "geometry": f["geometry"]} for f in sval]})
+    write_json(os.path.join(tmp, "mu.geojson"), {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {"src": code_of(f["properties"])}, "geometry": f["geometry"]} for f in mu]})
+    write_json(os.path.join(tmp, "usa.geojson"), {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {}, "geometry": f["geometry"]} for f in countries]})
+    # the four nations and Svalbard, each clipped to its US-view country; Norway without Svalbard
     mapshaper(["-i", "nations.geojson", "-clip", "gb.geojson", "-o", "nations_gb.geojson", "format=geojson"], tmp)
+    mapshaper(["-i", "no.geojson", "-erase", "sj.geojson", "-o", "no_main.geojson", "format=geojson"], tmp)
+    # the land the US-view file leaves in no country, one piece a feature, with its area in km2
+    mapshaper(["-i", "mu.geojson", "-erase", "usa.geojson", "-explode", "-each", "km2 = this.area / 1e6",
+               "-filter", "km2 > %g" % GAP_MIN_KM2, "-o", "gaps.geojson", "format=geojson"], tmp)
     polys = {}
     for f in countries:
         code = code_of(f["properties"])
-        if code != "GB":
+        if code not in ("GB", "NO"):
             polys.setdefault(code, []).extend(_polygons(f["geometry"]))
-    for f in json.load(open(os.path.join(tmp, "nations_gb.geojson"), encoding="utf-8"))["features"]:
-        polys.setdefault(f["properties"]["iso"], []).extend(_polygons(f["geometry"]))
+    for name in ("nations_gb", "no_main"):
+        for f in json.load(open(os.path.join(tmp, name + ".geojson"), encoding="utf-8"))["features"]:
+            polys.setdefault(f["properties"]["iso"], []).extend(_polygons(f["geometry"]))
+    gaps = _fc(os.path.join(tmp, "gaps.geojson"))
+    used, lost = set(), []
+    for f in (gaps["features"] if gaps else []):
+        pts = [pt for poly in _polygons(f["geometry"]) for pt in poly[0]]
+        lon, lat = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+        code = _gap_code(lon, lat)
+        if not code:
+            lost.append((f["properties"].get("src"), round(lon, 2), round(lat, 2), round(f["properties"]["km2"], 1)))
+            continue
+        used.add(code)
+        polys.setdefault(code, []).extend(_polygons(f["geometry"]))
+    if lost or used != set(GAP_FILL):
+        sys.exit("land in no US-view country: pieces no GAP_FILL pin claims %s; pins that met no piece %s"
+                 % (lost, sorted(set(GAP_FILL) - used)))
     water = {}
     for kind in ("lakes", "rivers"):
         feats = json.load(open(ne_file(GUIDE_NE[kind]), encoding="utf-8"))["features"]
@@ -676,6 +762,32 @@ def protect_zones(units, spots, hl, km):
                         break
         if near:
             zones.append((lon - dlon, lat - dlat, lon + dlon, lat + dlat))
+    return merge_boxes(zones)
+
+
+def island_zones(units, spots, hl, ppd):
+    """The bounding boxes (grown by 0.01 degree) of the guide's own polygons (its hl units') under
+    GUIDE["island_px"] CSS px across at the 480 x 300 view (ppd px per degree) that hold a spot or whose box
+    comes within GUIDE["island_near_px"] of one (an offshore spot on its islets: Los Roques): kept unsimplified
+    like the border squares, so a spot's island (Easter Island, Fiji's Yasawa, Mozambique's long thin Bazaruto)
+    is still drawn under its pin (keep-shapes guards one ring a country, and these vanished; B1-2 review
+    pass 1)."""
+    zones = []
+    for s in spots:
+        lon, lat = s["ll"][1], s["ll"][0]
+        g = GUIDE["island_near_px"] / ppd
+        gx = g / max(0.05, math.cos(lat * D2R))
+        for code in hl:
+            for poly, bb in zip(units.get(code), units.boxes.get(code, [])):
+                if bb[0] - gx <= lon <= bb[2] + gx and bb[1] - g <= lat <= bb[3] + g:
+                    if max((bb[2] - bb[0]) * math.cos(lat * D2R), bb[3] - bb[1]) * ppd < GUIDE["island_px"]:
+                        zones.append((bb[0] - 0.01, bb[1] - 0.01, bb[2] + 0.01, bb[3] + 0.01))
+    return merge_boxes(zones)
+
+
+def merge_boxes(zones):
+    """Boxes (lon0, lat0, lon1, lat1): overlapping ones merged into their bounding box, sorted."""
+    zones = list(zones)
     merged = True
     while merged:
         merged = False
@@ -693,17 +805,23 @@ def protect_zones(units, spots, hl, km):
 
 
 def guide_plan(key, units, spots):
-    """Everything about one guide file but its geometry: core, hl, the views, clip rings, interval, zooms and
-    the protected squares (GUIDE["protect"] intervals round a border spot)."""
+    """Everything about one guide file but its geometry: core, hl, the views, clip rings, the intervals, zooms,
+    the protected squares (GUIDE["protect"] neighbour intervals round a border spot) and the spots' small
+    islands (island_zones). interval: the hl units' (half a CSS px at 480 x 300, 150 m at least); nb: every other
+    unit's and the water's, GUIDE["nb_k"] times as coarse (one CSS px, 150 m at least: the neighbours, lakes and
+    rivers are drawn in the land and sea colours, and they held most of the vertices; RU's file drew in 62 ms at
+    4x against G4's 60, B1-2 review pass 1)."""
     core = core_of(key, units, spots)
     views = [(fit_view(core, spots, w, h), w, h) for w, h in BOX_SHAPES]
     ref = views[BOX_SHAPES.index(GUIDE["ref_shape"])][0]
     ppd = ref["r"] * math.pi / 180            # CSS px per degree at 480 x 300
     z = math.log2(ppd * 360 / 256)
-    interval = int(round(1000 * max(GUIDE["interval_floor_km"], 111.32 / (ppd * GUIDE["dpr"]))))
+    half_px = 111.32 / (ppd * GUIDE["dpr"])   # km
+    interval = int(round(1000 * max(GUIDE["interval_floor_km"], half_px)))
+    nb = int(round(1000 * max(GUIDE["interval_floor_km"], GUIDE["nb_k"] * half_px)))
     hl = hl_of(key, units, spots)
-    return {"key": key, "core": core, "hl": hl, "views": views, "rings": clip_rings(views), "interval": interval,
-            "zones": protect_zones(units, spots, hl, GUIDE["protect"] * interval / 1000),
+    return {"key": key, "core": core, "hl": hl, "views": views, "rings": clip_rings(views), "interval": interval, "nb": nb,
+            "zones": protect_zones(units, spots, hl, GUIDE["protect"] * nb / 1000), "islands": island_zones(units, spots, hl, ppd),
             "river_zoom": min(z + GUIDE["zoom_slack"], GUIDE["river_zoom"]), "lake_zoom": min(z + GUIDE["zoom_slack"], GUIDE["lake_zoom"]),
             "spots": spots_hash(spots), "ppd": ppd}
 
@@ -810,29 +928,36 @@ def build_guide(key, plan, units, lakes, rivers, tmp):
     if not feats:
         sys.exit("%s: no land meets the clip region" % key)
     write_json(os.path.join(d, "units.geojson"), {"type": "FeatureCollection", "features": feats})
-    simplify = ["-simplify", "interval=%d" % plan["interval"], "keep-shapes"]
-    zones = list(plan["zones"])
+    simplify = ["-simplify", "interval=%d" % plan["nb"], "keep-shapes"]
+    zones, band = list(plan["zones"]), None
     if any(abs(abs(pt[0]) - 180) < SEAM_SNAP for f in feats if f["properties"]["iso"] in SHIFT
            for poly in f["geometry"]["coordinates"] for pt in poly[0]):
         # RU's or FJ's pieces meet at 180 here: keep them whole (keep-shapes guards a feature, not each of its
         # parts, and Fiji's slivers by 180 vanished, leaving their partners an edge along it), so they merge
         if any(z[2] > 179.8 or z[0] < -179.8 for z in zones):
             sys.exit("%s: a border spot's square reaches the antimeridian band" % key)
-        zones += [(-180.5, -90.0, -180 + GUIDE["seam_band"], 90.0), (180 - GUIDE["seam_band"], -90.0, 180.5, 90.0)]
+        band = [(-180.5, -90.0, -180 + GUIDE["seam_band"], 90.0), (180 - GUIDE["seam_band"], -90.0, 180.5, 90.0)]
+    # a spot's small island inside the band is kept whole by the band already
+    zones = merge_boxes(zones + [z for z in plan["islands"] if not band or -179.8 <= z[0] and z[2] <= 179.8]) + (band or [])
+    # the hl units at plan["interval"], every other unit at plan["nb"] (a border between the two takes the finer:
+    # mapshaper's variable interval gives an arc the smaller of its two sides'), the protected squares at 1 m
+    hl_js = "h = %s.indexOf(iso) >= 0 ? 1 : 0" % json.dumps(plan["hl"])
+    iv = "h == 1 ? %d : %d" % (plan["interval"], plan["nb"])
     if zones:
         write_json(os.path.join(d, "zones.geojson"), {"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {},
                    "geometry": {"type": "Polygon", "coordinates": [[[z[0], z[1]], [z[0], z[3]], [z[2], z[3]], [z[2], z[1]], [z[0], z[1]]]]}}
                    for z in zones]})
-        mapshaper(["-i", "units.geojson", "-dissolve", "iso",
+        mapshaper(["-i", "units.geojson", "-dissolve", "iso", "-each", hl_js,
                    "-clip", "zones.geojson", "+", "name=uz", "target=units",
                    "-erase", "zones.geojson", "target=units",
                    "-each", "z=0", "target=units", "-each", "z=1", "target=uz",
                    "-merge-layers", "target=units,uz", "force", "name=units",
-                   "-simplify", "variable", "interval=z == 1 ? 1 : %d" % plan["interval"], "keep-shapes", "target=units",
+                   "-simplify", "variable", "interval=z == 1 ? 1 : (%s)" % iv, "keep-shapes", "target=units",
                    "-dissolve", "iso", "target=units",
                    "-o", "p1/units.geojson", "format=geojson", "target=units"], d)
     else:
-        mapshaper(["-i", "units.geojson", "-dissolve", "iso"] + simplify + ["-o", "p1/units.geojson", "format=geojson"], d)
+        mapshaper(["-i", "units.geojson", "-dissolve", "iso", "-each", hl_js, "-simplify", "variable", "interval=" + iv, "keep-shapes",
+                   "-dissolve", "iso", "-o", "p1/units.geojson", "format=geojson"], d)
     water = {"lakes": [g for z, b, g in lakes if z <= plan["lake_zoom"] and _meets(b, boxes)],
              "rivers": [g for z, b, g in rivers if z <= plan["river_zoom"] and _meets(b, boxes)]}
     wnames = [n for n in ("lakes", "rivers") if water[n]]
@@ -878,7 +1003,7 @@ def build_guide(key, plan, units, lakes, rivers, tmp):
     out = os.path.join(GUIDE_DIR, key + ".json")
     write_json(out, topo)
     return {"key": key, "bytes": os.path.getsize(out), "gz": len(gzip.compress(open(out, "rb").read(), 9)), "shifted": shifted,
-            "interval": plan["interval"], "zones": len(zones), "dropped": dropped, "units": len(objs["units"]["geometries"]),
+            "interval": plan["interval"], "nb": plan["nb"], "zones": len(zones), "dropped": dropped, "units": len(objs["units"]["geometries"]),
             "lakes": len(objs["lakes"]["geometries"]), "rivers": len(objs["rivers"]["geometries"])}
 
 

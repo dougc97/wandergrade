@@ -16,7 +16,8 @@ What it holds the code to (Task 10, the guide layers and the fit):
     side) and the 40 km ceiling; Egypt at 480x300 about 27.8 CSS px a degree
     (within 10%);
   * lru: vgLayer("g:" + KEY) keeps 3 guide layers, the least recently asked
-    dropped first (AW, BB, GG, SG asked: AW gone, BB and SG kept);
+    dropped first (AW, BB, GG, AW, SG asked: BB gone, AW, GG and SG kept, AW
+    fetched once);
   * fallback_core: stayCoreLo on 'lo' (a guide file that failed) keeps the
     country's polygons within 800 km of a spot (Portugal without the Azores
     or Madeira); a home nation's is its spots.
@@ -52,7 +53,7 @@ for (const k of KEYS) WG[k] = { core: CORES[k] };
 
 DRV10 = PRELUDE + r"""
 T("fit_all", () => KEYS.flatMap((k) => SHAPES.map(([w, h]) => { const v = stayFitView(WG[k].core, SC[k], w, h); return [k, w, h, v.lon, v.lat, v.r, v.cx, v.cy, v.w, v.h]; })));
-T("lru", () => { ["g:AW", "g:BB", "g:GG", "g:SG"].forEach((n) => vgLayer(n)); drainMicrotasks(); return ["g:AW", "g:BB", "g:SG"].map((n) => !!vgLayerNow(n)); });
+T("lru", () => { ["g:AW", "g:BB", "g:GG", "g:AW", "g:SG"].forEach((n) => vgLayer(n)); drainMicrotasks(); return ["g:AW", "g:BB", "g:GG", "g:SG"].map((n) => !!vgLayerNow(n)); });
 T("lru_url", () => vgFetched.filter((u) => u.indexOf("/geo/g/") === 0));
 T("fallback_core", () => { vgLayer("lo"); drainMicrotasks(); return [stayCoreLo("PT", SC.PT).every((p) => p[0] > -10), stayCoreLo("GB-ENG", SC["GB-ENG"]).length === SC["GB-ENG"].length]; });
 T("fallback_core_facts", () => { const pt = stayCoreLo("PT", SC.PT), ru = stayCoreLo("RU", SC.RU), gb = stayCoreLo("GB", SC.GB);
@@ -96,9 +97,9 @@ ok(rows and not bad_rng, "fit_all: the whole-Earth floor <= r <= the 40 km ceili
 ok(eg is not None and abs(eg - 27.8) <= 0.1 * 27.8, "fit_all: Egypt at 480x300 is %s CSS px a degree (27.8 +- 10%%)" % (eg and round(eg, 2)))
 
 gv = re.search(r'const GEO_DATA_V = "([0-9a-f]{8})";', read("public/app.js")).group(1)
-ok(r.get("lru") == [False, True, True],
-   "lru: 3 guide layers kept, the least recently asked dropped first (AW, BB, GG, SG asked: AW %s, BB %s, SG %s)"
-   % tuple((r.get("lru") or [None] * 3)[:3]))
+ok(r.get("lru") == [True, False, True, True],
+   "lru: 3 guide layers kept, the least recently asked dropped first (AW, BB, GG, AW, SG asked: AW %s, BB %s, GG %s, SG %s)"
+   % tuple(((r.get("lru") or []) + [None] * 4)[:4]))
 ok(r.get("lru_url") == ["/geo/g/%s.json?v=%s" % (k, gv) for k in ("AW", "BB", "GG", "SG")],
    "lru: vgLayer(\"g:\" + KEY) asks once for /geo/g/KEY.json?v=GEO_DATA_V (%s)" % r.get("lru_url"))
 ok(r.get("fallback_core") == [True, True],
@@ -173,17 +174,26 @@ T("tap_overlay_only", () => { const n = _sg.base.ops.length, m = _sg.ov.ops.leng
 T("guide_fail", () => { vgFailFetch("/geo/g/"); fresh(); mountSync("GB-SCT", 480, 300); vgServeFiles({ "/geo/g/": GEO + "g/" });
   return [_sg.layer.name, near(_sg.view, stayFitView(stayCoreLo("GB-SCT", SC["GB-SCT"]), SC["GB-SCT"], 480, 300)), highlightFillCodes(_sg.base.ops)]; });
 T("guide_fail_pins", () => [_sg.pins.length, SC["GB-SCT"].length, HOST.box.dataset.drawn]);
-T("d3_fail", () => { delete window.d3g; _vgReq = null; _vgLayerP.clear(); _vgLayerOk.clear();
-  return [mountSync("EG", 480, 300, { throws: false, failScripts: true }), boxOps()]; });
-T("d3_fail_facts", () => ({ drawn: HOST.box.dataset.drawn || null, canvases: boxCanvases().length, errors: vgErrors.slice(), req: _vgReq }));
-window.d3g = vgWrapD3(vgD3); vgLayer("lo"); drainMicrotasks();
+// (each failed file asked for once by the mount: B1-2 review 1; 'lo' for a failed guide file only once d3 is in)
+const srcs = (n0) => vgScripts.slice(n0).map((x) => String(x.src).split("?")[0]);
+T("d3_fail", () => { delete window.d3g; _vgReq = null; _vgLayerP.clear(); _vgLayerOk.clear(); const n0 = vgScripts.length;
+  const r = [mountSync("EG", 480, 300, { throws: false, failScripts: true }), boxOps()]; window.__d3s = srcs(n0); return r; });
+T("d3_fail_facts", () => ({ drawn: HOST.box.dataset.drawn || null, canvases: boxCanvases().length, errors: vgErrors.slice(), req: _vgReq, scripts: window.__d3s }));
+window.d3g = vgWrapD3(vgD3);
+T("vg_fail", () => { _vgReq = null; _vgLayerP.clear(); _vgLayerOk.clear(); window.vgLazyOk = false; const n0 = vgScripts.length;
+  try { const r = mountSync("EG", 480, 300, { throws: false, failScripts: true });
+    return { ran: r, scripts: srcs(n0), ops: boxOps(), canvases: boxCanvases().length, drawn: HOST.box.dataset.drawn || null, errors: vgErrors.slice(), req: _vgReq }; }
+  finally { window.vgLazyOk = true; } });
+vgLayer("lo"); drainMicrotasks();
 T("late_file_ignored", () => { fresh(); vgHoldFetch("/geo/g/JP"); mount("JP"); mount("PT"); vgReleaseFetch("/geo/g/JP"); drainMicrotasks(); return [_sg.iso, drawnCountry(_sg.base.ops)]; });
 T("lru_keeps_shown", () => { fresh(); mountSync("JP", 480, 300); ["g:AW", "g:BB", "g:GG"].forEach((n) => vgLayer(n)); drainMicrotasks(); chipTap(1); resizeBox(360, 240); vgRunTimers(150);
   return [_sg.layer.name, vgFetched.filter((u) => u.includes("/geo/g/JP")).length]; });
 T("resize_quiet", () => { mountSync("PT", 480, 300); let n = 0; const p0 = vgPaintMap; vgPaintMap = function () { n++; return p0.apply(this, arguments); };
-  try { const c0 = [_sg.base.width, _sg.base.style.width]; const steps = [];
+  const fit = () => [_sg.base, _sg.ov].map((c) => c.classList.contains("fit"));
+  try { const c0 = [_sg.base.width, _sg.base.style.width], f0 = fit(); const steps = [];
     for (const w of [460, 440, 420, 400]) { resizeBox(w, 300); vgRunTimers(40); steps.push([n, _sg.base.width, _sg.base.style.width]); }
-    vgRunTimers(150); return { c0, steps, after: [n, _sg.base.width, _sg.base.style.width, _sg.ov.width, _sg.view.w], key: _sg.baseKey.split("|").slice(2, 4) }; }
+    const fw = fit(); vgRunTimers(150);
+    return { c0, steps, after: [n, _sg.base.width, _sg.base.style.width, _sg.ov.width, _sg.view.w], key: _sg.baseKey.split("|").slice(2, 4), fit: [f0, fw, fit()] }; }
   finally { vgPaintMap = p0; } });
 T("dpr_cap", () => { window.devicePixelRatio = 4; mountSync("PT", 360, 240); const r = [_sg.base.width, _sg.base.height, _sg.ov.width]; window.devicePixelRatio = 2; return r; });
 T("g10", () => [[360, 240, 3], [480, 300, 2], [565, 300, 2], [565, 300, 1], [320, 240, 1]].map(([w, h, d]) => { window.devicePixelRatio = d; mountSync("RU", w, h);
@@ -202,9 +212,15 @@ T("stay_near", () => {
     fresh(); _vgReq = null; HOST = mkHost(mkBox(360, 240)); const n0 = seen.length; stayGlobeMount(HOST, "PT", SC.PT, 0); drainMicrotasks(); vgFrames(2);
     const asked = vgFetched.filter((u) => /\/geo\/g\//.test(u)).length, drawnEarly = !!HOST.box.dataset.drawn;
     seen[n0].cb([{ isIntersecting: true, target: HOST.box }]); drainMicrotasks(); vgFrames(2);
+    const drawnNear = HOST.box.dataset.drawn || null;
+    // a box let go before it came near (another country's box mounted): its observer disconnected, the new box its own
+    fresh(); HOST = mkHost(mkBox(360, 240)); const n1 = seen.length; stayGlobeMount(HOST, "CL", SC.CL, 0); drainMicrotasks();
+    const gone = HOST.box; gone.isConnected = false; HOST = mkHost(mkBox(360, 240)); stayGlobeMount(HOST, "JP", SC.JP, 0); drainMicrotasks();
+    const drop = { first: seen[n1] && seen[n1].on, second: seen[n1 + 1] && seen[n1 + 1].on, n: seen.length - n1 };
+    seen[n1 + 1].cb([{ isIntersecting: true, target: HOST.box }]); drainMicrotasks(); vgFrames(2); drop.jp = HOST.box.dataset.drawn || null; drop.iso = _sg.iso;
     // not a phone: at once
     window.matchMedia = mm; let wide = false; stayNear(mkBox(480, 300)).then(() => { wide = true; }); drainMicrotasks();
-    return { before, far, near: done, margin: seen[0].o && seen[0].o.rootMargin, disc: !seen[0].on, asked, drawnEarly, drawn: HOST.box.dataset.drawn || null, wide };
+    return { before, far, near: done, margin: seen[0].o && seen[0].o.rootMargin, disc: !seen[0].on, asked, drawnEarly, drawn: drawnNear, wide, drop };
   } finally { window.matchMedia = mm; IntersectionObserver = io0; }
 });
 T("errors", () => vgErrors.slice());
@@ -238,8 +254,13 @@ gp = r11.get("guide_fail_pins") or []
 ok(gp[:1] == gp[1:2] and len(gp) == 3 and gp[2] == "globe", "guide_fail: the coarse map with every pin (%s)" % gp)
 ok(r11.get("d3_fail") == [True, 0], "d3_fail: d3 failing: no throw, nothing drawn in the box (%s)" % r11.get("d3_fail"))
 df = r11.get("d3_fail_facts") or {}
-ok(df.get("drawn") is None and df.get("errors") == [] and df.get("req") is None,
-   "d3_fail: no data-drawn, no error in a timer or frame, the next draw asks again (%s)" % df)
+ok(df.get("drawn") is None and df.get("errors") == [] and df.get("req") is None and df.get("scripts") == ["/vendor/d3geo.js"],
+   "d3_fail: no data-drawn, no error in a timer or frame, the next draw asks again; the mount asked for the failed"
+   " d3geo.js once (%s)" % df)
+vf = r11.get("vg_fail") or {}
+ok(vf.get("ran") is True and vf.get("scripts") == ["/vg.js"] and vf.get("ops") == 0 and vf.get("canvases") == 0
+   and vf.get("drawn") is None and vf.get("errors") == [] and vf.get("req") is None,
+   "vg_fail: /vg.js failing (d3 in): asked for once by the mount, no throw, no canvas, no data-drawn (%s)" % vf)
 ok(r11.get("late_file_ignored") == ["PT", "PT"],
    "late_file_ignored: Japan's file landing after Portugal's guide drew changes nothing (%s)" % r11.get("late_file_ignored"))
 ok(r11.get("lru_keeps_shown") == ["g:JP", 1],
@@ -248,9 +269,11 @@ ok(r11.get("lru_keeps_shown") == ["g:JP", 1],
 rq = r11.get("resize_quiet") or {}
 st_ = rq.get("steps") or []
 ok(rq.get("c0") == [960, "480px"] and len(st_) == 4 and all(s == [0, 960, "480px"] for s in st_)
-   and rq.get("after") == [1, 800, "400px", 800, 400] and rq.get("key") == ["400", "300"],
+   and rq.get("after") == [1, 800, "400px", 800, 400] and rq.get("key") == ["400", "300"]
+   and rq.get("fit") == [[True, True], [False, False], [True, True]],
    "resize: a box narrowed in 4 steps 40 ms apart keeps its drawing as drawn (never stretched) and redraws once, at the"
-   " new size, after 150 ms of quiet (%s)" % rq)
+   " new size, after 150 ms of quiet; the canvases at the box's top left (fit) when drawn at its size, centred while"
+   " the new size waits (%s)" % rq)
 ok(r11.get("dpr_cap") == [1080, 720, 1080], "dpr: at most VG_DPR_MAX (3) device px per CSS px (%s)" % r11.get("dpr_cap"))
 g10 = r11.get("g10") or []
 ok(len(g10) == 5 and all(isinstance(x, (int, float)) and x <= 3 for x in g10),
@@ -262,9 +285,9 @@ ok(cy[0] == ["CY", "X-WSB"] and cy[1] == ["CY", "X-WSB"],
 sn = r11.get("stay_near") or {}
 ok(sn.get("before") is False and sn.get("far") is False and sn.get("near") is True and sn.get("margin") == "800px"
    and sn.get("disc") is True and sn.get("asked") == 0 and sn.get("drawnEarly") is False and sn.get("drawn") == "globe"
-   and sn.get("wide") is True,
+   and sn.get("wide") is True and sn.get("drop") == {"first": False, "second": True, "n": 2, "jp": "globe", "iso": "JP"},
    "stayNear: on a phone (max-width 560px) only once the box is within 800 px (rootMargin), so the file and d3 wait; at"
-   " once elsewhere (%s)" % sn)
+   " once elsewhere; a box let go before it came near has its observer disconnected (%s)" % sn)
 ok(r11.get("errors") == [], "no error thrown in a timer or a frame (%s)" % r11.get("errors"))
 
 # dead code: the raster stay globe's view, pin fanning and leader lines are gone (app.js and vg.js)
@@ -331,6 +354,25 @@ T("max_w", () => KEYS.flatMap((k) => SHAPES.flatMap(([w, h]) => labelsFor(k, w, 
 T("chosen_first", () => { const out = []; for (const k of ["EG", "JP", "PT", "SG", "MX", "ID"]) for (let i = 0; i < SC[k].length; i++) {
   const v = stayFitView(WG[k].core, SC[k], 480, 300), pins = stayPins(SC[k], v, i), r = stayLabels(pins, SC[k], i, 480, 300, 13, M), on = r.labels.filter((l) => l.pin.on);
   if (on.length !== 1 || on[0].text.indexOf(SC[k][i].n.slice(0, 6)) !== 0) out.push([k, i, on.map((l) => l.text)]); } return out; });
+// the chosen pin's label is placed before the others (B1-2 review 1): two pins 15 px apart, the unchosen first in chip
+// order; chosen first, its pill takes its right side and the other label its left (chip order would swap them)
+T("chosen_placed_first", () => { const sp = [{ n: "Alpha", ll: [0, 0] }, { n: "Beta", ll: [0, 0] }];
+  const pins = [{ x: 200, y: 135, members: [0], on: false }, { x: 200, y: 150, members: [1], on: true }];
+  return stayLabels(pins, sp, 1, 480, 300, 13, M).labels.map((l) => [l.text, l.pin.on, +l.x.toFixed(2), +(l.x + l.w).toFixed(2)]); });
+// every label 3 px clear of its own pin's dot (stayDotR + STAY_PIN.gap from its centre: the chosen pill touched its
+// 7.75 px ring at 8 px), every guide at the 5 shapes: the smallest clearance and where
+T("label_gap", () => { let min = Infinity, at = null;
+  for (const k of KEYS) for (const [w, h] of SHAPES) for (const l of labelsFor(k, w, h, w <= 360 ? 12 : 13).labels) {
+    const p = l.pin, nx = Math.max(l.x, Math.min(p.x, l.x + l.w)), ny = Math.max(l.y, Math.min(p.y, l.y + l.h)), c = Math.hypot(nx - p.x, ny - p.y) - DOT(p);
+    if (c < min) { min = c; at = [k, w, l.text, p.on]; } }
+  return [+min.toFixed(3), at]; });
+// the labels' own face: three FontFaces "PJS Map" (latin, latin-ext, vietnamese), weight 800, display swap, added once
+T("faces", () => { const f0 = document.fonts, F0 = typeof FontFace === "function" ? FontFace : undefined, added = [];
+  FontFace = function (fam, src, d) { this.family = fam; this.src = src; this.d = d || {}; };
+  document.fonts = { add: (f) => added.push(f), check: () => true, load: () => Promise.resolve([]) };
+  try { _sgFaces = false; fresh(); mountSync("JP", 480, 300); stayFaces();   // a paint adds them (stayFontWait), once
+    return added.map((f) => [f.family, f.src, f.d.weight, f.d.display, f.d.unicodeRange]); }
+  finally { document.fonts = f0; FontFace = F0; _sgFaces = false; _sgFontAsked.clear(); } });
 function locWith(spec) {
   const w = 480, h = 300, S = 76, pins = [], labels = [], C = { bl: [30, 270], br: [450, 270], tr: [450, 30], tl: [30, 30] };
   for (const s of spec) {
@@ -417,6 +459,23 @@ ok(r12.get("in_box") == [], "in_box: every label 6 px inside the box, none on an
 ok(r12.get("max_w") == [], "labels at most 46%% of the box wide (%s)" % r12.get("max_w"))
 ok(r12.get("chosen_first") == [], "the chosen spot's label is always placed, naming it first (EG, JP, PT, SG, MX, ID, every"
    " chip) (%s)" % r12.get("chosen_first"))
+cpf = r12.get("chosen_placed_first") if isinstance(r12.get("chosen_placed_first"), list) else []
+ok(len(cpf) == 2 and cpf[0][:2] == ["Beta", True] and cpf[0][2] >= 200 + 7.75 + 3 - 1e-6 and cpf[1][:2] == ["Alpha", False]
+   and cpf[1][3] <= 200 - 5.25 - 3 + 1e-6,
+   "chosen_placed_first: the chosen pin's label placed first (its right side), the unchosen one's then on its left (%s)" % cpf)
+lg = r12.get("label_gap") or [None, None]
+ok(isinstance(lg[0], (int, float)) and lg[0] >= 3 - 1e-6,
+   "label_gap: every label at least 3 px clear of its own pin's dot, every guide at the 5 shapes (smallest %s at %s)" % tuple(lg))
+JK = read("public/fonts/jakarta.css")
+jk800 = {m.group(1): (m.group(2), m.group(3).strip()) for m in re.finditer(
+    r"/\* ([a-z-]+) \*/\s*@font-face \{[^}]*font-weight: 800;[^}]*src: url\(/fonts/([^)]+)\.woff2\)[^}]*unicode-range: ([^;]+);", JK)}
+want_faces = [["PJS Map", "url(/fonts/%s.woff2) format('woff2')" % jk800[n][0], "800", "swap", jk800[n][1]]
+              for n in ("latin", "latin-ext", "vietnamese") if n in jk800]
+fc_ = r12.get("faces") if isinstance(r12.get("faces"), list) else []
+ok(len(want_faces) == 3 and sorted(fc_) == sorted(want_faces)
+   and all(os.path.isfile(P("public", "fonts", jk800[n][0] + ".woff2")) for n in ("latin", "latin-ext", "vietnamese")),
+   "faces: the labels' own face \"PJS Map\": jakarta.css's 800 latin, latin-ext and vietnamese files and ranges, weight 800,"
+   " display swap, added once (%s)" % fc_)
 lo_ = r12.get("locator_order") if isinstance(r12.get("locator_order"), list) else []
 ok(len(lo_) == 6 and lo_[:4] == ["bl", "br", "tr", "tl"] and lo_[4] in ("bl@67", "bl@59") and lo_[5] is None,
    "locator_order: bottom-left, bottom-right, top-right, top-left; every corner blocked: x0.88 (at most twice); else"
@@ -435,7 +494,7 @@ ok(lf.get("on") == 1 and all(t.endswith("…") or "+" in t for t in lf.get("text
    "labels_long_names: the chosen one drawn, every text cut (%s)" % lf)
 ok(r12.get("missing_chars") == [], "every character measured from pjs800_widths.json (missing: %s)" % r12.get("missing_chars"))
 ov = r12.get("overlay_eg") or {}
-F13 = '800 13px "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif'
+F13 = '800 13px "PJS Map", "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif'
 ok(ov.get("labels") and ["Giza · Cairo", True] in ov["labels"] and len(ov["labels"]) == 4 and ov.get("dropped") == 0,
    "overlay_eg: four labels, the chosen pin's \"Giza · Cairo\" (%s)" % ov.get("labels"))
 ok(ov.get("fonts") == [F13] and set(ov.get("fill") or []) == {"#fff", "#0a7d28"} and ov.get("last") == [True, "#0a7d28"]
@@ -452,7 +511,7 @@ ok(la.get("before") == {"loc": None, "img": 0, "drawn": "globe"} and la.get("aft
    " overlay alone with it (%s)" % la)
 fl = r12.get("font_late") or {}
 ok(fl.get("first") == 1 and fl.get("late") is True and fl.get("afterTap") == 2 and fl.get("afterLoad") == 3 and fl.get("end") == 4
-   and len(fl.get("loads") or []) == 1 and (fl.get("loads") or [[None]])[0][0] == '800 13px "Plus Jakarta Sans"' and fl.get("lateAfter") is False,
+   and len(fl.get("loads") or []) == 1 and (fl.get("loads") or [[None]])[0][0] == '800 13px "PJS Map"' and fl.get("lateAfter") is False,
    "font_late: the font not in yet: labels drawn in the fallback, document.fonts.load asked once, one overlay redraw when"
    " it lands (%s)" % fl)
 ok(r12.get("errors12") == [], "no error thrown in a timer or a frame (%s)" % r12.get("errors12"))
@@ -472,7 +531,7 @@ const chipHandlerSrc = () => { const s = renderGuideStay.toString(), a = s.index
 T("q2_cycle", () => { let i = 1; const seq = []; for (let n = 0; n < 3; n++) { i = stayTapNext([0, 4], i); seq.push(i); } return [seq, stayTapNext([2], 0), stayTapNext([2], 2)]; });
 T("hit", () => { const P = [{ x: 100, y: 100 }, { x: 130, y: 100 }]; return [stayHit(P, 112, 100), stayHit(P, 118.5, 100), stayHit(P, 100, 118.5), stayHit(P, 100, 117.9)]; });
 T("links_follow", () => { renderEG(); stayPick("EG", 1, false); drainMicrotasks(); return [bookingHref(), hostelworldHref(), pressedChip(), _staySpotIdx]; });
-T("chip_path", () => /stayPick\(/.test(chipHandlerSrc()) && !/_staySpotIdx\s*=/.test(chipHandlerSrc()));
+T("chip_path", () => /stayPick\(iso,/.test(chipHandlerSrc()) && !/_staySpotIdx\s*=/.test(chipHandlerSrc()));
 // the box's click: the pin under it (the overlay's own rect: the canvases sit centred in the box), its next place
 window.devicePixelRatio = 2; vgLayer("lo"); drainMicrotasks();
 T("pin_click", () => {

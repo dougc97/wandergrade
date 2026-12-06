@@ -19,7 +19,7 @@
 //   VP_SEED   JSON localStorage set before every load (strings stored as they are); default: 40 Been including RU, US, BR
 //             and AU, plus 3 Want (and wg_wlview=globe, except on the landing, data, wander-map and guide pages)
 //   VP_N      lcp: cold loads per server (default 5)
-//   VP_GUIDE  stay: the guide's key (EG, JP, ID, RU, CL, GB-ENG, SG, PT; default EG). stay's VP_BOX is the stays box: up to
+//   VP_GUIDE  stay: the guide's key (any: EG, JP, ID, RU, CL, GB-ENG, SG, ...; default EG). stay's VP_BOX is the stays box: up to
 //             400 wide a 390x844 phone (358x240), up to 480 a 768x1024 tablet (480x300), else a 1280x900 desktop (its right
 //             column x 300); the box's own size is reported
 // Cases (each prints one JSON line, then a PASS/FAIL line against its gate):
@@ -59,6 +59,7 @@
 //             showing it), sync = to the end of renderVisited: {med, p90, syncMed}; gate median <= 100 ms (VP_REFMS: and
 //             <= that + 20, the flat map's median)
 //   flattap   B1-1c: the same presses on the flat map's Germany (Map view; VP_FS: the flat map's own ⛶): the reference
+import { readFileSync } from 'fs';
 import { enableWikiCache } from './wikicache.mjs';
 
 const BASE = process.env.VP_BASE || 'http://127.0.0.1:12500';
@@ -108,8 +109,8 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
   const onPage = KASE === 'lcp' || KASE === 'requests';
   const globePage = !onPage || PAGE === 'wander-globe';
   const GUIDE = process.env.VP_GUIDE || 'EG';
-  const SLUG = { EG: 'egypt', JP: 'japan', ID: 'indonesia', RU: 'russia', CL: 'chile', 'GB-ENG': 'england', SG: 'singapore', PT: 'portugal',
-    GL: 'greenland', CN: 'china' };
+  // any guide: its slug from public/slugs.json
+  const SLUG = Object.fromEntries(Object.entries(JSON.parse(readFileSync(new URL('../../public/slugs.json', import.meta.url), 'utf8'))).map(([s, iso]) => [iso, s]));
   const PATH = STAY ? '/guide/' + (SLUG[GUIDE] || 'egypt')
     : onPage ? ({ landing: '/', data: '/?tab=data', 'wander-map': '/?tab=visited', 'wander-globe': '/?tab=visited', guide: '/guide/japan' }[PAGE] || '/?tab=visited') : '/?tab=visited';
   const seed = process.env.VP_SEED ? JSON.parse(process.env.VP_SEED)

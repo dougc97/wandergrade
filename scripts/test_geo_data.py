@@ -36,7 +36,12 @@ public/stay-coords.json, Natural Earth's US point-of-view borders):
     Cyprus (Kyrenia at 33.32, 35.33: the plan's 35.34 is 128 m out to sea
     even in the unsimplified 10m coast) and the buffer zone in CY, Western
     Sahara whole (Laayoune and
-    Tifariti in EH, not in MA), Gaza and the West Bank in PS;
+    Tifariti in EH, not in MA), Gaza and the West Bank in PS; Adjara in GE,
+    and Siachen, Abyei, the Ilemi Triangle and the Southern Patagonian Ice
+    Field neutral X-* land in each neighbour's file (GAP_FILL: the US-view
+    file leaves them in no country); Svalbard SJ, not Norway (NO's unit and
+    core south of 74N);
+  * the fit core's 1% floor: Rockall, Annobon, Cocos Island and Rotuma out;
   * the home nations, Akrotiri in Cyprus's hl, Kosovo's and Taiwan's units;
   * build_geo.fit_view at the 5 box shapes: every spot 18 px inside, no view
     at the whole-Earth floor, SG at the 40 km ceiling, at most 6 there;
@@ -136,7 +141,14 @@ DRV_GUIDES = r"""
   const on180 = (p) => Math.abs(Math.abs(p[0]) - 180) < 0.01;
   const Q3 = [["UA", "Simferopol", 34.10, 44.95], ["SO", "Hargeisa", 44.06, 9.56], ["CY", "Kyrenia", 33.32, 35.33], ["CY", "buffer", 33.36, 35.17],
               ["EH", "Laayoune", -13.20, 27.15], ["EH", "Tifariti", -10.57, 26.16], ["MA", "Laayoune", -13.20, 27.15],
-              ["PS", "Gaza", 34.47, 31.50], ["PS", "Ramallah", 35.20, 31.90]];
+              ["PS", "Gaza", 34.47, 31.50], ["PS", "Ramallah", 35.20, 31.90],
+              // the places the US-view file leaves in no country (GAP_FILL, B1-2 review 1): Adjara in GE (the Batumi
+              // spot itself is just offshore even in the 10m map units, 2.6 km from the built coast: no fake bay now)
+              ["GE", "Adjara", 41.70, 41.60]];
+  // ... and the neutral ones held by a unit of their own in each neighbour's file (not drawn as sea)
+  const HELD = [["IN", "Siachen", 77.18, 35.39], ["PK", "Siachen", 77.18, 35.39], ["SD", "Abyei", 28.41, 9.77], ["SS", "Abyei", 28.41, 9.77],
+                ["KE", "Ilemi", 35.10, 4.75], ["SS", "Ilemi", 35.10, 4.75], ["CL", "Ice Field", -73.41, -49.51], ["AR", "Ice Field", -73.41, -49.51]];
+  out.held = {};
   const files = {};
   for (const k of KEYS) {
     const topo = JSON.parse(read(DIR + "/" + k + ".json")), hl = topo.wg.hl;
@@ -164,6 +176,10 @@ DRV_GUIDES = r"""
     const f = (files[k] || []).find((u) => u.id === k);
     out.q3[k + ":" + name] = !!f && d3g.geoContains(f, [lon, lat]);
   }
+  for (const [k, name, lon, lat] of HELD) out.held[k + ":" + name] = (files[k] || []).filter((u) => d3g.geoContains(u, [lon, lat])).map((u) => u.id);
+  // Svalbard is SJ, not Norway (the map units' NSV): NO's own unit in its file stays south of 74N
+  const no = (files.NO || []).find((u) => u.id === "NO");
+  out.noMaxLat = no ? Math.max(...(no.geometry.type === "Polygon" ? [no.geometry.coordinates] : no.geometry.coordinates).map((p) => Math.max(...p[0].map((q) => q[1])))) : null;
   for (const key of Object.keys(out)) T(key, () => out[key]);
 }
 """
@@ -178,7 +194,26 @@ ok(sorted(map(tuple, r.get("outside_hl", []))) == sorted(bg.BORDER_OK) and len(b
 ok((r.get("pts") or {}).get("RU", 0) >= 1000 and (r.get("pts") or {}).get("FJ", 0) >= 100,
    "RU and FJ keep their detail (simplified on the sphere, shifted after) (RU %s, FJ %s)" % ((r.get("pts") or {}).get("RU"), (r.get("pts") or {}).get("FJ")))
 ok(r.get("q3") == {"UA:Simferopol": True, "SO:Hargeisa": True, "CY:Kyrenia": True, "CY:buffer": True, "EH:Laayoune": True,
-                   "EH:Tifariti": True, "MA:Laayoune": False, "PS:Gaza": True, "PS:Ramallah": True}, "Q3: US point-of-view borders (%s)" % r.get("q3"))
+                   "EH:Tifariti": True, "MA:Laayoune": False, "PS:Gaza": True, "PS:Ramallah": True, "GE:Adjara": True},
+   "Q3: US point-of-view borders; Adjara (the US-view file's gap) in GE (%s)" % r.get("q3"))
+ok(r.get("held") == {"IN:Siachen": ["X-KAS"], "PK:Siachen": ["X-KAS"], "SD:Abyei": ["X-ABY"], "SS:Abyei": ["X-ABY"],
+                     "KE:Ilemi": ["X-ILE"], "SS:Ilemi": ["X-ILE"], "CL:Ice Field": ["X-SPI"], "AR:Ice Field": ["X-SPI"]},
+   "GAP_FILL: Siachen, Abyei, the Ilemi Triangle and the Southern Patagonian Ice Field drawn as neutral land in each"
+   " neighbour's file, never as sea (%s)" % r.get("held"))
+ok(isinstance(r.get("noMaxLat"), (int, float)) and r["noMaxLat"] < 74 and max(p[1] for p in G["NO"]["wg"]["core"]) < 74
+   and G["NO"]["wg"]["hl"] == ["NO"],
+   "Svalbard is SJ (the map units' NSV), not Norway: NO's unit and core south of 74N (unit to %s, core to %s)"
+   % (r.get("noMaxLat"), max(p[1] for p in G["NO"]["wg"]["core"])))
+ok(bg._gap_code(41.70, 41.60) == "GE" and bg._gap_code(28.41, 9.77) == "X-ABY" and bg._gap_code(0.0, 0.0) is None
+   and bg.GAP_MIN_KM2 == 1.0,
+   "GAP_FILL: a piece in no country goes to the pin within %d km (Adjara GE, Abyei X-ABY), none elsewhere" % bg.GAP_KM)
+# the fit core's 1% floor: the 10m data's far islets with no spot drop out (B1-2 review 1)
+far = {"GB-SCT": ("lon", -13.0, "Rockall"), "GQ": ("lat", 0.0, "Annobon"), "CR": ("lat", 7.0, "Cocos Island")}
+bad_far = [(k, n) for k, (ax, lim, n) in far.items()
+           if min(p[0 if ax == "lon" else 1] for p in G[k]["wg"]["core"]) < lim]
+fj_rot = [p for p in G["FJ"]["wg"]["core"] if p[1] > -15]
+ok(not bad_far and not fj_rot, "core floor: Rockall, Annobon, Cocos Island and Rotuma out of their guides' fit cores (%s %s)"
+   % (bad_far, fj_rot[:2]))
 ok(G["GB-ENG"]["wg"]["hl"] == ["GB-ENG"] and G["GB"]["wg"]["hl"] == ["GB-ENG", "GB-NIR", "GB-SCT", "GB-WLS"] and "GB" not in units(G["GB-ENG"])
    and all(G[k]["wg"]["hl"] == [k] for k in ("GB-SCT", "GB-WLS")) and not any("GB" in units(G[k]) for k in SC), "home nations")
 ok(any(c.startswith("X-") for c in G["CY"]["wg"]["hl"]) and units(G["XK"]) >= {"XK"} and units(G["TW"]) >= {"TW"},

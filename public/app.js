@@ -4278,7 +4278,7 @@ function renderGuideStay(iso, refocus) {
 // the buttons name, green; their labels in Plus Jakarta Sans 800, the
 // chosen one a white pill; the corner globe, globeBadge, once world.geojson
 // is in) drawn again alone for a chip tap or a month, when 'lo' lands and
-// when a late font lands (stayFontWait). Both fade in over 150 ms when
+// when a late font lands (stayFontWait, its own face: stayFaces). Both fade in over 150 ms when
 // they first draw (none under reduced motion: styles.css). Loading (spec
 // 8.3): never before the page's load
 // event (vgAfterLoad), on a phone only once the box is within 800 px of the
@@ -4289,8 +4289,10 @@ function renderGuideStay(iso, refocus) {
 // stand-in's map ground, nothing thrown. A new size (a rotated phone, a
 // window dragged) leaves the drawing as it is, centred (its canvases sized
 // in CSS px: never stretched), and draws it again once the size has held
-// for VG_SETTLE_MS (150 ms). Static: no drag (a phone's swipe stays the
-// page's), no zoom.
+// for VG_SETTLE_MS (150 ms); drawn at the box's size, the canvases sit at its
+// top left (class fit: a translate(-50%) put them on half device pixels at
+// 393@3, B1-2 review 1). Static: no drag (a phone's swipe stays the page's),
+// no zoom.
 // iso: the country drawn; box: its .stayglobe (data-iso); keep: the box the
 // block was emptied around (this country's; let go once back in the page);
 // spots, idx: the spots and the chosen one; view (viewKey): the fitted view;
@@ -4343,18 +4345,26 @@ function stayGlobeKeep(host, iso) {
 // stay box's phone size, max-width 560px), where it waits until the box is
 // within 800 px of the viewport (an IntersectionObserver, one per box), so a
 // reader who never scrolls that far downloads neither d3 nor the map file.
-const _stayNear = new WeakMap();
+// stayNearDrop(box): a box let go before it came near (another country's
+// box mounted) has its observer disconnected (B1-2 review 1); its wait never
+// resolves, and the box, if it comes back, waits afresh.
+const _stayNear = new WeakMap();   // box -> [the promise, its observer while it waits]
 function stayNear(box) {
   if (!(window.matchMedia && matchMedia("(max-width: 560px)").matches) || typeof IntersectionObserver !== "function") return Promise.resolve();
-  let p = _stayNear.get(box);
-  if (!p) {
-    p = new Promise((res) => {
-      const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { io.disconnect(); res(); } }, { rootMargin: "800px" });
+  let e = _stayNear.get(box);
+  if (!e) {
+    e = [null, null];
+    e[0] = new Promise((res) => {
+      const io = e[1] = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) { io.disconnect(); e[1] = null; res(); } }, { rootMargin: "800px" });
       io.observe(box);
     });
-    _stayNear.set(box, p);
+    _stayNear.set(box, e);
   }
-  return p;
+  return e[0];
+}
+function stayNearDrop(box) {
+  const e = box && _stayNear.get(box);
+  if (e && e[1]) { e[1].disconnect(); _stayNear.delete(box); }
 }
 // The block just drawn for iso: its box gets the map. The kept box (its
 // canvases and pixels, still the ones _sg drew) goes back in for the same
@@ -4372,6 +4382,7 @@ function stayGlobeMount(host, iso, spots, idx) {
   if (!box) return;
   if (k && k === _sg.box && k !== box && !k.isConnected && k.dataset.iso === iso && k.querySelector("canvas")) { box.replaceWith(k); box = k; }
   if (box !== _sg.box) {
+    stayNearDrop(_sg.box);
     if (_sg.ro) { _sg.ro.disconnect(); _sg.ro = null; }
     clearTimeout(_sg.rt); _sg.rt = 0;
     _sg.box = box; _sg.base = _sg.ov = null; _sg.baseKey = "";
@@ -4399,19 +4410,23 @@ function stayGlobeMount(host, iso, spots, idx) {
   _sg.iso = iso; _sg.spots = spots; _sg.idx = idx;
   const live = () => _sg.box === box && box.isConnected && _sg.iso === iso;
   if (_sg.layer) { requestAnimationFrame(() => { if (live()) stayGlobePaint(); }); return; }
-  vgAfterLoad().then(() => stayNear(box)).then(() => {
+  // (a box let go before the load event never starts its wait: stayNearDrop)
+  vgAfterLoad().then(() => (live() ? stayNear(box) : Promise.reject(null))).then(() => {
     if (!live()) return;
     vgLayer("lo").then(() => { if (live() && _sg.layer) stayGlobePaint(false, true); }, () => {});
-    return Promise.all([vgReady(), vgLayer("g:" + iso).catch(() => vgLayer("lo"))]).then(([, layer]) => {
+    // the guide file failing: 'lo', once d3 is in (d3 or vg.js failing is not asked for again here: B1-2 review 1)
+    const ready = vgReady();
+    return Promise.all([ready, vgLayer("g:" + iso).catch(() => ready.then(() => vgLayer("lo")))]).then(([, layer]) => {
       if (!live()) return;
       _sg.layer = layer;
       stayGlobePaint();
     });
-  }).catch(() => {});   // d3 failed: nothing drawn (the next mount asks again)
+  }).catch(() => {});   // d3 failed (or the box let go): nothing drawn (the next mount asks again)
 }
 // The pin under a pointer event on box (its index in _sg.pins), else -1:
 // only for the box on show, once vg.js is in and the overlay drawn. Pins are
-// in the overlay's CSS px; the canvases sit centred in the box.
+// in the overlay's CSS px, measured from the overlay as it sits (the box's
+// top left, or centred while a new size waits).
 function stayHitAt(box, e) {
   const ov = _sg.ov;
   if (_sg.box !== box || !window.vgLazyOk || !ov || !_sg.pins.length) return -1;
@@ -4445,6 +4460,7 @@ function stayGlobePaint(now, ovOnly) {
     const was = _sg.baseKey.split("|");
     if (ovOnly) return;
     if (!now && _sg.base && was[0] === iso && was[1] === layer.name && +was[4] === dpr && (+was[2] !== w || +was[3] !== h)) {
+      for (const c of [_sg.base, _sg.ov]) if (c) c.classList.remove("fit");
       clearTimeout(_sg.rt);
       _sg.rt = setTimeout(() => { _sg.rt = 0; if (_sg.box === box && box.isConnected) stayGlobePaint(true); }, VG_SETTLE_MS);
       return;
@@ -4458,6 +4474,7 @@ function stayGlobePaint(now, ovOnly) {
     const sw = w + "px", sh = h + "px";
     if (c.style.width !== sw) c.style.width = sw;
     if (c.style.height !== sh) c.style.height = sh;
+    c.classList.add("fit");
     return c;
   };
   if (_sg.baseKey !== key) {
@@ -4484,9 +4501,29 @@ function stayGlobePaint(now, ovOnly) {
 // a name's Latin Extended or Vietnamese face loads too). Not in yet: the
 // overlay draws now in the fallback (_sg.fontLate) and once more, alone, when
 // it lands, if the country is still on show; never asked twice for the same
-// characters, so a font that fails never loops.
-const STAY_FONT = '800 13px "Plus Jakarta Sans"', _sgFontAsked = new Set();
+// characters, so a font that fails never loops. The labels' face is its own,
+// "PJS Map" (stayFaces): the page's faces are font-display optional
+// (fonts/jakarta.css), and a face first needed after the load event (Český
+// Krumlov's latin-ext) is then never swapped in, on a canvas either, so the
+// redraw drew the fallback again (B1-2 review 1). The same files (latin,
+// latin-ext, vietnamese; immutable, one download each), weight 800, display
+// swap, added once.
+const STAY_FONT = '800 13px "PJS Map"', _sgFontAsked = new Set();
+const STAY_FACES = [
+  ["LDIoaomQNQcsA88c7O9yZ4KMCoOg4Ko20yygg_vb", "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD"],
+  ["LDIoaomQNQcsA88c7O9yZ4KMCoOg4Ko40yygg_vbd-E", "U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF"],
+  ["LDIoaomQNQcsA88c7O9yZ4KMCoOg4Ko50yygg_vbd-E", "U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB"]];
+let _sgFaces = false;
+function stayFaces() {
+  const fs = document.fonts;
+  if (_sgFaces || typeof FontFace !== "function" || !fs || typeof fs.add !== "function") return;
+  _sgFaces = true;
+  for (const [f, r] of STAY_FACES) {
+    try { fs.add(new FontFace("PJS Map", "url(/fonts/" + f + ".woff2) format('woff2')", { weight: "800", unicodeRange: r, display: "swap" })); } catch (e) {}
+  }
+}
 function stayFontWait() {
+  stayFaces();
   const fs = document.fonts, iso = _sg.iso, txt = _sg.spots.map((s) => s.n).join("") + " ·+…0123456789";
   if (!fs || typeof fs.load !== "function" || typeof fs.check !== "function" || _sgFontAsked.has(txt)) return;
   _sgFontAsked.add(txt);
@@ -8018,10 +8055,10 @@ const GEO_LIB_V = "007e54e9";
 // The map files under /geo/ (scripts/build_geo.py, Natural Earth v5.1.2): the
 // first 8 hex of scripts/geo/manifest.json's hash, rewritten by build_geo.py
 // --manifest (never by hand), so every /geo/...?v= changes with any file.
-const GEO_DATA_V = "dff9a3c6";
+const GEO_DATA_V = "524c225b";
 // /vg.js (public/vg.js, B1-2 Task 9a): the first 8 hex of vg.min.js's sha256,
 // written by scripts/build_min_js.py (never by hand), so its ?v= is immutable.
-const VG_CODE_V = "db06f68c";
+const VG_CODE_V = "d0fef183";
 let _gMask = null;
 // The country under each pixel centre of a 1024x512 lon/lat grid: feature
 // index + 1 (0 = sea), isoAt[id] its iso (the UK's feature covers Northern

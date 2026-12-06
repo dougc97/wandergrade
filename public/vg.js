@@ -657,7 +657,7 @@ function vgComposite(canvas, view, layer, opts) {
 // globe is centred, else the projected P is. -> {lon, lat, r, cx, cy, w, h}.
 // Degrees from radians multiply by 180 / pi, as the build's do (a divide
 // rounds differently).
-const STAY_FIT = { pad: 18, floor: 0.43, km: 40, coreKm: 800 }, STAY_RE = 6371, STAY_R2D = 180 / Math.PI;
+const STAY_FIT = { pad: 18, floor: 0.43, km: 40, coreKm: 800, coreShare: 0.01 }, STAY_RE = 6371, STAY_R2D = 180 / Math.PI;
 function stayFitView(core, spots, w, h) {
   const pts = core.map((p) => [p[0], p[1]]).concat(spots.map((s) => [s.ll[1], s.ll[0]])), P = pts.map(vgVec);
   const near = (c) => {   // the cosine of the angle from c to P's farthest point (smaller: farther)
@@ -699,8 +699,10 @@ function stayFitView(core, spots, w, h) {
 }
 // The fit core when the guide file failed (spec 8.3: 'lo' at the fitted
 // view): build_geo.py core_of's rule on 'lo' (world.geojson). The country's
-// polygons that hold a spot or have a vertex within 800 km of one (Portugal
-// without the Azores or Madeira, the US without Alaska or Hawaii), thinned to
+// polygons that hold a spot, or have a vertex within 800 km of one and are at
+// least 1% of the largest spot-holding one's area (ring_km2's sinusoidal
+// shoelace; B1-2 review 1: a far islet zoomed the map out) (Portugal without
+// the Azores or Madeira, the US without Alaska or Hawaii), thinned to
 // the vertex farthest from the spots' mean in each 3-degree bearing sector (at
 // most 120), rounded to 0.001 degree; a home nation (no unit of its own on
 // 'lo'), a country 'lo' lacks, or one with nothing near: its spots.
@@ -717,8 +719,20 @@ function stayCoreLo(iso, spots) {
     return inside;
   };
   const holds = (poly, s) => inRing(s.ll[1], s.ll[0], poly[0]) && !poly.slice(1).some((hole) => inRing(s.ll[1], s.ll[0], hole));
-  const keep = vgPolys(u.geo.geometry).filter((poly) => spots.some((s) => holds(poly, s))
-    || poly[0].some((p) => { const v = vgVec(p); return S.some((q) => v[0] * q[0] + v[1] * q[1] + v[2] * q[2] >= cosKm); }));
+  const km2 = (ring) => {   // build_geo.py ring_km2
+    const l0 = ring[0][0], k = 111.32, w = (d) => { let x = (d + 180) % 360; if (x < 0) x += 360; return x - 180; };
+    const P = ring.map((p) => [w(p[0] - l0) * Math.cos(p[1] * G_RAD) * k, p[1] * k]);
+    let a = 0;
+    for (let i = 0; i < P.length; i++) { const q = P[(i + P.length - 1) % P.length]; a += q[0] * P[i][1] - P[i][0] * q[1]; }
+    return Math.abs(a) / 2;
+  };
+  const cand = [];   // [poly, holds a spot], in the unit's order
+  for (const poly of vgPolys(u.geo.geometry)) {
+    if (spots.some((s) => holds(poly, s))) cand.push([poly, true]);
+    else if (poly[0].some((p) => { const v = vgVec(p); return S.some((q) => v[0] * q[0] + v[1] * q[1] + v[2] * q[2] >= cosKm); })) cand.push([poly, false]);
+  }
+  const held = cand.filter((c) => c[1]), big = Math.max(0, ...(held.length ? held : cand).map((c) => km2(c[0][0])));
+  const keep = cand.filter((c) => c[1] || km2(c[0][0]) >= STAY_FIT.coreShare * big).map((c) => c[0]);
   if (!keep.length) return own();
   let mx = 0, my = 0, mz = 0;
   for (const v of S) { mx += v[0]; my += v[1]; mz += v[2]; }
@@ -743,7 +757,7 @@ function stayCoreLo(iso, spots) {
 // near ones is one pin), at its members' mean, its members in chip order. A
 // pin is a 24 px tap target (Task 13). Each pin's label is placed greedily,
 // the chosen pin's first, then the others in chip order: right, left, above,
-// below, 8 px from the pin's centre, 6 px inside the box, off every other
+// below, 3 px clear of the pin's dot, 6 px inside the box, off every other
 // label and every dot; failing that, a shorter text (the name's first 12
 // characters and "…", a shared pin's "+n" kept) the same way; failing that,
 // an unchosen label is dropped and the chosen one goes to its pin's right,
@@ -751,12 +765,13 @@ function stayCoreLo(iso, spots) {
 // leader line. Then the corner globe goes where it covers no pin's tap target
 // and no label: bottom-left, bottom-right, top-right, top-left, 6 px in; all
 // four blocked, 12% smaller, at most twice; else left out (Appendix B 6).
-// share: px under which spots share a pin; gap: a label's offset from its
-// pin's centre; inset: labels' and the corner globe's margin; maxW: a label's
+// share: px under which spots share a pin; gap: a label's clearance from its
+// pin's dot (its outer edge, stayDotR: B1-2 review 1, the old 8 px from the
+// centre touched the chosen dot's 7.75 px ring); inset: labels' and the corner globe's margin; maxW: a label's
 // share of the box's width; tap: a pin's tap target (square); cut: the short
 // text's characters; shrink: the corner globe's step down; search: the most
 // places stayLabels tries before it settles for dropping a label.
-const STAY_PIN = { share: 24, gap: 8, inset: 6, maxW: 0.46, tap: 24, cut: 12, shrink: 0.88, search: 4000 };
+const STAY_PIN = { share: 24, gap: 3, inset: 6, maxW: 0.46, tap: 24, cut: 12, shrink: 0.88, search: 4000 };
 // A dot's outer radius as drawn (the ring's outer edge): a 9 px white dot in a
 // 1.5 px ring, the chosen one 13 px in a 2.5 px ring.
 const stayDotR = (p) => (p.on ? 6.5 + 1.25 : 4.5 + 0.75);
@@ -804,7 +819,8 @@ function stayLabelBox(text, on, px, measure) {
 // dropped: the unchosen pins left without one}; w, h: the box; px: the
 // labels' font size. Each pin's places, in order: its text on the right,
 // left, above, below; its short text the same; then both at the four
-// corners (8 px from its centre along the diagonal: the plan's four sides
+// corners (along the diagonal; every place's nearest point is STAY_PIN.gap
+// clear of the pin's dot, stayDotR + 3 from its centre: the plan's four sides
 // alone dropped labels in 6 guides at 480x300, my call). Only the places 6 px
 // inside the box and off every dot count. Placed greedily, the chosen pin
 // first, then the others in chip order, each taking its first place clear
@@ -817,13 +833,14 @@ function stayLabelBox(text, on, px, measure) {
 // dot and 6 px inside (Algeria, Algiers on the box's top edge between two
 // pins, my call), else on its right pushed 6 px inside (the plan's rule).
 function stayLabels(pins, spots, idx, w, h, px, measure) {
-  const I = STAY_PIN.inset, G = STAY_PIN.gap, D = G / Math.SQRT2;
+  const I = STAY_PIN.inset;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const ok = (r) => r.x >= I && r.y >= I && r.x + r.w <= w - I && r.y + r.h <= h - I
     && !pins.some((p) => Math.hypot(clamp(p.x, r.x, r.x + r.w) - p.x, clamp(p.y, r.y, r.y + r.h) - p.y) < stayDotR(p));
   const meets = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
   const order = pins.filter((p) => p.on).concat(pins.filter((p) => !p.on));
   const places = order.map((pin) => {
+    const G = stayDotR(pin) + STAY_PIN.gap, D = G / Math.SQRT2;
     const maxW = STAY_PIN.maxW * w - (pin.on ? 14 : 4), m = pin.members, more = m.length - 1;
     const name = spots[m.indexOf(idx) >= 0 ? idx : m[0]].n, tail = more ? " +" + more : "";
     const t1 = stayLabelText(pin, spots, idx, maxW, px, measure);
@@ -878,9 +895,10 @@ function stayLocator(pins, labels, w, h, size) {
   }
   return null;
 }
-// The labels' font: Plus Jakarta Sans 800 (app.js waits for it: stayFontWait),
-// the page's own fallbacks after it.
-const stayFont = (px) => "800 " + px + 'px "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
+// The labels' font: Plus Jakarta Sans 800 as the labels' own face, "PJS Map"
+// (display swap: app.js stayFaces, and stayFontWait waits for it), then the
+// page's Plus Jakarta Sans and its fallbacks.
+const stayFont = (px) => "800 " + px + 'px "PJS Map", "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
 // Where to stay's overlay (app.js stayGlobePaint), cleared and drawn whole,
 // at dpr device px per CSS px, over the base: the corner globe (o.badge(size):
 // a canvas, or null while it can't be drawn, then left out), the pins (the

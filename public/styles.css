@@ -1952,19 +1952,23 @@ html[data-theme="dark"] .fvband.high { background: #3a151c; }
    300 from 561px, the right column's width x 300 from 900px. Static (no
    drag: a phone's swipe stays the page's). The map looks the same in both
    themes; its box is the maps' ground. B1-2: two canvases, the map and the
-   pins over it, each sized in CSS px by app.js and centred, never
-   stretched (a resize redraws once it settles); they fade in over 150ms
-   when first drawn (at once under reduced motion). */
-.stayglobe { position: relative; height: 240px; margin: 0 0 10px; border-radius: 12px; overflow: hidden;
+   pins over it, each sized in CSS px by app.js, never stretched: at the
+   box's size they sit at its top left (fit: centring put them on half
+   device pixels at 393@3), centred only while a new size waits (a resize
+   redraws once it settles); they fade in over 150ms when first drawn (at
+   once under reduced motion). A phone's box is at most 480 wide, centred:
+   the guide files are cut to the five box shapes' views (B1-2 review 1). */
+.stayglobe { position: relative; height: 240px; max-width: 480px; margin: 0 auto 10px; border-radius: 12px; overflow: hidden;
   background: var(--mapbg); contain: size layout paint; }
 .stayglobe canvas { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: block; opacity: 0; }
+.stayglobe canvas.fit { left: 0; top: 0; transform: none; }
 .stayglobe canvas.on { opacity: 1; }
 @media (prefers-reduced-motion: no-preference) { .stayglobe canvas { transition: opacity .15s; } }
 @media (min-width: 561px) {
   .stayglobe { width: min(100%, 480px); height: 300px; margin-left: auto; margin-right: auto; }
 }
 @media (min-width: 900px) {
-  .stayglobe { width: auto; margin-left: 0; margin-right: 0; }
+  .stayglobe { width: auto; max-width: none; margin-left: 0; margin-right: 0; }
 }
 /* Compact stay-provider buttons (replaced the embedded Stay22 map). */
 .staychips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }

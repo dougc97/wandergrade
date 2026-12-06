@@ -44,7 +44,8 @@ What it holds the code to (Task 8 Step 1, for later rounds): VG_UNTOUCHED
 ["wander"], the Wander List's draw digest (vgRecDigest of its three canvases
 after wlgPaint(false) at 684x480@2, k 1 and k 4).
 VG_UNTOUCHED["stay"] (B1-2 Task 14): Where to stay's base-map digest
-(vgRecDigest of _sg.base alone, Egypt's block at 480x300@2 on 'g:EG').
+(vgRecDigest of _sg.base alone, Egypt's block at 480x300@2 on 'g:EG', from
+the frozen scripts/fixtures/stay_untouched_2026-12-06: the code alone moves it).
 
 What it holds the code to (B1-2 Task 9a, Appendix B 17 and 23): the vg code
 that runs only once d3 has loaded is public/vg.js, a plain script the page
@@ -59,7 +60,8 @@ asks for beside /vendor/d3geo.js only when a globe draws (vgReady):
     stays (Egypt), the Wander List's Map view and its Globe view run with no
     throw; the globe takes the d3-failure path (a /vg.js that fails, or
     loads and does not run: the sea disc, no layer, nothing thrown in a
-    timer or a frame) and the next draw asks again;
+    timer or a frame) and the next draw asks again; a stays box's mount asks
+    for /vg.js once and, it failing, nothing more (no canvas, no data-drawn);
   * lazy_digest: VG_UNTOUCHED["wander"] is unchanged with the code in vg.js
     (a pure move).
 """
@@ -571,9 +573,13 @@ ok(uw.get("wander") == VG_UNTOUCHED["wander"] and uw.get("lvl") == ["lo", "mid"]
 # vgRecDigest of _sg.base alone (the base map: the decoration's back, the guide layer 'g:EG' with its highlight, lakes
 # and rivers, the decoration's front; not the overlay, whose corner locator turns vector in B1-3) after Egypt's stays
 # block mounts at 480x300@2 with its first place chosen, its guide file and 'lo' in. Recorded at B1-2 Task 14.
-VG_UNTOUCHED["stay"] = "0ebf336e"
+VG_UNTOUCHED["stay"] = "7866909c"   # 0ebf336e before B1-2 review 1 rebuilt EG.json (the same code draws 0ebf336e from the old file)
+# Drawn from a frozen copy of Egypt's guide file and spots (scripts/fixtures/stay_untouched_2026-12-06: EG.json as
+# built 2026-12-06, spots.json its stay-coords), so a rebuilt guide file or a moved spot leaves the digest as it is
+# and only a change to the drawing code moves it (B1-2 review 1).
+STAY_FIX = P("scripts", "fixtures", "stay_untouched_2026-12-06")
 DRV_UNTOUCHED_STAY = r"""
-document.readyState = "complete"; worldGeo = JSON.parse(read(WORLD)); vgServeFiles({"/geo/": GEO}); vgRecOn();
+document.readyState = "complete"; worldGeo = JSON.parse(read(WORLD)); vgServeFiles({"/geo/g/": FIX}); vgRecOn();
 drainMicrotasks(); vgFetched.length = 0; window.devicePixelRatio = 2;
 const SC = JSON.parse(read(STAY));
 ResizeObserver = function () { this.observe = () => {}; this.disconnect = () => {}; };
@@ -589,7 +595,7 @@ T("untouched_stay", () => { stayGlobeMount(host, "EG", SC.EG, 0); drainMicrotask
   return { stay: vgRecDigest([_sg.base]), layer: _sg.layer && _sg.layer.name, size: [_sg.base.width, _sg.base.height], iso: _sg.iso, idx: _sg.idx,
            drawn: b.dataset ? b.dataset.drawn : null, n: _sg.base.ops.length, ov: !!_sg.ov && _sg.ov !== _sg.base }; });
 """
-us = jsc_json(DRV_UNTOUCHED_STAY, dict(SUBS, STAY=P("public/stay-coords.json"))).get("untouched_stay") or {}
+us = jsc_json(DRV_UNTOUCHED_STAY, dict(SUBS, FIX=STAY_FIX + "/", STAY=os.path.join(STAY_FIX, "spots.json"))).get("untouched_stay") or {}
 ok(us.get("stay") == VG_UNTOUCHED["stay"] and us.get("layer") == "g:EG" and us.get("size") == [960, 600] and us.get("iso") == "EG"
    and us.get("idx") == 0 and us.get("n", 0) > 0 and us.get("ov") is True,
    "VG_UNTOUCHED: Where to stay's base-map digest, Egypt at 480x300@2 ('g:EG', its first place chosen; _sg.base alone) is %s "
@@ -721,6 +727,17 @@ g.src2 = vgScripts.map((s) => s.src).slice(g.src.length);
 g.err4 = run(() => { vgScriptLoad(vgScripts.length - 1); wlgPaint(false); vgFrames(3); });
 g.drawn2 = _wlg.box && _wlg.box.getAttribute("data-drawn"); g.layer2 = !!vgLayerNow("lo"); g.asked = _vgReq !== null;
 out.globe = g;
+// a guide's stays box (B1-2 review 1): its mount asks for /vg.js once (d3g in); /vg.js failing: not asked again by the
+// mount (the guide file's 'lo' fallback waits for d3), nothing thrown, no canvas, no data-drawn
+const sb = document.createElement("div"); sb.className = "stayglobe"; sb.isConnected = true;
+const st = { n0: vgScripts.length, host: { querySelector: (q) => (q === ".stayglobe" ? sb : null) } };
+st.err = run(() => { stayGlobeMount(st.host, "EG", JSON.parse(read(SC)).EG, 0); drainMicrotasks(); vgFrames(2); });
+st.src = vgScripts.slice(st.n0).map((s) => s.src);
+st.err2 = run(() => { vgScriptFail(vgScripts.length - 1); vgFrames(3); vgRunTimers(300); drainMicrotasks(); vgFrames(2); });
+st.src2 = vgScripts.slice(st.n0).map((s) => s.src);
+st.canvases = (sb.children || []).filter((c) => String(c.tagName).toUpperCase() === "CANVAS").length; st.drawn = (sb.dataset && sb.dataset.drawn) || null;
+delete st.host; delete st.n0;
+out.stays = st;
 out.errors = vgErrors.slice();
 T("lazy_no_vg", () => out);
 """
@@ -735,6 +752,10 @@ ok(nv.get("lazy") == "undefined" and nv.get("paint") == "undefined" and nv.get("
    and (nv.get("map") or {}).get("err") is None and (nv.get("map") or {}).get("scripts") == 0,
    "lazy_no_vg: without vg.js (d3g in) the landing asks for nothing, a guide with stays (EG) and the Wander List's Map view run "
    "with no throw and no script (%s)" % ({k: nv.get(k) for k in ("lazy", "paint", "landing", "guide", "map")} if nv else rn.get("error")))
+sv = nv.get("stays") or {}
+ok(sv == {"err": None, "src": [vsrc], "err2": None, "src2": [vsrc], "canvases": 0, "drawn": None},
+   "lazy_no_vg: a guide's stays box (EG) asks for /vg.js once (d3g in); it failing, the mount asks for nothing more, throws"
+   " nothing, adds no canvas and no data-drawn (%s)" % sv)
 ok(gl.get("err") is None and gl.get("src") == [vsrc] and gl.get("err2") is None and gl.get("drawn") == "disc" and gl.get("layer") is False
    and gl.get("loWait") is False and gl.get("frame") is False and gl.get("err3") is None and gl.get("src2") == [vsrc]
    and gl.get("err4") is None and gl.get("drawn2") == "disc" and gl.get("layer2") is False and gl.get("asked") is False
