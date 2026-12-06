@@ -726,23 +726,172 @@ function stayCoreLo(iso, spots) {
   return [...best.keys()].sort((a, b) => a - b).map((k) => [r3(best.get(k)[1]), r3(best.get(k)[2])]);
 }
 
-// Where to stay's overlay (app.js stayGlobePaint): the spots' pins at their
-// true coordinates over the base (never snapped to land: 72 spots are
-// offshore on purpose), cleared and drawn again alone for a chip tap; at dpr
-// device px per CSS px. Unchosen: a 9 px white dot in a 1.5 px dark ring;
-// the chosen one (idx), drawn last: a 13 px green (#0a7d28) dot in a 2.5 px
-// white ring with a soft shadow. -> the pins as drawn, {x, y, members (spot
-// indexes, chip order), on (holds idx)}. (Task 12 groups near ones into
-// shared pins, labels them and adds the corner globe.) The context's state
-// is left as drawn (each pin sets what it uses).
-function stayOverlay(cv, view, spots, idx, dpr) {
-  const pins = [];
-  spots.forEach((s, i) => { const q = globeProject(s.ll[1], s.ll[0], view); if (q[2]) pins.push({ x: q[0], y: q[1], members: [i], on: i === idx }); });
-  const x = cv.getContext("2d");
-  if (!x) return pins;
+// ---- Where to stay (B1-2): pins, shared pins, labels, the corner globe ------
+// Spec 8.3 (my calls there and in plan Task 12). The pins sit at the spots'
+// true coordinates (never snapped to land: 72 spots are offshore on purpose);
+// spots closer than 24 CSS px on screen share a pin (single-link: a chain of
+// near ones is one pin), at its members' mean, its members in chip order. A
+// pin is a 24 px tap target (Task 13). Each pin's label is placed greedily,
+// the chosen pin's first, then the others in chip order: right, left, above,
+// below, 8 px from the pin's centre, 6 px inside the box, off every other
+// label and every dot; failing that, a shorter text (the name's first 12
+// characters and "…", a shared pin's "+n" kept) the same way; failing that,
+// an unchosen label is dropped and the chosen one goes to its pin's right,
+// pushed 6 px inside. Labels are at most 46% of the box wide, never with a
+// leader line. Then the corner globe goes where it covers no pin's tap target
+// and no label: bottom-left, bottom-right, top-right, top-left, 6 px in; all
+// four blocked, 12% smaller, at most twice; else left out (Appendix B 6).
+// share: px under which spots share a pin; gap: a label's offset from its
+// pin's centre; inset: labels' and the corner globe's margin; maxW: a label's
+// share of the box's width; tap: a pin's tap target (square); cut: the short
+// text's characters; shrink: the corner globe's step down; search: the most
+// places stayLabels tries before it settles for dropping a label.
+const STAY_PIN = { share: 24, gap: 8, inset: 6, maxW: 0.46, tap: 24, cut: 12, shrink: 0.88, search: 4000 };
+// A dot's outer radius as drawn (the ring's outer edge): a 9 px white dot in a
+// 1.5 px ring, the chosen one 13 px in a 2.5 px ring.
+const stayDotR = (p) => (p.on ? 6.5 + 1.25 : 4.5 + 0.75);
+// spots ({ll: [lat, lon], n}) on the view -> [{x, y, members, on}] in chip
+// order (by first member); a spot on the far side has no pin (the fit keeps
+// every spot in view).
+function stayPins(spots, view, idx) {
+  const P = [];
+  spots.forEach((s, i) => { const q = globeProject(s.ll[1], s.ll[0], view); if (q[2]) P.push([q[0], q[1], i]); });
+  const up = P.map((p, i) => i), top = (i) => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
+  for (let a = 0; a < P.length; a++) {
+    for (let b = a + 1; b < P.length; b++) if (Math.hypot(P[a][0] - P[b][0], P[a][1] - P[b][1]) < STAY_PIN.share) up[top(a)] = top(b);
+  }
+  const g = new Map();
+  P.forEach((p, i) => { const k = top(i); if (!g.has(k)) g.set(k, []); g.get(k).push(p); });
+  return [...g.values()].map((ps) => {
+    let x = 0, y = 0;
+    for (const p of ps) { x += p[0]; y += p[1]; }
+    return { x: x / ps.length, y: y / ps.length, members: ps.map((p) => p[2]), on: ps.some((p) => p[2] === idx) };
+  }).sort((a, b) => a.members[0] - b.members[0]);
+}
+// The longest start of name that fits maxW with "…" and tail after it.
+function stayCut(name, tail, maxW, px, measure) {
+  let n = name.length;
+  while (n > 1 && measure(name.slice(0, n).trimEnd() + "…" + tail, px) > maxW) n--;
+  return name.slice(0, n).trimEnd() + "…" + tail;
+}
+// A pin's label: the chosen member first if it holds it, else its first;
+// two members "Giza · Cairo" if that fits maxW, else "Giza +1"; three or
+// more "Kyoto +2"; still too wide, the name cut with "…" (the "+n" kept).
+// measure(s, px) -> CSS px.
+function stayLabelText(pin, spots, idx, maxW, px, measure) {
+  const m = pin.members, first = m.indexOf(idx) >= 0 ? idx : m[0], name = spots[first].n, more = m.length - 1;
+  if (more === 1) { const t = name + " · " + spots[m[0] === first ? m[1] : m[0]].n; if (measure(t, px) <= maxW) return t; }
+  const tail = more ? " +" + more : "";
+  return measure(name + tail, px) <= maxW ? name + tail : stayCut(name, tail, maxW, px, measure);
+}
+// A label's box for text: the chosen one a pill (7 px either side, px + 8
+// high), the others the text and its halo (2 px either side, px + 4 high).
+function stayLabelBox(text, on, px, measure) {
+  const tw = measure(text, px);
+  return on ? [tw + 14, px + 8] : [tw + 4, px + 4];
+}
+// -> {labels: [{pin, text, x, y, w, h}] (placed, the chosen pin's first),
+// dropped: the unchosen pins left without one}; w, h: the box; px: the
+// labels' font size. Each pin's places, in order: its text on the right,
+// left, above, below; its short text the same; then both at the four
+// corners (8 px from its centre along the diagonal: the plan's four sides
+// alone dropped labels in 6 guides at 480x300, my call). Only the places 6 px
+// inside the box and off every dot count. Placed greedily, the chosen pin
+// first, then the others in chip order, each taking its first place clear
+// of the labels before it; where that would drop a label, the earlier
+// labels' other places are tried (a bounded search, STAY_PIN.search steps,
+// in the same order of preference, keeping the first layout with the fewest
+// labels dropped), so a layout the greedy pass completes is the greedy one.
+// The chosen label is always placed: with no place at all, on its pin's
+// right (else its left) at the height nearest its pin's that is off every
+// dot and 6 px inside (Algeria, Algiers on the box's top edge between two
+// pins, my call), else on its right pushed 6 px inside (the plan's rule).
+function stayLabels(pins, spots, idx, w, h, px, measure) {
+  const I = STAY_PIN.inset, G = STAY_PIN.gap, D = G / Math.SQRT2;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const ok = (r) => r.x >= I && r.y >= I && r.x + r.w <= w - I && r.y + r.h <= h - I
+    && !pins.some((p) => Math.hypot(clamp(p.x, r.x, r.x + r.w) - p.x, clamp(p.y, r.y, r.y + r.h) - p.y) < stayDotR(p));
+  const meets = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  const order = pins.filter((p) => p.on).concat(pins.filter((p) => !p.on));
+  const places = order.map((pin) => {
+    const maxW = STAY_PIN.maxW * w - (pin.on ? 14 : 4), m = pin.members, more = m.length - 1;
+    const name = spots[m.indexOf(idx) >= 0 ? idx : m[0]].n, tail = more ? " +" + more : "";
+    const t1 = stayLabelText(pin, spots, idx, maxW, px, measure);
+    let t2 = (name.length > STAY_PIN.cut ? name.slice(0, STAY_PIN.cut).trimEnd() + "…" : name) + tail;
+    if (measure(t2, px) > maxW) t2 = stayCut(name, tail, maxW, px, measure);
+    const out = [], texts = (t2 === t1 ? [t1] : [t1, t2]).map((t) => [t].concat(stayLabelBox(t, pin.on, px, measure)));
+    for (const corner of [false, true]) {
+      for (const [t, bw, bh] of texts) {
+        const at = corner ? [[pin.x + D, pin.y - D - bh], [pin.x + D, pin.y + D], [pin.x - D - bw, pin.y - D - bh], [pin.x - D - bw, pin.y + D]]
+          : [[pin.x + G, pin.y - bh / 2], [pin.x - G - bw, pin.y - bh / 2], [pin.x - bw / 2, pin.y - G - bh], [pin.x - bw / 2, pin.y + G]];
+        for (const [x, y] of at) { const r = { pin, text: t, x, y, w: bw, h: bh }; if (ok(r)) out.push(r); }
+      }
+    }
+    if (pin.on && !out.length) {   // its right side (else its left), slid up or down off the dots; else pushed inside
+      const [, bw, bh] = texts[0];
+      for (const x of [pin.x + G, pin.x - G - bw]) {
+        for (let dy = 0; dy <= h && !out.length; dy += 0.5) {
+          for (const y of [pin.y - bh / 2 - dy, pin.y - bh / 2 + dy]) { const r = { pin, text: t1, x, y, w: bw, h: bh }; if (ok(r)) { out.push(r); break; } }
+        }
+      }
+      if (!out.length) out.push({ pin, text: t1, x: clamp(pin.x + G, I, w - I - bw), y: clamp(pin.y - bh / 2, I, h - I - bh), w: bw, h: bh });
+    }
+    return out;
+  });
+  const cur = [];
+  let best = [], fewest = Infinity, steps = 0;
+  const go = (i, dropped) => {
+    if (dropped >= fewest || steps > STAY_PIN.search) return;
+    if (i === order.length) { best = cur.slice(); fewest = dropped; return; }
+    for (const r of places[i]) {
+      steps++;
+      if (cur.some((b) => b && meets(r, b))) continue;
+      cur.push(r); go(i + 1, dropped); cur.pop();
+      if (dropped >= fewest) return;
+    }
+    if (!order[i].on) { cur.push(null); go(i + 1, dropped + 1); cur.pop(); }
+  };
+  go(0, 0);
+  return { labels: best.filter(Boolean), dropped: fewest };
+}
+// The corner globe's square: {x, y, size} or null (see above); size: its
+// full size (CSS px), each step down rounded to a whole px.
+function stayLocator(pins, labels, w, h, size) {
+  const I = STAY_PIN.inset, T = STAY_PIN.tap / 2;
+  for (const s of [size, Math.round(size * STAY_PIN.shrink), Math.round(size * STAY_PIN.shrink * STAY_PIN.shrink)]) {
+    for (const [x, y] of [[I, h - I - s], [w - I - s, h - I - s], [w - I - s, I], [I, I]]) {
+      const X0 = x - I, Y0 = y - I, X1 = x + s + I, Y1 = y + s + I;
+      if (pins.some((p) => p.x - T < X1 && X0 < p.x + T && p.y - T < Y1 && Y0 < p.y + T)) continue;
+      if (labels.some((b) => b.x < X1 && X0 < b.x + b.w && b.y < Y1 && Y0 < b.y + b.h)) continue;
+      return { x, y, size: s };
+    }
+  }
+  return null;
+}
+// The labels' font: Plus Jakarta Sans 800 (app.js waits for it: stayFontWait),
+// the page's own fallbacks after it.
+const stayFont = (px) => "800 " + px + 'px "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
+// Where to stay's overlay (app.js stayGlobePaint), cleared and drawn whole,
+// at dpr device px per CSS px, over the base: the corner globe (o.badge(size):
+// a canvas, or null while it can't be drawn, then left out), the pins (the
+// unchosen ones, then the chosen one: a green #0a7d28 dot in a white ring
+// with a soft shadow), the unchosen labels (white, in a 3 px dark halo), then
+// the chosen label (green on a white pill) on top. o.px: the labels' size
+// (12 on a phone, else 13); o.loc: the corner globe's full size (64, 76).
+// -> {pins, labels, loc} as drawn. The context's state is left as drawn
+// (each step sets what it uses).
+function stayOverlay(cv, view, spots, idx, dpr, o) {
+  o = o || {};
+  const px = o.px || 13, w = view.w, h = view.h, pins = stayPins(spots, view, idx), x = cv.getContext("2d");
+  if (!x) return { pins, labels: [], loc: null };
   x.setTransform(1, 0, 0, 1, 0, 0);
   x.clearRect(0, 0, cv.width, cv.height);
   x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  x.font = stayFont(px);
+  const labels = stayLabels(pins, spots, idx, w, h, px, (s) => x.measureText(s).width).labels;
+  let loc = o.loc && o.badge ? stayLocator(pins, labels, w, h, o.loc) : null;
+  const b = loc && o.badge(loc.size);
+  if (b) x.drawImage(b, loc.x, loc.y, loc.size, loc.size); else loc = null;
   const TAU = Math.PI * 2;
   for (const p of pins.filter((q) => !q.on).concat(pins.filter((q) => q.on))) {
     x.beginPath(); x.arc(p.x, p.y, p.on ? 6.5 : 4.5, 0, TAU);
@@ -756,7 +905,22 @@ function stayOverlay(cv, view, spots, idx, dpr) {
       x.lineWidth = 1.5; x.strokeStyle = "rgba(6,26,52,.7)"; x.stroke();
     }
   }
-  return pins;
+  x.textBaseline = "middle"; x.textAlign = "left"; x.lineJoin = "round";
+  for (const L of labels) {
+    if (L.pin.on) continue;
+    x.lineWidth = 3; x.strokeStyle = "rgba(6,26,52,.8)"; x.strokeText(L.text, L.x + 2, L.y + L.h / 2);
+    x.fillStyle = "#fff"; x.fillText(L.text, L.x + 2, L.y + L.h / 2);
+  }
+  const L = labels.find((l) => l.pin.on);
+  if (L) {
+    const r = L.h / 2;
+    x.beginPath(); x.arc(L.x + r, L.y + r, r, Math.PI / 2, Math.PI * 1.5); x.arc(L.x + L.w - r, L.y + r, r, -Math.PI / 2, Math.PI / 2); x.closePath();
+    x.shadowColor = "rgba(6,26,52,.35)"; x.shadowBlur = 3 * dpr; x.shadowOffsetY = dpr * 0.5;
+    x.fillStyle = "#fff"; x.fill();
+    x.shadowColor = "rgba(0,0,0,0)"; x.shadowBlur = 0; x.shadowOffsetY = 0;
+    x.fillStyle = "#0a7d28"; x.fillText(L.text, L.x + 7, L.y + r);
+  }
+  return { pins, labels, loc };
 }
 
 // Everything above has run: vgReady may resolve.

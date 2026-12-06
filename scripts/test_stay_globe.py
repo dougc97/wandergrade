@@ -225,8 +225,8 @@ ok(bf.get("layer") == "g:EG" and bf.get("dom") == ["base", "ov"] and bf.get("siz
    and bf.get("same") is True and bf.get("urls") == ["/geo/g/EG.json?v=%s" % gv] and bf.get("decor") is False,
    "base_eg: the box holds two canvases, the base then the overlay, at 2x and the box's CSS size, faded in; data-drawn globe,"
    " data-iso EG; the view is stayFitView of the file's core; one request; the decoration not kept (%s)" % bf)
-ok(bf.get("pins") and len(bf["pins"]) == len(SC["EG"]) and [m for m, on in bf["pins"] if on] == [[0]],
-   "base_eg: a pin per spot at its true coordinates, the chosen one (0) holding it (%s)" % bf.get("pins"))
+ok(bf.get("pins") and sorted(i for m, on in bf["pins"] for i in m) == list(range(len(SC["EG"]))) and [m for m, on in bf["pins"] if on] == [[0, 4]],
+   "base_eg: every spot in one pin (Task 12: Giza and Cairo share one), the chosen one (0) in the green pin (%s)" % bf.get("pins"))
 tov = r11.get("tap_overlay_only")
 ok(isinstance(tov, list) and tov[:3] == [True, True, True] and tov[3] == [[1]] and tov[4] is True,
    "tap_overlay_only: a chip tap redraws the overlay alone (the base's ops as they were, the overlay drawn again), the kept"
@@ -273,5 +273,188 @@ dead = [n for n in ["SG_R_MAX", "stayGlobeView", "stayGlobePins", "SG_PIN_GAP"] 
 ok(dead == [], "dead_code: SG_R_MAX, stayGlobeView, stayGlobePins and SG_PIN_GAP are gone (%s)" % dead)
 ok(not re.search(r"_gGeo", read("public/app.js")[read("public/app.js").find("function stayGlobePaint"):read("public/app.js").find("function guidePassport")]),
    "dead_code: Where to stay no longer saves and restores the raster geometry cache (_gGeo)")
+
+# ---- Task 12: pins, shared pins, labels and the corner locator -----------------------------------------------
+# measure(s, px): Plus Jakarta Sans 800's advances (scripts/geo/pjs800_widths.json, written once by
+# scripts/dev/pjs_widths.mjs in headless Chrome: each character's advance at 100 px), summed and scaled to px.
+WPATH = P("scripts", "geo", "pjs800_widths.json")
+PJW = json.loads(read("scripts/geo/pjs800_widths.json")) if os.path.isfile(WPATH) else None
+names_chars = sorted({c for k in KEYS for s in SC[k] for c in s["n"]} | set(" ·+…0123456789"))
+ok(PJW is not None and PJW.get("px") == 100 and isinstance(PJW.get("w"), dict)
+   and [c for c in names_chars if not isinstance(PJW["w"].get(c), (int, float)) or PJW["w"][c] <= 0] == []
+   and "Plus Jakarta Sans" in PJW.get("font", "") and "800" in PJW.get("font", ""),
+   "pjs800_widths.json: the 100 px advance of every character in the stay names plus \" ·+…0123456789\" (%d), in"
+   " Plus Jakarta Sans 800 (%s)" % (len(names_chars), (PJW or {}).get("font")))
+# XX_LONG: five made-up spots in Portugal with 30-character accented names
+# (only characters the stay names use, so pjs800_widths.json measures them)
+XX_NAMES = ["São Joãozinho da Ríbeira Lóngé", "Vila Növa de Îlçãö Ölmaütéñáüs", "Praia Dourada dos Pescadörés Î",
+            "Serra da Estréla Cëntrål Ölto", "Ribeira Grandé de São Míguelü"]
+XX_NAMES = [(n + "ãããããããããããããããããããããããããããããã")[:30] for n in XX_NAMES]
+XX_LL = [[41.15, -8.61], [38.72, -9.14], [37.02, -7.93], [40.21, -8.43], [39.10, -7.60]]
+XXLONG = {"spots": [{"ll": ll, "n": n} for ll, n in zip(XX_LL, XX_NAMES)], "core": []}
+SUBS12 = dict(SUBS, WIDTHS=PJW, XXLONG=XXLONG)
+
+DRV12 = PRELUDE + DOM + r"""
+const PJW = WIDTHS, MISS = new Set();
+const M = (s, px) => { let w = 0; for (const c of String(s)) { const a = PJW && PJW.w[c]; if (a == null) { MISS.add(c); w += 60; } else w += a; } return w * px / 100; };
+const guideOf = (k) => (k === "XX_LONG" ? XXLONG : { spots: SC[k], core: WG[k].core });
+function labelsFor(k, w, h, px, meas) { const g = guideOf(k), v = stayFitView(g.core, g.spots, w, h), pins = stayPins(g.spots, v, 0);
+  const r = stayLabels(pins, g.spots, 0, w, h, px, meas || M); return { labels: r.labels, dropped: r.dropped, pins, w, h }; }
+// the drawn dots' outer radii (the ring's outer edge): unchosen 4.5 + 1.5 / 2, chosen 6.5 + 2.5 / 2
+const DOT = (p) => (p.on ? 7.75 : 5.25);
+function rectProblems(r, w, h, k) {
+  const out = [], L = r.labels;
+  L.forEach((a, i) => {
+    if (!(a.w > 0 && a.h > 0) || a.x < 6 - 1e-9 || a.y < 6 - 1e-9 || a.x + a.w > w - 6 + 1e-9 || a.y + a.h > h - 6 + 1e-9) out.push([k, w, "out", a.text, +a.x.toFixed(1), +a.y.toFixed(1), +a.w.toFixed(1), +a.h.toFixed(1)]);
+    for (let j = i + 1; j < L.length; j++) { const b = L[j]; if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) out.push([k, w, "overlap", a.text, b.text]); }
+    for (const p of r.pins) { const nx = Math.max(a.x, Math.min(p.x, a.x + a.w)), ny = Math.max(a.y, Math.min(p.y, a.y + a.h)); if (Math.hypot(nx - p.x, ny - p.y) < DOT(p)) out.push([k, w, "dot", a.text, p.members]); }
+  });
+  return out;
+}
+const names = (k, w, h) => stayPins(SC[k], stayFitView(WG[k].core, SC[k], w, h), 0).map((p) => p.members.map((i) => SC[k][i].n));
+T("eg_shared", () => names("EG", 480, 300)); T("jp_shared", () => names("JP", 480, 300));
+T("pin_shape", () => { const v = stayFitView(WG.EG.core, SC.EG, 480, 300), pins = stayPins(SC.EG, v, 4), g = pins.find((p) => p.members.length === 2);
+  const q = [0, 4].map((i) => globeProject(SC.EG[i].ll[1], SC.EG[i].ll[0], v));
+  return { keys: Object.keys(pins[0]).sort(), on: pins.filter((p) => p.on).map((p) => p.members), mean: g ? [Math.abs(g.x - (q[0][0] + q[1][0]) / 2) < 1e-9, Math.abs(g.y - (q[0][1] + q[1][1]) / 2) < 1e-9] : null,
+    order: pins.map((p) => p.members[0]) }; });
+// single-link: three spots 20 px apart in a row (A-B, B-C under 24, A-C 40) make one pin; a fourth 24 px from C its own
+T("single_link", () => { const v = { lon: 0, lat: 0, r: 1000, cx: 240, cy: 150, w: 480, h: 300 };
+  const at = (px) => ({ ll: [0, Math.asin(px / 1000) * 180 / Math.PI], n: "p" + px }); const sp = [at(0), at(20), at(40), at(64.2)];
+  return stayPins(sp, v, 3).map((p) => [p.members, p.on]); });
+T("label_text", () => { const p = { members: [0, 4] }; return [stayLabelText(p, SC.EG, 0, 999, 13, M), stayLabelText(p, SC.EG, 4, 999, 13, M),
+  stayLabelText(p, SC.EG, 0, 60, 13, M), stayLabelText({ members: [0, 1, 2] }, SC.JP, 9, 999, 13, M)]; });
+T("label_cut", () => { const sp = XXLONG.spots, t1 = stayLabelText({ members: [0] }, sp, 0, 120, 13, M), t2 = stayLabelText({ members: [1, 2] }, sp, 2, 120, 13, M);
+  return [t1, M(t1, 13) <= 120, /…$/.test(t1), t2, M(t2, 13) <= 120, /… \+1$/.test(t2), t2.indexOf(sp[2].n.slice(0, 4)) === 0]; });
+T("budget", () => [[480, 300, 13], [565, 300, 13], [360, 240, 12]].map(([w, h, px]) => KEYS.filter((k) => labelsFor(k, w, h, px).dropped > 0)));
+T("in_box", () => KEYS.flatMap((k) => SHAPES.map(([w, h]) => rectProblems(labelsFor(k, w, h, w <= 360 ? 12 : 13), w, h, k))).flat().slice(0, 5));
+T("max_w", () => KEYS.flatMap((k) => SHAPES.flatMap(([w, h]) => labelsFor(k, w, h, w <= 360 ? 12 : 13).labels.filter((l) => l.w > 0.46 * w + 1e-9).map((l) => [k, w, l.text, +l.w.toFixed(1)]))).slice(0, 5));
+T("chosen_first", () => { const out = []; for (const k of ["EG", "JP", "PT", "SG", "MX", "ID"]) for (let i = 0; i < SC[k].length; i++) {
+  const v = stayFitView(WG[k].core, SC[k], 480, 300), pins = stayPins(SC[k], v, i), r = stayLabels(pins, SC[k], i, 480, 300, 13, M), on = r.labels.filter((l) => l.pin.on);
+  if (on.length !== 1 || on[0].text.indexOf(SC[k][i].n.slice(0, 6)) !== 0) out.push([k, i, on.map((l) => l.text)]); } return out; });
+function locWith(spec) {
+  const w = 480, h = 300, S = 76, pins = [], labels = [], C = { bl: [30, 270], br: [450, 270], tr: [450, 30], tl: [30, 30] };
+  for (const s of spec) {
+    if (C[s]) pins.push({ x: C[s][0], y: C[s][1], members: [0], on: false });
+    if (s === "all-full") for (const [x, y] of [[93, 208], [387, 208], [387, 92], [93, 92]]) pins.push({ x, y, members: [0], on: false });
+    if (s === "all") for (const [x, y] of [[6, 240], [420, 240], [420, 6], [6, 6]]) labels.push({ x, y, w: 54, h: 54, text: "x" });
+  }
+  const l = stayLocator(pins, labels, w, h, S);
+  return l ? (l.y > h / 2 ? "b" : "t") + (l.x < w / 2 ? "l" : "r") + (l.size !== S ? "@" + l.size : "") : null;
+}
+T("locator_order", () => [locWith([]), locWith(["bl"]), locWith(["bl", "br"]), locWith(["bl", "br", "tr"]), locWith(["all-full"]), locWith(["all"])]);
+T("locator_rect", () => { const a = stayLocator([], [], 480, 300, 76), b = stayLocator([], [], 360, 240, 64), c = stayLocator([{ x: 30, y: 270, members: [0], on: false }], [], 480, 300, 76);
+  return [a, b, c]; });
+T("locator_clear_all", () => { const out = []; for (const k of KEYS) for (const [w, h] of SHAPES) { const r = labelsFor(k, w, h, w <= 360 ? 12 : 13), S = w <= 360 ? 64 : 76, l = stayLocator(r.pins, r.labels, w, h, S);
+  if (!l) { out.push([k, w, "none"]); continue; }
+  const X0 = l.x - 6, Y0 = l.y - 6, X1 = l.x + l.size + 6, Y1 = l.y + l.size + 6;
+  if (l.x < 6 - 1e-9 || l.y < 6 - 1e-9 || l.x + l.size > w - 6 + 1e-9 || l.y + l.size > h - 6 + 1e-9) out.push([k, w, "out"]);
+  if (r.pins.some((p) => p.x - 12 < X1 && X0 < p.x + 12 && p.y - 12 < Y1 && Y0 < p.y + 12)) out.push([k, w, "pin"]);
+  if (r.labels.some((b) => b.x < X1 && X0 < b.x + b.w && b.y < Y1 && Y0 < b.y + b.h)) out.push([k, w, "label"]); }
+  return { bad: out.filter((x) => x[2] !== "none").slice(0, 5), none: out.filter((x) => x[2] === "none").map((x) => x[0] + "@" + x[1]) }; });
+T("labels_long_names", () => rectProblems(labelsFor("XX_LONG", 360, 240, 12, (s, px) => 0.62 * px * s.length * 1.1), 360, 240, "XX_LONG"));
+T("labels_long_facts", () => { const r = labelsFor("XX_LONG", 360, 240, 12, (s, px) => 0.62 * px * s.length * 1.1); return { n: r.labels.length, dropped: r.dropped, texts: r.labels.map((l) => l.text), on: r.labels.filter((l) => l.pin.on).length }; });
+T("missing_chars", () => [...MISS]);
+
+// the overlay as drawn (EG at 480x300@2): pins, labels in Plus Jakarta Sans 800, the chosen label a white pill with
+// green text drawn last, the others white with a dark halo; no leader lines; the corner globe (globeBadge) at _sg.loc
+window.devicePixelRatio = 2; vgLayer("lo"); drainMicrotasks();
+const opsOf = (cv) => cv.ops.map((o, i) => [o, vgStateAt(cv.ops, i) || {}]);
+T("overlay_eg", () => { mountSync("EG", 480, 300); const ops = opsOf(_sg.ov), txt = ops.filter(([o]) => /^fillText\(/.test(o)), halo = ops.filter(([o]) => /^strokeText\(/.test(o));
+  const on = _sg.labels.find((l) => l.pin.on), lastText = txt.length ? txt[txt.length - 1] : null;
+  return { labels: _sg.labels.map((l) => [l.text, l.pin.on]), fonts: [...new Set(txt.map(([, s]) => s.font))], fill: [...new Set(txt.map(([, s]) => s.fillStyle))],
+    last: lastText && [lastText[0].indexOf(on ? on.text : "\u0000") >= 0, lastText[1].fillStyle], halo: [...new Set(halo.map(([, s]) => s.strokeStyle + "/" + s.lineWidth))],
+    haloN: halo.length, textN: txt.length, lines: _sg.ov.ops.filter((o) => /^lineTo\(/.test(o)).length,
+    loc: _sg.loc, img: _sg.ov.ops.filter((o) => /^drawImage\(/.test(o)), dropped: _sg.pins.length - _sg.labels.length }; });
+T("overlay_px13", () => { const F = (_sg.ov.ops.find((o) => /^font=/.test(o)) || ""); return F; });
+// before 'lo' (world.geojson) is in, globeBadge is null: no corner globe; 'lo' landing redraws the overlay alone with it
+T("locator_after_lo", () => { const w0 = worldGeo; worldGeo = null; _worldReq = null; _gMask = null; _gBadges.clear(); fresh(); _vgLayerP.delete("lo"); _vgLayerOk.delete("lo");
+  vgServeFiles({ "/world.geojson": WORLD }); vgHoldFetch("/world.geojson");
+  mountSync("PT", 480, 300); const before = { loc: _sg.loc, img: _sg.ov.ops.filter((o) => /^drawImage\(/.test(o)).length, drawn: HOST.box.dataset.drawn };
+  const b0 = _sg.base.ops; vgReleaseFetch("/world.geojson"); drainMicrotasks(); vgFrames(2);
+  return { before, after: { loc: !!_sg.loc, img: _sg.ov.ops.filter((o) => /^drawImage\(/.test(o)).length, baseSame: _sg.base.ops === b0, world: !!worldGeo }, w0: !!w0 }; });
+// a late font: fallback labels first, one overlay redraw when it lands (document.fonts faked)
+T("font_late", () => {
+  let res = null, loads = [], checks = 0; const f0 = document.fonts;
+  document.fonts = { check: (f, t) => { checks++; return false; }, load: (f, t) => { loads.push([f, t.length > 0]); return new Promise((r) => { res = r; }); } };
+  try {
+    fresh(); let n = 0; const o0 = stayOverlay; stayOverlay = function () { n++; return o0.apply(this, arguments); };
+    try { mountSync("JP", 480, 300); const first = n, late = _sg.fontLate; chipTap(1); const afterTap = n; res([]); drainMicrotasks(); vgFrames(2); const afterLoad = n;
+      chipTap(2); vgFrames(2); return { first, late, afterTap, afterLoad, end: n, loads, lateAfter: _sg.fontLate }; }
+    finally { stayOverlay = o0; }
+  } finally { document.fonts = f0; }
+});
+T("errors12", () => vgErrors.slice());
+"""
+
+r12 = jsc_json(DRV12, SUBS12, timeout=400)
+ok("error" not in r12, "the Task 12 cases ran under jsc %s" % (r12.get("error", "")[:600]))
+errs = {k: v["error"] for k, v in r12.items() if isinstance(v, dict) and "error" in v}
+ok(not errs, "every Task 12 case ran %s" % (json.dumps(errs)[:1500] if errs else ""))
+egs = r12.get("eg_shared") if isinstance(r12.get("eg_shared"), list) else []
+ok(["Giza", "Cairo"] in egs and all([n] in egs for n in ("Luxor", "Aswan", "Hurghada")),
+   "eg_shared: Giza and Cairo share a pin (chip order), Luxor, Aswan and Hurghada each their own at 480x300 (%s)" % egs)
+jps = r12.get("jp_shared") if isinstance(r12.get("jp_shared"), list) else []
+ok(["Kyoto", "Osaka"] in jps and ["Tokyo", "Hakone"] in jps and ["Hokkaido"] in jps,
+   "jp_shared: {Kyoto, Osaka} and {Tokyo, Hakone} share pins, Hokkaido its own (%s)" % jps)
+ps = r12.get("pin_shape") or {}
+ok(ps.get("keys") == ["members", "on", "x", "y"] and ps.get("on") == [[0, 4]] and ps.get("mean") == [True, True]
+   and ps.get("order") == sorted(ps.get("order") or []),
+   "stayPins: {x, y, members, on}, the shared pin at its members' mean, on = holds the chosen spot (Cairo, 4), pins in"
+   " chip order (%s)" % ps)
+ok(r12.get("single_link") == [[[0, 1, 2], False], [[3], True]],
+   "stayPins: single-link groups under 24 CSS px (0-20-40 one pin, a spot 24.2 px on its own) (%s)" % r12.get("single_link"))
+ok(r12.get("label_text") == ["Giza · Cairo", "Cairo · Giza", "Giza +1", SC["JP"][0]["n"] + " +2"],
+   "label_text: the chosen member first; two names joined by \" · \" when they fit, else \"Giza +1\"; three or more"
+   " \"Kyoto +2\" (%s)" % r12.get("label_text"))
+lc = r12.get("label_cut") or []
+ok(len(lc) == 7 and lc[1] is True and lc[2] is True and lc[4] is True and lc[5] is True and lc[6] is True,
+   "label_text: over maxW the name is cut with \"…\" (a shared pin keeps its \" +1\"), within maxW (%s)" % lc)
+bud = r12.get("budget") if isinstance(r12.get("budget"), list) else [None, None, None]
+ok(len(bud) == 3 and bud[0] == [] and bud[1] == [] and isinstance(bud[2], list) and len(bud[2]) <= 5,
+   "budget: no dropped label at 480x300 or 565x300 (13px), at most 5 guides with one at 360x240 (12px) (%s)" % bud)
+ok(r12.get("in_box") == [], "in_box: every label 6 px inside the box, none on another, none over a dot, every guide x 5 box"
+   " shapes (%s)" % r12.get("in_box"))
+ok(r12.get("max_w") == [], "labels at most 46%% of the box wide (%s)" % r12.get("max_w"))
+ok(r12.get("chosen_first") == [], "the chosen spot's label is always placed, naming it first (EG, JP, PT, SG, MX, ID, every"
+   " chip) (%s)" % r12.get("chosen_first"))
+lo_ = r12.get("locator_order") if isinstance(r12.get("locator_order"), list) else []
+ok(len(lo_) == 6 and lo_[:4] == ["bl", "br", "tr", "tl"] and lo_[4] in ("bl@67", "bl@59") and lo_[5] is None,
+   "locator_order: bottom-left, bottom-right, top-right, top-left; every corner blocked: x0.88 (at most twice); else"
+   " none (%s)" % lo_)
+lr = r12.get("locator_rect") or []
+ok(lr == [{"x": 6, "y": 218, "size": 76}, {"x": 6, "y": 170, "size": 64}, {"x": 398, "y": 218, "size": 76}],
+   "stayLocator: {x, y, size}, 6 px inset (480x300: 6,218 at 76; 360x240: 6,170 at 64; bottom-left taken: 398,218) (%s)" % lr)
+lca = r12.get("locator_clear_all") or {}
+ok(lca.get("bad") == [] and isinstance(lca.get("none"), list),
+   "locator: wherever it goes (every guide x 5 shapes) it stays 6 px inside, its square + 6 px clear of every pin's 24 px"
+   " target and every label (%s; left out: %d %s)" % (lca.get("bad"), len(lca.get("none") or []), (lca.get("none") or [])[:8]))
+ok(r12.get("labels_long_names") == [], "labels_long_names: 30-character accented names at 360x240 (12px, wide glyphs) cut"
+   " with \"…\", 6 px inside, no overlaps, none over a dot (%s)" % r12.get("labels_long_names"))
+lf = r12.get("labels_long_facts") or {}
+ok(lf.get("on") == 1 and all(t.endswith("…") or "+" in t for t in lf.get("texts", [])),
+   "labels_long_names: the chosen one drawn, every text cut (%s)" % lf)
+ok(r12.get("missing_chars") == [], "every character measured from pjs800_widths.json (missing: %s)" % r12.get("missing_chars"))
+ov = r12.get("overlay_eg") or {}
+F13 = '800 13px "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif'
+ok(ov.get("labels") and ["Giza · Cairo", True] in ov["labels"] and len(ov["labels"]) == 4 and ov.get("dropped") == 0,
+   "overlay_eg: four labels, the chosen pin's \"Giza · Cairo\" (%s)" % ov.get("labels"))
+ok(ov.get("fonts") == [F13] and set(ov.get("fill") or []) == {"#fff", "#0a7d28"} and ov.get("last") == [True, "#0a7d28"]
+   and ov.get("halo") == ["rgba(6,26,52,.8)/3"] and ov.get("haloN") == ov.get("textN", 0) - 1 and ov.get("lines") == 0,
+   "overlay_eg: labels in Plus Jakarta Sans 800 13px, the unchosen white with a 3 px rgba(6,26,52,.8) halo, the chosen"
+   " last in green (#0a7d28) on its white pill; no leader lines (%s)" % {k: ov.get(k) for k in ("fonts", "fill", "last", "halo", "haloN", "textN", "lines")})
+loc = ov.get("loc") or {}
+img = ov.get("img") or []
+ok(loc and len(img) == 1 and re.search(r"^drawImage\(<o:152x152#\d+>,%s,%s,76,76\)$" % (loc.get("x"), loc.get("y")), img[0] or ""),
+   "overlay_eg: the corner globe (globeBadge(EG, 76) at 2x) drawn once at _sg.loc (%s, %s)" % (loc, img))
+la = r12.get("locator_after_lo") or {}
+ok(la.get("before") == {"loc": None, "img": 0, "drawn": "globe"} and la.get("after") == {"loc": True, "img": 1, "baseSame": True, "world": True},
+   "locator: while world.geojson is out (globeBadge null) the map and pins draw without it; 'lo' landing redraws the"
+   " overlay alone with it (%s)" % la)
+fl = r12.get("font_late") or {}
+ok(fl.get("first") == 1 and fl.get("late") is True and fl.get("afterTap") == 2 and fl.get("afterLoad") == 3 and fl.get("end") == 4
+   and len(fl.get("loads") or []) == 1 and (fl.get("loads") or [[None]])[0][0] == '800 13px "Plus Jakarta Sans"' and fl.get("lateAfter") is False,
+   "font_late: the font not in yet: labels drawn in the fallback, document.fonts.load asked once, one overlay redraw when"
+   " it lands (%s)" % fl)
+ok(r12.get("errors12") == [], "no error thrown in a timer or a frame (%s)" % r12.get("errors12"))
 
 finish()

@@ -2,16 +2,21 @@
 // canvases: the base map and the pins over it): drawn, a chip tap redrawing only the pins, month clicks,
 // world.geojson landing late, fast guide switching, the first reader after a restart, an in-app switch while a
 // list is on its way, both themes, cold layout shift, memory over guide switches, a resize, the guide's map file
-// failing, no map request on pages without the box (and, on a phone, none until the box is near), and a guide's
-// file landing after another guide shows.
+// failing, no map request on pages without the box (and, on a phone, none until the box is near), a guide's
+// file landing after another guide shows; Task 12: the labels in the box, the corner globe clear of pins and
+// labels, the labels' font landing late.
 //   SG_BASE=http://127.0.0.1:11720 SG_CASE=draw SG_W=390 CDP_TIMEOUT=50 node cdp.mjs ./stay_globe_check.mjs
 // Env:
 //   SG_BASE    the local server (never production)
 //   SG_CASE    draw | chip | month | late_world | stay_globe_switch_race | restart | inapp_pending | theme | cls | mem |
-//              resize | slice_fail | no_requests_elsewhere | stay_switch_late_file
+//              resize | slice_fail | no_requests_elsewhere | stay_switch_late_file | labels_in_box | locator_clear |
+//              font_late
 //   SG_W       viewport width (below 768: a phone, touch + a phone UA, 2x; up to 560 the box waits until it is near)
-//   SG_GUIDES  draw / theme / slice_fail: guide slugs, comma list (draw: egypt,portugal,ethiopia; theme: portugal;
-//              slice_fail: portugal,england)
+//   SG_GUIDES  draw / theme / slice_fail / labels_in_box / locator_clear: guide slugs, comma list (draw:
+//              egypt,portugal,ethiopia; theme: portugal; slice_fail: portugal,england; labels_in_box, locator_clear:
+//              egypt,japan,portugal,indonesia,singapore,chile,mexico,puerto-rico,algeria)
+//   SG_GUIDE   font_late: one guide whose place names need the font's latin-ext file (default czechia: Český
+//              Krumlov; also moldova, latvia, belarus, kosovo)
 //   SG_GUIDE   cls / restart: one guide slug (cls: egypt; restart: portugal)
 //   SG_END     restart: allowed | dnt — the third /api/advisories answer is clean, or marks Portugal dnt ["ca"]
 //   SG_TO      inapp_pending: the ISO switched to in-app (default SA: dnt ["de"] once the lists land; JP: stays)
@@ -35,7 +40,8 @@ const results = [];
 const ok = (c, m) => { results.push(!!c); console.log((c ? '  PASS  ' : '  FAIL  ') + m); return !!c; };
 const BOX = '<div class="stayglobe" aria-hidden="true"></div>';
 const SLUG_ISO = { egypt: 'EG', portugal: 'PT', ethiopia: 'ET', japan: 'JP', russia: 'RU', singapore: 'SG', chile: 'CL', netherlands: 'NL',
-  indonesia: 'ID', england: 'GB-ENG' };
+  indonesia: 'ID', england: 'GB-ENG', mexico: 'MX', 'puerto-rico': 'PR', algeria: 'DZ', bhutan: 'BT', czechia: 'CZ', moldova: 'MD',
+  latvia: 'LV', belarus: 'BY', kosovo: 'XK' };
 // A pending answer as a server with Canada's and Germany's lists still on their way gives it: dnt_pending, and
 // none of their marks yet.
 const PEND = ['ca', 'de'];
@@ -51,13 +57,15 @@ const pendingAnswer = (j) => {
 async function intercept({ send, on, sleep }, opt = {}) {
   let wiki = null;
   await enableWikiCache((m, p) => (m === 'Fetch.enable' ? Promise.resolve() : send(m, p)), (fn) => { wiki = fn; });
-  const st = { refused: [], third: [], adv: [], advN: 0, world: 0, doc: [], slice: [], sliceDone: [] };
+  const st = { refused: [], third: [], adv: [], advN: 0, world: 0, doc: [], slice: [], sliceDone: [], fonts: [], fontsDone: [], loaded: 0 };
+  on((d) => { if (d.method === 'Page.loadEventFired') st.loaded = Date.now(); });
   const fulfill = (id, body, type, code = 200) => send('Fetch.fulfillRequest', { requestId: id, responseCode: code,
     responseHeaders: [{ name: 'Content-Type', value: type }, { name: 'Cache-Control', value: 'no-store' }],
     body: Buffer.from(body).toString('base64') });
   on(async (d) => {
     if (d.method !== 'Fetch.requestPaused') return;
     const id = d.params.requestId, u = new URL(d.params.request.url);
+    if (d.params.resourceType === 'Document') st.loaded = 0;   // a new page: its load event still to come
     if (/(^|\.)wandergrade\.com$|onrender\.com$|cloudflareinsights|prf\.hn$|hostelworld|stay22|booking\.com|travelpayouts|aviasales|tp\.media|gc\.ca$/.test(u.hostname)) {
       st.refused.push(u.hostname); return send('Fetch.failRequest', { requestId: id, errorReason: 'BlockedByClient' });
     }
@@ -65,6 +73,9 @@ async function intercept({ send, on, sleep }, opt = {}) {
     if (u.hostname !== '127.0.0.1') { st.third.push(u.hostname); return send('Fetch.failRequest', { requestId: id, errorReason: 'BlockedByClient' }); }
     if (u.pathname === '/api/geo') return fulfill(id, '{}', 'application/json');
     if (u.pathname === '/world.geojson') { st.world++; if (opt.worldDelay) await sleep(opt.worldDelay); }
+    // the site's own font files asked after the load event held (font_late: those the page's own text never needed;
+    // a file the page needs holds its load event, and the map is only fetched after load)
+    if (opt.fontDelay && st.loaded && /^\/fonts\/.*\.woff2$/.test(u.pathname)) { st.fonts.push([Date.now(), u.pathname]); await sleep(opt.fontDelay); st.fontsDone.push(Date.now()); }
     // a guide's map file (B1-2): failed (sliceFail: 404), or held (sliceDelay: {KEY: ms})
     const gm = /^\/geo\/g\/([A-Z-]+)\.json$/.exec(u.pathname);
     if (gm) {
@@ -96,7 +107,7 @@ async function intercept({ send, on, sleep }, opt = {}) {
 const RECORDER = `if (location.protocol.startsWith('http')) {
   const desc = (n) => { if (!n || n.nodeType !== 1) return '?'; let s = n.id ? '#' + n.id : n.tagName + (typeof n.className === 'string' && n.className ? '.' + n.className.trim().split(/\\s+/).slice(0, 2).join('.') : '');
     if (!n.id && n.parentElement) { const p = n.parentElement; s = (p.id ? '#' + p.id : p.tagName + (typeof p.className === 'string' && p.className ? '.' + p.className.trim().split(/\\s+/)[0] : '')) + '>' + s; } return s.slice(0, 60); };
-  window.__cls = 0; window.__shifts = []; window.__rec = []; window.__scrolled = null; window.__vgReq = [];
+  window.__cls = 0; window.__shifts = []; window.__rec = []; window.__scrolled = null; window.__vgReq = []; window.__ovDraws = [];
   new PerformanceObserver((l) => { for (const e of l.getEntries()) { let p = ''; try { p = new URL(e.name).pathname; } catch (x) {}
     if (/^\\/vendor\\/|^\\/geo\\/|^\\/vg(\\.min)?\\.js$/.test(p)) window.__vgReq.push([Math.round(e.startTime), p, e.responseStatus || 0, e.deliveryType || '']); } }).observe({ type: 'resource', buffered: true });
   new PerformanceObserver((l) => { for (const e of l.getEntries()) { if (e.hadRecentInput) continue; window.__cls += e.value;
@@ -119,6 +130,8 @@ const RECORDER = `if (location.protocol.startsWith('http')) {
       const k = JSON.stringify(r);
       if (k !== last) { window.__rec.push([Math.round(performance.now())].concat(r)); last = k; }
     }
+    try { if (_sg.labels && _sg.labels.length && _sg.labels !== window.__ovLast) { window.__ovLast = _sg.labels;
+      window.__ovDraws.push([Math.round(performance.now()), document.fonts.check('800 13px "Plus Jakarta Sans"', _sg.spots.map((p) => p.n).join('')), !!_sg.fontLate, _sg.labels.map((l) => +l.w.toFixed(1)), _sg.iso]); } } catch (e) {}
     const de = document.documentElement;
     if (SY && !window.__scrolled && de && de.scrollHeight >= SY + innerHeight) { scrollTo(0, SY); window.__scrolled = [Math.round(performance.now()), Math.round(scrollY)]; }
     if (performance.now() < 40000) requestAnimationFrame(tick);
@@ -141,7 +154,9 @@ const STATE = `(() => {
   try { o.guide = ccGuideIso; o.sgIso = _sg.iso; o.layer = _sg.layer ? _sg.layer.name : null; const sp = _sg.spots || [];
     o.pins = (_sg.pins || []).map((p) => ({ x: +p.x.toFixed(2), y: +p.y.toFixed(2), members: p.members.slice(), on: !!p.on, n: p.members.map((i) => sp[i] && sp[i].n) }));
     o.sgSpots = sp.map((x) => x.n); o.spots = (_stayCoords && _stayCoords[ccGuideIso] || []).filter((x) => x && x.ll && x.n).map((x) => x.n);
-    o.idx = _staySpotIdx; o.sgIdx = _sg.idx; } catch (e) { o.err = String(e); }
+    o.idx = _staySpotIdx; o.sgIdx = _sg.idx;
+    o.labels = (_sg.labels || []).map((l) => ({ text: l.text, x: +l.x.toFixed(2), y: +l.y.toFixed(2), w: +l.w.toFixed(2), h: +l.h.toFixed(2), on: !!l.pin.on, members: l.pin.members.slice() }));
+    o.loc = _sg.loc ? Object.assign({}, _sg.loc) : null; o.fontLate = !!_sg.fontLate; } catch (e) { o.err = String(e); }
   if (cv && cv.width) {
     const c = document.createElement('canvas'); c.width = cv.width; c.height = cv.height; const x = c.getContext('2d');
     for (const k of cvs) x.drawImage(k, 0, 0);
@@ -165,6 +180,30 @@ const pinCheck = (s) => {
 // Both canvases at the box's size in device px (dpr at most 3), styled to its CSS size (never stretched), aria-hidden.
 const sized = (s) => s.ncv === 2 && s.cvAria && s.sizes.every(([cw, ch, sw, sh]) => cw === Math.round(s.cw * s.dpr) && ch === Math.round(s.ch * s.dpr) && sw === s.cw + 'px' && sh === s.ch + 'px');
 
+// Task 12: the labels as placed (STATE's labels, pins, box) against the rules: 6 px inside the box, at most 46% of its
+// width, none on another, none over a dot (the drawn dots' outer radii: 5.25, the chosen 7.75); the chosen pill
+// px + 8 high, the others px + 4 (px: 12 up to 560 px wide, else 13).
+const DOTR = (p) => (p.on ? 7.75 : 5.25);
+const labelProblems = (s) => {
+  const out = [], L = s.labels || [], P = s.pins || [], px = W <= 560 ? 12 : 13;
+  L.forEach((a, i) => {
+    if (a.x < 6 - 0.01 || a.y < 6 - 0.01 || a.x + a.w > s.cw - 6 + 0.01 || a.y + a.h > s.ch - 6 + 0.01) out.push('out ' + a.text);
+    if (a.w > 0.46 * s.cw + 0.01) out.push('wide ' + a.text);
+    if (a.h !== px + (a.on ? 8 : 4)) out.push('height ' + a.text + ' ' + a.h);
+    for (let j = i + 1; j < L.length; j++) { const b = L[j]; if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) out.push('overlap ' + a.text + ' / ' + b.text); }
+    for (const p of P) { const nx = Math.max(a.x, Math.min(p.x, a.x + a.w)), ny = Math.max(a.y, Math.min(p.y, a.y + a.h)); if (Math.hypot(nx - p.x, ny - p.y) < DOTR(p) - 0.01) out.push('dot ' + a.text); }
+  });
+  return out;
+};
+// The overlay's own pixels: per label, the near-white px (its text, or the chosen one's pill) and the green px (the
+// chosen one's text) inside its box; the corner globe's square: its opaque share.
+const INK = `(() => { const b = document.querySelector('#guideStay .stayglobe'), ov = b ? b.querySelectorAll('canvas')[1] : null;
+  if (!ov || !_sg.labels) return null; const d = ov.width / b.clientWidth, x = ov.getContext('2d');
+  const px = (r) => x.getImageData(Math.max(0, Math.floor(r.x * d)), Math.max(0, Math.floor(r.y * d)), Math.max(1, Math.ceil(r.w * d)), Math.max(1, Math.ceil(r.h * d))).data;
+  const ink = (r) => { const a = px(r); let n = 0, g = 0; for (let i = 0; i < a.length; i += 4) { if (a[i + 3] > 200 && a[i] > 220 && a[i + 1] > 220 && a[i + 2] > 220) n++; if (a[i + 3] > 200 && a[i] < 60 && a[i + 1] > 90 && a[i + 2] < 80) g++; } return [n, g]; };
+  const L = _sg.loc, op = L ? (() => { const a = px({ x: L.x, y: L.y, w: L.size, h: L.size }); let n = 0; for (let i = 3; i < a.length; i += 4) if (a[i] > 200) n++; return +(n / (a.length / 4)).toFixed(3); })() : null;
+  return { labels: _sg.labels.map((l) => [l.text, !!l.pin.on].concat(ink(l))), locOpaque: op };
+})()`;
 const wait = async (evaluate, sleep, expr, ms = 15000) => {
   const t0 = Date.now();
   while (Date.now() - t0 < ms) { if (await evaluate(expr)) return true; await sleep(150); }
@@ -192,6 +231,7 @@ export default async (ctx) => {
   if (CASE === 'stay_globe_switch_race') opt.worldDelay = 2000;
   if (CASE === 'slice_fail') opt.sliceFail = true;
   if (CASE === 'stay_switch_late_file') opt.sliceDelay = { JP: 2000 };
+  if (CASE === 'font_late') opt.fontDelay = 2000;
   if (CASE === 'restart') {
     const END = process.env.SG_END || 'allowed';
     opt.doc = (t) => t.replace(BOX, '');
@@ -551,6 +591,75 @@ export default async (ctx) => {
     ok(boxFrames.length > 0 && !badIso.length, `${tag}: every frame's box data-iso is the guide shown (${boxFrames.length} frames; wrong: ${JSON.stringify(badIso.slice(0, 3))})`);
     ok(!lateJP.length && s.iso === 'PT' && s.guide === 'PT' && s.sgIso === 'PT' && s.layer === 'g:PT' && s.drawn === 'globe' && pinCheck(s).every,
       `${tag}: ends on Portugal's map from its own file; Japan's never drawn (${s.iso}, ${s.layer}, ${lateJP.length})`);
+  } else if (CASE === 'labels_in_box' || CASE === 'locator_clear') {
+    // Task 12: each guide's labels (Plus Jakarta Sans 800, 12px up to 560 px wide, else 13px) 6 px inside the box,
+    // none on another or over a dot, at most 46% of its width, every one drawn (white text or the chosen one's white
+    // pill with green text); none dropped from 561 px; the corner globe (once world.geojson is in) 6 px inside, its
+    // square + 6 px clear of every pin's 24 px target and every label, drawn.
+    const shots = process.env.SG_SHOTS || fileURLToPath(new URL('./shots/', import.meta.url));
+    for (const slug of (process.env.SG_GUIDES || 'egypt,japan,portugal,indonesia,singapore,chile,mexico,puerto-rico,algeria').split(',')) {
+      const iso = SLUG_ISO[slug] || slug;
+      await nav(url(slug), 1200);
+      const dnt = `(() => { try { return guideNoBookings(${JSON.stringify(iso)}) === true; } catch (e) { return false; } })()`;
+      await wait(evaluate, sleep, `(${dnt} || ${drawnGlobe})`);
+      if (await evaluate(dnt)) { console.log(`SKIP ${slug}: no bookings`); continue; }
+      await wait(evaluate, sleep, `(() => { try { return !!_sg.loc || (!!worldGeo && !!vgLayerNow('lo')); } catch (e) { return false; } })()`, 8000);
+      await sleep(400);
+      const s = await evaluate(STATE), ink = await evaluate(INK), pr = labelProblems(s);
+      const unlabelled = (s.pins || []).filter((p) => !(s.labels || []).some((l) => JSON.stringify(l.members) === JSON.stringify(p.members))).map((p) => p.n.join('+'));
+      console.log('LABELS ' + JSON.stringify({ slug, w: W, box: [s.cw, s.ch], labels: (s.labels || []).map((l) => [l.text, l.on, Math.round(l.x), Math.round(l.y), Math.round(l.w)]), loc: s.loc, ink, unlabelled }));
+      if (CASE === 'labels_in_box') {
+        ok(s.drawn === 'globe' && s.iso === iso && (s.labels || []).length > 0 && !pr.length, `${tag} ${slug}: ${(s.labels || []).length} labels 6 px inside the ${s.cw}x${s.ch} box, at most 46% wide, none on another or over a dot (${pr.slice(0, 3)})`);
+        ok((s.labels || []).filter((l) => l.on).length === 1 && (W <= 560 || !unlabelled.length), `${tag} ${slug}: the chosen pin's label drawn; ${unlabelled.length} pins unlabelled (${unlabelled})${W <= 560 ? ' (phone: reported)' : ''}`);
+        const inkBad = ink && ink.labels.filter(([t, on, n, g]) => n < 12 || (on && g < 8));
+        ok(ink && !inkBad.length, `${tag} ${slug}: every label drawn on the overlay (white px, green on the chosen: ${JSON.stringify(ink && ink.labels.map((x) => x.slice(1)))})`);
+        if (['egypt', 'japan', 'puerto-rico'].includes(slug)) {
+          fs.mkdirSync(shots, { recursive: true });
+          const r = await evaluate(`(() => { const e = document.querySelector('#guideStay .stayglobe'); e.scrollIntoView({ block: 'center' }); const b = e.getBoundingClientRect(); return { x: b.left + scrollX, y: b.top + scrollY, w: b.width, h: b.height }; })()`);
+          await sleep(300);
+          const shot = await send('Page.captureScreenshot', { format: 'png', clip: { x: r.x, y: r.y, width: r.w, height: r.h, scale: 1 } });
+          const p = `${shots.replace(/\/$/, '')}/stay-labels-${slug}-${W}.png`; fs.writeFileSync(p, Buffer.from(shot.result.data, 'base64')); console.log('SHOT ' + p);
+        }
+      } else {
+        const L = s.loc, big = W <= 560 ? 64 : 76, sizes = [big, Math.round(big * 0.88), Math.round(big * 0.7744)];
+        const X0 = L && L.x - 6, Y0 = L && L.y - 6, X1 = L && L.x + L.size + 6, Y1 = L && L.y + L.size + 6;
+        const hitPin = L && (s.pins || []).filter((p) => p.x - 12 < X1 && X0 < p.x + 12 && p.y - 12 < Y1 && Y0 < p.y + 12);
+        const hitLbl = L && (s.labels || []).filter((b) => b.x < X1 && X0 < b.x + b.w && b.y < Y1 && Y0 < b.y + b.h);
+        ok(!!L && sizes.includes(L.size) && L.x >= 6 && L.y >= 6 && L.x + L.size <= s.cw - 6 && L.y + L.size <= s.ch - 6,
+          `${tag} ${slug}: the corner globe at ${JSON.stringify(L)} (size ${sizes.join('/')}), 6 px inside the ${s.cw}x${s.ch} box`);
+        ok(L && !hitPin.length && !hitLbl.length, `${tag} ${slug}: its square + 6 px clear of every pin's 24 px target and every label (${JSON.stringify(hitPin)}, ${JSON.stringify(hitLbl)})`);
+        ok(ink && ink.locOpaque >= 0.4, `${tag} ${slug}: drawn on the overlay (${ink && ink.locOpaque} of its square opaque)`);
+      }
+    }
+  } else if (CASE === 'font_late') {
+    // Task 12: a guide whose place names need a file of the font the page's own text never asked for (latin-ext:
+    // Český Krumlov), each font file asked after the load event held 2 s. The overlay draws first with the face out
+    // (_sg.fontLate) and once more, alone, when it has landed, still in the box; no draw after.
+    const slug = process.env.SG_GUIDE || 'czechia', iso = SLUG_ISO[slug];
+    await nav(url(slug), 300);
+    await wait(evaluate, sleep, drawnGlobe, 20000);
+    const t0 = Date.now();
+    while ((!st.fonts.length || st.fontsDone.length < st.fonts.length) && Date.now() - t0 < 8000) await sleep(100);
+    await sleep(1500);
+    const draws = ((await evaluate('window.__ovDraws')) || []).filter((d) => d[4] === iso), s = await evaluate(STATE);
+    const tm = await evaluate(`(() => { const n = performance.getEntriesByType('navigation')[0], f = performance.getEntriesByType('resource').filter((e) => /\\/fonts\\/.*\\.woff2/.test(e.name));
+      return { load: Math.round(n.loadEventEnd), fonts: f.map((e) => [Math.round(e.startTime), Math.round(e.responseEnd), e.name.split('/').pop().slice(26, 32)]) }; })()`);
+    // reported: the names measured now in the label font and in its fallback, against Plus Jakarta Sans 800's own
+    // advances (pjs800_widths.json). Every weight's face is the same variable file, already in for the page's own
+    // text in another weight, so Chrome may draw the first pass in the face too (the redraw then the same picture).
+    const PJ = JSON.parse(fs.readFileSync(fileURLToPath(new URL('../geo/pjs800_widths.json', import.meta.url)), 'utf8'));
+    const probe = await evaluate(`(() => { const x = document.createElement('canvas').getContext('2d'), t = _sg.spots.map((p) => p.n);
+      const m = (f) => t.map((n) => { x.font = f; return +x.measureText(n).width.toFixed(1); });
+      return { names: t, page: m('800 13px "Plus Jakarta Sans", system-ui, sans-serif'), fallback: m('800 13px system-ui, sans-serif') }; })()`);
+    if (probe && probe.names) probe.table = probe.names.map((n) => +[...n].reduce((a, c) => a + (PJ.w[c] || 0) * 0.13, 0).toFixed(1));
+    console.log('FONT ' + JSON.stringify({ slug, w: W, tm, draws, held: st.fonts.map((f) => f[1].split('/').pop().slice(26, 32)), probe }));
+    const late = tm.fonts.filter((f) => f[0] >= tm.load);
+    ok(st.fonts.length > 0 && late.length > 0, `${tag} ${slug}: ${st.fonts.length} font file(s) asked after the load event (${tm.load} ms) held 2 s (${JSON.stringify(late)})`);
+    ok(draws.length >= 1 && !draws[0][1] && draws[0][2] && (!late.length || draws[0][0] < Math.min(...late.map((f) => f[1]))),
+      `${tag} ${slug}: the overlay drawn first with the face still out (${JSON.stringify(draws.slice(0, 1).map((d) => d.slice(0, 3)))})`);
+    ok(draws.length === 2 && draws[1][1] && !draws[1][2] && (!late.length || draws[1][0] >= Math.max(...late.map((f) => f[1]))),
+      `${tag} ${slug}: one overlay redraw once it landed, none after (${draws.length} draws; widths ${JSON.stringify(draws.map((d) => d[3]))})`);
+    ok(!labelProblems(s).length && s.drawn === 'globe', `${tag} ${slug}: the labels still in the box (${labelProblems(s).slice(0, 3)})`);
   }
   // slice_fail's 404 is the browser's own log line for the file it was told to fail
   const errs2 = CASE === 'slice_fail' ? errs.filter((e) => !(/status of 404/.test(e) && /\/geo\/g\//.test(e))) : errs;

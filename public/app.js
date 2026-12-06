@@ -4268,11 +4268,14 @@ function renderGuideStay(iso, refocus) {
 // the base under the overlay: the base (vgComposite: the decoration's halo,
 // the map shaded, the limb and rim, no gloss, no graticule; the highlight in
 // green with a 1.5 px white outline) drawn once per country, layer, size,
-// density and view; the overlay (the pins at their true coordinates, the
-// chosen one, the spot the buttons name, green, drawn last: vg.js
-// stayOverlay) drawn again alone for a chip tap or a month, and when 'lo'
-// lands. Both fade in over 150 ms when they first draw (none under reduced
-// motion: styles.css). Loading (spec 8.3): never before the page's load
+// density and view; the overlay (vg.js stayOverlay: the pins at their true
+// coordinates, spots under 24 px apart sharing one, the chosen one, the spot
+// the buttons name, green; their labels in Plus Jakarta Sans 800, the
+// chosen one a white pill; the corner globe, globeBadge, once world.geojson
+// is in) drawn again alone for a chip tap or a month, when 'lo' lands and
+// when a late font lands (stayFontWait). Both fade in over 150 ms when
+// they first draw (none under reduced motion: styles.css). Loading (spec
+// 8.3): never before the page's load
 // event (vgAfterLoad), on a phone only once the box is within 800 px of the
 // viewport (stayNear), then d3 and the guide's file together; the guide file
 // failing: 'lo' (world.geojson, already loaded on guides) at the view fitted
@@ -4288,8 +4291,10 @@ function renderGuideStay(iso, refocus) {
 // spots, idx: the spots and the chosen one; view (viewKey): the fitted view;
 // base (baseKey): the base canvas and what it was drawn for; ov: the
 // overlay canvas; pins: the pins as last drawn ({x, y, members: spot
-// indexes, on: holds idx}; the checks read them); labels, loc, fontLate:
-// the overlay's labels, corner globe and late font (Task 12); rt: the
+// indexes, on: holds idx}; the checks read them); labels, loc: the labels
+// ({pin, text, x, y, w, h}) and the corner globe ({x, y, size} or null) as
+// last drawn; fontLate: the labels drawn in the fallback, their font on its
+// way; rt: the
 // redraw after a resize; ro: the box's ResizeObserver; layer: the layer it
 // draws from, held while the country shows (the LRU may let it go: a redraw
 // never asks for it again).
@@ -4370,7 +4375,7 @@ function stayGlobeMount(host, iso, spots, idx) {
     if (window.ResizeObserver) { _sg.ro = new ResizeObserver(() => { if (_sg.box === box) stayGlobePaint(); }); _sg.ro.observe(box); }
   }
   box.dataset.iso = iso;
-  if (_sg.iso !== iso) { _sg.layer = null; _sg.view = null; _sg.viewKey = ""; _sg.pins = []; }
+  if (_sg.iso !== iso) { _sg.layer = null; _sg.view = null; _sg.viewKey = ""; _sg.pins = []; _sg.labels = []; _sg.loc = null; _sg.fontLate = false; }
   _sg.iso = iso; _sg.spots = spots; _sg.idx = idx;
   const live = () => _sg.box === box && box.isConnected && _sg.iso === iso;
   if (_sg.layer) { requestAnimationFrame(() => { if (live()) stayGlobePaint(); }); return; }
@@ -4435,12 +4440,36 @@ function stayGlobePaint(now, ovOnly) {
     _sg.baseKey = key;
   }
   const ov = _sg.ov = cv(_sg.ov);
-  _sg.pins = stayOverlay(ov, view, _sg.spots, _sg.idx, dpr);
+  stayFontWait();
+  const phone = !!(window.matchMedia && matchMedia("(max-width: 560px)").matches);
+  const o = stayOverlay(ov, view, _sg.spots, _sg.idx, dpr, { px: phone ? 12 : 13, loc: phone ? 64 : 76, badge: (s) => globeBadge(GUIDE_PARENT[iso] || iso, s) });
+  _sg.pins = o.pins; _sg.labels = o.labels; _sg.loc = o.loc;
   if (box.dataset.drawn !== "globe") box.dataset.drawn = "globe";
   if (fresh) {
     const both = [_sg.base, ov];
     requestAnimationFrame(() => { for (const c of both) c.classList.add("on"); });
   }
+}
+// The labels wait for their font (spec 8.3): Plus Jakarta Sans 800, asked
+// for once per set of characters (the spots' names and " ·+…0123456789", so
+// a name's Latin Extended or Vietnamese face loads too). Not in yet: the
+// overlay draws now in the fallback (_sg.fontLate) and once more, alone, when
+// it lands, if the country is still on show; never asked twice for the same
+// characters, so a font that fails never loops.
+const STAY_FONT = '800 13px "Plus Jakarta Sans"', _sgFontAsked = new Set();
+function stayFontWait() {
+  const fs = document.fonts, iso = _sg.iso, txt = _sg.spots.map((s) => s.n).join("") + " ·+…0123456789";
+  if (!fs || typeof fs.load !== "function" || typeof fs.check !== "function" || _sgFontAsked.has(txt)) return;
+  _sgFontAsked.add(txt);
+  let ok = true;
+  try { ok = fs.check(STAY_FONT, txt); } catch (e) {}
+  if (ok) return;
+  _sg.fontLate = true;
+  fs.load(STAY_FONT, txt).then(() => {
+    if (_sg.iso !== iso || !_sg.fontLate) return;
+    _sg.fontLate = false;
+    stayGlobePaint(false, true);
+  }, () => {});
 }
 
 // Passport used for visa info = the traveller's home ("From") country.
@@ -7963,7 +7992,7 @@ const GEO_LIB_V = "007e54e9";
 const GEO_DATA_V = "dff9a3c6";
 // /vg.js (public/vg.js, B1-2 Task 9a): the first 8 hex of vg.min.js's sha256,
 // written by scripts/build_min_js.py (never by hand), so its ?v= is immutable.
-const VG_CODE_V = "21baadd9";
+const VG_CODE_V = "0e4ec1cc";
 let _gMask = null;
 // The country under each pixel centre of a 1024x512 lon/lat grid: feature
 // index + 1 (0 = sea), isoAt[id] its iso (the UK's feature covers Northern
