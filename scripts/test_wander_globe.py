@@ -3258,66 +3258,14 @@ results.append(ok("const wlFocus = wlgBtnOf(document.activeElement);" in rvs
 results.append(ok(APP.count('"Your travel map on a globe') == 1 and "Your travel map on a globe\")" not in APP,
                   "the globe's name comes from wlgLabel alone (the interim fixed label is gone)"))
 
-# --- Round 23's raster turn: the Trip globe's until B1 Task 16 ----------------------------------------------------
-# Round 23 (Doug, 2026-12-01: "the globe doesnt let me drag properly in the direction i want it to go") turned both
-# hand-turned globes with globeTurn, the place grabbed following the pointer. B1 Task 7 gives the Wander List the
-# vector drag (vgDragStep, its own section above); globeTurn, globeRebase and globeGeo's moving tables stay for the
-# Trip globe's raster drag until Task 16, so their own checks stay:
-#   * a purely sideways drag never tilts it, however far or often (review B);
-#   * drag right -> the surface goes right, always: near a pole too (review A); a move's step eases from holding the
-#     place (up to 2x the old rate) over to the old rate by 4x, so its rate never jumps, and no move turns it over
-#     15° more than the old rate would; at the tilt stop the way back is live at once; a box with no size turns
-#     nothing;
-#   * a moving frame's geometry goes in its own list (globeGeo's three moving tables, the oldest's arrays reused),
-#     never churning the three kept at rest, and draws the same bytes as the rest path for the same view; each list
-#     keeps to its bytes.
+# --- Round 23's moving geometry tables (globeGeo's): until B1-3 Task 18 ---------------------------------------------
+# Round 23's raster turn (globeTurn, globeRebase, globeAt, globeSettle) went with B1-3 Task 16: the Trip globe turns by
+# vgDragStep (test_trip_order). globeGeo's moving tables stay until Task 18 deletes the raster code, so their own
+# check stays: a moving frame's geometry goes in its own list (globeGeo's three moving tables, the oldest's arrays
+# reused), never churning the three kept at rest, and draws the same bytes as the rest path for the same view; each
+# list keeps to its bytes.
 PRE23 = DRIVER7[:DRIVER7.index('T("marks",')]
 DRIVER23 = PRE23 + r"""
-// review B: purely sideways sweeps (1px steps, globeTurn itself) in the 684x480 box (r 206.4) and the 360 phone box
-// (r 154.8), from several tilts and rows: the tilt after each move; three phone swipes one after another
-const sweep = (r, w, h, ctr, fx0, fx1, fy, step) => { const view = () => ({ lon: ctr.lon, lat: ctr.lat, r, cx: w / 2, cy: h / 2, w, h });
-  const X0 = w / 2 + fx0 * r, X1 = w / 2 + fx1 * r, Y = h / 2 + fy * r, n = Math.ceil(Math.abs(X1 - X0) / step);
-  const st = { P: globeInverse(X0, Y, view()), px: X0, py: Y }, lats = [];
-  for (let i = 1; i <= n; i++) { const c = globeTurn(st, X0 + (X1 - X0) * i / n, Y, view()); ctr.lon = c.lon; ctr.lat = c.lat; lats.push(c.lat); }
-  return lats; };
-T("sweeps", () => { const out = { rows: [] };
-  for (const [l0, a, b, y] of [[45, 0.6, -0.85, 0], [45, 0, -0.6, 0], [45, 0.7, -0.2, -0.3], [45, -0.2, 0.8, -0.3], [45, 0.8, -0.8, 0], [20, 0.6, -0.6, 0.3], [60, 0.5, -0.5, 0], [-30, -0.7, 0.7, 0.5]]) {
-    const lats = sweep(206.4, 684, 480, { lon: 0, lat: l0 }, a, b, y, 1); out.rows.push([l0, Math.min(...lats), Math.max(...lats)]); }
-  out.phone = [[45, 0.4, -0.7, 0], [45, 0.6, -0.3, 0], [20, 0.4, -0.7, 0], [-30, 0.4, -0.7, 0]].map(([l0, a, b, y]) => { const c = { lon: 0, lat: l0 }, after = [];
-    for (let k = 0; k < 3; k++) { sweep(154.8, 360, 360, c, a, b, y, 3); after.push(c.lat); } return [l0, after]; });
-  return out; });
-// review A: sideways rows above the middle of a view tilted to the 60° stop (and 45°), both ways, 3px steps, the
-// Trip globe's r 120.4 and the box's r 206.4: the turn rate move by move against the old dx / r
-T("pole_rows", () => { const out = { moves: 0, back: 0, lurch: 0, maxRate: 0, tilted: 0 };
-  for (const r of [120.4, 206.4]) for (const t of [60, 45, -60]) for (const fy of [-0.65, -0.55, -0.45, -0.35, 0.45]) for (const dir of [1, -1]) {
-    let ctr = { lon: 159, lat: t }; const view = () => ({ lon: ctr.lon, lat: ctr.lat, r, cx: 300, cy: 300, w: 600, h: 600 });
-    const X0 = 300 - 0.6 * r * dir, Y = 300 + fy * r, st = { P: globeInverse(X0, Y, view()), px: X0, py: Y }; let prev = null;
-    for (let X = X0 + 3 * dir; Math.abs(X - 300) <= 0.6 * r + 1e-9; X += 3 * dir) {
-      const c = globeTurn(st, X, Y, view()), rate = -((((c.lon - ctr.lon) % 360) + 540) % 360 - 180) / (3 * dir / r / G_RAD);
-      out.moves++; if (rate < -1e-9) out.back++; if (c.lat !== ctr.lat) out.tilted++; out.maxRate = Math.max(out.maxRate, rate);
-      if (prev != null && prev > 0.05 && rate > 0.05 && (rate / prev > 2 || prev / rate > 2)) out.lurch++;
-      prev = rate; ctr = c; } }
-  out.maxRate = r2(out.maxRate); return out; });
-// review A: at the 60° stop the way back is live: dragged down past the stop, then back up, 1px a move
-T("stop_back", () => { const out = [];
-  for (const r of [206.4, 435]) { let ctr = { lon: 0, lat: 45 }; const view = () => ({ lon: ctr.lon, lat: ctr.lat, r, cx: 500, cy: 500, w: 1000, h: 1000 });
-    const st = { P: globeInverse(520, 500 - 0.5 * r, view()), px: 520, py: 500 - 0.5 * r }; let y = st.py;
-    for (; y < 500 + 0.5 * r; y++) ctr = globeTurn(st, 520, y + 1, view());
-    const top = ctr.lat; let k = 0; for (; k < 400; k++) { y--; const c = globeTurn(st, 520, y, view()); const moved = c.lat !== ctr.lat; ctr = c; if (moved) break; }
-    out.push([top, k + 1]); }
-  return out; });
-// review B: one fast move (45px) pressed near a pole at the stop, eight ways: the most it turns against the old step
-T("flick", () => { let worst = 0, over = 0;
-  for (const t of [60, -60]) for (const fy of [-0.5, -0.4, 0.4, 0.5]) for (let a = 0; a < 8; a++) {
-    const r = 120.4, ctr = { lon: 159, lat: t }, view = { lon: ctr.lon, lat: ctr.lat, r, cx: 140, cy: 140, w: 280, h: 280 };
-    const X = 140, Y = 140 + fy * r, st = { P: globeInverse(X, Y, view), px: X, py: Y }, dx = 45 * Math.cos(a * Math.PI / 4), dy = 45 * Math.sin(a * Math.PI / 4);
-    const c = globeTurn(st, X + dx, Y + dy, view), turned = Math.max(Math.abs((((c.lon - ctr.lon) % 360) + 540) % 360 - 180), Math.abs(c.lat - ctr.lat));
-    const oldStep = Math.max(Math.abs(dx), Math.abs(dy)) / r / G_RAD; worst = Math.max(worst, turned);
-    if (turned > Math.max(oldStep, 15) + 1e-9) over++; }
-  return { worst: r2(worst), over }; });
-// a box with no size (out of the page mid-drag): the centre stays, nothing NaN
-T("edges", () => { const st = { P: [10, 20], px: 5, py: 5 }, c = globeTurn(st, 40, 60, { lon: 12, lat: 30, r: 0, cx: 0, cy: 0, w: 0, h: 0 });
-  return { zero: [c.lon, c.lat, st.px, st.py] }; });
 const fnv = (d) => { let h = 2166136261; for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 16777619) >>> 0; } return h; };
 T("geo_moving", () => { const v = { lon: 10, lat: 20, r: 100, cx: 120, cy: 120, w: 240, h: 240 }, out = {};
   const colors = new Map([["FR", [10, 125, 40]], ["PE", [249, 115, 22]], ["JP", [10, 125, 40]]]);
@@ -3358,11 +3306,6 @@ except Exception:
 G23 = lambda k: J23.get(k) if J23.get(k) is not None else {}
 errs23 = {k: v["ERR"] for k, v in J23.items() if isinstance(v, dict) and "ERR" in v}
 results.append(ok(J23 and not errs23, "jsc ran every round 23 case %s" % (errs23 or "")))
-sw = G23("sweeps")
-results.append(ok(len(sw.get("rows") or []) == 8 and all(r[1] == r[0] and r[2] == r[0] for r in sw["rows"])
-                  and [p[1] for p in sw.get("phone") or []] == [[p[0]] * 3 for p in sw.get("phone") or []] and len(sw.get("phone") or []) == 4,
-                  "review B (globeTurn, the Trip globe's): sideways sweeps never tilt it, 1px at a time across the box (tilt [from, "
-                  "min, max] %s), and three phone swipes in a row from 45, 20 and -30 (%s)" % (sw.get("rows"), sw.get("phone"))))
 gm = G23("geo_moving")
 results.append(ok(gm.get("kept") is True and gm.get("own") is True and gm.get("reused") is True and gm.get("len") == 3
                   and gm.get("hit") is True and gm.get("same") is True and gm.get("distinct") == 6 and gm.get("smaller") is True
@@ -3373,30 +3316,9 @@ results.append(ok(gm.get("kept") is True and gm.get("own") is True and gm.get("r
 results.append(ok(gm.get("restBytes") == [2, 19.5, True] and gm.get("alone") is True,
                   "review A: the tables kept at rest keep to 24 MB (two 9.7 MB ones of an 800x800 globe, the newest first %s); "
                   "one bigger than that is still kept, alone (%s)" % (gm.get("restBytes"), gm.get("alone"))))
-pr = G23("pole_rows")
-results.append(ok(pr.get("moves", 0) > 1000 and pr.get("back") == 0 and pr.get("lurch") == 0 and pr.get("tilted") == 0 and 1 <= pr.get("maxRate", 99) <= 2.13,
-                  "review A: sideways rows above the middle of a globe at the 60° stop (and 45°, and -60°), both ways: it never "
-                  "turns against the pointer, its rate never jumps over 2x move to move, at most 2.13x the old rate, the tilt "
-                  "left alone %s" % pr))
-sb = G23("stop_back")
-results.append(ok(isinstance(sb, list) and len(sb) == 2 and all(t == 60 and k <= 2 for t, k in sb),
-                  "review A: dragged down to the 60° stop and on, then back up: the tilt moves back within 2px of the turn "
-                  "(r 206.4, r 435: [tilt, px] %s)" % sb))
-fl = G23("flick")
-results.append(ok(fl.get("over") == 0 and 0 < fl.get("worst", 99) <= 21.42,
-                  "review B: one fast 45px move pressed near a pole never turns it more than the old step (or 15°): at most %s° "
-                  "(the old step 21.4°) %s" % (fl.get("worst"), fl)))
-results.append(ok(G23("edges") == {"zero": [12, 30, 5, 5]}, "globeTurn: a box with no size turns nothing (no NaN) %s" % G23("edges")))
-SRC = {n: (re.search(r"^function %s\(.*?^\}" % n, APP, re.M | re.S) or [""])[0] for n in ("wlgDragMove", "wlgDragEnd", "tgDragStart", "globeTurn", "globeRebase", "globeAt", "tgPaint", "wlgPaint")}
-results.append(ok("globeDraw(b, view, fast ? { highlight: new Set(_tg.hl), moving: true } : { highlight: new Set(_tg.hl) });" in SRC["tgPaint"]
-                  and "vgPaintMap(" in SRC["wlgPaint"] and "globeDraw(" not in SRC["wlgPaint"] and not re.search(r"\bmoving\s*:", SRC["wlgPaint"]),
-                  "the Trip globe's 1x drag frames use globeGeo's moving slot (until Task 16); wlgPaint calls vgPaintMap and passes "
-                  "no moving option (B1)"))
-results.append(ok("globeTurn(" in SRC["tgDragStart"] and "globeRebase(" in SRC["tgDragStart"] and "lat1" not in SRC["tgDragStart"]
-                  and SRC["globeTurn"] and SRC["globeRebase"] and "function globeGrab(" not in APP
-                  and not re.search(r"\b(wlg\w*|_wlg|WLG_\w+|_tg\b|tg[A-Z]\w*)", SRC["globeTurn"] + SRC["globeRebase"] + SRC["globeAt"]),
-                  "the Trip globe moves through globeTurn after globeRebase (until Task 16); globeTurn and globeRebase know "
-                  "neither globe"))
+SRC = {n: (re.search(r"^function %s\(.*?^\}" % n, APP, re.M | re.S) or [""])[0] for n in ("wlgDragMove", "wlgDragEnd", "wlgPaint")}
+results.append(ok("vgPaintMap(" in SRC["wlgPaint"] and "globeDraw(" not in SRC["wlgPaint"] and not re.search(r"\bmoving\s*:", SRC["wlgPaint"]),
+                  "wlgPaint calls vgPaintMap and passes no moving option (B1)"))
 results.append(ok(SRC["wlgDragMove"] and "vgDragStep(" in SRC["wlgDragMove"] and not re.search(r"\bglobe(Turn|Rebase|At|Settle)\(", SRC["wlgDragMove"] + SRC["wlgDragEnd"]),
                   "B1 Task 7: the Wander List's drag turns by vgDragStep, never round 23's raster turn"))
 

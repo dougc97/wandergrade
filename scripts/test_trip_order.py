@@ -391,62 +391,6 @@ T("globe_spread", () => {
            apart: mk.slice(1).every((m) => Number.isFinite(m.x) && Number.isFinite(m.y)) };
 });
 T("globe_wrap", () => [tgWrap(-200), tgWrap(190), tgWrap(-180), tgWrap(180), tgWrap(-1000), tgWrap(1e6 + 0.5)]);
-// Round 23: turning it by hand, the place grabbed under the pointer both ways, live (a 300x300 box, r 129).
-T("globe_turn", () => {
-  const H = {}, cls = {}, out = {}, wa = window.addEventListener, wr = window.removeEventListener;
-  window.addEventListener = (t, f) => { H[t] = f; }; window.removeEventListener = (t, f) => { if (H[t] === f) delete H[t]; };
-  const el = { clientWidth: 300, clientHeight: 300, isConnected: true, querySelector: () => null, setPointerCapture() {},
-    getBoundingClientRect: () => ({ left: 0, top: 0, right: 300, bottom: 300, width: 300, height: 300 }),
-    addEventListener() {}, removeEventListener() {}, classList: { add(c) { cls[c] = 1; }, remove(c) { delete cls[c]; } } };
-  const paints = [], rp = tgPaint; tgPaint = (f) => paints.push([!!f, Math.round(_tg.ctr.lat * 100) / 100]);
-  const elWas = _tg.el, ctrWas = _tg.ctr; _tg.el = el; _tg.drag = null;
-  const pe = (type, id, x, y, extra) => Object.assign({ pointerId: id, pointerType: type, button: 0, buttons: 1, clientX: x, clientY: y }, extra || {});
-  const view = () => tgView(300, 300);
-  const err = (P, X, Y) => { const q = globeProject(P[0], P[1], view()); return q[2] ? Math.hypot(q[0] - X, q[1] - Y) : 999; };
-  const line = (x0, y0, dx, dy, n) => { const a = []; for (let k = 0; k <= n; k++) a.push([x0 + dx * k, y0 + dy * k]); return a; };
-  const run = (type, id, pts, endType) => {
-    const P = globeInverse(pts[0][0], pts[0][1], view());
-    tgDragStart(pe(type, id, pts[0][0], pts[0][1]));
-    const rows = pts.slice(1).map((p) => { const b = [_tg.ctr.lon, _tg.ctr.lat]; H.pointermove(pe(type, id, p[0], p[1]));
-      return [_tg.ctr.lon, _tg.ctr.lat, P ? err(P, p[0], p[1]) : null, !!cls.tgdragging, _tg.ctr.lon - b[0], _tg.ctr.lat - b[1]]; });
-    const b = [_tg.ctr.lon, _tg.ctr.lat], e = pts[pts.length - 1];
-    H[endType || "pointerup"](pe(type, id, e[0], e[1], { buttons: 0 }));
-    return { rows, jump: Math.abs(_tg.ctr.lon - b[0]) + Math.abs(_tg.ctr.lat - b[1]), drag: _tg.drag, z: _tg.ctr.z, left: Object.keys(H).length };
-  };
-  const r2 = (v) => Math.round(v * 100) / 100, emax = (rows) => Math.max(...rows.map((r) => r[2]));
-  _tg.ctr = { lon: 100, lat: 10, z: 1 }; paints.length = 0;
-  const d = run("mouse", 1, line(120, 110, 6, 5, 10));
-  out.diag = { lats: d.rows.map((r) => r2(r[1])), errMax: emax(d.rows), jump: d.jump, drag: d.drag, z: d.z, left: d.left,
-               paints: paints.slice(), dragging: d.rows.every((r) => r[3]) && !cls.tgdragging };
-  // touch: a vertical-first move starts nothing (the page's: pan-y); sideways first, then up tilts it live
-  _tg.ctr = { lon: 100, lat: 10, z: 1 };
-  tgDragStart(pe("touch", 2, 150, 150)); H.pointermove(pe("touch", 2, 151, 190));
-  out.tVert = [_tg.ctr.lon, _tg.ctr.lat, !!cls.tgdragging]; H.pointercancel(pe("touch", 2, 151, 190));
-  paints.length = 0;
-  const t = run("touch", 3, [[150, 150], [175, 150], [175, 135], [175, 120], [175, 105]], "pointercancel");
-  out.touch = { started: t.rows[0][3], lats: t.rows.slice(1).map((r) => r2(r[1])), errMax: emax(t.rows), jump: t.jump, paints: paints.slice() };
-  // pressed off the disc (a corner): turned by the movement, as before, now live
-  _tg.ctr = { lon: 100, lat: 10, z: 1 };
-  const o = run("mouse", 4, line(10, 10, -4, 3, 3));
-  out.off = o.rows.map((r) => [r2(r[4]), r2(r[5])]);
-  // the tilt stops at ±60
-  _tg.ctr = { lon: 100, lat: 10, z: 1 };
-  const c1 = run("mouse", 5, line(150, 60, 0, 12, 20)), c2 = run("mouse", 6, line(150, 240, 0, -12, 20));
-  out.clamp = [Math.max(...c1.rows.map((r) => r[1])), Math.min(...c2.rows.map((r) => r[1])),
-               c1.rows.concat(c2.rows).every((r) => r[1] >= -60 && r[1] <= 60 && Number.isFinite(r[0]))];
-  // review A: the route's own view (fitted at the 60° stop, lon 159), dragged right along rows above the middle: never
-  // turned against the pointer (it went 150° the wrong way); review B: and a sideways drag never tilts it
-  out.rows = [0.45, 0.55, 0.65].map((f) => { _tg.ctr = { lon: 159, lat: 60, z: 1 };
-    const rr = run("mouse", 7, line(150 - 0.6 * 129, 150 - f * 129, 3, 0, Math.round(1.2 * 129 / 3))).rows;
-    return [rr.filter((q) => ((q[4] % 360) + 540) % 360 - 180 > 1e-9).length, rr.every((q) => q[1] === 60), r2(Math.max(...rr.map((q) => -(((q[4] % 360) + 540) % 360 - 180) / (3 / 129 / (Math.PI / 180)))))]; });
-  _tg.ctr = { lon: 100, lat: 25, z: 1 }; _gGeoM.length = 0;
-  for (let k = 1; k <= 3; k++) globeRaster({ lon: 10, lat: k, r: 50, cx: 60, cy: 60, w: 120, h: 120 }, 120, 120, { moving: true });
-  const sw = run("touch", 8, line(230, 120, -8, 0, 20), "pointercancel");
-  out.settle = _gGeoM.length;
-  out.sweep = [sw.rows.every((q) => q[1] === 25), sw.rows.every((q) => ((q[4] % 360) + 540) % 360 - 180 > 0)];
-  tgPaint = rp; _tg.el = elWas; _tg.ctr = ctrWas; _tg.drag = null; window.addEventListener = wa; window.removeEventListener = wr;
-  return out;
-});
 print(JSON.stringify(out));
 """
 
@@ -649,32 +593,6 @@ results.append(ok(sp_.get("overlap") == 0 and sp_.get("home") == [100, 100] and 
                   "tgSpread: six markers on one spot parted, none overlapping, home left where it is, all inside the box (%s)" % sp_))
 results.append(ok(G("globe_wrap") == [160, -170, -180, -180, 80, -79.5],
                   "tgWrap keeps a turned longitude within -180..180 (%s)" % G("globe_wrap")))
-# Round 23 (Doug, 2026-12-01: "the globe doesnt let me drag properly in the direction i want it to go")
-gt = G("globe_turn") or {}
-inc = lambda a: isinstance(a, list) and len(a) > 1 and all(a[i] > a[i - 1] for i in range(1, len(a)))
-dec = lambda a: isinstance(a, list) and len(a) > 1 and all(a[i] < a[i - 1] for i in range(1, len(a)))
-gd_ = gt.get("diag") or {}
-results.append(ok(inc(gd_.get("lats")) and gd_.get("errMax", 99) < 0.5 and gd_.get("dragging") is True,
-                  "turning it: a diagonal mouse drag tilts it move by move (%s), the place grabbed within %.3f px of the pointer"
-                  % (gd_.get("lats"), gd_.get("errMax", 99))))
-results.append(ok(gd_.get("jump") == 0 and gd_.get("drag") is None and gd_.get("z") == 1 and gd_.get("left") == 0
-                  and gd_.get("paints") == [[False, (gd_.get("lats") or [0])[-1]]],
-                  "letting go moves nothing (no tilt held for the release), the zoom kept, one sharp paint, the listeners gone %s" % gd_.get("paints")))
-gtt = gt.get("touch") or {}
-results.append(ok(gt.get("tVert") == [100, 10, False] and gtt.get("started") is True and dec(gtt.get("lats")) and gtt.get("errMax", 99) < 0.5
-                  and gtt.get("jump") == 0 and gtt.get("paints") == [[False, (gtt.get("lats") or [0])[-1]]],
-                  "touch: a vertical-first move starts nothing (the page scrolls); sideways first, then up tilts it live %s (within "
-                  "%.3f px); pointercancel leaves it there, sharp" % (gtt.get("lats"), gtt.get("errMax", 99))))
-step = round(4 / 129 / (3.141592653589793 / 180), 2)
-results.append(ok(gt.get("off") == [[step, round(3 / 129 / (3.141592653589793 / 180), 2)]] * 3,
-                  "pressed off the disc: turned by the pointer's movement (dx / r, dy / r: %s° a step), at once %s" % (step, gt.get("off"))))
-results.append(ok(gt.get("clamp") == [60, -60, True], "the tilt stops at ±60° %s" % gt.get("clamp")))
-results.append(ok(len(gt.get("rows") or []) == 3 and all(r[0] == 0 and r[1] is True and 1 <= r[2] <= 2.13 for r in gt["rows"])
-                  and gt.get("sweep") == [True, True] and gt.get("settle") == 1,
-                  "review A/B: the route's view at the 60° stop, dragged right along rows 0.45-0.65 r above the middle, never "
-                  "turns the wrong way and never tilts ([moves the wrong way, tilt kept, fastest rate x the old] %s); a sideways "
-                  "touch drag turns it east as it goes left and never tilts %s; letting go keeps one moving table (%s)" % (gt.get("rows"), gt.get("sweep"), gt.get("settle"))))
-
 # The first-paint stand-in and the styles
 HTML = open(P("public", "index.html"), encoding="utf-8").read()
 CSS = open(P("public", "styles.css"), encoding="utf-8").read()
@@ -724,30 +642,196 @@ results.append(ok(not [c for c in new_classes if _re.match(r"(ad|adv|sponsor|ban
 # Trip box bound while its tab is hidden asks for nothing). trip_lo_wait (a run of its own, 'lo' not built yet): a box
 # bound and painted before 'lo' is in shows the sea disc (data-drawn "disc"); when 'lo' lands it paints again, the
 # globe ("globe": "route" means the globe with its route, only once 'lo' is in).
+# B1-3 Task 16: the box holds the halo (vgDecor slot "trip", its back only), the map canvas and the overlay
+# (renderTripBar's own canvas), in that order. tgPaint re-projects 'lo' on the map canvas on every moving paint (a
+# drag's frame), at the screen's density up to VG_DPR_MAX, with the decoration's front (limb, gloss, rim:
+# vgDecorFront) drawn over the map there; a still paint redraws the map only when its view, size or countries
+# changed (the draw-in's frames redraw the overlay alone). The overlay: the trip's tiny places (vgPaintTiny
+# "spans") and the route (tgOverlay). The drag: vgDragStep both ways live, the tilt within ±G_TILT_MAX; a mouse
+# past VG_DEAD_PX, a finger by vgDirLock (Doug's Q1: sideways turns it and it then follows both ways; up or down is
+# the page's, unless the browser kept it past its own slop and it went sideways), one paint a frame, a sharp one
+# on release. G10: the box's canvases, the halo and the light (sized to the box) within 3 x box x dpr^2.
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from vgtest import jsc_json  # noqa: E402
-TRIP_LO = r"""
+import hashlib  # noqa: E402
+TBOX = r"""
 document.readyState = "complete"; worldGeo = JSON.parse(read(WORLD)); vgRecOn(); window.devicePixelRatio = 2; drainMicrotasks();
+// a Trip box (.tripglobe) w x h with its overlay canvas inside: children in DOM order, insertBefore/removeChild as the
+// DOM's, its pointer listeners recorded (vg_harness)
 let __tg = null;
 const tgEl = () => __tg;
-function tgBox(w, h) { const cv = vgRecCanvas(10, 10), attrs = {};
-  return { cv, clientWidth: w, clientHeight: h, isConnected: true, querySelector: (q) => (q === "canvas" ? cv : null), addEventListener() {},
-    setAttribute: (k, v) => { attrs[k] = String(v); }, getAttribute: (k) => (k in attrs ? attrs[k] : null), classList: { add() {}, remove() {} } }; }
+function tgBox(w, h) { const kids = [], attrs = {}, cls = {};
+  const box = __vgEvTarget({ clientWidth: w, clientHeight: h, isConnected: true, children: kids,
+    querySelector: (q) => { const cs = kids.filter((c) => c.tagName === "CANVAS"); return q === "canvas" ? cs[0] || null : q === "canvas:last-of-type" ? cs[cs.length - 1] || null : null; },
+    insertBefore(c, ref) { const i = kids.indexOf(c); if (i >= 0) kids.splice(i, 1); const j = ref ? kids.indexOf(ref) : -1; if (j >= 0) kids.splice(j, 0, c); else kids.push(c); c.parentNode = box; return c; },
+    appendChild(c) { return box.insertBefore(c, null); },
+    removeChild(c) { const i = kids.indexOf(c); if (i >= 0) kids.splice(i, 1); c.parentNode = null; return c; },
+    setAttribute: (k, v) => { attrs[k] = String(v); }, getAttribute: (k) => (k in attrs ? attrs[k] : null),
+    classList: { add(c) { cls[c] = 1; }, remove(c) { delete cls[c]; }, contains: (c) => !!cls[c] },
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: box.clientWidth, bottom: box.clientHeight, width: box.clientWidth, height: box.clientHeight }),
+    setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture: () => false });
+  box.appendChild(vgRecCanvas(10, 10));
+  return box; }
+const spyCount = (name, f) => { const real = globalThis[name]; let n = 0; globalThis[name] = function () { n++; return real.apply(this, arguments); };
+  try { f(); } finally { globalThis[name] = real; } return n; };
+const hlFills = (ops) => vgPaths(ops).filter((p) => /^fill\(path\[/.test(p.op) && (vgStateAt(ops, p.i) || {}).fillStyle === "rgb(10,125,40)").flatMap((p) => p.ids).sort().join(",");
+"""
+TRIP_LO = TBOX + r"""
 // a Trip box bound (tgBind) and painted at 280x280 for a trip with no route yet
 function tgBindSync(o) { __tg = tgBox(280, 280); tgBind(__tg); _tg.ctr = { lon: 100, lat: 15, z: 1 }; _tg.hl = ["TH", "VN"]; _tg.route = o.route; _tg.drawn = false; tgPaint(false); }
 T("trip_lo_wait", () => { tgBindSync({ route: null }); const a = tgEl().getAttribute("data-drawn"); drainMicrotasks(); return [a, tgEl().getAttribute("data-drawn")]; });
-T("trip_lo_globe", () => vgDrawn(tgEl().cv.ops).map((b) => vgPaths(b.ops).filter((p) => /^fill\(path\[/.test(p.op) && (vgStateAt(b.ops, p.i) || {}).fillStyle === "rgb(10,125,40)").flatMap((p) => p.ids).sort().join(",")));
+T("trip_lo_globe", () => hlFills(_tg.map.ops));
 T("trip_hidden", () => { _vgLayerP.clear(); _vgLayerOk.clear(); vgFetched.length = 0; const n0 = vgScripts.length; _tg.el = null;
   __tg = tgBox(0, 0); tgBind(__tg); _tg.route = null; tgPaint(false); drainMicrotasks(); return [_vgLayerP.size, vgScripts.length - n0, tgEl().getAttribute("data-drawn")]; });
+// before 'lo' is in: the map canvas holds the sea disc and the decoration's front, the halo its own canvas under it
+T("trip_disc", () => { _tg.el = null; tgBindSync({ route: null }); const m = _tg.map.ops, k = tgEl().children;
+  return [tgEl().getAttribute("data-drawn"), m.some((op, i) => op === "fill()" && (vgStateAt(m, i) || {}).fillStyle === VG_OCEAN),
+          m.some((op) => op.startsWith("createRadialGradient")), m.includes("strokeStyle=rgba(195,228,255,.7)"), k.length, k[1] === _tg.map, k[2] === _tg.ov]; });
 T("trip_errors", () => vgErrors.slice());
 """
 tl = jsc_json(TRIP_LO, {"WORLD": P("public", "world.geojson")}, timeout=120)
 results.append(ok(tl.get("trip_lo_wait") == ["disc", "globe"] and tl.get("trip_errors") == [],
                   "trip_lo_wait: painted before 'lo' is in, the sea disc (disc); when it lands, painted again (globe) (%s)"
                   % (tl.get("trip_lo_wait") or tl.get("error"))))
-results.append(ok(tl.get("trip_lo_globe") == ["TH,VN"], "  ... the globe it paints then is vector: the trip's countries one green fill (%s)" % tl.get("trip_lo_globe")))
+results.append(ok(tl.get("trip_lo_globe") == "TH,VN", "  ... the globe it paints then is vector, on the map canvas: the trip's countries one green fill (%s)" % tl.get("trip_lo_globe")))
 results.append(ok(tl.get("trip_hidden") == [0, 0, None],
                   "a Trip box bound with no size (its tab hidden) asks for no map layer and no script, and paints nothing (%s)" % tl.get("trip_hidden")))
+results.append(ok(tl.get("trip_disc") == ["disc", True, True, True, 3, True, True],
+                  "trip_disc: before 'lo', the map canvas holds the sea disc and the limb and rim over it; halo, map, overlay (%s)" % tl.get("trip_disc")))
+
+TRIP16 = TBOX + r"""
+vgLayer("lo"); drainMicrotasks();
+const pe = (type, id, x, y, extra) => Object.assign({ pointerId: id, pointerType: type, button: 0, buttons: 1, clientX: x, clientY: y }, extra || {});
+function tgOn(w, h, o) { o = o || {}; _tg.el = null; _tg.drag = null; __tg = tgBox(w, h); tgBind(__tg); _tg.ctr = { lon: 100, lat: o.lat == null ? 15 : o.lat, z: o.z || 1 };
+  _tg.hl = o.hl || ["TH", "VN"]; _tg.route = o.route || null; _tg.drawn = true; tgPaint(false); return __tg; }
+// pressed at the box's centre, moved by each [dx, dy] in turn (an animation frame after each), then lifted (end)
+function tripDrag(moves, type, end) {
+  const t = type || "mouse", lons = [], lats = [], dragging = []; let x = 140, y = 140;
+  vgFire(__tg, "pointerdown", pe(t, 7, x, y));
+  for (const [dx, dy] of moves) { x += dx; y += dy; vgFire(window, "pointermove", pe(t, 7, x, y)); vgFrames(1);
+    lons.push(_tg.ctr.lon); lats.push(_tg.ctr.lat); dragging.push(__tg.classList.contains("tgdragging")); }
+  const was = [_tg.ctr.lon, _tg.ctr.lat];
+  const rest = spyCount("vgPaintMap", () => vgFire(window, end || "pointerup", pe(t, 7, x, y, { buttons: 0 })));
+  const left = ["pointermove", "pointerup", "pointercancel"].reduce((n, k) => n + vgListeners(window, k).length, 0) + vgListeners(__tg, "lostpointercapture").length;
+  return { lons, lats, dragging, rest, still: _tg.ctr.lon === was[0] && _tg.ctr.lat === was[1], after: __tg.classList.contains("tgdragging"), left, drag: _tg.drag }; }
+// a finger's swipe (each [dx, dy] a move): whether it turned the globe
+function tripTouch(moves) { _tg.ctr = { lon: 100, lat: 15, z: 1 }; const r = tripDrag(moves, "touch"); return { turned: r.lons.concat(r.lats).some((v, i) => v !== (i < r.lons.length ? 100 : 15)) }; }
+tgOn(280, 280);
+T("trip_live", () => tripDrag([[10, 0], [10, 10], [10, 20]]));
+T("trip_clamp", () => { tgOn(280, 280); return tripDrag([[0, 3000]]).lats.pop(); });
+T("trip_clamp_up", () => { tgOn(280, 280); return tripDrag([[0, -3000]]).lats.pop(); });
+T("trip_q1", () => [tripTouch([[3, 8], [3, 40]]), tripTouch([[9, 1], [9, 30]])]);
+// the page's by its first 8 px, yet still ours past the browser's slop and gone sideways: the globe's after all
+T("trip_q1_slop", () => [tripTouch([[3, 8], [14, 0]]), tripTouch([[2, 3]]), tripDrag([[2, 2]]).lons.concat([_tg.ctr.lon]), tripDrag([[0, 4]]).lats]);
+T("trip_per_frame", () => { tgOn(280, 280); return spyCount("vgPaintMap", () => { for (let i = 0; i < 5; i++) tgPaint(true); }); });
+// three moves in one frame: no paint in the moves, one in the frame
+T("trip_one_frame", () => { tgOn(280, 280); vgFire(__tg, "pointerdown", pe("mouse", 9, 140, 140));
+  const a = spyCount("vgPaintMap", () => { for (let k = 1; k <= 3; k++) vgFire(window, "pointermove", pe("mouse", 9, 140 + 5 * k, 140 + 4 * k)); });
+  const b = spyCount("vgPaintMap", () => vgFrames(1)), c = spyCount("vgPaintMap", () => vgFrames(2));
+  vgFire(window, "pointerup", pe("mouse", 9, 155, 152, { buttons: 0 })); return [a, b, c]; });
+// a still paint redraws the map only for a new view, size or countries (the overlay every time)
+T("trip_still", () => { tgOn(280, 280); const o0 = _tg.ov.ops;
+  const a = spyCount("vgPaintMap", () => { tgPaint(false); tgPaint(false); }), ov = _tg.ov.ops !== o0;
+  _tg.hl = ["JP"]; const b = spyCount("vgPaintMap", () => tgPaint(false));
+  _tg.ctr.lon += 1; const c = spyCount("vgPaintMap", () => tgPaint(false)); return [a, ov, b, c]; });
+T("trip_stack", () => { window.devicePixelRatio = 2; const b = tgOn(280, 280), k = b.children, e = _vgDecor.get("trip");
+  return { n: k.length, back: k[0] === e.back, map: k[1] === _tg.map, ov: k[2] === _tg.ov, front: e.front, sizes: k.map((c) => [c.width, c.height]),
+           backCss: [k[0].style.left, k[0].style.top, k[0].style.width, k[0].style.height], hidden: [k[0].getAttribute("aria-hidden"), k[1].getAttribute("aria-hidden")] }; });
+T("trip_dpr", () => [1, 2, 3, 3.5].map((d) => { window.devicePixelRatio = d; tgOn(280, 280); return [_tg.map.width, _tg.ov.width]; }));
+// the map canvas: the trip's countries in green, the decoration's front over them (limb gradient, then the rim last);
+// the overlay: the tiny places' rings (Singapore) and the route, none of which the map canvas holds
+T("trip_layers", () => { window.devicePixelRatio = 2; const C = countryCentroids();
+  tgOn(280, 280, { hl: ["SG", "TH"], route: { legs: [{ a: C.TH, b: C.SG, dashed: false }], stops: [{ ll: C.TH, label: "1" }, { ll: C.SG, label: "2" }] }, lat: 5 });
+  _tg.home = C.TH; tgPaint(false);
+  const m = _tg.map.ops, o = _tg.ov.ops, lastFill = m.reduce((a, op, i) => (/^fill\(path\[/.test(op) ? i : a), -1);
+  const grad = m.findIndex((op) => op.startsWith("createRadialGradient")), rim = m.lastIndexOf("strokeStyle=rgba(195,228,255,.7)");
+  const ring = (ops) => ops.some((op, i) => op === "stroke()" && (vgStateAt(ops, i) || {}).strokeStyle === "rgba(6,26,52,.4)" && (vgStateAt(ops, i) || {}).lineWidth === 3.4);
+  return { hl: hlFills(m), front: lastFill >= 0 && grad > lastFill && rim > grad, shade: m.some((op) => op === "globalCompositeOperation=multiply"),
+           ringOv: ring(o), ringMap: ring(m), routeOv: o.some((op, i) => op === "stroke()" && (vgStateAt(o, i) || {}).strokeStyle === "#fff" && (vgStateAt(o, i) || {}).lineWidth === 2),
+           marks: _tg.marks.length, routeMap: m.some((op, i) => op === "stroke()" && (vgStateAt(m, i) || {}).strokeStyle === "#fff" && (vgStateAt(m, i) || {}).lineWidth === 2) }; });
+// G10: canvasPx of the box's canvases, the halo slot and the light over box x dpr^2, with a 512 px light built first
+T("trip_g10", () => { const out = []; for (const [w, h] of [[280, 280], [480, 300], [358, 260]]) for (const d of [1, 1.5, 2, 2.625, 3]) for (const z of [1, 1.45]) {
+  vgShade(512); window.devicePixelRatio = d; tgOn(w, h, { z }); const dd = Math.min(d, VG_DPR_MAX);
+  out.push([w + "x" + h + "@" + d + " z" + z, Math.round(canvasPx({ dom: __tg.children, slot: "trip" }) / (w * h * dd * dd) * 1000) / 1000]); }
+  window.devicePixelRatio = 2; return out; });
+T("trip_errors", () => vgErrors.slice());
+"""
+t16 = jsc_json(TRIP16, {"WORLD": P("public", "world.geojson")}, timeout=180)
+if t16.get("error"):
+    print("jsc (Task 16):", t16["error"][-1200:])
+R_ = 280 / 2 * 0.86
+step = lambda c, dx, dy, lm=60: ((((c[0] - dx / (R_ * max(0.2, __import__("math").cos(c[1] * 3.141592653589793 / 180))) / (3.141592653589793 / 180)) % 360) + 540) % 360 - 180,
+                                  max(-lm, min(lm, c[1] + dy / R_ / (3.141592653589793 / 180))))
+want, c_ = [], (100, 15)
+for d_ in [(10, 0), (10, 10), (10, 20)]:
+    c_ = step(c_, *d_)
+    want.append(c_)
+tv = t16.get("trip_live") or {}
+lons, lats = tv.get("lons") or [], tv.get("lats") or []
+results.append(ok(len(lons) == 3 and all(abs(lons[i] - want[i][0]) < 1e-9 and abs(lats[i] - want[i][1]) < 1e-9 for i in range(3))
+                  and lons[0] < 100 and lons[1] < lons[0] and lons[2] < lons[1] and lats[0] == 15 and 15 < lats[1] < lats[2],
+                  "trip_live: a mouse drag turns it both ways live (vgDragStep, r %.1f): the longitude on every move (%s), the latitude "
+                  "on the 2nd and 3rd (%s), north still up (drag right: the surface goes right; drag down: north comes into view)"
+                  % (R_, [round(v, 3) for v in lons], [round(v, 3) for v in lats])))
+results.append(ok(tv.get("dragging") == [True, True, True] and tv.get("after") is False and tv.get("rest") == 1 and tv.get("still") is True
+                  and tv.get("left") == 0 and tv.get("drag") is None,
+                  "  ... grabbing while it moves; letting go moves nothing and draws it once at rest; the listeners gone (%s)"
+                  % {k: tv.get(k) for k in ("dragging", "after", "rest", "still", "left")}))
+results.append(ok(t16.get("trip_clamp") == 60 and t16.get("trip_clamp_up") == -60, "trip_clamp: the tilt stops at ±60° (G_TILT_MAX) (%s, %s)"
+                  % (t16.get("trip_clamp"), t16.get("trip_clamp_up"))))
+results.append(ok(t16.get("trip_q1") == [{"turned": False}, {"turned": True}],
+                  "trip_q1 (Doug's Q1): a finger's swipe that starts up or down is the page's (pan-y), one that starts sideways turns "
+                  "it and then tilts it too (%s)" % t16.get("trip_q1")))
+qs = t16.get("trip_q1_slop") or []
+results.append(ok(len(qs) == 4 and qs[0] == {"turned": True} and qs[1] == {"turned": False} and qs[2] == [100, 100]
+                  and isinstance(qs[3], list) and len(qs[3]) == 1 and abs(qs[3][0] - (15 + 4 / R_ / (3.141592653589793 / 180))) < 1e-9,
+                  "  ... the page's by its first 8 px, still ours past 16 and gone sideways: the globe's; a finger under 8 px or a "
+                  "mouse under 3 px turns nothing; a mouse 4 px straight down tilts it (any way) (%s)" % qs))
+results.append(ok(t16.get("trip_per_frame") == 5, "trip_per_frame: every moving paint re-projects 'lo' (no cached base): %s of 5" % t16.get("trip_per_frame")))
+results.append(ok(t16.get("trip_one_frame") == [0, 1, 0], "one paint per animation frame, however many moves came in it ([moves, frame, frames after] %s)"
+                  % t16.get("trip_one_frame")))
+results.append(ok(t16.get("trip_still") == [0, True, 1, 1],
+                  "a still paint (the draw-in's frames, a resize to the same size) redraws the overlay alone; new countries or a new "
+                  "view redraw the map ([same, overlay drawn, countries, view] %s)" % t16.get("trip_still")))
+ts = t16.get("trip_stack") or {}
+results.append(ok(ts.get("n") == 3 and ts.get("back") and ts.get("map") and ts.get("ov") and ts.get("front") is None
+                  and ts.get("sizes") == [[280, 280], [560, 560], [560, 560]] and ts.get("backCss") == ["0px", "0px", "280px", "280px"]
+                  and ts.get("hidden") == ["true", "true"],
+                  "the box at 280x280@2: the halo (slot \"trip\", no front canvas) at its rect, the map canvas and the overlay at 2x (%s)" % ts))
+results.append(ok(t16.get("trip_dpr") == [[280, 280], [560, 560], [840, 840], [840, 840]],
+                  "the map and overlay canvases at the screen's density up to VG_DPR_MAX (3) (%s)" % t16.get("trip_dpr")))
+tl_ = t16.get("trip_layers") or {}
+results.append(ok(tl_.get("hl") == "SG,TH" and tl_.get("front") and tl_.get("shade") and tl_.get("ringOv") and not tl_.get("ringMap")
+                  and tl_.get("routeOv") and not tl_.get("routeMap") and tl_.get("marks", 0) >= 2,
+                  "the map canvas: the trip's countries, lit, the limb and rim drawn over them; the overlay: the tiny places' rings "
+                  "and the route above it all (%s)" % tl_))
+g10 = t16.get("trip_g10") or []
+results.append(ok(len(g10) == 30 and all(r[1] <= 3 for r in g10),
+                  "G10: the Trip box's canvases, its halo and the light within 3 x box x dpr^2 at 280x280, 480x300 and 358x260, "
+                  "1x-3x, the whole Earth and zoomed (worst %s)" % (max(g10, key=lambda r: r[1]) if g10 else None)))
+results.append(ok(t16.get("trip_errors") == [], "no timer or frame threw (%s)" % t16.get("trip_errors")))
+
+def fn_src(name):
+    i = APP.find("\nfunction " + name + "(")
+    if i < 0:
+        return None
+    j, depth = APP.find("{", i), 0
+    for k in range(j, len(APP)):
+        depth += {"{": 1, "}": -1}.get(APP[k], 0)
+        if depth == 0:
+            return APP[i + 1:k + 1]
+    return None
+kept = [hashlib.sha256((fn_src(n) or "").encode()).hexdigest()[:16] for n in ("tgProj", "tgArc", "tgOverlay", "tgFit")]
+results.append(ok(kept == ["e9b171f18e1edd19", "971c04530c70944a", "95c7cd44c66edcf5", "36a37a95568457f9"],
+                  "kept_src: tgProj, tgArc, tgOverlay and tgFit as at 3044ba0 (%s)" % kept))
+gone = [n for n in ("globeTurn", "globeRebase", "globeAt", "globeSettle", "G_HOLD", "G_LET_GO", "G_FLICK", "G_CATCH_UP")
+        if __import__("re").search(r"\b%s\b" % n, APP)]
+results.append(ok(not gone and not os.path.exists(P("scripts", "dev", "globe_drag_check.mjs")) and "const G_TILT_MAX = 60;" in APP,
+                  "round 23's raster turn is gone (globeTurn, globeRebase, globeAt, globeSettle, G_HOLD, G_LET_GO, G_FLICK, "
+                  "G_CATCH_UP; globe_drag_check.mjs); G_TILT_MAX stays (%s)" % gone))
+tgD = fn_src("tgDragStart") or ""
+results.append(ok("vgDragStep(" in tgD and "vgDirLock(" in tgD and "G_TILT_MAX" in tgD and "VG_DEAD_PX" in tgD,
+                  "tgDragStart turns it by vgDragStep (±G_TILT_MAX), a mouse past VG_DEAD_PX, a finger by vgDirLock"))
 
 print("\n%d/%d passed" % (sum(1 for x in results if x), len(results)))
 sys.exit(0 if all(results) else 1)

@@ -4,7 +4,7 @@
 // Env:
 //   TR_BASE   the local server (never production)
 //   TR_CASE   modes | drag | keys | share | fail | late | context | origin | one | empty | big | real | shots | cls
-//             | globe | turn | motion   (the route's globe, Task 6)
+//             | globe | turn | motion   (the route's globe, Task 6; in vector, dragged both ways live, B1-3 Task 16)
 //   TR_W      viewport width (below 700: a phone, touch + a phone UA)
 //   TR_FAIL   net | 503   (fail: how /api/trip-legs fails)
 //   TR_N      cls: countries on the trip (0, 1, 3, 8); TR_NET=latency,kbps a slow link (cache off); TR_RUNS loads
@@ -117,11 +117,26 @@ export default async (ctx) => {
       active: document.activeElement ? (document.activeElement.className || document.activeElement.tagName) + ':' + (document.activeElement.dataset.iso || document.activeElement.dataset.ts || '') : null,
       sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth };
   })()`);
-  // The route's globe as drawn: its box, the canvas, the model it drew (_tg) and where each place lands.
+  // The route's globe as drawn: its box, its canvases, the model it drew (_tg) and where each place lands.
+  // B1-3: the box holds the halo, the map (with its limb, gloss and rim) and the route's overlay, so every pixel
+  // sample reads a composite of them as seen (each at its place in the box), at the overlay's size.
   const globe = () => evaluate(`(() => {
     const el = document.querySelector('#tripBar .tripglobe'), book = document.getElementById('tripBook');
     if (!el || typeof _tg === 'undefined') return null;
-    const cv = el.querySelector('canvas'), b = el.getBoundingClientRect(), bb = book ? book.getBoundingClientRect() : null;
+    const cvs = [...el.querySelectorAll('canvas')], ov = cvs[cvs.length - 1], b = el.getBoundingClientRect(), bb = book ? book.getBoundingClientRect() : null;
+    let cv = null;
+    if (ov && ov.width && el.clientWidth) {
+      cv = document.createElement('canvas'); cv.width = ov.width; cv.height = ov.height;
+      const k = ov.width / el.clientWidth, x = cv.getContext('2d'), x0 = b.left + el.clientLeft, y0 = b.top + el.clientTop;
+      for (const c of cvs) { if (!c.width || !c.height) continue; const q = c.getBoundingClientRect();
+        x.drawImage(c, (q.left - x0) * k, (q.top - y0) * k, q.width * k, q.height * k); }
+    }
+    // the map canvas's look, sampled (every 7th pixel): it changes when the map is drawn anew at another centre
+    let sig = 0;
+    if (_tg.map && _tg.map.width) { const d = _tg.map.getContext('2d').getImageData(0, 0, _tg.map.width, _tg.map.height).data; let h = 2166136261;
+      for (let i = 0; i < d.length; i += 28) h = Math.imul(h ^ (d[i] * 65536 + d[i + 1] * 256 + d[i + 2]), 16777619) >>> 0; sig = h; }
+    const sz = (c) => c ? [c.width, c.height] : null, dprC = Math.min(devicePixelRatio || 1, 3);
+    const g10 = typeof canvasPx === 'function' && el.clientWidth ? +(canvasPx({ dom: cvs, slot: 'trip' }) / (el.clientWidth * el.clientHeight * dprC * dprC)).toFixed(3) : null;
     const view = tgView(el.clientWidth, el.clientHeight), r = _tg.route;
     const at1 = (X, Y) => { if (!cv || !cv.width || !el.clientWidth) return null; const k = cv.width / el.clientWidth,
       d = cv.getContext('2d').getImageData(Math.round(X * k), Math.round(Y * k), 1, 1).data; return [d[0], d[1], d[2], d[3]]; };
@@ -133,7 +148,8 @@ export default async (ctx) => {
       for (let i = 0; i < d.length; i += 4) { if (d[i] > 245 && d[i + 1] > 245 && d[i + 2] > 245) white++; if (d[i] < 40 && d[i + 1] > 100 && d[i + 1] < 150 && d[i + 2] < 70) green++; } }
     const rows = [...document.querySelectorAll('#tripBook .tbrow[data-iso]')].map((x) => x.dataset.iso);
     const C = countryCentroids(), at = (iso) => C[iso] || C[GUIDE_PARENT[iso]] || null;
-    return { drawn: el.getAttribute('data-drawn'), w: Math.round(b.width), h: Math.round(b.height), cw: cv && cv.width, ch: cv && cv.height,
+    return { drawn: el.getAttribute('data-drawn'), w: Math.round(b.width), h: Math.round(b.height), cw: ov && ov.width, ch: ov && ov.height,
+      kids: cvs.length, map: sz(_tg.map), back: sz(_tg.back), sig, g10, dragging: el.classList.contains('tgdragging'), atRest: !!_tg.mapKey,
       dpr: devicePixelRatio, top: Math.round(b.top), left: Math.round(b.left), bottom: Math.round(b.bottom),
       bookTop: bb && Math.round(bb.top), bookRight: bb && Math.round(bb.right), bookLeft: bb && Math.round(bb.left),
       aria: el.getAttribute('aria-label'), role: el.getAttribute('role'), touch: getComputedStyle(el).touchAction,
@@ -495,8 +511,11 @@ export default async (ctx) => {
     let g = await globe(), s = await state();
     if (!ok(g && g.drawn === 'route' && g.done, `${tag}: the globe drew the route (${g && g.drawn}, drawn-in ${g && g.done}, ${g && g.frames} frames)`)) return finish();
     const wantH = W > 900 ? 280 : W > 560 ? 300 : 260;
-    ok(g.h === wantH && g.cw === Math.round(g.w * Math.min(g.dpr, 2)) && g.ch === Math.round(g.h * Math.min(g.dpr, 2)),
-       `${tag}: a ${g.w}x${g.h} box (want height ${wantH}), canvas ${g.cw}x${g.ch} at ${g.dpr}x (DPR capped at 2)`);
+    const dw = Math.round(g.w * Math.min(g.dpr, 3)), dh = Math.round(g.h * Math.min(g.dpr, 3));
+    ok(g.h === wantH && g.cw === dw && g.ch === dh && JSON.stringify(g.map) === JSON.stringify([dw, dh]),
+       `${tag}: a ${g.w}x${g.h} box (want height ${wantH}), overlay ${g.cw}x${g.ch} and map ${g.map} at ${g.dpr}x (DPR capped at 3)`);
+    ok(g.kids === 3 && !!g.back && g.g10 !== null && g.g10 <= 3 && g.atRest,
+       `${tag}: halo ${g.back}, map and overlay (${g.kids} canvases), canvasPx ${g.g10} x box x dpr^2 (G10: <= 3), drawn sharp at rest`);
     ok(W > 900 ? g.left >= g.bookRight && Math.abs(g.top - g.bookTop) <= 1 : g.bottom <= g.bookTop,
        `${tag}: ${W > 900 ? 'beside the list' : 'above the list'} (globe ${g.left},${g.top}-${g.bottom}; list ${g.bookLeft}-${g.bookRight}, top ${g.bookTop})`);
     ok(g.role === 'img' && /from the US to /.test(g.aria || '') && g.touch === 'pan-y', `${tag}: named for screen readers, pan-y (${g.aria}; ${g.touch})`);
@@ -529,12 +548,12 @@ export default async (ctx) => {
   }
 
   if (CASE === 'turn') {
-    // Turning it (round 23): a drag turns it both ways as it moves, sideways by the pointer's sideways movement only
-    // and up/down by its up/down only (a sideways drag never tilts it), the place pressed on staying under the
-    // pointer sideways (within 1 px while it's the place in hand: near a pole a move can't hold it and takes the
-    // place then under the pointer), never turned against the pointer, the longitude kept within -180..180, and
-    // letting go moves nothing; on a phone a vertical swipe over it scrolls the page and turns nothing, a sideways
-    // one turns it, and sideways-then-up tilts it live.
+    // Turning it (B1-3 Task 16, vgDragStep): a drag turns it both ways as it moves, sideways by the pointer's
+    // sideways movement only and up/down by its up/down only (a sideways drag never tilts it), never against the
+    // pointer, the map drawn anew at each new centre while it moves, the tilt held within G_TILT_MAX (60), the
+    // longitude within -180..180; letting go moves nothing more and draws it sharp at rest. On a phone (Doug's Q1)
+    // a vertical swipe over it scrolls the page and turns nothing, a sideways one turns it, and sideways-then-up
+    // tilts it live.
     await seed(trip(['KH', 'TH', 'VN']));
     await nav(BASE + '/?tab=trip', 0);
     await waitFor(filled);
@@ -542,56 +561,56 @@ export default async (ctx) => {
     await box('#tripBar .tripglobe');
     await sleep(300);
     const at = await evaluate(`(() => { const b = document.querySelector('#tripBar .tripglobe').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2, sy: scrollY }; })()`);
+    const frame = () => evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))');
+    const d180 = (a, b) => ((a - b + 540) % 360) - 180;
     let g0 = await globe();
-    // the place under each press and the pointer as last seen (box px): how far the place is drawn from the pointer
-    await evaluate(`(() => { const el = document.querySelector('#tripBar .tripglobe'), R = window.__gp = { P: null, ptr: null };
-      const loc = (e) => { const b = el.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
-      window.addEventListener('pointerdown', (e) => { R.ptr = loc(e); R.P = globeInverse(R.ptr[0], R.ptr[1], tgView(el.clientWidth, el.clientHeight)); }, true);
-      window.addEventListener('pointermove', (e) => { R.ptr = loc(e); }, true); return 1; })()`);
-    const grab = `(() => { const el = document.querySelector('#tripBar .tripglobe'), R = window.__gp; if (!R.P || !R.ptr) return null;
-      const q = globeProject(R.P[0], R.P[1], tgView(el.clientWidth, el.clientHeight)); return q[2] ? +Math.hypot(q[0] - R.ptr[0], q[1] - R.ptr[1]).toFixed(2) : 999; })()`;
-    // sideways only, and whether the drag still holds the place pressed on
-    const grabX = `(() => { const el = document.querySelector('#tripBar .tripglobe'), R = window.__gp; if (!R.P || !R.ptr) return null;
-      const q = globeProject(R.P[0], R.P[1], tgView(el.clientWidth, el.clientHeight)), H = _tg.drag && _tg.drag.P;
-      return [q[2] ? +Math.abs(q[0] - R.ptr[0]).toFixed(2) : 999, !!H && H[0] === R.P[0] && H[1] === R.P[1]]; })()`;
     if (!PHONE) {
       const mv = (type, x, y, btn = 'left', buttons = 1) => send('Input.dispatchMouseEvent', { type, x, y, button: btn, buttons, clickCount: 1 });
       await mv('mouseMoved', at.x, at.y, 'none', 0);
       await mv('mousePressed', at.x, at.y);
-      const lats = [], exs = [], lons = [g0.ctr.lon];
-      for (let k = 1; k <= 8; k++) { await mv('mouseMoved', at.x - 10 * k, at.y - 5 * k); await sleep(30); const gk = await globe(); lats.push(gk.ctr.lat); lons.push(gk.ctr.lon); exs.push(await evaluate(grabX)); }
-      await sleep(100);
+      const lats = [], lons = [], sigs = [g0.sig], live = [];
+      for (let k = 1; k <= 8; k++) { await mv('mouseMoved', at.x - 10 * k, at.y - 5 * k); await frame(); const gk = await globe();
+        lats.push(gk.ctr.lat); lons.push(gk.ctr.lon); sigs.push(gk.sig); live.push(gk.dragging && !gk.atRest); }
       const mid = await globe();
       await mv('mouseReleased', at.x - 80, at.y - 40);
-      await sleep(200);
+      await frame(); await sleep(200);
       const g1 = await globe(), sy1 = await evaluate('scrollY');
-      const dlon = ((g1.ctr.lon - g0.ctr.lon + 540) % 360) - 180;
-      const east = lons.every((v, i) => !i || ((v - lons[i - 1] + 540) % 360) - 180 > 0), held = exs.filter((e) => e[1]);
-      ok(dlon > 5 && east && g1.ctr.lon >= -180 && g1.ctr.lon < 180 && lats.every((v, i) => v < (i ? lats[i - 1] : g0.ctr.lat)) && held.every((e) => e[0] <= 1)
-         && g1.ctr.lat === mid.ctr.lat && g1.ctr.lon === mid.ctr.lon,
-         `${tag}: an 80px drag up and left turns it ${dlon.toFixed(1)} degrees east, east every move, and tilts it south as it goes (${lats.map((v) => v.toFixed(1)).join(' ')}); the place pressed on within 1 px sideways while in hand (px, in hand: ${exs.map((e) => e[0] + (e[1] ? '' : '*')).join(' ')}; * = taken anew near the pole), letting go moves nothing, longitude ${g1.ctr.lon.toFixed(1)}`);
-      // straight up: south comes up, move by move
+      const east = lons.every((v, i) => d180(v, i ? lons[i - 1] : g0.ctr.lon) > 0), south = lats.every((v, i) => v < (i ? lats[i - 1] : g0.ctr.lat));
+      const redrawn = sigs.every((v, i) => !i || v !== sigs[i - 1]);
+      ok(east && south && d180(g1.ctr.lon, g0.ctr.lon) > 5,
+         `${tag}: an 80px drag up and left turns it ${d180(g1.ctr.lon, g0.ctr.lon).toFixed(1)} degrees east, east every move, and tilts it south as it goes (${g0.ctr.lat.toFixed(1)} -> ${lats.map((v) => v.toFixed(1)).join(' ')})`);
+      ok(redrawn && live.every(Boolean), `${tag}: the map drawn anew at every move's centre while in hand (${new Set(sigs).size} looks for ${sigs.length} centres; dragging, not at rest: ${live.every(Boolean)})`);
+      ok(g1.ctr.lat === mid.ctr.lat && g1.ctr.lon === mid.ctr.lon && !g1.dragging && g1.atRest && g1.drawn === 'route',
+         `${tag}: letting go moves nothing more (${JSON.stringify(mid.ctr)} -> ${JSON.stringify(g1.ctr)}) and draws it at rest`);
+      // straight up: south comes up, move by move, and it never turns sideways
       const at1 = await evaluate(`(() => { const b = document.querySelector('#tripBar .tripglobe').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
       await mv('mouseMoved', at1.x, at1.y, 'none', 0);
       await mv('mousePressed', at1.x, at1.y);
-      const vl = [], ve = [];
-      for (let k = 1; k <= 6; k++) { await mv('mouseMoved', at1.x, at1.y - 10 * k); await sleep(30); vl.push((await globe()).ctr.lat); ve.push(await evaluate(grab)); }
-      await sleep(100);
-      const vm = await globe();
+      const vl = [], vo = [];
+      for (let k = 1; k <= 6; k++) { await mv('mouseMoved', at1.x, at1.y - 10 * k); await frame(); const gk = await globe(); vl.push(gk.ctr.lat); vo.push(gk.ctr.lon); }
       await mv('mouseReleased', at1.x, at1.y - 60);
-      await sleep(200);
+      await frame(); await sleep(150);
       const gv = await globe();
-      ok(vl.every((v, i) => v < (i ? vl[i - 1] : g1.ctr.lat)) && vl[vl.length - 1] < g1.ctr.lat - 10 && Math.max(...ve) <= 1 && gv.ctr.lat === vm.ctr.lat && gv.ctr.lon === vm.ctr.lon,
-         `${tag}: a drag upward tilts it south as it moves (${g1.ctr.lat.toFixed(1)} -> ${vl.map((v) => v.toFixed(1)).join(' ')}), the place within ${Math.max(...ve)} px, letting go moves nothing`);
+      ok(vl.every((v, i) => v < (i ? vl[i - 1] : g1.ctr.lat)) && vl[vl.length - 1] < g1.ctr.lat - 10 && vo.every((v) => v === g1.ctr.lon) && gv.ctr.lat === vl[vl.length - 1],
+         `${tag}: a drag upward tilts it south as it moves (${g1.ctr.lat.toFixed(1)} -> ${vl.map((v) => v.toFixed(1)).join(' ')}), never sideways, letting go moves nothing`);
+      // a long drag down: the tilt stops at 60 degrees north
+      await mv('mouseMoved', at1.x, at1.y - 100, 'none', 0);
+      await mv('mousePressed', at1.x, at1.y - 100);
+      for (let k = 1; k <= 8; k++) { await mv('mouseMoved', at1.x, at1.y - 100 + 50 * k); await sleep(16); }
+      await mv('mouseReleased', at1.x, at1.y + 300);
+      await frame(); await sleep(150);
+      const gc = await globe();
+      ok(gc.ctr.lat === 60, `${tag}: a long drag down tilts it to 60 degrees north and no further (${gc.ctr.lat})`);
       ok(sy1 === at.sy && JSON.stringify(g1.rows) === JSON.stringify(g0.rows) && g1.drawn === 'route', `${tag}: the page didn't scroll, the list didn't change`);
-      // keep turning: still within -180..180
+      // keep turning sideways: never tilts, still within -180..180
+      const lat3 = gc.ctr.lat;
       for (let i = 0; i < 3; i++) {
         await mv('mouseMoved', at.x + 120, at.y, 'none', 0); await mv('mousePressed', at.x + 120, at.y);
         for (let k = 1; k <= 6; k++) { await mv('mouseMoved', at.x + 120 - 40 * k, at.y); await sleep(20); }
         await mv('mouseReleased', at.x - 120, at.y); await sleep(100);
       }
       const g2 = await globe();
-      ok(g2.ctr.lon >= -180 && g2.ctr.lon < 180, `${tag}: after turning on, the longitude is still within -180..180 (${g2.ctr.lon.toFixed(1)})`);
+      ok(g2.ctr.lon >= -180 && g2.ctr.lon < 180 && g2.ctr.lat === lat3, `${tag}: after turning on sideways, the longitude is still within -180..180 (${g2.ctr.lon.toFixed(1)}), the tilt unchanged (${g2.ctr.lat})`);
     } else {
       const touch = async (pts) => {
         await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: pts[0][0], y: pts[0][1] }] });
@@ -607,21 +626,22 @@ export default async (ctx) => {
       const at2 = await evaluate(`(() => { const b = document.querySelector('#tripBar .tripglobe').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2, sy: scrollY }; })()`);
       const hs = []; for (let k = 0; k <= 10; k++) hs.push([at2.x + 60 - 12 * k, at2.y]);
       await touch(hs);
-      const g2 = await globe(), sy2 = await evaluate('scrollY'), e2 = await evaluate(grab);
-      ok(Math.abs(g2.ctr.lon - g1.ctr.lon) > 5 && g2.ctr.lat === g1.ctr.lat && Math.abs(sy2 - at2.sy) <= 1,
-         `${tag}: a sideways swipe turns it (${g1.ctr.lon.toFixed(1)} -> ${g2.ctr.lon.toFixed(1)}), never tilts it (${g1.ctr.lat} -> ${g2.ctr.lat}; the place ${e2} px off the finger), the page stays (${at2.sy} -> ${sy2})`);
-      // sideways first, then up: its up/down tilts it as it goes (south comes up)
+      const g2 = await globe(), sy2 = await evaluate('scrollY');
+      ok(d180(g2.ctr.lon, g1.ctr.lon) > 5 && g2.ctr.lat === g1.ctr.lat && Math.abs(sy2 - at2.sy) <= 1 && g2.atRest && !g2.dragging,
+         `${tag}: a sideways swipe turns it east (${g1.ctr.lon.toFixed(1)} -> ${g2.ctr.lon.toFixed(1)}), never tilts it (${g1.ctr.lat} -> ${g2.ctr.lat}), the page stays (${at2.sy} -> ${sy2}), drawn at rest after`);
+      // sideways first, then up: its up/down tilts it as it goes (south comes up), the map drawn anew each time
       await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at2.x + 30, y: at2.y }] });
       for (let k = 1; k <= 5; k++) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at2.x + 30 - 8 * k, y: at2.y }] }); await sleep(16); }
-      const lats = [], errs = [];
-      for (let k = 1; k <= 5; k++) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at2.x - 10, y: at2.y - 10 * k }] }); await sleep(40);
-        lats.push((await globe()).ctr.lat); errs.push(await evaluate(grabX)); }
+      await frame();
+      const lats = [], sigs = [(await globe()).sig];
+      for (let k = 1; k <= 5; k++) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at2.x - 10, y: at2.y - 10 * k }] }); await frame();
+        const gk = await globe(); lats.push(gk.ctr.lat); sigs.push(gk.sig); }
       const mid = await globe();
       await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       await sleep(400);
       const g3 = await globe(), sy3 = await evaluate('scrollY');
-      ok(lats.every((v, i) => !i || v < lats[i - 1]) && errs.every((e) => !e[1] || e[0] <= 1) && g3.ctr.lat === mid.ctr.lat && Math.abs(sy3 - sy2) <= 1,
-         `${tag}: sideways then up tilts it live (${lats.map((v) => v.toFixed(1)).join(' ')}, the place within 1 px sideways while in hand: ${errs.map((e) => e[0] + (e[1] ? '' : '*')).join(' ')}), nothing on release, the page stays`);
+      ok(lats.every((v, i) => v < (i ? lats[i - 1] : g2.ctr.lat)) && sigs.every((v, i) => !i || v !== sigs[i - 1]) && g3.ctr.lat === mid.ctr.lat && g3.ctr.lon === mid.ctr.lon && Math.abs(sy3 - sy2) <= 1,
+         `${tag}: sideways then up tilts it live (${g2.ctr.lat.toFixed(1)} -> ${lats.map((v) => v.toFixed(1)).join(' ')}, the map drawn anew each move: ${new Set(sigs).size}/${sigs.length}), nothing on release, the page stays`);
     }
     return finish();
   }

@@ -8329,6 +8329,8 @@ function vgShade(n) {
 // 0.55 r its gradient is clear, so the pixels are the same), and with no
 // gloss a box wholly inside that is no front at all. Rasterising the clear
 // middle of a box-sized limb was 6-9 ms of a first draw at 4x CPU.
+// opts.front false (the Trip route's, B1-3 Task 16): the halo alone, no
+// front canvas; the caller draws the front itself (vgDecorFront).
 const _vgDecor = new Map();
 let vgDecorBuilds = 0;
 function vgDecor(view, opts) {
@@ -8337,7 +8339,8 @@ function vgDecor(view, opts) {
   const R = view.r, cx = view.cx, cy = view.cy, rimMax = opts.rimMax == null ? Infinity : +opts.rimMax;
   const ga = opts.gloss === false ? 0 : opts.glossA == null ? 1 : +Math.max(0, Math.min(1, opts.glossA)).toFixed(3), gloss = ga > 0;
   const ring = !!opts.ring, hole = R * 0.55 - 1;
-  const key = [W, H, s, R, cx, cy].map((v) => (+v).toFixed(3)).join("|") + "|" + ga + "|" + rimMax + "|" + hs + (ring ? "|ring" : "");
+  const nf = opts.front === false;
+  const key = [W, H, s, R, cx, cy].map((v) => (+v).toFixed(3)).join("|") + "|" + ga + "|" + rimMax + "|" + hs + (ring ? "|ring" : "") + (nf ? "|nf" : "");
   const hit = _vgDecor.get(slot);
   if (hit && hit.key === key) return hit;
   vgDecorBuilds++;
@@ -8365,20 +8368,33 @@ function vgDecor(view, opts) {
     x.beginPath(); x.arc(cx, cy, R * 1.2, 0, TAU); x.fill();
     back = c;
   }
-  if (ring && !gloss && far <= hole) {
+  if (nf || (ring && !gloss && far <= hole)) {
     const e = { back, front: null, key, rect: { back: rb, front: null }, rimW };
     _vgDecor.set(slot, e);
     return e;
   }
-  const rf = rect(R + rimW / 2 + 1, s), [front, x] = canvas(rf, s), g = x.createRadialGradient(cx, cy, R * 0.55, cx, cy, R);
+  const rf = rect(R + rimW / 2 + 1, s), [front, x] = canvas(rf, s);
+  vgDecorFront(x, view, ga, rimW, ring ? hole : 0);
+  const e = { back, front, key, rect: { back: rb, front: rf }, rimW };
+  _vgDecor.set(slot, e);
+  return e;
+}
+// The decoration's front drawn into context x, in the view's CSS px under
+// x's transform: the limb (radial r 0.55 -> r, filled outside `hole` when
+// that is over 0), the gloss ellipse when ga (its strength, 0-1) is over 0,
+// the rim rimW wide. vgDecor's front canvas, and the Trip route's map
+// canvas, drawn over the map on every paint (B1-3 Task 16: a front canvas
+// of its own was 0.6-1.0 of the box beside the map and the overlay, G10).
+function vgDecorFront(x, view, ga, rimW, hole) {
+  const R = view.r, cx = view.cx, cy = view.cy, TAU = Math.PI * 2, g = x.createRadialGradient(cx, cy, R * 0.55, cx, cy, R);
   g.addColorStop(0, "rgba(2,16,38,0)");
   g.addColorStop(0.8, "rgba(2,16,38,.06)");
   g.addColorStop(1, "rgba(2,16,38,.5)");
   x.fillStyle = g;
   x.beginPath(); x.arc(cx, cy, R, 0, TAU);
-  if (ring && hole > 0) { x.moveTo(cx + hole, cy); x.arc(cx, cy, hole, 0, TAU, true); }
+  if (hole > 0) { x.moveTo(cx + hole, cy); x.arc(cx, cy, hole, 0, TAU, true); }
   x.fill();
-  if (gloss) {
+  if (ga > 0) {
     x.beginPath();
     x.ellipse(cx - R * 0.38, cy - R * 0.48, R * 0.42, R * 0.2, -0.5, 0, TAU);
     x.fillStyle = ga === 1 ? "rgba(255,255,255,.15)" : "rgba(255,255,255," + +(0.15 * ga).toFixed(4) + ")";
@@ -8388,9 +8404,6 @@ function vgDecor(view, opts) {
   x.strokeStyle = "rgba(195,228,255,.7)";
   x.lineWidth = rimW;
   x.stroke();
-  const e = { back, front, key, rect: { back: rb, front: rf }, rimW };
-  _vgDecor.set(slot, e);
-  return e;
 }
 // G10: the device pixels a surface holds, each canvas once: its DOM
 // canvases, its decoration slot's, the shared shade, any buffer (extra).
@@ -8549,7 +8562,7 @@ function vgDirLock(dx, dy) {
 // arrays are rebuilt in place (while big enough). Three, not one: a hand
 // wavering up and down over a tilt comes back to a table just made (round
 // 23's Wander List drag drew its latitude in steps; the Trip globe's drag
-// still uses these until B1 Task 16). Each list keeps to its
+// used these until B1-3 Task 16; all of it goes in Task 18). Each list keeps to its
 // bytes too (G_GEO_REST_B, G_GEO_MOVING_B; the newest always kept): three
 // rest tables of a 1368x960 Wander List globe were 33 MB. Same values
 // either way: a moving frame draws exactly what the rest path would for
@@ -8740,118 +8753,11 @@ function globeBadge(iso, size) {
   if (_gBadges.size > 24) _gBadges.delete(_gBadges.keys().next().value);
   return cv;
 }
-// Turning a globe by hand (the Trip route's and the Wander List's, round
-// 23): both ways at once, live, the place grabbed following the pointer.
-// Before, sideways moved the longitude by dx / r at once but up/down was
-// only applied when the drag ended, so a diagonal drag went sideways and the
-// globe then jumped (Doug, 2026-12-01: "the globe doesnt let me drag
-// properly in the direction i want it to go").
-// The tilt (the centre's latitude) stays within ±G_TILT_MAX: past 60° the
-// globe shows little but the pole's empty ice, and at 90° turning it
-// sideways would only spin it about the middle.
+// The Trip route's globe turned by hand (vgDragStep): its tilt (the
+// centre's latitude) stays within ±G_TILT_MAX. Past 60° the globe shows
+// little but the pole's empty ice, and at 90° turning it sideways would
+// only spin it about the middle.
 const G_TILT_MAX = 60;
-// A move's step that keeps the place grabbed under the pointer may turn the
-// globe up to G_HOLD times the rate a drag always turned at (the pointer's
-// movement / r); from there to G_LET_GO times it eases over to that rate,
-// and past it (the place near a pole, or near the rim) it turns at that rate
-// and takes the place then under the pointer. Easing, not a switch: a hard
-// switch at 4x made the globe spin 3-4x faster for a few dozen px and snap
-// back (review A, round 23). And never more than G_FLICK (radians) in one
-// move: a fast flick that takes hold near a pole swung it 70° in one frame.
-const G_HOLD = 2, G_LET_GO = 4, G_FLICK = 15 * G_RAD;
-// While the pointer moves up or down, the place's leftover height off it (a
-// sideways move draws a circle of latitude as a curve, and a sideways move
-// never tilts) is taken back at up to this share of that movement, so the
-// tilt always goes the pointer's way.
-const G_CATCH_UP = 0.5;
-// One pointer move of a globe turned by hand. st: the drag (P: the place in
-// hand, [lon, lat], or null; px, py: the pointer's last box position, CSS
-// px); (X, Y): the pointer now; view: the globe as drawn. Returns the new
-// centre {lon, lat}; never turns the globe against the pointer.
-// Each axis follows its own movement only, so a sideways move only spins it
-// (the tilt stays: north-up holding of the place made every sideways sweep
-// tilt it, up to the 60° stop, review B) and an up/down move only tilts it:
-//  - sideways: the place's x (cos φP·sin d, d its longitude less the
-//    centre's: the same at any tilt) moves with the pointer's;
-//  - up/down: then its y moves with the pointer's (the centre's latitude
-//    solving cos φ0·sin φP − sin φ0·cos φP·cos d = that, the root nearer
-//    the view's own), less G_CATCH_UP of any leftover.
-// Each eased (G_HOLD, G_LET_GO) and taken only if it turns the pointer's
-// way; otherwise (the place past the pole, behind, out of reach) the old
-// step, dx / r sideways and dy / r up/down. A move not held exactly (eased,
-// the old step, or the tilt at its stop) takes the place now under the
-// pointer instead: off the disc, or pressed beside it, it turns at the old
-// rate until the pointer is back on it. (Taking hold only well inside, 0.8 of
-// the radius, made the rate jump between 2x and 1x there; near the rim the
-// easing already turns it at about the old rate.) Drag right, the surface
-// goes right; drag down, north comes into view.
-function globeTurn(st, X, Y, view) {
-  if (!(view.r > 0)) return { lon: view.lon, lat: view.lat };            // a box with no size (out of the page): stay
-  const mx = X - st.px, my = Y - st.py;                                   // (under a millionth of a px: none, not a rounding)
-  const ox = Math.abs(mx) < 1e-6 ? 0 : mx / view.r, oy = Math.abs(my) < 1e-6 ? 0 : my / view.r;   // the old steps (radians): d grows by ox, φ0 by oy
-  const x = (X - view.cx) / view.r, yp = (view.cy - Y) / view.r, r2 = x * x + yp * yp;
-  const turn = (a) => Math.atan2(Math.sin(a), Math.cos(a));               // radians into -π..π
-  // [the step, held exactly]: g (holds the place) up to G_HOLD x o, then eased to o by G_LET_GO x; o if g goes the other way
-  const ease = (g, o) => {
-    const f = g / o;
-    if (!(f >= 0) || f >= G_LET_GO || Math.abs(g) > G_FLICK) return [o, false];
-    if (f <= G_HOLD) return [g, true];
-    const w = (f - G_HOLD) / (G_LET_GO - G_HOLD);
-    return [(1 - w) * g + w * o, false];
-  };
-  let dd = ox, dp = oy, held = false;
-  const P = st.P;
-  if (P && r2 <= 1) {
-    const sp = Math.sin(P[1] * G_RAD), cp = Math.cos(P[1] * G_RAD), p0 = view.lat * G_RAD, s0 = Math.sin(p0), c0 = Math.cos(p0);
-    const d = turn((P[0] - view.lon) * G_RAD);
-    if (s0 * sp + c0 * cp * Math.cos(d) > 0) {                             // the place in front
-      let hx = true, hy = true;
-      if (ox) {
-        const xt = cp * Math.sin(d) + ox;                                   // where its x goes; past the pole (cos d < 0) it'd go backwards
-        if (Math.cos(d) > 0 && Math.abs(xt) < cp) [dd, hx] = ease(Math.asin(xt / cp) - d, ox);
-        else hx = false;
-      }
-      if (oy) {
-        const k = cp * Math.cos(d + dd), yNow = c0 * sp - s0 * k;           // its y after the sideways step, the tilt as it was
-        const lim = G_CATCH_UP * Math.abs(oy), yt = yNow - oy + Math.max(-lim, Math.min(lim, yp - (yNow - oy)));
-        const R = Math.hypot(sp, k), b = Math.atan2(k, sp);                  // y(φ0) = R·cos(φ0 + b)
-        if (Math.abs(yt) < R) {
-          const a = Math.acos(yt / R), u = turn(a - b - p0), v = turn(-a - b - p0);
-          [dp, hy] = ease(Math.abs(u) <= Math.abs(v) ? u : v, oy);
-        } else hy = false;
-      }
-      held = hx && hy;
-    }
-  }
-  let lat = view.lat + dp / G_RAD;
-  if (Math.abs(lat) > G_TILT_MAX) { lat = Math.sign(lat) * G_TILT_MAX; held = false; }
-  const lon = view.lon - dd / G_RAD, c = { lon: (((lon % 360) + 540) % 360) - 180, lat };
-  if (!held) st.P = globeInverse(X, Y, Object.assign({}, view, c));     // null off the disc
-  st.px = X; st.py = Y;
-  return c;
-}
-// A hand-turned globe let go: only the newest moving geometry table is kept
-// (globeGeo's _gGeoM: the spin's, or arrays for the next drag's first frame);
-// the drag's others were 12 MB more at 1280@2 until the next drag.
-function globeSettle() { if (_gGeoM.length > 1) _gGeoM.length = 1; }
-// A hand-turned globe's box: its place on the page and its size.
-function globeAt(el) {
-  const b = el.getBoundingClientRect();
-  return [b.left, b.top, el.clientWidth, el.clientHeight].join(",");
-}
-// Before each globeTurn of a drag st over box el (ev: the pointer move): the
-// pointer's last position in the box as it is now (from its client px, lx/ly),
-// so a move turns by the pointer's own movement. If the box moved or changed
-// size under the pointer since (the page scrolled by wheel with the button
-// held, ⛶, a resize), the place in hand is let go: the next move takes the
-// one then under the pointer. Before, a 200px scroll then a 1px move tilted it
-// 12° (review B). Returns the box's rect.
-function globeRebase(st, el, ev) {
-  const b = el.getBoundingClientRect(), at = [b.left, b.top, el.clientWidth, el.clientHeight].join(",");
-  if (at !== st.at) { st.at = at; st.P = null; }
-  st.px = st.lx - b.left; st.py = st.ly - b.top; st.lx = ev.clientX; st.ly = ev.clientY;
-  return b;
-}
 // ---- end of small globes ------------------------------------------------------
 
 // Returns { prices, dealPrices, mins, est:Set, min, max, expected } — known
@@ -10191,10 +10097,10 @@ function tripDragStart(e) {
 // beside it from 901px, so drawing it moves nothing. The view centres on
 // home and the stops (the point whose farthest place is nearest), once per
 // set of countries: a reorder or the legs landing never move it. A drag
-// turns it, the place grabbed following the pointer both ways (globeTurn;
-// touch-action: pan-y leaves a vertical swipe to the page, so a touch drag
-// starts only sideways, and then its up/down tilts it too), drawn at 1x
-// while it moves. The arcs draw in once, the first time a
+// turns it both ways live (vgDragStep, B1-3 Task 16; touch-action: pan-y
+// leaves a swipe that starts up or down to the page, Doug's Q1: one that
+// starts sideways turns it, and then its up/down tilts it too), every
+// frame drawn sharp. The arcs draw in once, the first time a
 // route is shown, never under reducedMotion(); the animation stops while
 // the box is offscreen (another tab), the page hidden or the box gone, and
 // resumes where it was. The list (its leg lines) is the text equivalent;
@@ -10203,11 +10109,13 @@ const TG_DRAWIN_MS = 1400;
 // el: the box drawn into; ctr: the view's centre and zoom {lon, lat, z};
 // fitSig: the places it was fitted to; hl: the trip's countries; home:
 // [lon, lat]; route: {legs: [{a, b, dashed}], stops: [{ll, label}]} once the
-// legs are in; base: the globe without the route (cached by baseKey); t: the
-// draw-in, 0..1; drawn: done (once a page); frames: draw-in frames and
-// marks: the markers as last placed (tests); lo: the wait for 'lo' (B1-3).
+// legs are in; ov, map, back: the box's canvases (the overlay: the box's
+// own; the map; the halo, vgDecor slot "trip"); mapKey: what the map canvas
+// holds; t: the draw-in, 0..1; drawn: done (once a page); frames: draw-in
+// frames and marks: the markers as last placed (tests); lo: the wait for
+// 'lo' (B1-3).
 const _tg = { el: null, ro: null, io: null, vis: false, ctr: null, fitSig: "", hl: [], home: null, route: null,
-              base: null, baseKey: "", t: 0, drawn: false, raf: 0, drag: null, dragRaf: 0, frames: 0, marks: [], lo: null };
+              ov: null, map: null, back: null, mapKey: "", t: 0, drawn: false, raf: 0, drag: null, dragRaf: 0, frames: 0, marks: [], lo: null };
 const tgWrap = (lon) => (((lon % 360) + 540) % 360) - 180;
 const tgVec = (p) => { const l = p[0] * G_RAD, f = p[1] * G_RAD; return [Math.cos(f) * Math.cos(l), Math.cos(f) * Math.sin(l), Math.sin(f)]; };
 // The view's centre: the 3-degree grid point whose farthest place is the
@@ -10307,7 +10215,8 @@ function tgBind(el) {
   if (_tg.el === el) return;
   if (_tg.ro) _tg.ro.disconnect();
   if (_tg.io) _tg.io.disconnect();
-  _tg.el = el; _tg.ro = _tg.io = null; _tg.baseKey = "";
+  _tg.el = el; _tg.ro = _tg.io = null; _tg.map = _tg.back = null; _tg.mapKey = "";
+  _tg.ov = el.querySelector("canvas:last-of-type");
   _tg.vis = !window.IntersectionObserver;
   if (window.ResizeObserver) { _tg.ro = new ResizeObserver(() => tgPaint(!!_tg.drag)); _tg.ro.observe(el); }
   if (window.IntersectionObserver) {
@@ -10341,34 +10250,69 @@ function tgDrawIn() {
   };
   _tg.raf = requestAnimationFrame(step);
 }
-// One frame: the globe (redrawn only when its view, size or countries
-// change; at 1x while dragged), then the route over it. The globe is vector
-// from 'lo' (B1-3): asked for by the first paint with a size (a box bound
-// while its tab is hidden asks for nothing), the sea disc until it lands,
-// then painted again; data-drawn "disc" until then, "route" (the globe and
-// its route) or "globe" after.
-function tgPaint(fast) {
-  const el = _tg.el, cv = el && el.isConnected && el.querySelector("canvas");
-  if (!cv) return;
+// One frame, at the screen's density up to VG_DPR_MAX. The map canvas
+// re-projected from 'lo' (spec 8.4, B1-3 Task 16: no cached base, no 1x
+// frames): on every moving paint (a drag's frame, at VG_MOVE_PRECISION, the
+// sharp one at rest after it), and on a still one when its view, size or
+// countries changed (the draw-in's frames leave it); the light sized to the
+// box (G10), and the decoration's front (limb, gloss, rim: vgDecorFront)
+// drawn over the map there; the halo a canvas of its own under it (vgDecor
+// slot "trip", built once per size). Then the overlay: the trip's tiny
+// places (round 16's rings, vgPaintTiny "spans") and the route over it all.
+// 'lo' is asked for by the first paint with a size (a box bound while its
+// tab is hidden asks for nothing), the sea disc until it lands, then
+// painted again; data-drawn "disc" until then, "route" (the globe and its
+// route) or "globe" after.
+function tgPaint(moving) {
+  const el = _tg.el, ov = _tg.ov;
+  if (!el || !el.isConnected || !ov) return;
   const w = el.clientWidth, h = el.clientHeight;
   if (!w || !h) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2), dw = Math.round(w * dpr), dh = Math.round(h * dpr);
-  if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; }
-  const view = tgView(w, h), bd = fast ? 1 : dpr, lo = !!vgLayerNow("lo");
-  const key = [w, h, bd, view.lon, view.lat, view.r, _tg.hl.join(","), lo ? 1 : 0].join("|");
-  if (_tg.baseKey !== key || !_tg.base) {
-    const b = _tg.base || (_tg.base = document.createElement("canvas"));
-    b.width = Math.round(w * bd); b.height = Math.round(h * bd);
-    globeDraw(b, view, fast ? { highlight: new Set(_tg.hl), moving: true } : { highlight: new Set(_tg.hl) });
-    _tg.baseKey = key;
-  }
+  const dpr = Math.min(window.devicePixelRatio || 1, VG_DPR_MAX), dw = Math.round(w * dpr), dh = Math.round(h * dpr), s = dw / w;
+  const view = tgView(w, h), lo = vgLayerNow("lo"), hl = new Set(_tg.hl), TAU = Math.PI * 2;
   if (!lo && !_tg.lo) _tg.lo = vgLayer("lo").then(() => { _tg.lo = null; tgPaint(!!_tg.drag); }, () => { _tg.lo = null; });
-  const x = cv.getContext("2d");
+  let map = _tg.map;
+  if (!map || map.parentNode !== el) {
+    map = _tg.map = document.createElement("canvas");
+    map.setAttribute("aria-hidden", "true");
+    el.insertBefore(map, ov);
+    _tg.mapKey = "";
+  }
+  const d = vgDecor(view, { scale: s, slot: "trip", halo: s < 1.5 ? 0.5 : 1, front: false }), b = d.back;
+  if (b !== _tg.back || (b && b.parentNode !== el)) {
+    if (_tg.back && _tg.back !== b && _tg.back.parentNode === el) el.removeChild(_tg.back);
+    if ((_tg.back = b)) {
+      const r = d.rect.back, st = b.style;
+      b.setAttribute("aria-hidden", "true");
+      st.left = r.x + "px"; st.top = r.y + "px"; st.width = r.w + "px"; st.height = r.h + "px";
+      el.insertBefore(b, map);
+    }
+  }
+  const key = [dw, dh, view.lon, view.lat, view.r, _tg.hl.join(","), lo ? 1 : 0].join("|");
+  if (moving || key !== _tg.mapKey) {
+    if (map.width !== dw || map.height !== dh) { map.width = dw; map.height = dh; }
+    const x = map.getContext("2d");
+    if (x) {
+      x.setTransform(1, 0, 0, 1, 0, 0);
+      x.clearRect(0, 0, dw, dh);
+      if (lo) {
+        vgShade(wlgShadePx(w, h, dpr));
+        vgPaintMap(x, view, lo, moving ? { highlight: hl, precision: VG_MOVE_PRECISION } : { highlight: hl });
+      }
+      x.setTransform(s, 0, 0, s, 0, 0);
+      if (!lo) { x.fillStyle = VG_OCEAN; x.beginPath(); x.arc(view.cx, view.cy, view.r, 0, TAU); x.fill(); }
+      vgDecorFront(x, view, 1, d.rimW, view.r * 0.55 - 1);
+      x.setTransform(1, 0, 0, 1, 0, 0);
+    }
+    _tg.mapKey = moving ? "" : key;
+  }
+  if (ov.width !== dw || ov.height !== dh) { ov.width = dw; ov.height = dh; }
+  const x = ov.getContext("2d");
   if (!x) return;
   x.setTransform(1, 0, 0, 1, 0, 0);
   x.clearRect(0, 0, dw, dh);
-  x.drawImage(_tg.base, 0, 0, dw, dh);
-  x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (lo) vgPaintTiny(x, view, lo, { tiny: "spans", highlight: hl, scale: s });
+  x.setTransform(s, 0, 0, s, 0, 0);
   tgOverlay(x, view, _tg.drawn ? 1 : _tg.t);
   const was = !lo ? "disc" : _tg.route ? "route" : "globe";
   if (el.getAttribute("data-drawn") !== was) el.setAttribute("data-drawn", was);
@@ -10488,26 +10432,38 @@ function tgSpread(mk, w, h) {
     if (!hit) break;
   }
 }
-// Turning it (globeTurn): the place pressed on follows the pointer, sideways
-// and up/down, move by move, so letting go changes nothing but the
-// sharpness. A touch's drag starts only sideways (past 3px): its vertical
-// swipe is the page's (touch-action: pan-y), the browser cancels it, and
-// nothing turns; once sideways, its up/down tilts it too.
+// Turning it by hand (B1-3 Task 16, spec 8.4): both ways live, by
+// vgDragStep (the place under the pointer stays under it near the centre;
+// north up, the tilt within ±G_TILT_MAX), one paint an animation frame (the
+// draw-in's own frame paints it when one is due), drawn at rest on release.
+// A mouse turns it past VG_DEAD_PX; a finger or a pen by the way its first
+// VG_LOCK_PX go (vgDirLock, Doug's Q1): mostly sideways turns it, and it
+// then follows the finger both ways for the whole gesture; mostly up or down
+// is the page's (pan-y: the page scrolls and the browser cancels the
+// pointer), unless the browser kept it past its own slop (VG_SLOP_PX) and it
+// went mostly sideways after all, as on the Wander List. The first turn
+// carries the whole movement from the press.
 function tgDragStart(e) {
   if (e.button !== 0 || _tg.drag || !_tg.ctr || !_tg.el) return;
-  const el = _tg.el, b = el.getBoundingClientRect(), X = e.clientX - b.left, Y = e.clientY - b.top;
-  const st = { id: e.pointerId, x: e.clientX, y: e.clientY, mouse: e.pointerType === "mouse", moved: false,
-               P: globeInverse(X, Y, tgView(el.clientWidth, el.clientHeight)), px: X, py: Y, lx: e.clientX, ly: e.clientY, at: globeAt(el) };
-  _tg.drag = st;
+  const el = _tg.el, st = _tg.drag = { id: e.pointerId, mouse: e.pointerType === "mouse", x0: e.clientX, y0: e.clientY, lx: e.clientX, ly: e.clientY,
+                                       moved: false, lock: null };
   try { el.setPointerCapture(e.pointerId); } catch (x) {}
   const move = (ev) => {
     if (ev.pointerId !== st.id) return;
-    const dx = ev.clientX - st.x, dy = ev.clientY - st.y;
-    if (!st.moved && Math.abs(dx) < 3 && (!st.mouse || Math.abs(dy) < 3)) return;
-    if (!st.moved) { st.moved = true; el.classList.add("tgdragging"); }
-    const r = globeRebase(st, el, ev), c = globeTurn(st, ev.clientX - r.left, ev.clientY - r.top, tgView(el.clientWidth, el.clientHeight));
-    _tg.ctr.lon = c.lon; _tg.ctr.lat = c.lat;
-    if (!_tg.dragRaf) _tg.dragRaf = requestAnimationFrame(() => { _tg.dragRaf = 0; if (_tg.drag) tgPaint(true); });
+    if (!st.moved) {
+      const dx = ev.clientX - st.x0, dy = ev.clientY - st.y0, far = Math.hypot(dx, dy);
+      if (st.mouse) { if (far < VG_DEAD_PX) return; }
+      else {
+        if (!st.lock) st.lock = vgDirLock(dx, dy);
+        if (st.lock === "page" && far >= VG_SLOP_PX && Math.abs(dx) > Math.abs(dy)) st.lock = "turn";
+        if (st.lock !== "turn") return;
+      }
+      st.moved = true;
+      el.classList.add("tgdragging");
+    }
+    const c = vgDragStep(_tg.ctr, ev.clientX - st.lx, ev.clientY - st.ly, tgView(el.clientWidth, el.clientHeight).r, G_TILT_MAX);
+    _tg.ctr.lon = c.lon; _tg.ctr.lat = c.lat; st.lx = ev.clientX; st.ly = ev.clientY;
+    if (!_tg.dragRaf && !_tg.raf) _tg.dragRaf = requestAnimationFrame(() => { _tg.dragRaf = 0; if (_tg.drag) tgPaint(true); });
   };
   const end = (ev) => {
     if (ev.pointerId !== st.id || _tg.drag !== st) return;
@@ -10518,7 +10474,7 @@ function tgDragStart(e) {
     el.removeEventListener("lostpointercapture", end);
     el.classList.remove("tgdragging");
     if (_tg.dragRaf) { cancelAnimationFrame(_tg.dragRaf); _tg.dragRaf = 0; }
-    if (st.moved) { tgPaint(false); globeSettle(); }
+    if (st.moved) tgPaint(false);
   };
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", end);
