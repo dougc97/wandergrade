@@ -8060,17 +8060,18 @@ function distKm(a, b) {
 }
 
 // ---- small globes (round 16) -------------------------------------------------
-// The site's own little Earths: the Top Picks postcard's badge and the Trip
-// route. The Wander List spin globe's look (land rgb(96,212,138), ocean
-// rgb(38,122,202), lit from the upper left, halo, limb, gloss, rim), but its
-// own code on world.geojson's countries, so it can centre on any longitude
-// and latitude, at any size, and colour a country. It shares nothing with
-// the spin globe (drawGlobe/sphereCache/landMask): those land rings put 58 of
-// 226 centroids in the sea, and that cache has one slot and a fixed tilt.
-// Per pixel: inverse orthographic onto an equirectangular country-id mask.
-const GM_W = 1024, GM_H = 512;            // GM_W stays a power of two (wrap via &)
+// The site's own little Earths: the Top Picks postcard's badge, the Trip
+// route, the Wander List's Globe view and story image, and Where to stay. The
+// Wander List spin globe's look (land rgb(96,212,138), ocean rgb(38,122,202),
+// lit from the upper left, halo, limb, gloss, rim), but its own code, so it
+// can centre on any longitude and latitude, at any size, and colour a
+// country. Vector since B1: d3-geo (/vendor/d3geo.js) and the code in
+// /vg.js draw Natural Earth's layers ('lo' world.geojson, 'mid', 'g:XX'),
+// both asked for only when a globe draws. It shares nothing with the spin
+// globe (drawGlobe/sphereCache/landMask): those land rings put 58 of 226
+// centroids in the sea, and that cache has one slot and a fixed tilt.
 const G_RAD = Math.PI / 180;
-const G_LAND = [96, 212, 138], G_OCEAN = [38, 122, 202], G_HL = [10, 125, 40];   // G_HL: the site green
+const G_HL = [10, 125, 40];   // the site green (Been on the globes)
 // The vector globes (B1) draw with a self-hosted d3-geo, /vendor/d3geo.js, built
 // by scripts/build_vendor_geo.py. GEO_LIB_V is the first 8 hex of that file's
 // sha256 (scripts/test_vendor_geo.py pins it): its ?v= is immutable for a year.
@@ -8082,53 +8083,6 @@ const GEO_DATA_V = "ce2100ff";
 // /vg.js (public/vg.js, B1-2 Task 9a): the first 8 hex of vg.min.js's sha256,
 // written by scripts/build_min_js.py (never by hand), so its ?v= is immutable.
 const VG_CODE_V = "b9df90e0";
-let _gMask = null;
-// The country under each pixel centre of a 1024x512 lon/lat grid: feature
-// index + 1 (0 = sea), isoAt[id] its iso (the UK's feature covers Northern
-// Ireland). Built once, by an even-odd scanline fill per polygon (holes stay
-// sea; a later feature, a microstate, wins over an earlier one). Null until
-// world.geojson is in.
-function globeMask() {
-  if (_gMask || !worldGeo) return _gMask;
-  const W = GM_W, H = GM_H, ids = new Uint8Array(W * H), isoAt = [""];
-  worldGeo.features.forEach((f, fi) => {
-    const id = fi + 1;
-    isoAt.push(String(f.properties.iso || ""));
-    if (id > 255 || !f.geometry) return;
-    const polys = f.geometry.type === "MultiPolygon" ? f.geometry.coordinates : [f.geometry.coordinates];
-    for (const poly of polys) {
-      const rings = poly.map((ring) => ring.map((p) => [(p[0] + 180) / 360 * W, (90 - p[1]) / 180 * H]));
-      let ymin = Infinity, ymax = -Infinity;
-      for (const ring of rings) for (const p of ring) { if (p[1] < ymin) ymin = p[1]; if (p[1] > ymax) ymax = p[1]; }
-      // rows whose centre (r + 0.5) lies in [ymin, ymax)
-      const rA = Math.max(0, Math.ceil(ymin - 0.5)), rB = Math.min(H - 1, Math.ceil(ymax - 0.5) - 1);
-      if (rB < rA) continue;
-      const rows = [];
-      for (let r = rA; r <= rB; r++) rows.push([]);
-      for (const ring of rings) {
-        for (let i = 0, n = ring.length; i < n; i++) {
-          const a = ring[i], b = ring[(i + 1) % n];
-          if (a[1] === b[1]) continue;
-          const lo = a[1] < b[1] ? a : b, hi = a[1] < b[1] ? b : a, k = (hi[0] - lo[0]) / (hi[1] - lo[1]);
-          const s = Math.max(rA, Math.ceil(lo[1] - 0.5)), e = Math.min(rB, Math.ceil(hi[1] - 0.5) - 1);
-          for (let r = s; r <= e; r++) rows[r - rA].push(lo[0] + (r + 0.5 - lo[1]) * k);
-        }
-      }
-      for (let r = rA; r <= rB; r++) {
-        const xs = rows[r - rA];
-        if (xs.length < 2) continue;
-        xs.sort((p, q) => p - q);
-        for (let k = 0; k + 1 < xs.length; k += 2) {
-          const xa = Math.max(0, Math.ceil(xs[k] - 0.5)), xb = Math.min(W - 1, Math.ceil(xs[k + 1] - 0.5) - 1);
-          for (let x = xa, o = r * W + xa; x <= xb; x++, o++) ids[o] = id;
-        }
-      }
-    }
-  });
-  _gMask = { w: W, h: H, ids, isoAt };
-  return _gMask;
-}
-
 // Orthographic projection, centred on view {lon, lat}, radius r (CSS px)
 // around (cx, cy): [x, y, visible] (visible: on the hemisphere facing us).
 function globeProject(lon, lat, view) {
@@ -8546,79 +8500,6 @@ function vgDirLock(dx, dy) {
   return Math.abs(dx) > Math.abs(dy) ? "turn" : "page";
 }
 
-// Everything that depends only on the size and the centre's latitude, per
-// device pixel on the disc: where it lands in the mask (a column offset from
-// the centre's longitude, and a row) and its light. A longitude change is
-// then one add per pixel (the Trip globe's drag); the three most recent kept
-// (the Trip globe sharp and at 1x for its drag, a badge): 16 bytes a disc
-// pixel, 3-5 MB for a 2x Trip globe, and six kept grew to 15-19 MB after a
-// few tilts. globeRaster's per-pixel country ids share one buffer (_gIdb),
-// grown to the largest canvas, rather than one per entry.
-// moving (a frame drawn while a globe is turned by hand or spins): its
-// tables go in a list of their own (_gGeoM, the G_GEO_MOVING most recent),
-// never among the three kept at rest: a drag that tilts needs a new one most
-// frames, and as rest entries that was 2-5 MB of fresh arrays a frame,
-// pushing the frames at rest out. Once the list is full, the oldest one's
-// arrays are rebuilt in place (while big enough). Three, not one: a hand
-// wavering up and down over a tilt comes back to a table just made (round
-// 23's Wander List drag drew its latitude in steps; the Trip globe's drag
-// used these until B1-3 Task 16; all of it goes in Task 18). Each list keeps to its
-// bytes too (G_GEO_REST_B, G_GEO_MOVING_B; the newest always kept): three
-// rest tables of a 1368x960 Wander List globe were 33 MB. Same values
-// either way: a moving frame draws exactly what the rest path would for
-// that view.
-let _gGeo = [], _gGeoM = [], _gIdb = null;
-const G_GEO_KEEP = 3, G_GEO_MOVING = G_GEO_KEEP, G_GEO_REST_B = 24e6, G_GEO_MOVING_B = 20e6;
-const globeGeoBytes = (list) => list.reduce((s, g) => s + g.pix.length * 16, 0);
-function globeGeo(view, devW, devH, moving) {
-  const dpr = devW / (view.w || view.cx * 2);
-  const key = [devW, devH, dpr, view.cx, view.cy, view.r, view.lat].map((v) => (+v).toFixed(4)).join("|");
-  const hit = _gGeo.find((g) => g.key === key);
-  if (hit) return hit;
-  const mi = _gGeoM.findIndex((g) => g.key === key);
-  if (mi >= 0) {
-    const g = _gGeoM[mi];
-    if (mi) { _gGeoM.splice(mi, 1); _gGeoM.unshift(g); }
-    return g;
-  }
-  const cxd = view.cx * dpr, cyd = view.cy * dpr, rd = view.r * dpr;
-  const p0 = view.lat * G_RAD, c0 = Math.cos(p0), s0 = Math.sin(p0);
-  let lx = -0.42, ly = 0.55, lz = 0.72;            // the spin globe's light: upper left, front
-  const lm = Math.hypot(lx, ly, lz);
-  lx /= lm; ly /= lm; lz /= lm;
-  const x0 = Math.max(0, Math.floor(cxd - rd)), x1 = Math.min(devW - 1, Math.ceil(cxd + rd));
-  const y0 = Math.max(0, Math.floor(cyd - rd)), y1 = Math.min(devH - 1, Math.ceil(cyd + rd));
-  const cap = Math.max(0, (x1 - x0 + 1) * (y1 - y0 + 1));
-  let t = null;
-  if (moving && _gGeoM.length && (_gGeoM.length >= G_GEO_MOVING || globeGeoBytes(_gGeoM) + cap * 16 > G_GEO_MOVING_B)) {
-    t = _gGeoM.pop();
-    if (t.pix.length < cap) t = null;
-  }
-  const pix = t ? t.pix : new Uint32Array(cap), colf = t ? t.colf : new Float32Array(cap);
-  const row = t ? t.row : new Uint32Array(cap), lum = t ? t.lum : new Float32Array(cap);
-  let n = 0;
-  for (let py = y0; py <= y1; py++) {
-    for (let px = x0; px <= x1; px++) {
-      const x = (px + 0.5 - cxd) / rd, y = (cyd - py - 0.5) / rd, r2 = x * x + y * y;
-      if (r2 > 1) continue;
-      const z = Math.sqrt(1 - r2);
-      const phi = Math.asin(Math.max(-1, Math.min(1, z * s0 + y * c0)));
-      pix[n] = py * devW + px;
-      colf[n] = Math.atan2(x, z * c0 - y * s0) / (2 * Math.PI) * GM_W + GM_W;   // kept positive for the | 0
-      row[n] = Math.min(GM_H - 1, Math.max(0, Math.floor((0.5 - phi / Math.PI) * GM_H))) * GM_W;
-      lum[n] = 0.62 + 0.42 * Math.max(0, lx * x + ly * y + lz * z);
-      n++;
-    }
-  }
-  const g = { key, n, pix, colf, row, lum, dpr }, list = moving ? _gGeoM : _gGeo, most = moving ? G_GEO_MOVING_B : G_GEO_REST_B;
-  list.unshift(g);
-  for (let i = 1, b = pix.length * 16; i < list.length; i++) {
-    b += list[i].pix.length * 16;
-    if (i >= G_GEO_KEEP || b > most) { list.length = i; break; }
-  }
-  return g;
-}
-
 // opts.colors as drawn: iso -> [r, g, b], a guide-only place as its parent
 // (an entry under the parent's own iso wins over a child's; among children,
 // the first), a -99 feature never.
@@ -8631,71 +8512,6 @@ function globeColorsOf(opts) {
   }
   return out;
 }
-// The disc's pixels (RGBA, devW x devH device px, into `out` when given):
-// land, sea, the coloured countries (opts.colors, filled in their colour)
-// and the highlighted countries (opts.highlight, which wins over a colour;
-// guide-only places as their parent; a -99 feature never), shaded; a white
-// outline round the highlight with a soft glow outside it, and a faint line
-// between countries (a coloured one too: it gets no outline or glow). Pure
-// (no canvas), so jsc can test it. opts.moving: a frame of a globe being
-// turned (globeGeo's moving tables; the same pixels).
-function globeRaster(view, devW, devH, opts, out) {
-  const d = out || new Uint8ClampedArray(devW * devH * 4);
-  if (out) d.fill(0);
-  const m = globeMask();
-  if (!m) return d;
-  const g = globeGeo(view, devW, devH, !!(opts && opts.moving));
-  const want = new Set([...((opts && opts.highlight) || [])].map((i) => GUIDE_PARENT[i] || i));
-  const hl = new Uint8Array(m.isoAt.length);
-  let anyHl = 0;
-  m.isoAt.forEach((iso, id) => { if (id && iso !== "-99" && want.has(iso)) { hl[id] = 1; anyHl = 1; } });
-  // pal[id]: a 1-based index into cols, one entry per distinct colour (0 = none)
-  const byIso = globeColorsOf(opts), pal = new Uint8Array(m.isoAt.length), cols = [null];
-  if (byIso.size) {
-    const ix = new Map();
-    m.isoAt.forEach((iso, id) => {
-      const c = id && byIso.get(iso);
-      if (!c) return;
-      const k = c[0] + "," + c[1] + "," + c[2];
-      let j = ix.get(k);
-      if (!j) { j = cols.length; cols.push([c[0], c[1], c[2]]); ix.set(k, j); }
-      pal[id] = j;
-    });
-  }
-  if (!_gIdb || _gIdb.length < devW * devH) _gIdb = new Int16Array(devW * devH);
-  const shift = (view.lon + 180) / 360 * GM_W, idb = _gIdb.subarray(0, devW * devH), ids = m.ids, WM = GM_W - 1;
-  idb.fill(-1);
-  for (let k = 0; k < g.n; k++) idb[g.pix[k]] = ids[g.row[k] + (((g.colf[k] + shift) | 0) & WM)];
-  // Round the highlight, outside it so a thin country stays green: a white
-  // line a CSS pixel wide (two device pixels at 2x), then as wide a glow.
-  // With nothing highlighted only the next pixel (the country line) matters.
-  const ow = Math.max(1, Math.round(g.dpr)), N = idb.length, sMax = anyHl ? 2 * ow : 1;
-  let id = 0, best = 0, border = 0;
-  const look = (q, s) => {               // the neighbour s pixels away (an index into idb, or -1)
-    const o = q < 0 || q >= N ? -1 : idb[q];
-    if (o < 0) return;
-    if (hl[o]) { if (!best || s < best) best = s; }
-    else if (s === 1 && id && o && o !== id && m.isoAt[o] !== m.isoAt[id]) border = 1;
-  };
-  for (let k = 0; k < g.n; k++) {
-    const p = g.pix[k], L = g.lum[k], px = p % devW;
-    id = idb[p]; best = 0; border = 0;
-    const on = hl[id];
-    if (!on) {
-      for (let s = 1; s <= sMax && !best; s++) {
-        look(px >= s ? p - s : -1, s); look(px + s < devW ? p + s : -1, s); look(p - s * devW, s); look(p + s * devW, s);
-      }
-    }
-    const c = on ? G_HL : pal[id] ? cols[pal[id]] : id ? G_LAND : G_OCEAN, o4 = p * 4;
-    let r = c[0] * L, gg = c[1] * L, b = c[2] * L;
-    if (best && best <= ow) { r = gg = b = 255; }
-    else if (best) { r += (255 - r) * 0.45; gg += (255 - gg) * 0.45; b += (255 - b) * 0.45; }
-    else if (border) { r *= 0.9; gg *= 0.9; b *= 0.9; }
-    d[o4] = r; d[o4 + 1] = gg; d[o4 + 2] = b; d[o4 + 3] = 255;
-  }
-  return d;
-}
-
 // One globe on a canvas whose CSS size is view.w x view.h (its width/height
 // attributes in device pixels, DPR capped at 2 by the caller), in vector
 // since B1-3 (Task 15: vg.js vgGlobe, a vgComposite). opts: {highlight:

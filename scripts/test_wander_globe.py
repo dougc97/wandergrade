@@ -411,7 +411,8 @@ results.append(ok(bvs.count('addEventListener("click", wlgZoomBtn, true)') == 1
                   and not re.search(r"\b(wlgHome|wlgStopInGlobe|wlgDbl|wlgDblClick|VG_DBL_MS|VG_DBL_PX|lastTap)\b", APP),
                   "buildVisited: capture-phase zoom buttons, a non-passive wheel and Safari's gesture events (added once), no "
                   "dblclick listener; wlgHome, wlgStopInGlobe and (B1-1c) wlgDbl, wlgDblClick, VG_DBL_MS, VG_DBL_PX, lastTap gone"))
-for fn in ("drawMap", "startGlobe", "drawGlobe", "attachMapZoom", "globeRaster", "globeDraw", "globeGeo", "globeMask"):
+# (B1-3 Task 18: globeRaster, globeGeo and globeMask are deleted; test_vglobe no_raster holds that)
+for fn in ("drawMap", "startGlobe", "drawGlobe", "attachMapZoom", "globeDraw"):
     body = (re.search(r"^function %s\(.*?^\}" % fn, APP, re.M | re.S) or [""])[0]
     results.append(ok(body and not re.search(r"\b(wlg\w*|_wlg|WLG_\w+)\b", body), "%s knows nothing of the Wander List globe" % fn))
 
@@ -443,9 +444,6 @@ T("marks", () => { visited = new Set(["FR", "GB-ENG", "JP"]); wishlist = new Set
   const m = wlgMarks(); return { FR: m.get("FR"), GB: m.get("GB"), JP: m.get("JP"), PE: m.get("PE"), n99: m.has("-99"), eng: m.has("GB-ENG"), n: m.size }; });
 T("marks_want_parent", () => { visited = new Set(["GB"]); wishlist = new Set(["GB-SCT", "IS"]); const m = wlgMarks();
   return { GB: m.get("GB"), IS: m.get("IS"), sct: m.has("GB-SCT") }; });
-T("gb_paints", () => { visited = new Set(["GB-SCT"]); wishlist = new Set(); const v = globeViewFor("GB", 400), d = globeRaster(v, 400, 400, { colors: wlgMarks() });
-  const at = (lon, lat) => { const q = globeProject(lon, lat, v), i = (Math.round(q[1]) * 400 + Math.round(q[0])) * 4; return [d[i], d[i + 1], d[i + 2]]; };
-  return { birmingham: at(-1.90, 52.49), omagh: at(-7.30, 54.60) }; });
 T("centre_europe", () => wlgCentre(["FR", "DE", "IT", "ES", "PT"], "US"));
 T("centre_from", () => { const c = wlgCentre([], "AU"), a = countryCentroids().AU; return { c, a }; });
 T("centre_none", () => wlgCentre([], "ZZ"));
@@ -517,10 +515,8 @@ results.append(ok(mk.get("FR") == [10, 125, 40] and mk.get("GB") == [10, 125, 40
 mp = G7("marks_want_parent")
 results.append(ok(mp == {"GB": [10, 125, 40], "IS": [249, 115, 22], "sct": False},
                   "a Want on Scotland is the UK's, and the UK's Been wins %s" % mp))
-gp = G7("gb_paints")
-gpo = lambda c: isinstance(c, list) and len(c) == 3 and c[1] > c[0] and c[1] > c[2]
-results.append(ok(gpo(gp.get("birmingham")) and gpo(gp.get("omagh")) and gp.get("birmingham")[1] < 140,
-                  "a Scotland mark paints the whole UK on the globe, England and Northern Ireland in the Been green %s" % gp))
+# (the raster gb_paints case went with the raster code, B1-3 Task 18: a Scotland mark paints the whole UK on the
+# vector globe at every level of detail is uk_whole_every_lod, below)
 ce = G7("centre_europe")
 results.append(ok(isinstance(ce, dict) and -10 <= ce.get("lon", 99) <= 20 and 38 <= ce.get("lat", 99) <= 46,
                   "wlgCentre: the middle of five European countries %s" % ce))
@@ -3374,64 +3370,7 @@ results.append(ok("const wlFocus = wlgBtnOf(document.activeElement);" in rvs
 results.append(ok(APP.count('"Your travel map on a globe') == 1 and "Your travel map on a globe\")" not in APP,
                   "the globe's name comes from wlgLabel alone (the interim fixed label is gone)"))
 
-# --- Round 23's moving geometry tables (globeGeo's): until B1-3 Task 18 ---------------------------------------------
-# Round 23's raster turn (globeTurn, globeRebase, globeAt, globeSettle) went with B1-3 Task 16: the Trip globe turns by
-# vgDragStep (test_trip_order). globeGeo's moving tables stay until Task 18 deletes the raster code, so their own
-# check stays: a moving frame's geometry goes in its own list (globeGeo's three moving tables, the oldest's arrays
-# reused), never churning the three kept at rest, and draws the same bytes as the rest path for the same view; each
-# list keeps to its bytes.
-PRE23 = DRIVER7[:DRIVER7.index('T("marks",')]
-DRIVER23 = PRE23 + r"""
-const fnv = (d) => { let h = 2166136261; for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 16777619) >>> 0; } return h; };
-T("geo_moving", () => { const v = { lon: 10, lat: 20, r: 100, cx: 120, cy: 120, w: 240, h: 240 }, out = {};
-  const colors = new Map([["FR", [10, 125, 40]], ["PE", [249, 115, 22]], ["JP", [10, 125, 40]]]);
-  _gGeo.length = 0; _gGeoM.length = 0;
-  globeRaster(v, 240, 240, { colors }); globeRaster(Object.assign({}, v, { lat: 40 }), 300, 300, { colors });
-  const kept = _gGeo.map((g) => g.key).join(";"), mv = [], bufs = [];
-  for (let k = 0; k < 6; k++) { const vk = Object.assign({}, v, { lat: 20 + 0.7 * (k + 1) });
-    mv.push(fnv(globeRaster(vk, 240, 240, { colors, moving: true }))); bufs.push(_gGeoM[0].pix); }
-  out.kept = _gGeo.map((g) => g.key).join(";") === kept && _gGeo.length === 2;
-  out.own = new Set(bufs.slice(0, 3)).size === 3; out.reused = bufs[3] === bufs[0] && bufs[4] === bufs[1] && bufs[5] === bufs[2]; out.len = _gGeoM.length;
-  // back to a tilt drawn two frames ago: found, moved to the front, nothing rebuilt
-  const was = _gGeoM.map((g) => g.pix); globeRaster(Object.assign({}, v, { lat: 20 + 0.7 * 5 }), 240, 240, { colors, moving: true });
-  out.hit = _gGeoM[0].pix === was[1] && _gGeoM[1].pix === was[0] && _gGeoM[2].pix === was[2];
-  _gGeo.length = 0; _gGeoM.length = 0; const rest = [];
-  for (let k = 0; k < 6; k++) rest.push(fnv(globeRaster(Object.assign({}, v, { lat: 20 + 0.7 * (k + 1) }), 240, 240, { colors })));
-  out.same = mv.join(",") === rest.join(","); out.distinct = new Set(mv).size;
-  // a smaller frame fits the oldest's bigger arrays; a rest call never lands in the moving list
-  _gGeoM.length = 0; for (let k = 1; k <= 3; k++) globeRaster(Object.assign({}, v, { lat: k }), 240, 240, { colors, moving: true });
-  const big = _gGeoM[2].pix; globeRaster(Object.assign({}, v, { lat: 4, r: 60, cx: 70, cy: 70, w: 140, h: 140 }), 140, 140, { colors, moving: true });
-  out.smaller = _gGeoM[0].pix === big && _gGeoM[0].n < big.length;
-  const m0 = _gGeoM.slice(); globeRaster(Object.assign({}, v, { lat: 5 }), 240, 240, { colors }); out.restApart = _gGeoM.every((g, i) => g === m0[i]) && _gGeo[0].key.endsWith("5.0000");
-  // bytes: rest tables of an 800x800 globe (r 390: 9.7 MB each) keep to G_GEO_REST_B (two), the newest always kept
-  _gGeo.length = 0; const V = { lon: 0, r: 390, cx: 400, cy: 400, w: 800, h: 800 };
-  for (let k = 0; k < 3; k++) globeGeo(Object.assign({}, V, { lat: k }), 800, 800);
-  out.restBytes = [_gGeo.length, Math.round(globeGeoBytes(_gGeo) / 1e5) / 10, _gGeo[0].key.endsWith("|2.0000")];
-  const huge = globeGeo(Object.assign({}, V, { r: 1200, cx: 1250, cy: 1250, w: 2500, h: 2500 }), 2500, 2500);   // 92 MB alone: kept, alone
-  out.alone = _gGeo.length === 1 && _gGeo[0] === huge;
-  _gGeo.length = 0; _gGeoM.length = 0;
-  return out; });
-print(JSON.stringify(R));
-"""
-r23 = jsc_run(HARNESS + "\n" + APP + "\n" + DRIVER23.replace("WORLD_PATH", json.dumps(P("public", "world.geojson"))), 180)
-try:
-    J23 = json.loads(r23.stdout.strip().splitlines()[-1])
-except Exception:
-    J23 = {}
-    print("jsc output (round 23):", r23.stdout[-1500:], r23.stderr[-1500:])
-G23 = lambda k: J23.get(k) if J23.get(k) is not None else {}
-errs23 = {k: v["ERR"] for k, v in J23.items() if isinstance(v, dict) and "ERR" in v}
-results.append(ok(J23 and not errs23, "jsc ran every round 23 case %s" % (errs23 or "")))
-gm = G23("geo_moving")
-results.append(ok(gm.get("kept") is True and gm.get("own") is True and gm.get("reused") is True and gm.get("len") == 3
-                  and gm.get("hit") is True and gm.get("same") is True and gm.get("distinct") == 6 and gm.get("smaller") is True
-                  and gm.get("restApart") is True,
-                  "moving frames keep three tables of their own (then each new one rebuilds the oldest's arrays), never touching "
-                  "the ones kept at rest; a tilt drawn two frames back is found, not rebuilt; same bytes as the rest path for each "
-                  "view; a smaller frame fits the bigger arrays; a rest call stays out of the moving list %s" % gm))
-results.append(ok(gm.get("restBytes") == [2, 19.5, True] and gm.get("alone") is True,
-                  "review A: the tables kept at rest keep to 24 MB (two 9.7 MB ones of an 800x800 globe, the newest first %s); "
-                  "one bigger than that is still kept, alone (%s)" % (gm.get("restBytes"), gm.get("alone"))))
+# --- Round 23's moving geometry tables (globeGeo's) went with the raster code (B1-3 Task 18; test_vglobe no_raster) ---
 SRC = {n: (re.search(r"^function %s\(.*?^\}" % n, APP, re.M | re.S) or [""])[0] for n in ("wlgDragMove", "wlgDragEnd", "wlgPaint")}
 results.append(ok("vgPaintMap(" in SRC["wlgPaint"] and "globeDraw(" not in SRC["wlgPaint"] and not re.search(r"\bmoving\s*:", SRC["wlgPaint"]),
                   "wlgPaint calls vgPaintMap and passes no moving option (B1)"))

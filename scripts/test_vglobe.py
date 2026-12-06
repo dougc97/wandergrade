@@ -64,6 +64,14 @@ asks for beside /vendor/d3geo.js only when a globe draws (vgReady):
     for /vg.js once and, it failing, nothing more (no canvas, no data-drawn);
   * lazy_digest: VG_UNTOUCHED["wander"] is unchanged with the code in vg.js
     (a pure move).
+
+What it holds the code to (B1-3 Task 18): no_raster: app.js and vg.js name
+none of the raster globe's code (globeMask, globeGeo, globeGeoBytes,
+globeRaster and their state and constants, nor the names B1-3's earlier tasks
+retired), scripts/dev/globe_perf.mjs is gone, and README.md's data section
+(## Files) credits Natural Earth v5.1.2 (50m, 10m, "Made with Natural Earth")
+and d3-geo, still names world.geojson, and says "no mapping library" only of
+the heatmap.
 """
 import hashlib
 import os
@@ -799,5 +807,27 @@ ok(gl.get("err") is None and gl.get("src") == [vsrc] and gl.get("err2") is None 
    % (gl or rn.get("error")))
 ok(uw.get("wander") == VG_UNTOUCHED["wander"] and "vgPaintMap" in VG_TOP and "vgPaintMap" not in APP_TOP,
    "lazy_digest: VG_UNTOUCHED[\"wander\"] %s with vgPaintMap and the rest drawing from vg.js (a pure move)" % uw.get("wander"))
+
+# ---- B1-3 Task 18: the raster code is gone; Natural Earth (and d3-geo) credited in README's data section ----
+# The plan's list, plus the rest of the raster module's own state and constants (globeGeoBytes, _gMask, _gGeo, GM_H,
+# G_GEO_*, and the raster-only colour triples G_LAND and G_OCEAN; G_HL stays: wlgMarks colours Been with it).
+RASTER = ["globeMask", "globeGeo", "globeRaster", "_gScratch", "_gImg", "_gIdb", "_gGeoM", "GM_W", "SG_R_MAX", "SHARE_GLOBE_SCALE",
+          "wlgSpecks", "wlgDots", "globeTurn", "globeRebase", "WLG_SPIN_STEP",
+          "globeGeoBytes", "_gMask", "_gGeo", "GM_H", r"G_GEO_\w+", "G_LAND", "G_OCEAN"]
+raster_left = {f: [n for n in RASTER if re.search(r"\b%s\b" % n, src)] for f, src in (("app.js", APP), ("vg.js", VGJS))}
+ok(raster_left == {"app.js": [], "vg.js": []} and not os.path.exists(P("scripts", "dev", "globe_perf.mjs"))
+   and "function globeColorsOf(" in APP and "const G_HL = " in APP,
+   "no_raster: app.js and vg.js name none of %s (left: %s); scripts/dev/globe_perf.mjs is deleted (vglobe_perf.mjs replaces it); "
+   "globeColorsOf and G_HL stay (vg.js and wlgMarks read them)" % (", ".join(RASTER[:15]) + " ...", raster_left))
+README = read("README.md")
+rm_i = README.find("\n## Files")
+rm_data = README[rm_i:README.find("\n## ", rm_i + 1)] if rm_i >= 0 else ""
+rm_flat = re.sub(r"\s+", " ", rm_data)
+rm_need = [s for s in ("Made with Natural Earth", "v5.1.2", "50m", "10m", "d3-geo", "world.geojson") if s not in rm_flat]
+# "no mapping library" is either gone or in the same sentence as "heatmap" (the flat map's own claim)
+rm_nml = [s for s in re.split(r"(?<=[.!?])\s+", rm_flat) if "no mapping library" in s]
+ok(rm_data and not rm_need and all("heatmap" in s for s in rm_nml),
+   "no_raster: README's data section (## Files) credits Natural Earth v5.1.2 50m/10m (\"Made with Natural Earth\") and d3-geo, "
+   "still names world.geojson (missing: %s); \"no mapping library\" only in the heatmap's own sentence (%s)" % (rm_need, rm_nml))
 
 finish()

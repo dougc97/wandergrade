@@ -22,7 +22,9 @@ What it holds them to, every value parsed out of styles.css / app.js:
     Machado 2009 deuteranopia simulation (severity 1.0, linear RGB);
   * on the globe, at the module's darkest and brightest light (L 0.62 and
     1.04, channel x L rounded, capped 255): the same against the land green,
-    the ocean blue and Been's green (G_LAND, G_OCEAN, G_HL);
+    the ocean blue and Been's green as the vector globes draw them (vg.js
+    VG_LAND, app.js VG_OCEAN and G_HL; B1-3 deleted the raster's G_LAND and
+    G_OCEAN, which held the same two colours);
   * the flat share image: >= 3:1 against its land #243449 and >= 25 from its
     Been green #34d27b under deuteranopia;
   * chip text >= 4.5:1 in both themes;
@@ -35,6 +37,7 @@ ok = lambda c, m: print(("  PASS  " if c else "  FAIL  ") + m) or c
 results = []
 CSS = open(os.path.join(ROOT, "public", "styles.css"), encoding="utf-8").read()
 JS = open(os.path.join(ROOT, "public", "app.js"), encoding="utf-8").read()
+VGJS = open(os.path.join(ROOT, "public", "vg.js"), encoding="utf-8").read()
 
 
 # ---- colour maths ---------------------------------------------------------
@@ -126,7 +129,13 @@ WANT_D = css_decl(".map svg path.want", "fill", dark=True)
 BOTH_L = css_decl(".map svg path.both", "stroke")
 BOTH_D = css_decl(".map svg path.both", "stroke", dark=True)
 WANT_G = js_rgb("WISH_GLOBE_RGB")
-G_LAND, G_OCEAN, G_HL = js_rgb("G_LAND"), js_rgb("G_OCEAN"), js_rgb("G_HL")
+def js_css_rgb(name, src):
+    m = re.search(r'\b%s = "rgb\((\d+),\s*(\d+),\s*(\d+)\)"' % name, src)
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+# what the vector globes draw: land (vg.js, vgPaintMap), the sea disc and ocean (app.js), Been (app.js G_HL)
+G_LAND, G_OCEAN, G_HL = js_css_rgb("VG_LAND", VGJS), js_css_rgb("VG_OCEAN", JS), js_rgb("G_HL")
 wc = re.search(r'\bWISH_COLOR = "(#[0-9a-f]{6})"', JS)
 WISH_COLOR = wc.group(1) if wc else None
 sw = re.search(r'const fill = marked \? "#34d27b" : wished \? "(#[0-9a-f]{6})" : "#243449"', JS)

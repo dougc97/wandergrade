@@ -158,12 +158,23 @@ fx-tracker/
 │   └── store.py         # JSON config/state persistence
 └── public/
     ├── index.html / app.js / styles.css   # dashboard front-end
-    └── world.geojson    # slimmed Natural Earth country shapes (for the heatmap)
+    ├── vg.js            # the globes' drawing code, loaded only when a globe draws
+    ├── world.geojson    # slimmed Natural Earth country shapes (the heatmap and the globes)
+    ├── vendor/d3geo.js  # self-hosted d3-geo bundle for the globes (scripts/build_vendor_geo.py)
+    └── geo/             # globe map files (scripts/build_geo.py): world-50m.json, g/<guide>.json
 ```
 
 The heatmap uses an equirectangular SVG projection drawn from `world.geojson`
-(Natural Earth 110m, public domain) — no mapping library. The currency→country
-mapping lives in `CUR_BY_ISO` in `public/app.js`.
+(Natural Earth 110m, public domain), with no mapping library. The globes (the
+Wander List's Globe view and story image, Where to stay, the Trip route and the
+Top Picks postcard badge) are drawn on canvas with a self-hosted d3-geo
+(`public/vendor/d3geo.js`: d3-geo, d3-array and topojson-client, ISC licensed,
+their notices kept in the file) from `world.geojson` and Natural Earth v5.1.2:
+the 50m countries for the world (`public/geo/world-50m.json`) and the 10m
+countries, from Natural Earth's US point of view, for each guide's Where to stay
+map (`public/geo/g/`). Made with Natural Earth (public domain,
+https://www.naturalearthdata.com). mapshaper is a build tool only and is never
+shipped. The currency→country mapping lives in `CUR_BY_ISO` in `public/app.js`.
 
 ---
 
