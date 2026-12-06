@@ -211,7 +211,8 @@ STAY_JS = "\n".join([js_const("esc"), REGION_JS, js_const("STAY22_AID"), js_cons
                      js_fn("hostelworldURL"), js_const("HW_ANY"), "let _hwFailed = false;",
                      "let _staySpotIdx = 0, _staySpotIso = null, _ssrNoStay = null;",
                      # the globe box's helpers (round 17): the host stubs have no querySelector, as holdSizer's
-                     "function stayGlobeWanted() { return true; }", "function stayGlobeKeep() {}", "function stayGlobeMount() {}", js_fn("renderGuideStay")])
+                     "function stayGlobeWanted() { return true; }", "function stayGlobeKeep() {}", "function stayGlobeMount() {}",
+                     "function stayPick() {}", js_fn("renderGuideStay")])
 prog = STAY_JS + """
 const COORDS = %s, HWC = %s, DATES = %s, PICK = %s, NONE = %s, out = {}, none = {}, hint = {};
 let host = null, ccGuideIso = null, advisories = null, HW = HWC;

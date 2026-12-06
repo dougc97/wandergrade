@@ -4,13 +4,14 @@
 // list is on its way, both themes, cold layout shift, memory over guide switches, a resize, the guide's map file
 // failing, no map request on pages without the box (and, on a phone, none until the box is near), a guide's
 // file landing after another guide shows; Task 12: the labels in the box, the corner globe clear of pins and
-// labels, the labels' font landing late.
+// labels, the labels' font landing late; Task 13: a tap on a pin chooses its place, a shared pin's taps cycle,
+// a swipe across the box scrolls the page.
 //   SG_BASE=http://127.0.0.1:11720 SG_CASE=draw SG_W=390 CDP_TIMEOUT=50 node cdp.mjs ./stay_globe_check.mjs
 // Env:
 //   SG_BASE    the local server (never production)
 //   SG_CASE    draw | chip | month | late_world | stay_globe_switch_race | restart | inapp_pending | theme | cls | mem |
 //              resize | slice_fail | no_requests_elsewhere | stay_switch_late_file | labels_in_box | locator_clear |
-//              font_late
+//              font_late | pin_tap | shared_pin | pin_swipe
 //   SG_W       viewport width (below 768: a phone, touch + a phone UA, 2x; up to 560 the box waits until it is near)
 //   SG_GUIDES  draw / theme / slice_fail / labels_in_box / locator_clear: guide slugs, comma list (draw:
 //              egypt,portugal,ethiopia; theme: portugal; slice_fail: portugal,england; labels_in_box, locator_clear:
@@ -630,6 +631,70 @@ export default async (ctx) => {
         ok(L && !hitPin.length && !hitLbl.length, `${tag} ${slug}: its square + 6 px clear of every pin's 24 px target and every label (${JSON.stringify(hitPin)}, ${JSON.stringify(hitLbl)})`);
         ok(ink && ink.locOpaque >= 0.4, `${tag} ${slug}: drawn on the overlay (${ink && ink.locOpaque} of its square opaque)`);
       }
+    }
+  } else if (CASE === 'pin_tap' || CASE === 'shared_pin' || CASE === 'pin_swipe') {
+    // Task 13. A tap where a pin is drawn (a touch tap on a phone, a click elsewhere: Input.synthesizeTapGesture /
+    // mouse events at the pin's viewport point) chooses its place: the chip pressed, the buttons and the pins follow.
+    await nav(url('egypt'), 1200);
+    await wait(evaluate, sleep, drawnGlobe, 20000);
+    // the box whole in the viewport, 120 px from the top
+    await evaluate(`(() => { const b = document.querySelector('#guideStay .stayglobe'), r = b.getBoundingClientRect(); scrollTo(0, Math.max(0, r.top + scrollY - 120)); return 1; })()`);
+    await sleep(400);
+    const at = (name) => evaluate(`(() => { const r = _sg.ov.getBoundingClientRect(), i = _sg.spots.findIndex((s) => s.n === ${JSON.stringify(name)}), p = _sg.pins.find((q) => q.members.includes(i));
+      return p ? { x: r.left + p.x, y: r.top + p.y, members: p.members.slice() } : null; })()`);
+    const tap = async (p) => {
+      if (PHONE) await send('Input.synthesizeTapGesture', { x: p.x, y: p.y, gestureSourceType: 'touch' });
+      else { await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y });
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: p.x, y: p.y, button: 'left', clickCount: 1 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button: 'left', clickCount: 1 }); }
+    };
+    const NOW = `(() => { const h = document.getElementById('guideStay'), q = (s) => h.querySelector(s), on = _sg.labels.find((l) => l.pin.on);
+      return { pressed: [...h.querySelectorAll('.staychip[aria-pressed="true"]')].map((c) => c.dataset.si), idx: _staySpotIdx, sgIdx: _sg.idx,
+        booking: (q('a[href*="/allez/booking"]') || {}).href || '', hw: decodeURIComponent((q('a[href*="hostelworld.prf.hn"]') || {}).href || ''),
+        chosen: on ? on.text : null, onPin: (_sg.pins.find((p) => p.on) || {}).members || null, cursor: q('.stayglobe').style.cursor || '', scrollY: Math.round(scrollY) }; })()`;
+    const until = (expr) => wait(evaluate, sleep, expr, 5000);
+    const s0 = await evaluate(NOW);
+    if (CASE === 'pin_tap') {
+      const p = await at('Luxor');
+      if (!PHONE) await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x + 3, y: p.y });
+      const cur = PHONE ? '' : await evaluate(`document.querySelector('#guideStay .stayglobe').style.cursor`);
+      await tap(p);
+      await until(`(() => { const c = document.querySelector('#guideStay .staychip[data-si="1"]'); return !!c && c.getAttribute('aria-pressed') === 'true'; })()`);
+      await sleep(300);
+      const s1 = await evaluate(NOW);
+      console.log('TAP ' + JSON.stringify({ p, s0, s1, cur }));
+      ok(p && s0.pressed.join() === '0' && s1.pressed.join() === '1' && s1.idx === 1 && s1.sgIdx === 1,
+        `${tag} EG: a ${PHONE ? 'touch tap' : 'click'} on Luxor's pin presses chip 1, Luxor (${s0.pressed} -> ${s1.pressed})`);
+      ok(/lat=25\.69667&lng=32\.64444/.test(s1.booking), `${tag} EG: Booking.com searches around Luxor (${s1.booking.split('?')[1] || s1.booking})`);
+      ok(s1.hw.includes('/destination:https://www.hostelworld.com/hostels/africa/egypt/luxor/'), `${tag} EG: Hostelworld opens Luxor's city page (${s1.hw.split('destination:')[1]})`);
+      ok(s1.chosen === 'Luxor' && JSON.stringify(s1.onPin) === '[1]', `${tag} EG: the green pin and the white pill are Luxor's (${s1.chosen}, ${JSON.stringify(s1.onPin)})`);
+      ok(PHONE ? s1.cursor === '' : cur === 'pointer', `${tag} EG: ${PHONE ? 'no cursor set on touch' : 'the pointer cursor over a pin'} (${JSON.stringify(cur)})`);
+    } else if (CASE === 'shared_pin') {
+      const p = await at('Giza'), seq = [s0];
+      for (let k = 0; k < 2; k++) {
+        const want = k ? '0' : '4';
+        await tap(p);
+        await until(`(() => { const c = document.querySelector('#guideStay .staychip[data-si="${want}"]'); return !!c && c.getAttribute('aria-pressed') === 'true'; })()`);
+        await sleep(300);
+        seq.push(await evaluate(NOW));
+      }
+      console.log('SHARED ' + JSON.stringify({ p, seq: seq.map((x) => [x.pressed, x.chosen, x.onPin]) }));
+      ok(p && JSON.stringify(p.members) === '[0,4]' && seq[0].chosen === 'Giza · Cairo', `${tag} EG: Giza and Cairo share a pin, Giza chosen ("${seq[0].chosen}")`);
+      ok(seq[1].pressed.join() === '4' && seq[1].chosen === 'Cairo · Giza' && /lat=30\.04444&lng=31\.23583/.test(seq[1].booking),
+        `${tag} EG: a tap on it chooses Cairo ("${seq[1].chosen}", chip ${seq[1].pressed}, Booking at Cairo)`);
+      ok(seq[2].pressed.join() === '0' && seq[2].chosen === 'Giza · Cairo' && /lat=29\.987&lng=31\.2118/.test(seq[2].booking),
+        `${tag} EG: again, Giza ("${seq[2].chosen}", chip ${seq[2].pressed}, Booking at Giza)`);
+    } else {
+      // a swipe up across the box's middle (touch on a phone, the wheel elsewhere) scrolls the page; no place chosen
+      const c = await evaluate(`(() => { const r = document.querySelector('#guideStay .stayglobe').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+      const ta = await evaluate(`(() => { const b = document.querySelector('#guideStay .stayglobe'); return [getComputedStyle(b).touchAction, ...[...b.querySelectorAll('canvas')].map((x) => getComputedStyle(x).touchAction)]; })()`);
+      await send('Input.synthesizeScrollGesture', { x: Math.round(c.x), y: Math.round(c.y), yDistance: -220, xDistance: 0, speed: 800, gestureSourceType: PHONE ? 'touch' : 'mouse' });
+      await sleep(600);
+      const s1 = await evaluate(NOW);
+      console.log('SWIPE ' + JSON.stringify({ c, ta, y0: s0.scrollY, y1: s1.scrollY, pressed: [s0.pressed, s1.pressed] }));
+      ok(s1.scrollY - s0.scrollY >= 100, `${tag} EG: a ${PHONE ? 'swipe' : 'wheel scroll'} over the box scrolls the page (${s0.scrollY} -> ${s1.scrollY})`);
+      ok(s1.pressed.join() === s0.pressed.join() && s1.idx === s0.idx, `${tag} EG: and chooses no place (chip ${s0.pressed} -> ${s1.pressed})`);
+      ok(ta.every((v) => v === 'auto'), `${tag} EG: the box and its canvases keep touch-action auto (${ta})`);
     }
   } else if (CASE === 'font_late') {
     // Task 12: a guide whose place names need a file of the font the page's own text never asked for (latin-ext:

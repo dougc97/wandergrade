@@ -125,7 +125,8 @@ prog = "\n".join([js_const("esc"), REGION_JS, js_const("STAY22_AID"), js_const("
                   js_fn("hostelworldURL"), js_const("HW_ANY"), "let _hwFailed = false;",
                   "let _staySpotIdx = 0, _staySpotIso = null, _ssrNoStay = null;",
                   "let _sgPend = null;", js_fn("stayGlobeWanted"), "function stayGlobeKeep() {}", "function stayGlobeMount() {}",
-                  js_fn("renderGuideStay")]) + """
+                  # a chip's tap goes through stayPick (B1-2 Task 13: the map's pins choose places too)
+                  js_fn("stayPick"), js_fn("renderGuideStay")]) + """
 const COORDS = %s, HWC = %s, DATES = %s, PICK = %s, out = {};
 let host = null, ccGuideIso = null, advisories = null, focused = [];
 const document = { activeElement: null };

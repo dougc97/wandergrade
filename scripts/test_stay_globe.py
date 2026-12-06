@@ -457,4 +457,85 @@ ok(fl.get("first") == 1 and fl.get("late") is True and fl.get("afterTap") == 2 a
    " it lands (%s)" % fl)
 ok(r12.get("errors12") == [], "no error thrown in a timer or a frame (%s)" % r12.get("errors12"))
 
+# ---- Task 13: tapping a pin chooses its place (Doug's Q2) ------------------------------------------------------
+# renderGuideStay under jsc as test_hostelworld_link runs it (its host the harness's #guideStay stub, the files in
+# hand, every government clear); the pins' click and cursor on a mounted box (DOM above).
+SUBS13 = dict(SUBS, HWCP=P("public/hw-cities.json"))
+DRV13 = PRELUDE + DOM + r"""
+const HWCJ = JSON.parse(read(HWCP)), stayHost = () => document.getElementById("guideStay");
+function renderEG() { _stayCoords = SC; _hwCities = HWCJ; _hwFailed = false; guideNoBookings = () => false; ensureBookingsKnown = () => Promise.resolve(null);
+  ccGuideIso = "EG"; _staySpotIso = null; _staySpotIdx = 0; renderGuideStay("EG"); drainMicrotasks(); }
+const bookingHref = () => { const m = /href="(https:\/\/www\.stay22\.com\/allez\/booking\?[^"]*)"/.exec(stayHost().innerHTML); return m ? m[1] : null; };
+const hostelworldHref = () => { const m = /href="(https:\/\/hostelworld\.prf\.hn\/[^"]*)"/.exec(stayHost().innerHTML); return m ? decodeURIComponent(m[1]) : null; };
+const pressedChip = () => [...stayHost().innerHTML.matchAll(/<button[^>]*aria-pressed="true"[^>]*data-si="(\d+)"/g)].map((m) => m[1]);
+const chipHandlerSrc = () => { const s = renderGuideStay.toString(), a = s.indexOf('querySelectorAll(".staychip")'); return a < 0 ? "" : s.slice(a, s.indexOf("}));", a)); };
+T("q2_cycle", () => { let i = 1; const seq = []; for (let n = 0; n < 3; n++) { i = stayTapNext([0, 4], i); seq.push(i); } return [seq, stayTapNext([2], 0), stayTapNext([2], 2)]; });
+T("hit", () => { const P = [{ x: 100, y: 100 }, { x: 130, y: 100 }]; return [stayHit(P, 112, 100), stayHit(P, 118.5, 100), stayHit(P, 100, 118.5), stayHit(P, 100, 117.9)]; });
+T("links_follow", () => { renderEG(); stayPick("EG", 1, false); drainMicrotasks(); return [bookingHref(), hostelworldHref(), pressedChip(), _staySpotIdx]; });
+T("chip_path", () => /stayPick\(/.test(chipHandlerSrc()) && !/_staySpotIdx\s*=/.test(chipHandlerSrc()));
+// the box's click: the pin under it (the overlay's own rect: the canvases sit centred in the box), its next place
+window.devicePixelRatio = 2; vgLayer("lo"); drainMicrotasks();
+T("pin_click", () => {
+  const p0 = stayPick, calls = []; stayPick = function (iso, i, rf) { calls.push([iso, i, rf]); };
+  try {
+    mountSync("EG", 480, 300); _staySpotIdx = 0; const box = HOST.box, at = (n) => _sg.pins.find((p) => p.members.indexOf(SC.EG.findIndex((s) => s.n === n)) >= 0);
+    _sg.ov.getBoundingClientRect = () => ({ left: 100, top: 50, right: 580, bottom: 350, width: 480, height: 300 });
+    const fire = (x, y) => vgFire(box, "click", { clientX: 100 + x, clientY: 50 + y, target: _sg.ov });
+    const g = at("Giza"), l = at("Luxor"), evs = [];
+    evs.push(fire(g.x + 3, g.y - 2)); evs.push(fire(l.x, l.y + 10)); evs.push(fire(5, 5));
+    _staySpotIdx = 4; evs.push(fire(g.x, g.y));
+    _staySpotIdx = 1; evs.push(fire(l.x, l.y));
+    const old = box; mountSync("JP", 480, 300); evs.push(vgFire(old, "click", { clientX: 100 + g.x, clientY: 50 + g.y, target: old }));
+    return { calls, prevented: evs.map((e) => !!e.defaultPrevented), listeners: ["touchstart", "touchmove", "pointerdown", "wheel"].map((t) => vgListeners(HOST.box, t).length),
+      touchAction: HOST.box.style.touchAction || "" };
+  } finally { stayPick = p0; }
+});
+// the cursor over a pin, with a mouse (hover: hover and pointer: fine) only
+T("pin_cursor", () => {
+  const mm = window.matchMedia, out = {};
+  try {
+    for (const fine of [true, false]) {
+      window.matchMedia = (q) => ({ matches: fine && /\(hover: hover\) and \(pointer: fine\)/.test(q), addEventListener() {}, addListener() {} });
+      mountSync("EG", 480, 300); const box = HOST.box, g = _sg.pins[0], seq = [];
+      _sg.ov.getBoundingClientRect = () => ({ left: 0, top: 0, right: 480, bottom: 300, width: 480, height: 300 });
+      vgFire(box, "pointermove", { clientX: g.x + 4, clientY: g.y, pointerType: "mouse" }); seq.push(box.style.cursor || "");
+      vgFire(box, "pointermove", { clientX: 5, clientY: 5, pointerType: "mouse" }); seq.push(box.style.cursor || "");
+      out[fine ? "mouse" : "touch"] = seq;
+    }
+  } finally { window.matchMedia = mm; }
+  return out;
+});
+T("errors13", () => vgErrors.slice());
+"""
+
+r13 = jsc_json(DRV13, SUBS13, timeout=300)
+ok("error" not in r13, "the Task 13 cases ran under jsc %s" % (r13.get("error", "")[:600]))
+errs = {k: v["error"] for k, v in r13.items() if isinstance(v, dict) and "error" in v}
+ok(not errs, "every Task 13 case ran %s" % (json.dumps(errs)[:1500] if errs else ""))
+ok(r13.get("q2_cycle") == [[0, 4, 0], 2, 2],
+   "q2_cycle: a shared pin's taps cycle its places in chip order, wrapping (Giza -> Cairo -> Giza); a single place stays"
+   " (%s)" % r13.get("q2_cycle"))
+ok(r13.get("hit") == [0, 1, -1, 0], "stayHit: the nearest pin within 18 px, else -1 (%s)" % r13.get("hit"))
+lf13 = r13.get("links_follow") if isinstance(r13.get("links_follow"), list) else [None] * 4
+ok(isinstance(lf13[0], str) and "lat=25.69667&lng=32.64444" in lf13[0],
+   "links_follow: stayPick(EG, 1) points Booking.com at Luxor (lat=25.69667&lng=32.64444) (%s)" % lf13[0])
+ok(isinstance(lf13[1], str) and "/destination:https://www.hostelworld.com/hostels/africa/egypt/luxor/" in lf13[1],
+   "links_follow: Hostelworld opens Luxor's city page (hw-cities.json) (%s)" % lf13[1])
+ok(lf13[2] == ["1"] and lf13[3] == 1, "links_follow: chip data-si=\"1\" the one aria-pressed=\"true\" (%s, idx %s)" % (lf13[2], lf13[3]))
+ok(r13.get("chip_path") is True, "chip_path: a chip tap goes through stayPick, the one place that sets _staySpotIdx (%s)" % r13.get("chip_path"))
+pc = r13.get("pin_click") or {}
+ok(pc.get("calls") == [["EG", 4, False], ["EG", 1, False], ["EG", 0, False]],
+   "pin_click: a tap on Giza·Cairo (Giza chosen) picks Cairo, on Luxor picks Luxor; off every pin nothing; with Cairo"
+   " chosen, Giza; the chosen single pin again changes nothing; a box no longer shown does nothing (%s)" % pc.get("calls"))
+ok(pc.get("prevented") == [False] * 6 and pc.get("listeners") == [0, 0, 0, 0] and pc.get("touchAction") == "",
+   "pin_click: nothing prevented, no touch, pointerdown or wheel listener, touch-action left auto (a swipe on the box"
+   " scrolls the page) (%s)" % {k: pc.get(k) for k in ("prevented", "listeners", "touchAction")})
+cu = r13.get("pin_cursor") or {}
+ok(cu.get("mouse") == ["pointer", ""] and cu.get("touch") == ["", ""],
+   "pin_cursor: with a mouse the box's cursor is pointer over a pin and back off it; never on touch (%s)" % cu)
+CSS = read("public/styles.css")
+ta = re.findall(r"\.stayglobe[^{]*\{[^}]*touch-action\s*:\s*([^;}]+)", CSS)
+ok(all(v.strip() == "auto" for v in ta), "styles.css: .stayglobe keeps touch-action auto (%s)" % ta)
+ok(r13.get("errors13") == [], "no error thrown in a timer or a frame (%s)" % r13.get("errors13"))
+
 finish()

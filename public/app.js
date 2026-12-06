@@ -4116,6 +4116,12 @@ function vrboOK(iso) {
 }
 let _staySpotIdx = 0, _staySpotIso = null;   // chip selection, reset per country
 let _ssrNoStay = null;                        // the server's data-nostay on its own guide, as served
+// The chosen place: a chip, or a pin on the map (stayGlobeMount's click),
+// drawn again around it (the buttons, the chips, the pins).
+function stayPick(iso, i, refocus) {
+  _staySpotIdx = i;
+  renderGuideStay(iso, refocus);
+}
 // refocus: a chip tap whose chip had the focus (renderGuideStay's chips).
 function renderGuideStay(iso, refocus) {
   const host = $("guideStay");
@@ -4240,11 +4246,10 @@ function renderGuideStay(iso, refocus) {
         (vrboOK(iso) ? at("https://www.stay22.com/allez/vrbo?" + q, "stayto stayvr", "🏡", "Vrbo", "homes near") : "") +
         hwBtn +
       "</div>";
+    // Drawing again replaces the chips: a keyboard user's focus went with
+    // the old one, to <body>. The new chip with the same index takes it.
     host.querySelectorAll(".staychip").forEach((b) => b.addEventListener("click", () => {
-      _staySpotIdx = parseInt(b.dataset.si, 10) || 0;
-      // Drawing again replaces the chips: a keyboard user's focus went with
-      // the old one, to <body>. The new chip with the same index takes it.
-      renderGuideStay(iso, document.activeElement === b);
+      stayPick(iso, parseInt(b.dataset.si, 10) || 0, document.activeElement === b);
     }));
     host.hidden = false; host.style.minHeight = "";
     // The globe is a picture: whatever fails drawing it leaves the block.
@@ -4373,6 +4378,21 @@ function stayGlobeMount(host, iso, spots, idx) {
     // A new width (a rotated phone, a resized window, the tab shown again
     // after it was drawn hidden at 0): drawn again at it.
     if (window.ResizeObserver) { _sg.ro = new ResizeObserver(() => { if (_sg.box === box) stayGlobePaint(); }); _sg.ro.observe(box); }
+    // A tap on a pin chooses its place (Doug's Q2): the next of a shared
+    // pin's places when it holds the chosen one (stayTapNext), else its
+    // first. A click only: a swipe across the box still scrolls the page
+    // (touch-action stays auto, nothing prevented). With a mouse, the
+    // pointer over a pin.
+    box.addEventListener("click", (e) => {
+      const i = stayHitAt(box, e);
+      if (i < 0) return;
+      const next = stayTapNext(_sg.pins[i].members, _staySpotIdx);
+      if (next !== _staySpotIdx) stayPick(_sg.iso, next, false);
+    });
+    box.addEventListener("pointermove", (e) => {
+      if (!(window.matchMedia && matchMedia("(hover: hover) and (pointer: fine)").matches)) return;
+      box.style.cursor = stayHitAt(box, e) < 0 ? "" : "pointer";
+    });
   }
   box.dataset.iso = iso;
   if (_sg.iso !== iso) { _sg.layer = null; _sg.view = null; _sg.viewKey = ""; _sg.pins = []; _sg.labels = []; _sg.loc = null; _sg.fontLate = false; }
@@ -4388,6 +4408,15 @@ function stayGlobeMount(host, iso, spots, idx) {
       stayGlobePaint();
     });
   }).catch(() => {});   // d3 failed: nothing drawn (the next mount asks again)
+}
+// The pin under a pointer event on box (its index in _sg.pins), else -1:
+// only for the box on show, once vg.js is in and the overlay drawn. Pins are
+// in the overlay's CSS px; the canvases sit centred in the box.
+function stayHitAt(box, e) {
+  const ov = _sg.ov;
+  if (_sg.box !== box || !window.vgLazyOk || !ov || !_sg.pins.length) return -1;
+  const r = ov.getBoundingClientRect();
+  return stayHit(_sg.pins, e.clientX - r.left, e.clientY - r.top);
 }
 // One paint: the base (drawn again only for a new country, layer, size,
 // density or view), then the overlay; ovOnly: the overlay alone, over the
@@ -7992,7 +8021,7 @@ const GEO_LIB_V = "007e54e9";
 const GEO_DATA_V = "dff9a3c6";
 // /vg.js (public/vg.js, B1-2 Task 9a): the first 8 hex of vg.min.js's sha256,
 // written by scripts/build_min_js.py (never by hand), so its ?v= is immutable.
-const VG_CODE_V = "0e4ec1cc";
+const VG_CODE_V = "6f2e0be6";
 let _gMask = null;
 // The country under each pixel centre of a 1024x512 lon/lat grid: feature
 // index + 1 (0 = sea), isoAt[id] its iso (the UK's feature covers Northern

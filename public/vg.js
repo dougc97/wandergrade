@@ -922,6 +922,20 @@ function stayOverlay(cv, view, spots, idx, dpr, o) {
   }
   return { pins, labels, loc };
 }
+// A tap on the map (Doug's Q2, B1-2 Task 13): the pin nearest (x, y), CSS px
+// on the overlay, within 18 px (a 36 px target; pins are 24 px apart or
+// more), else -1.
+function stayHit(pins, x, y) {
+  let best = -1, bd = 18;
+  pins.forEach((p, i) => { const d = Math.hypot(p.x - x, p.y - y); if (d <= bd) { best = i; bd = d; } });
+  return best;
+}
+// The place a tap on a pin chooses: the chosen place's pin cycles its places
+// in chip order (Giza, Cairo, Giza...); any other pin starts at its first.
+function stayTapNext(members, idx) {
+  const k = members.indexOf(idx);
+  return k < 0 ? members[0] : members[(k + 1) % members.length];
+}
 
 // Everything above has run: vgReady may resolve.
 var vgLazyOk = true;
