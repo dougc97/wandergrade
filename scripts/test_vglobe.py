@@ -46,6 +46,10 @@ after wlgPaint(false) at 684x480@2, k 1 and k 4).
 VG_UNTOUCHED["stay"] (B1-2 Task 14): Where to stay's base-map digest
 (vgRecDigest of _sg.base alone, Egypt's block at 480x300@2 on 'g:EG', from
 the frozen scripts/fixtures/stay_untouched_2026-12-06: the code alone moves it).
+VG_UNTOUCHED["trip"], ["badge"], ["share"] (B1-3 Task 19): the Trip box's
+canvases at 280x280@2 with a route, the postcard badge FR and MC at 72 and
+104 @2, and one story globe at 4x from 'mid'; B1-3 leaves "wander" and
+"stay" as they were.
 
 What it holds the code to (B1-2 Task 9a, Appendix B 17 and 23): the vg code
 that runs only once d3 has loaded is public/vg.js, a plain script the page
@@ -642,6 +646,89 @@ ok(us.get("stay") == VG_UNTOUCHED["stay"] and us.get("layer") == "g:EG" and us.g
    and us.get("idx") == 0 and us.get("n", 0) > 0 and us.get("ov") is True,
    "VG_UNTOUCHED: Where to stay's base-map digest, Egypt at 480x300@2 ('g:EG', its first place chosen; _sg.base alone) is %s "
    "(%s)" % (us.get("stay"), us))
+
+
+# ---- B1-3 Task 19 Step 1: the Trip globe's, the postcard badge's and the story globe's draw digests, for later rounds ----
+# Each in a run of its own (the shared light, the decoration slots and the badge LRU start empty), 'lo' (and for the
+# story 'mid') built from the repo's files, devicePixelRatio 2; a canvas's digest takes the canvases it drew in
+# (vgDrawn: the decoration and the light) as their ops were right after it drew.
+#   trip:  the Trip box (.tripglobe) at 280x280@2 on view 0 of round 18's old GOLDEN set (centre 103.5, 13.5, z 1.45:
+#          r 174.6), Cambodia, Thailand and Vietnam its countries, its route drawn in full (Thailand -> Cambodia ->
+#          Vietnam, then a dashed way back to Thailand; stops 1-3): the box's canvases in DOM order (the halo, the
+#          map with the decoration's front, the overlay with the tiny places and the route) after tgPaint(false);
+#   badge: globeBadge FR and MC at 72 and 104 CSS px (the postcard's phone and desktop sizes), each with what it drew in;
+#   share: wlgShareGlobes on a 4320x7680 story card (scaled 4, as downloadVisitedImage's) for a one-globe list (Been
+#          France, Germany, Italy, Spain, Portugal; Want Greece), drawn from 'mid' at 4x with tiny "zoom".
+VG_UNTOUCHED["trip"] = "73b235a1"    # recorded at B1-3 Task 19 (halo 93b3fe25, map 2660b174, overlay 0b3445e8)
+VG_UNTOUCHED["badge"] = "9629f663"   # FR|72 e933e18c, FR|104 2460e11f, MC|72 b1b65e62, MC|104 89b76e24
+VG_UNTOUCHED["share"] = "8e3c92ca"
+B13_PRE = r"""
+document.readyState = "complete"; worldGeo = JSON.parse(read(WORLD)); vgServeFiles({"/geo/": GEO}); vgRecOn(); window.devicePixelRatio = 2;
+drainMicrotasks(); vgFetched.length = 0;
+const snap = (c) => [c.ops.slice()].concat(vgDrawn(c.ops).map((d) => d.ops.slice()));
+"""
+DRV_UNTOUCHED_TRIP = B13_PRE + r"""
+vgLayer("lo"); drainMicrotasks();
+function tgBox(w, h) { const kids = [], attrs = {}, cls = {};
+  const box = __vgEvTarget({ clientWidth: w, clientHeight: h, isConnected: true, children: kids,
+    querySelector: (q) => { const cs = kids.filter((c) => c.tagName === "CANVAS"); return q === "canvas" ? cs[0] || null : q === "canvas:last-of-type" ? cs[cs.length - 1] || null : null; },
+    insertBefore(c, ref) { const i = kids.indexOf(c); if (i >= 0) kids.splice(i, 1); const j = ref ? kids.indexOf(ref) : -1; if (j >= 0) kids.splice(j, 0, c); else kids.push(c); c.parentNode = box; return c; },
+    appendChild(c) { return box.insertBefore(c, null); },
+    removeChild(c) { const i = kids.indexOf(c); if (i >= 0) kids.splice(i, 1); c.parentNode = null; return c; },
+    setAttribute: (k, v) => { attrs[k] = String(v); }, getAttribute: (k) => (k in attrs ? attrs[k] : null),
+    classList: { add(c) { cls[c] = 1; }, remove(c) { delete cls[c]; }, contains: (c) => !!cls[c] },
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: w, bottom: h, width: w, height: h }),
+    setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture: () => false });
+  box.appendChild(vgRecCanvas(10, 10));
+  return box; }
+T("untouched_trip", () => { const C = countryCentroids(), box = tgBox(280, 280); tgBind(box);
+  _tg.ctr = { lon: 103.5, lat: 13.5, z: 1.45 }; _tg.hl = ["KH", "TH", "VN"]; _tg.home = null;
+  _tg.route = { legs: [{ a: C.TH, b: C.KH, dashed: false }, { a: C.KH, b: C.VN, dashed: false }, { a: C.VN, b: C.TH, dashed: true }],
+                stops: [{ ll: C.TH, label: "1" }, { ll: C.KH, label: "2" }, { ll: C.VN, label: "3" }] };
+  _tg.drawn = true; tgPaint(false);
+  const cvs = box.children.filter((c) => c.tagName === "CANVAS"), v = tgView(280, 280);
+  return { trip: vgRecDigest(cvs.map((c) => c.ops)), r: Math.round(v.r * 10) / 10, n: cvs.length, order: [cvs[0] === _tg.back, cvs[1] === _tg.map, cvs[2] === _tg.ov],
+           sizes: cvs.map((c) => [c.width, c.height]), drawn: box.getAttribute("data-drawn"), marks: _tg.marks.length, each: cvs.map((c) => vgRecDigest(c)) }; });
+T("errors", () => vgErrors.slice());
+"""
+DRV_UNTOUCHED_BADGE = B13_PRE + r"""
+vgLayer("lo"); drainMicrotasks();
+T("untouched_badge", () => { const all = [], each = {}, sizes = {};
+  for (const iso of ["FR", "MC"]) for (const px of [72, 104]) { const c = globeBadge(iso, px), s = snap(c);
+    each[iso + "|" + px] = vgRecDigest(s); sizes[iso + "|" + px] = [c.width, c.height, s.length]; all.push(...s); }
+  return { badge: vgRecDigest(all), each, sizes }; });
+T("errors", () => vgErrors.slice());
+"""
+DRV_UNTOUCHED_SHARE = B13_PRE + r"""
+vgLayer("lo"); vgLayer("mid"); drainMicrotasks();
+T("untouched_share", () => { visited = new Set(["FR", "DE", "IT", "ES", "PT"]); wishlist = new Set(["GR"]);
+  const cv = vgRecCanvas(4320, 7680), x = cv.getContext("2d"); x.scale(4, 4);
+  const n = wlgShareGlobes(x), s = snap(cv);
+  return { share: vgRecDigest(s), n, mid: !!vgLayerNow("mid"), canvases: s.length, ops: cv.ops.length,
+           ids: [...new Set(vgPaths(cv.ops).flatMap((p) => p.ids))].filter((i) => /^(FR|DE|IT|ES|PT|GR)$/.test(i)).sort() }; });
+T("errors", () => vgErrors.slice());
+"""
+ut = jsc_json(DRV_UNTOUCHED_TRIP, SUBS)
+utr = ut.get("untouched_trip") or {}
+ok(utr.get("trip") == VG_UNTOUCHED["trip"] and utr.get("r") == 174.6 and utr.get("n") == 3 and utr.get("order") == [True, True, True]
+   and utr.get("sizes", [[0]])[1:] == [[560, 560], [560, 560]] and utr.get("drawn") == "route" and utr.get("marks") == 3 and ut.get("errors") == [],
+   "VG_UNTOUCHED: the Trip globe's draw digest at 280x280@2 (round 18's view 0: KH TH VN, r 174.6, its route in full; the halo, "
+   "map and overlay) is %s (%s)" % (utr.get("trip"), utr or ut.get("error")))
+ub = jsc_json(DRV_UNTOUCHED_BADGE, SUBS)
+ubg = ub.get("untouched_badge") or {}
+ok(ubg.get("badge") == VG_UNTOUCHED["badge"] and [v[:2] for v in (ubg.get("sizes") or {}).values()] == [[144, 144], [208, 208]] * 2
+   and ub.get("errors") == [],
+   "VG_UNTOUCHED: the postcard badge's draw digest (FR and MC at 72 and 104 @2, each with what it drew in) is %s (%s)"
+   % (ubg.get("badge"), ubg or ub.get("error")))
+us3 = jsc_json(DRV_UNTOUCHED_SHARE, SUBS, timeout=240)
+ush = us3.get("untouched_share") or {}
+ok(ush.get("share") == VG_UNTOUCHED["share"] and ush.get("n") == 1 and ush.get("mid") is True
+   and ush.get("ids") == ["DE", "ES", "FR", "GR", "IT", "PT"] and us3.get("errors") == [],
+   "VG_UNTOUCHED: the story globe's draw digest (one globe, Been FR DE IT ES PT, Want GR, 'mid' at 4x on a 4320x7680 card) is %s (%s)"
+   % (ush.get("share"), {k: v for k, v in ush.items() if k != "share"} or us3.get("error")))
+ok(uw.get("wander") == "e296d6e1" and us.get("stay") == "b2803252" and VG_UNTOUCHED["wander"] == "e296d6e1" and VG_UNTOUCHED["stay"] == "b2803252",
+   "VG_UNTOUCHED: B1-3 leaves the Wander List's (e296d6e1) and Where to stay's (b2803252) digests as they were (%s, %s)"
+   % (uw.get("wander"), us.get("stay")))
 
 
 # ---- B1-2 Task 9a: the code that runs only once d3 has loaded is public/vg.js (Appendix B 17 and 23) ----
