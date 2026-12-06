@@ -43,6 +43,8 @@ and continentZoomBox hash as they did at 3044ba0 (test_globe_math's fn_src).
 What it holds the code to (Task 8 Step 1, for later rounds): VG_UNTOUCHED
 ["wander"], the Wander List's draw digest (vgRecDigest of its three canvases
 after wlgPaint(false) at 684x480@2, k 1 and k 4).
+VG_UNTOUCHED["stay"] (B1-2 Task 14): Where to stay's base-map digest
+(vgRecDigest of _sg.base alone, Egypt's block at 480x300@2 on 'g:EG').
 
 What it holds the code to (B1-2 Task 9a, Appendix B 17 and 23): the vg code
 that runs only once d3 has loaded is public/vg.js, a plain script the page
@@ -564,6 +566,34 @@ uw = jsc_json(DRV_UNTOUCHED, SUBS).get("untouched_wander") or {}
 ok(uw.get("wander") == VG_UNTOUCHED["wander"] and uw.get("lvl") == ["lo", "mid"] and uw.get("n") == [3, 2],
    "VG_UNTOUCHED: the Wander List's draw digest at 684x480@2 (Been FR DE JP GB-SCT, Want PE, (10, 45), k 1 'lo' and k 4 "
    "'mid') is %s (k1 %s, k4 %s; per canvas %s)" % (uw.get("wander"), uw.get("k1"), uw.get("k4"), uw.get("each")))
+
+# ---- B1-2 Task 14 Step 1: Where to stay's base-map digest, for B1-3 (which must leave it as it is) ----
+# vgRecDigest of _sg.base alone (the base map: the decoration's back, the guide layer 'g:EG' with its highlight, lakes
+# and rivers, the decoration's front; not the overlay, whose corner locator turns vector in B1-3) after Egypt's stays
+# block mounts at 480x300@2 with its first place chosen, its guide file and 'lo' in. Recorded at B1-2 Task 14.
+VG_UNTOUCHED["stay"] = "0ebf336e"
+DRV_UNTOUCHED_STAY = r"""
+document.readyState = "complete"; worldGeo = JSON.parse(read(WORLD)); vgServeFiles({"/geo/": GEO}); vgRecOn();
+drainMicrotasks(); vgFetched.length = 0; window.devicePixelRatio = 2;
+const SC = JSON.parse(read(STAY));
+ResizeObserver = function () { this.observe = () => {}; this.disconnect = () => {}; };
+const b = document.createElement("div"); b.kids = []; b.className = "stayglobe"; b.isConnected = true;
+Object.defineProperty(b, "clientWidth", { configurable: true, get: () => 480 });
+Object.defineProperty(b, "clientHeight", { configurable: true, get: () => 300 });
+b.appendChild = (c) => { b.kids = b.kids.filter((k) => k !== c); b.kids.push(c); c.parentNode = b; return c; };
+b.querySelector = (q) => (q === "canvas" ? b.kids.find((c) => c.tagName === "CANVAS") || null : null);
+b.querySelectorAll = (q) => (q === "canvas" ? b.kids.filter((c) => c.tagName === "CANVAS") : []);
+const host = { box: b, querySelector: (q) => (q === ".stayglobe" ? b : null) };
+vgLayer("lo"); drainMicrotasks();
+T("untouched_stay", () => { stayGlobeMount(host, "EG", SC.EG, 0); drainMicrotasks(); vgFrames(2); vgRunTimers(200); drainMicrotasks(); vgFrames(2);
+  return { stay: vgRecDigest([_sg.base]), layer: _sg.layer && _sg.layer.name, size: [_sg.base.width, _sg.base.height], iso: _sg.iso, idx: _sg.idx,
+           drawn: b.dataset ? b.dataset.drawn : null, n: _sg.base.ops.length, ov: !!_sg.ov && _sg.ov !== _sg.base }; });
+"""
+us = jsc_json(DRV_UNTOUCHED_STAY, dict(SUBS, STAY=P("public/stay-coords.json"))).get("untouched_stay") or {}
+ok(us.get("stay") == VG_UNTOUCHED["stay"] and us.get("layer") == "g:EG" and us.get("size") == [960, 600] and us.get("iso") == "EG"
+   and us.get("idx") == 0 and us.get("n", 0) > 0 and us.get("ov") is True,
+   "VG_UNTOUCHED: Where to stay's base-map digest, Egypt at 480x300@2 ('g:EG', its first place chosen; _sg.base alone) is %s "
+   "(%s)" % (us.get("stay"), us))
 
 
 # ---- B1-2 Task 9a: the code that runs only once d3 has loaded is public/vg.js (Appendix B 17 and 23) ----
