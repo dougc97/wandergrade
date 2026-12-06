@@ -8008,7 +8008,7 @@ const GEO_LIB_V = "007e54e9";
 const GEO_DATA_V = "dff9a3c6";
 // /vg.js (public/vg.js, B1-2 Task 9a): the first 8 hex of vg.min.js's sha256,
 // written by scripts/build_min_js.py (never by hand), so its ?v= is immutable.
-const VG_CODE_V = "138be6fd";
+const VG_CODE_V = "5d2937fa";
 let _gMask = null;
 // The country under each pixel centre of a 1024x512 lon/lat grid: feature
 // index + 1 (0 = sea), isoAt[id] its iso (the UK's feature covers Northern
@@ -8110,6 +8110,11 @@ function globeViewFor(iso, size) {
 //         new download; its interior borders are found here (vgLoMesh).
 //   'mid' /geo/world-50m.json (scripts/build_geo.py, Natural Earth 50m):
 //         the UK as its four nations, lakes.
+//   'g:XX' /geo/g/XX.json, one per stay guide (B1-2, Task 9: the country at
+//         10m with Natural Earth's US point-of-view borders, its lakes and
+//         rivers, and wg = {key, hl, spots, core}): VG_GUIDES_KEPT (3) of
+//         them kept, the least recently asked let go first (a surface showing
+//         one holds its own reference: Where to stay's _sg.layer).
 // VgLayer = {name, units: Map<code, VgUnit>, land (GeometryCollection),
 // mesh (MultiLineString, interior borders only: no coastline stroke),
 // lakes, rivers (FeatureCollection | null), wg (a guide file's extras | null)}.
@@ -8156,20 +8161,29 @@ function vgReady() {
   }
   return _vgReq;
 }
-const _vgLayerP = new Map(), _vgLayerOk = new Map();
+// The layers asked for (_vgLayerP: the promise, _vgLayerOk: the layer once
+// in); guide layers VG_GUIDES_KEPT at most, the least recently asked let go.
+const _vgLayerP = new Map(), _vgLayerOk = new Map(), VG_GUIDES_KEPT = 3;
 function vgLayer(name) {
+  const guide = name.indexOf("g:") === 0;
   let p = _vgLayerP.get(name);
-  if (p) return p;
+  if (p) {
+    if (guide) { _vgLayerP.delete(name); _vgLayerP.set(name, p); }   // asked again: the most recent
+    return p;
+  }
+  const file = (url) => fetch(url).then((r) => { if (!r.ok) throw new Error(url + " " + r.status); return r.json(); });
   p = vgReady().then(() => {
     if (name === "lo") return ensureWorld().then(vgBuildLo);
-    if (name === "mid") {
-      return fetch("/geo/world-50m.json?v=" + GEO_DATA_V)
-        .then((r) => { if (!r.ok) throw new Error("world-50m.json " + r.status); return r.json(); })
-        .then((t) => vgBuildTopo(t, "mid"));
-    }
+    if (name === "mid") return file("/geo/world-50m.json?v=" + GEO_DATA_V).then((t) => vgBuildTopo(t, "mid"));
+    if (guide && /^g:[A-Z]{2}(-[A-Z]{3})?$/.test(name)) return file("/geo/g/" + name.slice(2) + ".json?v=" + GEO_DATA_V).then((t) => vgBuildTopo(t, name));
     throw new Error("no map layer " + name);
-  }).then((l) => { _vgLayerOk.set(name, l); return l; }, (e) => { _vgLayerP.delete(name); throw e; });
+  }).then((l) => { if (_vgLayerP.get(name) === p) _vgLayerOk.set(name, l); return l; },
+    (e) => { if (_vgLayerP.get(name) === p) _vgLayerP.delete(name); throw e; });
   _vgLayerP.set(name, p);
+  if (guide) {
+    const g = [..._vgLayerP.keys()].filter((k) => k.indexOf("g:") === 0);
+    while (g.length > VG_GUIDES_KEPT) { const k = g.shift(); _vgLayerP.delete(k); _vgLayerOk.delete(k); }
+  }
   return p;
 }
 function vgLayerNow(name) { return _vgLayerOk.get(name) || null; }

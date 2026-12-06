@@ -1,136 +1,111 @@
 #!/usr/bin/env python3
-"""The guide's "Where to stay" globe (round 17): the view it draws the
-country and its stay spots in, without the network or a server process.
+"""The guide's "Where to stay" map (B1-2, spec section 8.3): the country zoomed
+in, in vector, from its own guide file (public/geo/g/<KEY>.json, Task 9),
+under jsc on the vendored d3g (scripts/vgtest.py, scripts/vg_harness.js). No
+network, no server.
 
     /usr/bin/python3 scripts/test_stay_globe.py
 
-app.js stayGlobeView(spots, w, h) runs under jsc (scripts/appjs_harness.js +
-the whole of public/app.js) on public/stay-coords.json, at the box's sizes
-(360x240 on a phone, 480x300 from 561px, 415 and 565 wide in the right
-column from 900px):
-
-  * every stay spot of every country is on the near side and at least 8px
-    inside the box, at every size;
-  * a country with one spot (Ethiopia, Chad) is drawn at the closest zoom
-    (R 260: world.geojson's 1024x512 mask stays clean, about 3 device px a
-    mask pixel at 2x), centred on that spot within 0.13 degrees;
-  * the centre is the spots' own minimax centre, not tgFit's 3-degree grid
-    capped at 60 degrees: Iceland's (63.6-64.9 N) sits among them;
-  * a country spread over a continent or an ocean (Russia, the US, Chile
-    with Easter Island, Fiji across the antimeridian, Canada, Brazil,
-    Ecuador with the Galapagos) gets a finite view, R from 0.43 of the box's
-    short side to 260;
-  * the view needs no world.geojson (a guide lands before it): the same with
-    worldGeo null.
-  * the pins as drawn (stayGlobePins): spots a few km apart (Lisbon and Pena
-    Palace, the Netherlands' five, Singapore's four) are fanned out, so on
-    every country at every size the pins are at least SG_PIN_GAP apart (each
-    shows, each chip tap moves the chosen one), 8px inside the box, in the
-    same places whichever is chosen, each within 40px of its spot.
-The drawing itself (the base cached per country and size, a chip tap moving
-only the pin) is checked in a browser: scripts/dev/stay_globe_check.mjs.
+What it holds the code to (Task 10, the guide layers and the fit):
+  * fit_all: vg.js stayFitView(core, spots, w, h) agrees with
+    scripts/build_geo.py fit_view for every guide (its file's wg.core and its
+    stay-coords.json spots) at the 5 box shapes: the centre within 1e-4
+    degree, r within 1e-6 of itself, cx and cy within 0.01 px (the same
+    rule and search order, line for line); every spot on the near side and
+    18 px inside the box; r between the whole-Earth floor (0.43 of the short
+    side) and the 40 km ceiling; Egypt at 480x300 about 27.8 CSS px a degree
+    (within 10%);
+  * lru: vgLayer("g:" + KEY) keeps 3 guide layers, the least recently asked
+    dropped first (AW, BB, GG, SG asked: AW gone, BB and SG kept);
+  * fallback_core: stayCoreLo on 'lo' (a guide file that failed) keeps the
+    country's polygons within 800 km of a spot (Portugal without the Azores
+    or Madeira); a home nation's is its spots.
 """
-import json, math, os, subprocess, sys, tempfile
+import json
+import math
+import os
+import re
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ok = lambda c, m: print(("  PASS  " if c else "  FAIL  ") + m) or c
-results = []
-JSC = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc"
 P = lambda *a: os.path.join(ROOT, *a)
-APP = open(P("public", "app.js"), encoding="utf-8").read()
-HARNESS = open(P("scripts", "appjs_harness.js"), encoding="utf-8").read()
+read = lambda rel: open(P(rel), encoding="utf-8").read()
 
-DRIVER = r"""
-worldGeo = JSON.parse(read(WORLD_PATH));
-const out = {};
-const T = (name, f) => { try { out[name] = f(); } catch (e) { out[name] = { error: String(e) + " @ " + String(e && e.stack || "").split("\n")[0] }; } };
-const cc = JSON.parse(read(STAY_PATH)), sizes = [[360, 240], [480, 300], [415, 300], [565, 300]];
-T("all_in_box", () => { const bad = []; for (const iso in cc) { const sp = cc[iso].filter((x) => x.ll && x.n);
-  for (const [w, h] of sizes) { const v = stayGlobeView(sp, w, h);
-    for (const s of sp) { const q = globeProject(s.ll[1], s.ll[0], v); if (!q[2] || q[0] < 8 || q[0] > w - 8 || q[1] < 8 || q[1] > h - 8) bad.push([iso, w, s.n]); } } }
-  return bad.slice(0, 5); });
-T("one_spot_zoom", () => ["ET", "TD"].map((i) => stayGlobeView(cc[i], 480, 300).r));
-T("one_spot_centre", () => ["ET", "TD"].map((i) => { const v = stayGlobeView(cc[i], 480, 300), s = cc[i][0].ll;
-  return Math.max(Math.abs(v.lon - s[1]), Math.abs(v.lat - s[0])); }));
-T("north_centre", () => stayGlobeView(cc.IS, 480, 300).lat);     // Iceland's spots are 63.6-64.9 N, past tgFit's +-60 grid
-T("wide", () => ["RU", "US", "CL", "FJ", "CA", "BR", "EC"].map((i) => { const v = stayGlobeView(cc[i], 360, 240);
-  return [i, isFinite(v.lon) && isFinite(v.lat), v.r]; }));
-T("no_world_needed", () => { const a = stayGlobeView(cc.JP, 480, 300); const g = worldGeo; worldGeo = null;
-  const b = stayGlobeView(cc.JP, 480, 300); worldGeo = g; return JSON.stringify(a) === JSON.stringify(b); });
-T("shape", () => { const v = stayGlobeView(cc.PT, 565, 300); return Object.keys(v).sort().join(",") + "|" + v.cx + "|" + v.cy; });
-// The pins as drawn (stayGlobePins): every pair at least SG_PIN_GAP apart, so every pin shows and every chip
-// tap moves the chosen one; 8px inside the box; the same places whichever is chosen; a fanned pin near its spot.
-T("pins", () => { const o = { ctry: 0, pairs: 0, close: [], taps: 0, small: 0, edge: [], idxDiff: [], far: 0, fanned: 0, raw: 0, min: 1e9 };
-  for (const iso in cc) { const sp = cc[iso].filter((x) => x.ll && x.n); if (sp.length < 2) continue; o.ctry++;
-    for (const [w, h] of sizes) { const v = stayGlobeView(sp, w, h), P = stayGlobePins(sp, v, 0, w, h);
-      for (let i = 0; i < P.length; i++) {
-        const p = P[i];
-        if (p.x < 8 || p.y < 8 || p.x > w - 8 || p.y > h - 8) o.edge.push([iso, w, p.n]);
-        if (p.x !== p.ax || p.y !== p.ay) { o.fanned++; if (Math.hypot(p.x - p.ax, p.y - p.ay) > 40) o.far++; }
-        for (let j = 0; j < P.length; j++) { if (i === j) continue; const d = Math.hypot(P[i].x - P[j].x, P[i].y - P[j].y);
-          o.taps++; if (d < 8) o.small++; if (Math.hypot(P[i].ax - P[j].ax, P[i].ay - P[j].ay) < 8) o.raw++;
-          if (j > i) { o.pairs++; o.min = Math.min(o.min, d); if (d < SG_PIN_GAP - 1e-9) o.close.push([iso, w, P[i].n, P[j].n, +d.toFixed(2)]); } } }
-      for (let k = 1; k < sp.length; k++) { const Q = stayGlobePins(sp, v, k, w, h);
-        if (Q.some((q, i) => q.x !== P[i].x || q.y !== P[i].y || q.on !== (i === k))) o.idxDiff.push([iso, w, k]); } } }
-  o.close = o.close.slice(0, 5); o.edge = o.edge.slice(0, 5); o.idxDiff = o.idxDiff.slice(0, 5); o.min = +o.min.toFixed(2); o.gap = SG_PIN_GAP;
-  return o; });
-T("pins_nl", () => { const sp = cc.NL.filter((x) => x.ll && x.n), v = stayGlobeView(sp, 360, 240);
-  return stayGlobePins(sp, v, 0, 360, 240).map((p) => [p.n, +p.x.toFixed(1), +p.y.toFixed(1), +p.ax.toFixed(1), +p.ay.toFixed(1)]); });
-T("pins_et", () => { const sp = cc.ET, v = stayGlobeView(sp, 480, 300), P = stayGlobePins(sp, v, 0, 480, 300);
-  return P.length === 1 && P[0].x === P[0].ax && P[0].on === true; });
-print(JSON.stringify(out));
+sys.path.insert(0, P("scripts"))
+from vgtest import jsc_json, ok, finish  # noqa: E402
+import build_geo as bg  # noqa: E402
+
+SC = json.loads(read("public/stay-coords.json"))
+KEYS = sorted(SC)
+WG = {k: json.loads(read("public/geo/g/%s.json" % k))["wg"] for k in KEYS}
+SHAPES = [list(s) for s in bg.BOX_SHAPES]
+SUBS = {"WORLD": P("public/world.geojson"), "GEO": P("public/geo") + "/", "STAY": P("public/stay-coords.json"),
+        "CORES": {k: WG[k]["core"] for k in KEYS}, "KEYS": KEYS, "SHAPES": SHAPES}
+
+# The page loaded, the world in, /geo/ served from the repo, recording canvases on.
+PRELUDE = r"""
+document.readyState = "complete"; worldGeo = JSON.parse(read(WORLD)); vgServeFiles({"/geo/": GEO}); vgRecOn();
+drainMicrotasks(); vgFetched.length = 0;
+const SC = JSON.parse(read(STAY)), WG = {};
+for (const k of KEYS) WG[k] = { core: CORES[k] };
 """
 
-with tempfile.TemporaryDirectory() as d:
-    sp = os.path.join(d, "run.js")
-    open(sp, "w", encoding="utf-8").write(HARNESS + "\n" + APP + "\n" + DRIVER
-                                          .replace("WORLD_PATH", json.dumps(P("public", "world.geojson")))
-                                          .replace("STAY_PATH", json.dumps(P("public", "stay-coords.json"))))
-    r = subprocess.run([JSC, sp], capture_output=True, text=True, timeout=120)
-try:
-    js = json.loads(r.stdout.strip().splitlines()[-1])
-except Exception:
-    js = {"error": (r.stderr or r.stdout)[-800:]}
-results.append(ok("error" not in js, "app.js ran under jsc %s" % js.get("error", "")))
-if "error" in js:
-    print("\n%d/%d passed" % (sum(1 for x in results if x), len(results)))
-    sys.exit(1)
-errs = {k: v["error"] for k, v in js.items() if isinstance(v, dict) and "error" in v}
-results.append(ok(not errs, "every case ran %s" % (json.dumps(errs)[:900] if errs else "")))
+DRV10 = PRELUDE + r"""
+T("fit_all", () => KEYS.flatMap((k) => SHAPES.map(([w, h]) => { const v = stayFitView(WG[k].core, SC[k], w, h); return [k, w, h, v.lon, v.lat, v.r, v.cx, v.cy, v.w, v.h]; })));
+T("lru", () => { ["g:AW", "g:BB", "g:GG", "g:SG"].forEach((n) => vgLayer(n)); drainMicrotasks(); return ["g:AW", "g:BB", "g:SG"].map((n) => !!vgLayerNow(n)); });
+T("lru_url", () => vgFetched.filter((u) => u.indexOf("/geo/g/") === 0));
+T("fallback_core", () => { vgLayer("lo"); drainMicrotasks(); return [stayCoreLo("PT", SC.PT).every((p) => p[0] > -10), stayCoreLo("GB-ENG", SC["GB-ENG"]).length === SC["GB-ENG"].length]; });
+T("fallback_core_facts", () => { const pt = stayCoreLo("PT", SC.PT), ru = stayCoreLo("RU", SC.RU), gb = stayCoreLo("GB", SC.GB);
+  return { pt: pt.length, ru: ru.length, gb: gb.length, shape: pt.every((p) => Array.isArray(p) && p.length === 2 && isFinite(p[0]) && isFinite(p[1])) }; });
+"""
 
-results.append(ok(js.get("all_in_box") == [], "every country's spots on the near side, 8px inside the box at 360x240,"
-                  " 480x300, 415x300 and 565x300 (outside: %s)" % js.get("all_in_box")))
-results.append(ok(js.get("one_spot_zoom") == [260, 260], "one spot (Ethiopia, Chad): the closest zoom, R 260 (%s)"
-                  % js.get("one_spot_zoom")))
-oc = js.get("one_spot_centre")
-results.append(ok(isinstance(oc, list) and len(oc) == 2 and all(isinstance(x, (int, float)) and x <= 0.13 for x in oc),
-                  "one spot: centred on it within 0.13 degrees (%s)" % oc))
-nc = js.get("north_centre")
-results.append(ok(isinstance(nc, (int, float)) and 63.6 <= nc <= 64.9,
-                  "Iceland: the centre among its spots (63.6-64.9 N), past tgFit's 60-degree grid (%s)" % nc))
-wide = js.get("wide") or []
-results.append(ok(len(wide) == 7 and all(row[1] is True and 0.43 * 240 - 1e-9 <= row[2] <= 260 for row in wide),
-                  "spread countries (Russia, the US, Chile, Fiji, Canada, Brazil, Ecuador): a finite view, R between"
-                  " 0.43 of the short side and 260 (%s)" % wide))
-results.append(ok(js.get("no_world_needed") is True, "the view needs no world.geojson (the same with worldGeo null)"))
-results.append(ok(js.get("shape") == "cx,cy,h,lat,lon,r,w|282.5|150", "the view: {lon, lat, r, cx, cy, w, h}, centred in"
-                  " the box (%s)" % js.get("shape")))
+r = jsc_json(DRV10, SUBS, timeout=300)
+ok("error" not in r, "the Task 10 cases ran under jsc %s" % (r.get("error", "")[:600]))
+errs = {k: v["error"] for k, v in r.items() if isinstance(v, dict) and "error" in v}
+ok(not errs, "every case ran %s" % (json.dumps(errs)[:900] if errs else ""))
 
-pn = js.get("pins") or {}
-results.append(ok(pn.get("ctry", 0) > 180 and not pn.get("close") and pn.get("min", 0) >= pn.get("gap", 99) - 1e-9 and pn.get("small") == 0
-                  and not pn.get("edge"),
-                  "every multi-spot country (%s) at every box size: the drawn pins at least %s px apart (closest %s; the"
-                  " spots themselves: %s of %s chip taps under 8px), so every pin shows and every chip tap moves the chosen"
-                  " one (under 8px now: %s), all 8px inside the box (%s)"
-                  % (pn.get("ctry"), pn.get("gap"), pn.get("min"), pn.get("raw"), pn.get("taps"), pn.get("small"), pn.get("close") or pn.get("edge"))))
-results.append(ok(not pn.get("idxDiff") and pn.get("fanned", 0) > 0 and pn.get("far") == 0,
-                  "the pins' places are the same whichever chip is chosen (only the green moves); a fanned pin (%s) is"
-                  " within 40px of its spot (%s over)" % (pn.get("fanned"), pn.get("far"))))
-nl = js.get("pins_nl") or []
-results.append(ok(len(nl) == 5 and all(math.hypot(a[3] - b[3], a[4] - b[4]) <= 5 for a in nl for b in nl)
-                  and all(math.hypot(a[1] - b[1], a[2] - b[2]) >= 13 for a in nl for b in nl if a is not b),
-                  "the Netherlands at 360x240: five spots within a few px, five pins fanned out (%s)" % nl))
-results.append(ok(js.get("pins_et") is True, "one spot (Ethiopia): its pin on it, chosen"))
+# fit_all: parity with build_geo.fit_view, spots 18 px inside, floor <= r <= ceiling
+rows = r.get("fit_all") if isinstance(r.get("fit_all"), list) else []
+bad_parity, bad_in, bad_rng, bad_shape = [], [], [], []
+eg = None
+for row in rows:
+    k, w, h, lon, lat, rr, cx, cy, vw, vh = row
+    py = bg.fit_view(WG[k]["core"], SC[k], w, h)
+    dlon = abs(((lon - py["lon"]) + 180) % 360 - 180)
+    if not (dlon <= 1e-4 and abs(lat - py["lat"]) <= 1e-4 and abs(rr - py["r"]) <= 1e-6 * py["r"]
+            and abs(cx - py["cx"]) <= 0.01 and abs(cy - py["cy"]) <= 0.01):
+        bad_parity.append([k, w, h, [lon, lat, rr, cx, cy], [py["lon"], py["lat"], py["r"], py["cx"], py["cy"]]])
+    if vw != w or vh != h:
+        bad_shape.append([k, w, h, vw, vh])
+    for s in SC[k]:
+        x, y, z = bg.ortho(lon, lat, s["ll"][1], s["ll"][0])
+        X, Y = cx + rr * x, cy + rr * y
+        if z <= 0 or X < 18 - 1e-6 or X > w - 18 + 1e-6 or Y < 18 - 1e-6 or Y > h - 18 + 1e-6:
+            bad_in.append([k, w, h, s["n"], round(X, 2), round(Y, 2)])
+    short = min(w, h)
+    if not (bg.FIT["floor"] * short - 1e-9 <= rr <= short * bg.FIT["R_E"] / bg.FIT["km"] + 1e-9):
+        bad_rng.append([k, w, h, rr])
+    if k == "EG" and (w, h) == (480, 300):
+        eg = rr * math.pi / 180
+ok(len(rows) == len(KEYS) * 5 == 188 * 5 and not bad_parity,
+   "fit_all: stayFitView == build_geo.fit_view for %d guides x 5 box shapes (centre 1e-4 deg, r 1e-6, cx/cy 0.01 px; off: %d %s)"
+   % (len(rows) // 5, len(bad_parity), bad_parity[:3]))
+ok(rows and not bad_shape, "fit_all: the view carries its box, {lon, lat, r, cx, cy, w, h} (%s)" % bad_shape[:3])
+ok(rows and not bad_in, "fit_all: every spot on the near side and 18 px inside the box (%d out: %s)" % (len(bad_in), bad_in[:3]))
+ok(rows and not bad_rng, "fit_all: the whole-Earth floor <= r <= the 40 km ceiling (%s)" % bad_rng[:3])
+ok(eg is not None and abs(eg - 27.8) <= 0.1 * 27.8, "fit_all: Egypt at 480x300 is %s CSS px a degree (27.8 +- 10%%)" % (eg and round(eg, 2)))
 
-print("\n%d/%d passed" % (sum(1 for x in results if x), len(results)))
-sys.exit(0 if all(results) else 1)
+gv = re.search(r'const GEO_DATA_V = "([0-9a-f]{8})";', read("public/app.js")).group(1)
+ok(r.get("lru") == [False, True, True],
+   "lru: 3 guide layers kept, the least recently asked dropped first (AW, BB, GG, SG asked: AW %s, BB %s, SG %s)"
+   % tuple((r.get("lru") or [None] * 3)[:3]))
+ok(r.get("lru_url") == ["/geo/g/%s.json?v=%s" % (k, gv) for k in ("AW", "BB", "GG", "SG")],
+   "lru: vgLayer(\"g:\" + KEY) asks once for /geo/g/KEY.json?v=GEO_DATA_V (%s)" % r.get("lru_url"))
+ok(r.get("fallback_core") == [True, True],
+   "fallback_core: stayCoreLo on 'lo': Portugal without the Azores or Madeira (all east of 10W), England's its spots (%s)"
+   % r.get("fallback_core"))
+fc = r.get("fallback_core_facts") or {}
+ok(fc.get("shape") is True and 3 <= fc.get("pt", 0) <= 120 and 3 <= fc.get("ru", 0) <= 120 and 3 <= fc.get("gb", 0) <= 120,
+   "fallback_core: [lon, lat] points, thinned to at most 120 (one a 3-degree bearing sector) (%s)" % fc)
+
+finish()

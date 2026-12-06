@@ -183,7 +183,7 @@ function vgLoMesh(geo) {
   }
   return out;
 }
-// A TopoJSON layer ('mid'; the guide files later): units from the object
+// A TopoJSON layer ('mid', a guide's 'g:XX'): units from the object
 // "units" (id = code), the borders d3 finds between two different units,
 // lakes and rivers when the file has them.
 function vgBuildTopo(topo, name) {
@@ -596,6 +596,102 @@ function wlgPaintMarks() {
   vgPaintTiny(x, v, layer, { tiny: "zoom", colors });
   x.restore();
   return true;
+}
+
+// ---- Where to stay (B1-2): the view that fits the country --------------------
+// The rule (spec 8.3; scripts/build_geo.py fit_view is the same code, line for
+// line, and test_stay_globe holds the two to 1e-4 degree for every guide at
+// the 5 box shapes): P = the core ([lon, lat]: the guide file's wg.core, or
+// stayCoreLo's on 'lo') and the spots (stay-coords.json's {ll: [lat, lon],
+// n}) as unit vectors. The centre starts at their normalised mean (P[0] if
+// that is under 1e-9 long) and takes 3-degree steps, halved down to 0.05, to
+// the neighbour (longitude -1/0/+1 step outer, latitude inner, the centre
+// itself skipped; the first strictly best kept; latitude held within 80,
+// longitude wrapped) whose farthest point of P is nearest, compared as
+// cosines, while one beats the centre. Then P projects about it at r = 1 (x
+// right, y down; spans under 1e-9 count as 1e-9) and r is the largest that
+// keeps it 18 px inside the box, no smaller than the whole Earth (0.43 of the
+// short side) and no larger than 40 km on the short side; at the floor the
+// globe is centred, else the projected P is. -> {lon, lat, r, cx, cy, w, h}.
+// Degrees from radians multiply by 180 / pi, as the build's do (a divide
+// rounds differently).
+const STAY_FIT = { pad: 18, floor: 0.43, km: 40, coreKm: 800 }, STAY_RE = 6371, STAY_R2D = 180 / Math.PI;
+function stayFitView(core, spots, w, h) {
+  const pts = core.map((p) => [p[0], p[1]]).concat(spots.map((s) => [s.ll[1], s.ll[0]])), P = pts.map(vgVec);
+  const near = (c) => {   // the cosine of the angle from c to P's farthest point (smaller: farther)
+    let m = 2;
+    for (const p of P) { const d = c[0] * p[0] + c[1] * p[1] + c[2] * p[2]; if (d < m) m = d; }
+    return m;
+  };
+  const wrap = (lon) => { let x = (lon + 180) % 360; if (x < 0) x += 360; return x - 180; };
+  let sx = 0, sy = 0, sz = 0;
+  for (const v of P) { sx += v[0]; sy += v[1]; sz += v[2]; }
+  const n = Math.sqrt(sx * sx + sy * sy + sz * sz);
+  let lon, lat;
+  if (n < 1e-9) { lon = pts[0][0]; lat = pts[0][1]; }
+  else { lon = Math.atan2(sy, sx) * STAY_R2D; lat = Math.asin(Math.max(-1, Math.min(1, sz / n))) * STAY_R2D; }
+  let best = near(vgVec([lon, lat])), step = 3;
+  while (step >= 0.05) {
+    let cv = null, cl = 0, ct = 0;
+    for (const di of [-1, 0, 1]) {
+      for (const dj of [-1, 0, 1]) {
+        if (!di && !dj) continue;
+        const nl = wrap(lon + di * step), nt = Math.max(-80, Math.min(80, lat + dj * step)), v = near(vgVec([nl, nt]));
+        if (cv === null || v > cv) { cv = v; cl = nl; ct = nt; }
+      }
+    }
+    if (cv > best) { best = cv; lon = cl; lat = ct; } else step /= 2;
+  }
+  const p0 = lat * G_RAD, l0 = lon * G_RAD, cp0 = Math.cos(p0), sp0 = Math.sin(p0);
+  let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
+  for (const q of pts) {
+    const p = q[1] * G_RAD, l = q[0] * G_RAD, cp = Math.cos(p), sp = Math.sin(p), cdl = Math.cos(l - l0);
+    const x = cp * Math.sin(l - l0), y = -(cp0 * sp - sp0 * cp * cdl);
+    if (x < xmin) xmin = x; if (x > xmax) xmax = x; if (y < ymin) ymin = y; if (y > ymax) ymax = y;
+  }
+  const spx = Math.max(xmax - xmin, 1e-9), spy = Math.max(ymax - ymin, 1e-9), pad = STAY_FIT.pad, short = Math.min(w, h);
+  const floor = STAY_FIT.floor * short, ceil = short * STAY_RE / STAY_FIT.km;
+  const r = Math.min(Math.max(Math.min((w - 2 * pad) / spx, (h - 2 * pad) / spy), floor), ceil);
+  const at = r === floor;
+  return { lon, lat, r, cx: at ? w / 2 : w / 2 - r * (xmax + xmin) / 2, cy: at ? h / 2 : h / 2 - r * (ymax + ymin) / 2, w, h };
+}
+// The fit core when the guide file failed (spec 8.3: 'lo' at the fitted
+// view): build_geo.py core_of's rule on 'lo' (world.geojson). The country's
+// polygons that hold a spot or have a vertex within 800 km of one (Portugal
+// without the Azores or Madeira, the US without Alaska or Hawaii), thinned to
+// the vertex farthest from the spots' mean in each 3-degree bearing sector (at
+// most 120), rounded to 0.001 degree; a home nation (no unit of its own on
+// 'lo'), a country 'lo' lacks, or one with nothing near: its spots.
+function stayCoreLo(iso, spots) {
+  const own = () => spots.map((s) => [s.ll[1], s.ll[0]]), lo = vgLayerNow("lo"), u = !GUIDE_PARENT[iso] && lo && lo.units.get(iso);
+  if (!u || !spots.length) return own();
+  const S = spots.map((s) => vgVec([s.ll[1], s.ll[0]])), cosKm = Math.cos(STAY_FIT.coreKm / STAY_RE);
+  const inRing = (x, y, ring) => {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const a = ring[i], b = ring[j];
+      if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) inside = !inside;
+    }
+    return inside;
+  };
+  const holds = (poly, s) => inRing(s.ll[1], s.ll[0], poly[0]) && !poly.slice(1).some((hole) => inRing(s.ll[1], s.ll[0], hole));
+  const keep = vgPolys(u.geo.geometry).filter((poly) => spots.some((s) => holds(poly, s))
+    || poly[0].some((p) => { const v = vgVec(p); return S.some((q) => v[0] * q[0] + v[1] * q[1] + v[2] * q[2] >= cosKm); }));
+  if (!keep.length) return own();
+  let mx = 0, my = 0, mz = 0;
+  for (const v of S) { mx += v[0]; my += v[1]; mz += v[2]; }
+  const n = Math.hypot(mx, my, mz) || 1, m = [mx / n, my / n, mz / n];
+  const mlat = Math.asin(Math.max(-1, Math.min(1, m[2]))), mlon = Math.atan2(m[1], m[0]), best = new Map();
+  for (const poly of keep) {
+    for (const q of poly[0]) {
+      const v = vgVec(q), d = m[0] * v[0] + m[1] * v[1] + m[2] * v[2], p = q[1] * G_RAD, dl = q[0] * G_RAD - mlon;
+      const brg = Math.atan2(Math.sin(dl) * Math.cos(p), Math.cos(mlat) * Math.sin(p) - Math.sin(mlat) * Math.cos(p) * Math.cos(dl)) * STAY_R2D;
+      const sec = Math.floor((((brg % 360) + 360) % 360) / 3) % 120, b = best.get(sec);
+      if (!b || d < b[0]) best.set(sec, [d, q[0], q[1]]);
+    }
+  }
+  const r3 = (x) => Math.round(x * 1000) / 1000;
+  return [...best.keys()].sort((a, b) => a - b).map((k) => [r3(best.get(k)[1]), r3(best.get(k)[2])]);
 }
 
 // Everything above has run: vgReady may resolve.
