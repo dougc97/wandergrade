@@ -4413,6 +4413,13 @@ function stayGlobeMount(host, iso, spots, idx) {
   // (a box let go before the load event never starts its wait: stayNearDrop)
   vgAfterLoad().then(() => (live() ? stayNear(box) : Promise.reject(null))).then(() => {
     if (!live()) return;
+    // the light (vgShade, about 15 ms at 4x CPU) and the corner globe at its
+    // full size (globeBadge, about 14 ms cold), each built in a task of its
+    // own while the files load, not in the first draw (B1-2 review 2)
+    setTimeout(() => {
+      if (live() && box.clientWidth && box.clientHeight) vgShade(wlgShadePx(box.clientWidth, box.clientHeight, Math.min(window.devicePixelRatio || 1, VG_DPR_MAX)));
+    }, 0);
+    setTimeout(() => { if (live()) globeBadge(GUIDE_PARENT[iso] || iso, stayPhone() ? 64 : 76); }, 0);
     vgLayer("lo").then(() => { if (live() && _sg.layer) stayGlobePaint(false, true); }, () => {});
     // the guide file failing: 'lo', once d3 is in (d3 or vg.js failing is not asked for again here: B1-2 review 1)
     const ready = vgReady();
@@ -4433,6 +4440,8 @@ function stayHitAt(box, e) {
   const r = ov.getBoundingClientRect();
   return stayHit(_sg.pins, e.clientX - r.left, e.clientY - r.top);
 }
+// A phone's stays map (labels 12 px, the corner globe 64): up to 560 px wide.
+function stayPhone() { return !!(window.matchMedia && matchMedia("(max-width: 560px)").matches); }
 // One paint: the base (drawn again only for a new country, layer, size,
 // density or view), then the overlay; ovOnly: the overlay alone, over the
 // base as drawn. Nothing while the box has no width (a hidden tab, a block
@@ -4467,6 +4476,8 @@ function stayGlobePaint(now, ovOnly) {
     }
   }
   clearTimeout(_sg.rt); _sg.rt = 0;
+  // the size back within VG_SETTLE_MS: the base as drawn fits again (B1-2 review 2)
+  if (_sg.base && _sg.baseKey === key) _sg.base.classList.add("fit");
   const fresh = !_sg.base;
   const cv = (c) => {
     if (!c) { c = document.createElement("canvas"); c.setAttribute("aria-hidden", "true"); box.appendChild(c); }
@@ -4487,7 +4498,7 @@ function stayGlobePaint(now, ovOnly) {
   }
   const ov = _sg.ov = cv(_sg.ov);
   stayFontWait();
-  const phone = !!(window.matchMedia && matchMedia("(max-width: 560px)").matches);
+  const phone = stayPhone();
   const o = stayOverlay(ov, view, _sg.spots, _sg.idx, dpr, { px: phone ? 12 : 13, loc: phone ? 64 : 76, badge: (s) => globeBadge(GUIDE_PARENT[iso] || iso, s) });
   _sg.pins = o.pins; _sg.labels = o.labels; _sg.loc = o.loc;
   if (box.dataset.drawn !== "globe") box.dataset.drawn = "globe";
@@ -4507,8 +4518,10 @@ function stayGlobePaint(now, ovOnly) {
 // Krumlov's latin-ext) is then never swapped in, on a canvas either, so the
 // redraw drew the fallback again (B1-2 review 1). The same files (latin,
 // latin-ext, vietnamese; immutable, one download each), weight 800, display
-// swap, added once.
-const STAY_FONT = '800 13px "PJS Map"', _sgFontAsked = new Set();
+// swap, added once. A set of characters still on its way (_sgFontWait) marks
+// any overlay drawn meanwhile as late, so a country left and shown again
+// before its face lands still gets the one redraw (B1-2 review 2).
+const STAY_FONT = '800 13px "PJS Map"', _sgFontAsked = new Set(), _sgFontWait = new Set();
 const STAY_FACES = [
   ["LDIoaomQNQcsA88c7O9yZ4KMCoOg4Ko20yygg_vb", "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD"],
   ["LDIoaomQNQcsA88c7O9yZ4KMCoOg4Ko40yygg_vbd-E", "U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF"],
@@ -4525,17 +4538,21 @@ function stayFaces() {
 function stayFontWait() {
   stayFaces();
   const fs = document.fonts, iso = _sg.iso, txt = _sg.spots.map((s) => s.n).join("") + " ·+…0123456789";
-  if (!fs || typeof fs.load !== "function" || typeof fs.check !== "function" || _sgFontAsked.has(txt)) return;
+  if (!fs || typeof fs.load !== "function" || typeof fs.check !== "function") return;
+  if (_sgFontWait.has(txt)) { _sg.fontLate = true; return; }
+  if (_sgFontAsked.has(txt)) return;
   _sgFontAsked.add(txt);
   let ok = true;
   try { ok = fs.check(STAY_FONT, txt); } catch (e) {}
   if (ok) return;
   _sg.fontLate = true;
+  _sgFontWait.add(txt);
   fs.load(STAY_FONT, txt).then(() => {
+    _sgFontWait.delete(txt);
     if (_sg.iso !== iso || !_sg.fontLate) return;
     _sg.fontLate = false;
     stayGlobePaint(false, true);
-  }, () => {});
+  }, () => { _sgFontWait.delete(txt); });
 }
 
 // Passport used for visa info = the traveller's home ("From") country.
@@ -8055,10 +8072,10 @@ const GEO_LIB_V = "007e54e9";
 // The map files under /geo/ (scripts/build_geo.py, Natural Earth v5.1.2): the
 // first 8 hex of scripts/geo/manifest.json's hash, rewritten by build_geo.py
 // --manifest (never by hand), so every /geo/...?v= changes with any file.
-const GEO_DATA_V = "524c225b";
+const GEO_DATA_V = "ce2100ff";
 // /vg.js (public/vg.js, B1-2 Task 9a): the first 8 hex of vg.min.js's sha256,
 // written by scripts/build_min_js.py (never by hand), so its ?v= is immutable.
-const VG_CODE_V = "d0fef183";
+const VG_CODE_V = "7e6ffce8";
 let _gMask = null;
 // The country under each pixel centre of a 1024x512 lon/lat grid: feature
 // index + 1 (0 = sea), isoAt[id] its iso (the UK's feature covers Northern

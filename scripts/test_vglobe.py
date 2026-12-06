@@ -490,8 +490,9 @@ ok(r.get("pace_far_edge") == [[True, 8], [False, 1], [True, 8], [False, 1]],
    "B1-1b: vgFar's boundary pinned on both sides: a lock from D 7.2 holds at 14.3 and 3.7, clears at 14.5 and 3.5 (%s)" % r.get("pace_far_edge"))
 fp = r.get("fast_parity")
 ok(fp == [[True, True, True]] * 3, "the fast path: at k 1 the land fill is d3's clipping path ring for ring ('lo' twice, 'mid'), fast: true (%s)" % fp)
-ok(r.get("joins") == [["lineJoin=bevel", "lineJoin=bevel"], ["lineJoin=bevel", "lineJoin=round", "lineJoin=bevel"]],
-   "borders and graticule join bevelled (cheap raster at 1 px), the highlight's outline round (%s)" % r.get("joins"))
+ok(r.get("joins") == [["lineJoin=bevel", "lineJoin=bevel"], ["lineJoin=bevel", "lineJoin=bevel", "lineJoin=bevel"]],
+   "borders, graticule and the highlight's outline join bevelled (cheap raster; the outline's round joins cost 1-4 ms of"
+   " Where to stay's first draw at 4x CPU for no visible change, B1-2 review 2) (%s)" % r.get("joins"))
 pr = r.get("precision")
 ok(pr == [[1, 1], True, True], "opts.precision reaches the projection; at 1 CSS px 'lo' (k 1) and 'mid' (k 8) draw the same paths as at d3's default (%s)" % pr)
 
@@ -573,7 +574,8 @@ ok(uw.get("wander") == VG_UNTOUCHED["wander"] and uw.get("lvl") == ["lo", "mid"]
 # vgRecDigest of _sg.base alone (the base map: the decoration's back, the guide layer 'g:EG' with its highlight, lakes
 # and rivers, the decoration's front; not the overlay, whose corner locator turns vector in B1-3) after Egypt's stays
 # block mounts at 480x300@2 with its first place chosen, its guide file and 'lo' in. Recorded at B1-2 Task 14.
-VG_UNTOUCHED["stay"] = "7866909c"   # 0ebf336e before B1-2 review 1 rebuilt EG.json (the same code draws 0ebf336e from the old file)
+VG_UNTOUCHED["stay"] = "70d272dc"   # B1-2 review 2: the highlight's outline one path, joins bevelled (7866909c before;
+                                    # 0ebf336e before review 1 rebuilt EG.json)
 # Drawn from a frozen copy of Egypt's guide file and spots (scripts/fixtures/stay_untouched_2026-12-06: EG.json as
 # built 2026-12-06, spots.json its stay-coords), so a rebuilt guide file or a moved spot leaves the digest as it is
 # and only a change to the drawing code moves it (B1-2 review 1).

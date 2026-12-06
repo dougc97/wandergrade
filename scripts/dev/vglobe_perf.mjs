@@ -18,10 +18,13 @@
 //   VP_PAGE   lcp/requests: landing | data | wander-map | wander-globe (default) | guide
 //   VP_SEED   JSON localStorage set before every load (strings stored as they are); default: 40 Been including RU, US, BR
 //             and AU, plus 3 Want (and wg_wlview=globe, except on the landing, data, wander-map and guide pages)
-//   VP_N      lcp: cold loads per server (default 5)
+//   VP_N      lcp: cold loads per server; stay with VP_COLD: fresh pages (default 5)
 //   VP_GUIDE  stay: the guide's key (any: EG, JP, ID, RU, CL, GB-ENG, SG, ...; default EG). stay's VP_BOX is the stays box: up to
 //             400 wide a 390x844 phone (358x240), up to 480 a 768x1024 tablet (480x300), else a 1280x900 desktop (its right
 //             column x 300); the box's own size is reported
+//   VP_COLD   stay: 1 = the reader's real first draw on VP_N fresh pages (B1-2 review 2; on file, no gate), not the warm redraws;
+//             VP_COLDX: global functions to time inside it as well (comma list; medians, inclusive: x; x.flush: the two
+//             canvases' flush after the paint)
 // Cases (each prints one JSON line, then a PASS/FAIL line against its gate):
 //   wander    G1: 30 moving frames (wlgPaint(true), both axes turned 1.2° and 0.4° a frame, one frame per animation
 //             frame) at k, each timed with a 1 px getImageData that flushes the canvas's deferred drawing; the level
@@ -69,6 +72,7 @@ const K = Math.max(1, Math.min(8, +process.env.VP_K || 1));
 const FS = process.env.VP_FS === '1';
 const PAGE = process.env.VP_PAGE || 'wander-globe';
 const N = Math.max(1, +process.env.VP_N || 5);
+const COLD = process.env.VP_COLD === '1';
 const DY = +process.env.VP_DY || -4;
 const m = /^(\d+)x(\d+)@(\d+(?:\.\d+)?)$/.exec(process.env.VP_BOX || '684x480@2');
 const BEEN = ['RU', 'US', 'BR', 'AU', 'CA', 'CN', 'IN', 'AR', 'MX', 'FR', 'DE', 'IT', 'ES', 'PT', 'GB-ENG', 'JP', 'TH', 'VN', 'ID', 'ZA',
@@ -90,9 +94,11 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
   let wiki = null;
   await enableWikiCache((mm, p) => (mm === 'Fetch.enable' ? Promise.resolve() : send(mm, p)), (fn) => { wiki = fn; });
   const refused = new Set();
+  let hold = null;   // stay, VP_COLD: takes the guide file's request, held
   on(async (d) => {
     if (d.method !== 'Fetch.requestPaused') return;
     const id = d.params.requestId, u = new URL(d.params.request.url);
+    if (hold && u.pathname === '/geo/g/' + (process.env.VP_GUIDE || 'EG') + '.json') return hold(id);
     if (/wikipedia\.org$|wikimedia\.org$/.test(u.hostname)) return wiki(d);
     if (u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') { refused.add(u.hostname); return send('Fetch.failRequest', { requestId: id, errorReason: 'BlockedByClient' }); }
     return send('Fetch.continueRequest', { requestId: id });
@@ -151,6 +157,74 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
       `G8 requests: guide: ${reqs.length} map requests (${reqs.map((x) => x.path).join(' ')}), every one after loadEventEnd ${r && r.loadEnd} ms (the first at ${reqs.length ? Math.min(...reqs.map((x) => x.start)) : '-'} ms)`);
     else gate(reqs.length === 0, `G8 requests: ${PAGE}: no /vendor/, /geo/ or /vg.js request (${reqs.length})`);
     if (refused.size) console.log('refused: ' + [...refused].join(' '));
+    return;
+  }
+  if (STAY && COLD) {
+    // G4 cold (B1-2 review 2): the reader's first draw, VP_N fresh pages (no HTTP cache, no service worker): the page
+    // loads at 1x and its box is brought near; the guide file's request (asked for once d3 and vg.js are in) is held
+    // while Response.json, vgBuildTopo and stayGlobePaint are wrapped and the CPU goes to VP_CPU, then let go. Timed:
+    // parse (the file's r.json()), layer (vgBuildTopo) and paint (the stayGlobePaint that draws its base, both canvases
+    // flushed after it), each in the page's own order with nothing compiled or cached by an earlier draw of this
+    // page (the light and the corner globe are built at mount, each in a task of its own: shadeInPaint and
+    // badgeInPaint count any built inside the paint);
+    // wall = the file's r.json() to the flushed overlay, any other task between included. On file, no gate (the plan's
+    // G4 is the warm case below; Appendix B 25): its line says whether parse + layer + paint stayed under 60 on every
+    // load. A guide with no bookings has no box: nothing to time. Run it under cdp.mjs itself: a
+    // driver that lets every local request through at once (the b1 harness's cdpg.mjs) takes the hold away.
+    await send('Network.setBypassServiceWorker', { bypass: true });
+    const runs = [];
+    for (let i = 0; i < N; i++) {
+      let held; const got = new Promise((res) => { held = res; });
+      hold = (id) => { hold = null; held(id); };
+      await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+      await nav(pageUrl(BASE), 1500);
+      let id = null; const t0 = Date.now();
+      while (!id && Date.now() - t0 < 20000) {
+        const st = await evaluate(`(function(){ try { if (guideNoBookings(${JSON.stringify(GUIDE)}) === true) return 'dnt'; } catch (e) {}
+          const b = document.querySelector('#guideStay .stayglobe'); if (!b) return 'none';
+          const r = b.getBoundingClientRect(); if (r.top > innerHeight + 700 || r.bottom < -700) scrollTo(0, Math.max(0, r.top + scrollY - 120));
+          return 'wait'; })()`);
+        if (st === 'dnt') { hold = null; console.log(GUIDE + ': no bookings, no stays box: no first draw to time'); return; }
+        id = await Promise.race([got, sleep(200).then(() => null)]);
+      }
+      if (!id) { hold = null; console.log('load ' + i + ': the guide file was never asked for'); return; }
+      await evaluate(`(function(){ const K = ${JSON.stringify('g:' + GUIDE)}, c = window.__cold = {};
+        const pj = Response.prototype.json;
+        Response.prototype.json = function () { if (c.j0 || this.url.indexOf('/geo/g/') < 0) return pj.call(this);
+          c.j0 = performance.now(); return pj.call(this).then((v) => { c.j1 = performance.now(); return v; }); };
+        const bt = window.vgBuildTopo;
+        window.vgBuildTopo = function (t, name) { if (name !== K || c.b1) return bt.apply(this, arguments);
+          c.b0 = performance.now(); const l = bt.apply(this, arguments); c.b1 = performance.now(); return l; };
+        const sp = window.stayGlobePaint;
+        window.stayGlobePaint = function () { if (c.p1) return sp.apply(this, arguments);
+          const k0 = _sg.baseKey, n0 = vgShadeBuilds, g0 = _gBadges.size, t = performance.now(), r = sp.apply(this, arguments);
+          if (_sg.baseKey !== k0 && _sg.layer && _sg.layer.name === K) {
+            const tf = performance.now(); _sg.base.getContext('2d').getImageData(0, 0, 1, 1); _sg.ov.getContext('2d').getImageData(0, 0, 1, 1);
+            c.p0 = t; c.p1 = performance.now(); c.x.flush = c.p1 - tf; c.shadeInPaint = vgShadeBuilds - n0; c.badgeInPaint = _gBadges.size - g0;
+            c.box = [_sg.box.clientWidth, _sg.box.clientHeight]; c.dpr = Math.min(devicePixelRatio || 1, VG_DPR_MAX); c.pins = _sg.pins.length; }
+          return r; };
+        c.x = {}; for (const f of ${JSON.stringify((process.env.VP_COLDX || '').split(',').filter(Boolean))}) { const o = window[f]; if (typeof o !== 'function') continue;
+          window[f] = function () { if (c.p1) return o.apply(this, arguments); const t = performance.now(); try { return o.apply(this, arguments); } finally { c.x[f] = (c.x[f] || 0) + performance.now() - t; } }; }
+        return 1; })()`);
+      await send('Emulation.setCPUThrottlingRate', { rate: CPU });
+      await send('Fetch.continueRequest', { requestId: id });
+      let c = null;
+      for (let k = 0; k < 150 && !(c && c.p1); k++) { await sleep(100); c = await evaluate(`(function(){ return window.__cold || null; })()`); }
+      await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+      if (!c || !c.p1 || !c.j1 || !c.b1) { console.log('load ' + i + ': no first draw timed ' + JSON.stringify(c)); return; }
+      runs.push(c);
+    }
+    hold = null;
+    const parts = runs.map((c) => [c.j1 - c.j0, c.b1 - c.b0, c.p1 - c.p0]), sum = parts.map((x) => x[0] + x[1] + x[2]);
+    const res = { case: 'stay', cold: true, guide: GUIDE, vw, box: runs[0].box.join('x'), want: bw + 'x' + bh, dpr: runs[0].dpr, pins: runs[0].pins, cpu: CPU,
+      all: sum.map(r1), med: r1(p(sum, 0.5)), max: r1(Math.max(...sum)),
+      split: { parse: r1(p(parts.map((x) => x[0]), 0.5)), layer: r1(p(parts.map((x) => x[1]), 0.5)), paint: r1(p(parts.map((x) => x[2]), 0.5)) },
+      wall: runs.map((c) => r1(c.p1 - c.j0)), shadeInPaint: runs.map((c) => c.shadeInPaint), badgeInPaint: runs.map((c) => c.badgeInPaint),
+      x: Object.fromEntries(Object.keys(runs[0].x).map((f) => [f, r1(p(runs.map((c) => c.x[f] || 0), 0.5))])) };
+    out(res);
+    console.log((runs.length === N && res.max <= 60 ? '  under ' : '  OVER  ') + `G4 cold, on file (no gate): ${GUIDE} ${res.box}@${res.dpr}: parse + layer + base + pins max ${res.max} ms (median ${res.med}) over ${N} fresh pages at ${CPU}x (60)`);
+    if (refused.size) console.log('refused: ' + [...refused].join(' '));
+    if (errs.length) console.log('(console errors: see below)');
     return;
   }
   if (STAY) {

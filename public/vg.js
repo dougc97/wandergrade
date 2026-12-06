@@ -353,7 +353,10 @@ function vgSplit(u, seen, fast, rot) {
 // rivers (1 CSS px), interior borders, then the light: vgShade drawn over
 // the disc under "multiply" (fills and borders are lit, as the raster's
 // pixels were); then, unlit, the highlight's white outline (hlLine CSS px,
-// default 1) with a 45% white glow as wide again outside it, and the 30
+// default 1) with a 45% white glow as wide again outside it (one path for its
+// clip and both strokes, joins bevelled, the disc's clip only where the disc
+// leaves part of the box: 2-5 ms off Where to stay's first draw at 4x CPU,
+// B1-2 review 2), and the 30
 // degree graticule. Borders: none when r < 60 or opts.borders "none", else
 // clamp(r/350, 0.3, 0.6) CSS px of a 10% darkening (never black). Units
 // whose every cap is outside the view are skipped (culled); a unit partly
@@ -449,12 +452,12 @@ function vgPaintMap(ctx, view, layer, opts) {
     ctx.globalCompositeOperation = "source-over";
   }
   if (hlGeo.length) {   // outside the highlight only, and only on the disc
-    const lw = opts.hlLine || 1;
+    const lw = opts.hlLine || 1, o = 4 * lw + 4, out = (x, y) => (x - cx) ** 2 + (y - cy) ** 2 > (R - 2) ** 2;
     ctx.save();
-    ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.clip();
-    ctx.beginPath(); ctx.rect(-2, -2, W + 4, H + 4); for (const g of hlGeo) draw(g); ctx.clip("evenodd");
-    ctx.beginPath(); for (const g of hlGeo) draw(g);
-    ctx.lineJoin = "round";
+    if (out(0, 0) || out(W, 0) || out(0, H) || out(W, H)) { ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.clip(); }
+    // one path: the clip's frame (far enough out that its own stroke never shows) and the highlight
+    ctx.beginPath(); ctx.rect(-o, -o, W + 2 * o, H + 2 * o); for (const g of hlGeo) draw(g); ctx.clip("evenodd");
+    ctx.lineJoin = "bevel";
     ctx.strokeStyle = "rgba(255,255,255,.45)"; ctx.lineWidth = 4 * lw; ctx.stroke();
     ctx.strokeStyle = "#fff"; ctx.lineWidth = 2 * lw; ctx.stroke();
     ctx.restore();
@@ -657,7 +660,7 @@ function vgComposite(canvas, view, layer, opts) {
 // globe is centred, else the projected P is. -> {lon, lat, r, cx, cy, w, h}.
 // Degrees from radians multiply by 180 / pi, as the build's do (a divide
 // rounds differently).
-const STAY_FIT = { pad: 18, floor: 0.43, km: 40, coreKm: 800, coreShare: 0.01 }, STAY_RE = 6371, STAY_R2D = 180 / Math.PI;
+const STAY_FIT = { pad: 18, floor: 0.43, km: 40, coreKm: 800, coreShare: 0.01, coreKm2: 1000 }, STAY_RE = 6371, STAY_R2D = 180 / Math.PI;
 function stayFitView(core, spots, w, h) {
   const pts = core.map((p) => [p[0], p[1]]).concat(spots.map((s) => [s.ll[1], s.ll[0]])), P = pts.map(vgVec);
   const near = (c) => {   // the cosine of the angle from c to P's farthest point (smaller: farther)
@@ -700,9 +703,11 @@ function stayFitView(core, spots, w, h) {
 // The fit core when the guide file failed (spec 8.3: 'lo' at the fitted
 // view): build_geo.py core_of's rule on 'lo' (world.geojson). The country's
 // polygons that hold a spot, or have a vertex within 800 km of one and are at
-// least 1% of the largest spot-holding one's area (ring_km2's sinusoidal
-// shoelace; B1-2 review 1: a far islet zoomed the map out) (Portugal without
-// the Azores or Madeira, the US without Alaska or Hawaii), thinned to
+// least 1% of the largest spot-holding one's area or 1,000 km2 (ring_km2's
+// sinusoidal shoelace; B1-2 review 1: a far islet zoomed the map out; review
+// 2: the 1% alone dropped Tasmania) (Portugal without the Azores or Madeira,
+// France without French Guiana, the US without Alaska or Hawaii; at 110m no
+// polygon this filter drops: the build's test_geo_data holds it), thinned to
 // the vertex farthest from the spots' mean in each 3-degree bearing sector (at
 // most 120), rounded to 0.001 degree; a home nation (no unit of its own on
 // 'lo'), a country 'lo' lacks, or one with nothing near: its spots.
@@ -732,7 +737,7 @@ function stayCoreLo(iso, spots) {
     else if (poly[0].some((p) => { const v = vgVec(p); return S.some((q) => v[0] * q[0] + v[1] * q[1] + v[2] * q[2] >= cosKm); })) cand.push([poly, false]);
   }
   const held = cand.filter((c) => c[1]), big = Math.max(0, ...(held.length ? held : cand).map((c) => km2(c[0][0])));
-  const keep = cand.filter((c) => c[1] || km2(c[0][0]) >= STAY_FIT.coreShare * big).map((c) => c[0]);
+  const keep = cand.filter((c) => c[1] || km2(c[0][0]) >= Math.min(STAY_FIT.coreShare * big, STAY_FIT.coreKm2)).map((c) => c[0]);
   if (!keep.length) return own();
   let mx = 0, my = 0, mz = 0;
   for (const v of S) { mx += v[0]; my += v[1]; mz += v[2]; }

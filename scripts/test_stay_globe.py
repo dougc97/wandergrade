@@ -20,7 +20,12 @@ What it holds the code to (Task 10, the guide layers and the fit):
     fetched once);
   * fallback_core: stayCoreLo on 'lo' (a guide file that failed) keeps the
     country's polygons within 800 km of a spot (Portugal without the Azores
-    or Madeira); a home nation's is its spots.
+    or Madeira); a home nation's is its spots;
+  * fallback_rules (B1-2 review 2): the 800 km rule held where 'lo' can show
+    it: France without French Guiana, the US without Alaska or Hawaii; the
+    1,000 km2 floor: Australia with Tasmania (0.9% of the mainland); and no
+    'lo' core the 1%-or-1,000-km2 filter changes (110m has no such islet:
+    the build's test_geo_data holds the filter).
 """
 import json
 import math
@@ -56,6 +61,16 @@ T("fit_all", () => KEYS.flatMap((k) => SHAPES.map(([w, h]) => { const v = stayFi
 T("lru", () => { ["g:AW", "g:BB", "g:GG", "g:AW", "g:SG"].forEach((n) => vgLayer(n)); drainMicrotasks(); return ["g:AW", "g:BB", "g:GG", "g:SG"].map((n) => !!vgLayerNow(n)); });
 T("lru_url", () => vgFetched.filter((u) => u.indexOf("/geo/g/") === 0));
 T("fallback_core", () => { vgLayer("lo"); drainMicrotasks(); return [stayCoreLo("PT", SC.PT).every((p) => p[0] > -10), stayCoreLo("GB-ENG", SC["GB-ENG"]).length === SC["GB-ENG"].length]; });
+// B1-2 review 2: the 800 km rule on 'lo' (France's French Guiana, the US's Alaska and Hawaii out), the 1,000 km2
+// floor (Tasmania in), and every guide whose 'lo' core the 1%-or-1,000-km2 filter changes (coreShare 0: none drop)
+T("fallback_rules", () => { vgLayer("lo"); drainMicrotasks();
+  const fr = stayCoreLo("FR", SC.FR), us = stayCoreLo("US", SC.US), au = stayCoreLo("AU", SC.AU), share = STAY_FIT.coreShare, kept = {};
+  for (const k of KEYS) kept[k] = JSON.stringify(stayCoreLo(k, SC[k]));
+  STAY_FIT.coreShare = 0;
+  let byShare;
+  try { byShare = KEYS.filter((k) => JSON.stringify(stayCoreLo(k, SC[k])) !== kept[k]); } finally { STAY_FIT.coreShare = share; }
+  return { fr: [fr.length > 2, fr.every((p) => p[1] > 40)], us: [us.length > 2, us.every((p) => p[0] > -130 && p[1] > 24)],
+    au: Math.min(...au.map((p) => p[1])) < -42, byShare, share, km2: STAY_FIT.coreKm2 }; });
 T("fallback_core_facts", () => { const pt = stayCoreLo("PT", SC.PT), ru = stayCoreLo("RU", SC.RU), gb = stayCoreLo("GB", SC.GB);
   return { pt: pt.length, ru: ru.length, gb: gb.length, shape: pt.every((p) => Array.isArray(p) && p.length === 2 && isFinite(p[0]) && isFinite(p[1])) }; });
 """
@@ -105,6 +120,14 @@ ok(r.get("lru_url") == ["/geo/g/%s.json?v=%s" % (k, gv) for k in ("AW", "BB", "G
 ok(r.get("fallback_core") == [True, True],
    "fallback_core: stayCoreLo on 'lo': Portugal without the Azores or Madeira (all east of 10W), England's its spots (%s)"
    % r.get("fallback_core"))
+fr_ = r.get("fallback_rules") or {}
+ok(fr_.get("fr") == [True, True] and fr_.get("us") == [True, True] and fr_.get("au") is True,
+   "fallback_rules: the 800 km rule on 'lo': France's core north of 40N (no French Guiana), the US's east of 130W and north"
+   " of 24N (no Alaska, no Hawaii); the 1,000 km2 floor: Australia's reaches Tasmania (%s)" % {k: fr_.get(k) for k in ("fr", "us", "au")})
+ok(fr_.get("share") == bg.GUIDE["core_share"] and fr_.get("km2") == bg.GUIDE["core_km2"] and fr_.get("byShare") == [],
+   "fallback_rules: STAY_FIT's coreShare and coreKm2 are build_geo's (%s, %s); no 'lo' core changes without the filter (110m"
+   " has no islet under 1%% and 1,000 km2 within 800 km of a spot: the build's test_geo_data holds it) (%s)"
+   % (fr_.get("share"), fr_.get("km2"), fr_.get("byShare")))
 fc = r.get("fallback_core_facts") or {}
 ok(fc.get("shape") is True and 3 <= fc.get("pt", 0) <= 120 and 3 <= fc.get("ru", 0) <= 120 and 3 <= fc.get("gb", 0) <= 120,
    "fallback_core: [lon, lat] points, thinned to at most 120 (one a 3-degree bearing sector) (%s)" % fc)
@@ -406,8 +429,20 @@ T("overlay_eg", () => { mountSync("EG", 480, 300); const ops = opsOf(_sg.ov), tx
   return { labels: _sg.labels.map((l) => [l.text, l.pin.on]), fonts: [...new Set(txt.map(([, s]) => s.font))], fill: [...new Set(txt.map(([, s]) => s.fillStyle))],
     last: lastText && [lastText[0].indexOf(on ? on.text : "\u0000") >= 0, lastText[1].fillStyle], halo: [...new Set(halo.map(([, s]) => s.strokeStyle + "/" + s.lineWidth))],
     haloN: halo.length, textN: txt.length, lines: _sg.ov.ops.filter((o) => /^lineTo\(/.test(o)).length,
-    loc: _sg.loc, img: _sg.ov.ops.filter((o) => /^drawImage\(/.test(o)), dropped: _sg.pins.length - _sg.labels.length }; });
+    loc: _sg.loc, img: _sg.ov.ops.filter((o) => /^drawImage\(/.test(o)), dropped: _sg.pins.length - _sg.labels.length,
+    // the pins' dots: [radius, the ring's width, fill] (B1-2 review 2: nothing pinned the radii)
+    dots: ops.map(([o], i) => [o, i]).filter(([o]) => /^arc\([^,]+,[^,]+,[^,]+,0,6\.28\)$/.test(o))
+      .map(([o, i]) => { const st = ops.slice(i).find(([q]) => /^stroke\(/.test(q)); const fl = ops.slice(i).find(([q]) => /^fill\(/.test(q));
+        return [+o.split(",")[2], st ? st[1].lineWidth : null, fl ? fl[1].fillStyle : null]; }), pinN: _sg.pins.length }; });
 T("overlay_px13", () => { const F = (_sg.ov.ops.find((o) => /^font=/.test(o)) || ""); return F; });
+// the light and the corner globe built at mount, each in a timer task of its own while the guide file loads; the
+// first draw builds neither (B1-2 review 2: about 15 and 14 ms of the first draw at 4x CPU)
+T("prebuilt", () => { fresh(); _sg.iso = ""; _gBadges.clear(); _vgShadeCv = null; const s0 = vgShadeBuilds; vgHoldFetch("/geo/g/EG");
+  HOST = mkHost(mkBox(480, 300)); stayGlobeMount(HOST, "EG", SC.EG, 0); drainMicrotasks();   // mount(), without its frames (they run timers)
+  const sync = { shade: vgShadeBuilds - s0, badge: _gBadges.size }; vgRunTimers(0);
+  const mid = { shade: vgShadeBuilds - s0, shadePx: _vgShadeCv && _vgShadeCv.width, want: wlgShadePx(480, 300, 2), badge: [..._gBadges.keys()], drawn: HOST.box.dataset.drawn || null };
+  const s1 = vgShadeBuilds, b1 = _gBadges.size; vgReleaseFetch("/geo/g/EG"); drainMicrotasks(); vgFrames(2); vgRunTimers(200);
+  return { sync, mid, paint: { shade: vgShadeBuilds - s1, badge: _gBadges.size - b1, drawn: HOST.box.dataset.drawn || null } }; });
 // before 'lo' (world.geojson) is in, globeBadge is null: no corner globe; 'lo' landing redraws the overlay alone with it
 T("locator_after_lo", () => { const w0 = worldGeo; worldGeo = null; _worldReq = null; _gMask = null; _gBadges.clear(); fresh(); _vgLayerP.delete("lo"); _vgLayerOk.delete("lo");
   vgServeFiles({ "/world.geojson": WORLD }); vgHoldFetch("/world.geojson");
@@ -505,6 +540,16 @@ loc = ov.get("loc") or {}
 img = ov.get("img") or []
 ok(loc and len(img) == 1 and re.search(r"^drawImage\(<o:152x152#\d+>,%s,%s,76,76\)$" % (loc.get("x"), loc.get("y")), img[0] or ""),
    "overlay_eg: the corner globe (globeBadge(EG, 76) at 2x) drawn once at _sg.loc (%s, %s)" % (loc, img))
+dots = ov.get("dots") or []
+ok(len(dots) == ov.get("pinN") and dots[-1:] == [[6.5, 2.5, "#0a7d28"]] and dots[:-1] == [[4.5, 1.5, "#fff"]] * (len(dots) - 1),
+   "overlay_eg: the pins' dots: unchosen 9 px white in a 1.5 px ring, the chosen (drawn last) 13 px green in a 2.5 px"
+   " ring (%s)" % dots)
+pb = r12.get("prebuilt") or {}
+ok(pb.get("sync") == {"shade": 0, "badge": 0} and pb.get("mid", {}).get("shade") == 1 and pb.get("mid", {}).get("shadePx") == pb.get("mid", {}).get("want")
+   and pb.get("mid", {}).get("badge") == ["EG|2|76"] and pb.get("mid", {}).get("drawn") is None
+   and pb.get("paint") == {"shade": 0, "badge": 0, "drawn": "globe"},
+   "prebuilt: the light (at the box's wlgShadePx) and the corner globe (EG, 76 px at 2x) built in the mount's own timer"
+   " tasks while the guide file is held, none in the mount's task; the first draw builds neither (%s)" % pb)
 la = r12.get("locator_after_lo") or {}
 ok(la.get("before") == {"loc": None, "img": 0, "drawn": "globe"} and la.get("after") == {"loc": True, "img": 1, "baseSame": True, "world": True},
    "locator: while world.geojson is out (globeBadge null) the map and pins draw without it; 'lo' landing redraws the"
@@ -530,6 +575,8 @@ const pressedChip = () => [...stayHost().innerHTML.matchAll(/<button[^>]*aria-pr
 const chipHandlerSrc = () => { const s = renderGuideStay.toString(), a = s.indexOf('querySelectorAll(".staychip")'); return a < 0 ? "" : s.slice(a, s.indexOf("}));", a)); };
 T("q2_cycle", () => { let i = 1; const seq = []; for (let n = 0; n < 3; n++) { i = stayTapNext([0, 4], i); seq.push(i); } return [seq, stayTapNext([2], 0), stayTapNext([2], 2)]; });
 T("hit", () => { const P = [{ x: 100, y: 100 }, { x: 130, y: 100 }]; return [stayHit(P, 112, 100), stayHit(P, 118.5, 100), stayHit(P, 100, 118.5), stayHit(P, 100, 117.9)]; });
+// exactly 18 px is a hit (<=), on either pin (B1-2 review 2)
+T("hit_edge", () => { const P = [{ x: 100, y: 100 }, { x: 130, y: 100 }]; return [stayHit(P, 100, 118), stayHit(P, 148, 100), stayHit(P, 130, 82.0001), stayHit(P, 82, 100)]; });
 T("links_follow", () => { renderEG(); stayPick("EG", 1, false); drainMicrotasks(); return [bookingHref(), hostelworldHref(), pressedChip(), _staySpotIdx]; });
 T("chip_path", () => /stayPick\(iso,/.test(chipHandlerSrc()) && !/_staySpotIdx\s*=/.test(chipHandlerSrc()));
 // the box's click: the pin under it (the overlay's own rect: the canvases sit centred in the box), its next place
@@ -575,6 +622,7 @@ ok(r13.get("q2_cycle") == [[0, 4, 0], 2, 2],
    "q2_cycle: a shared pin's taps cycle its places in chip order, wrapping (Giza -> Cairo -> Giza); a single place stays"
    " (%s)" % r13.get("q2_cycle"))
 ok(r13.get("hit") == [0, 1, -1, 0], "stayHit: the nearest pin within 18 px, else -1 (%s)" % r13.get("hit"))
+ok(r13.get("hit_edge") == [0, 1, 1, 0], "stayHit: a tap exactly 18 px from a pin is that pin's (%s)" % r13.get("hit_edge"))
 lf13 = r13.get("links_follow") if isinstance(r13.get("links_follow"), list) else [None] * 4
 ok(isinstance(lf13[0], str) and "lat=25.69667&lng=32.64444" in lf13[0],
    "links_follow: stayPick(EG, 1) points Booking.com at Luxor (lat=25.69667&lng=32.64444) (%s)" % lf13[0])
@@ -594,7 +642,11 @@ ok(cu.get("mouse") == ["pointer", ""] and cu.get("touch") == ["", ""],
    "pin_cursor: with a mouse the box's cursor is pointer over a pin and back off it; never on touch (%s)" % cu)
 CSS = read("public/styles.css")
 ta = re.findall(r"\.stayglobe[^{]*\{[^}]*touch-action\s*:\s*([^;}]+)", CSS)
-ok(all(v.strip() == "auto" for v in ta), "styles.css: .stayglobe keeps touch-action auto (%s)" % ta)
+sg_rule = re.search(r"(?m)^\.stayglobe \{([^}]*)\}", CSS)
+ok(sg_rule is not None and all(v.strip() == "auto" for v in ta),
+   "styles.css: the .stayglobe rule is there, and no .stayglobe rule sets touch-action other than auto (%s)" % ta)
+ok(sg_rule is not None and re.search(r"-webkit-tap-highlight-color:\s*transparent", sg_rule.group(1)),
+   "styles.css: .stayglobe has no iOS tap flash (-webkit-tap-highlight-color: transparent; its click picks pins)")
 ok(r13.get("errors13") == [], "no error thrown in a timer or a frame (%s)" % r13.get("errors13"))
 
 finish()

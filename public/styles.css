@@ -1957,9 +1957,11 @@ html[data-theme="dark"] .fvband.high { background: #3a151c; }
    device pixels at 393@3), centred only while a new size waits (a resize
    redraws once it settles); they fade in over 150ms when first drawn (at
    once under reduced motion). A phone's box is at most 480 wide, centred:
-   the guide files are cut to the five box shapes' views (B1-2 review 1). */
+   the guide files are cut to the five box shapes' views (B1-2 review 1).
+   No grey tap flash over the whole box on iOS (its click listener picks
+   pins; B1-2 review 2). */
 .stayglobe { position: relative; height: 240px; max-width: 480px; margin: 0 auto 10px; border-radius: 12px; overflow: hidden;
-  background: var(--mapbg); contain: size layout paint; }
+  background: var(--mapbg); contain: size layout paint; -webkit-tap-highlight-color: transparent; }
 .stayglobe canvas { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: block; opacity: 0; }
 .stayglobe canvas.fit { left: 0; top: 0; transform: none; }
 .stayglobe canvas.on { opacity: 1; }

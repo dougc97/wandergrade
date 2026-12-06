@@ -26,9 +26,11 @@ public/stay-coords.json, Natural Earth's US point-of-view borders):
   * 188 files, all in the manifest; G7: at most 32 KB gzipped, median 8 KB;
   * each file's wg.spots is spots_hash() of the guide's spots as
     stay-coords.json has them now (so editing it without a rebuild fails);
-  * under jsc: no spot inside a unit outside its guide's hl except the 8
-    pinned BORDER_OK spots, and those 8 still are (the build keeps the
-    outlines round border spots unsimplified); every unit and lake winds the
+  * under jsc: no spot inside a unit outside its guide's hl except the
+    pinned BORDER_OK spots (the build keeps the outlines round border spots
+    unsimplified); one of them no longer over a border (the monthly
+    avoid-zone run took its spot out) is a printed note, not a failure
+    (B1-2 review 2); every unit and lake winds the
     right way; no seam on 180 (land on both sides of it: two rings' edges
     along it over the same latitudes, or a border along it); RU and FJ keep
     their detail;
@@ -41,7 +43,13 @@ public/stay-coords.json, Natural Earth's US point-of-view borders):
     Field neutral X-* land in each neighbour's file (GAP_FILL: the US-view
     file leaves them in no country); Svalbard SJ, not Norway (NO's unit and
     core south of 74N);
-  * the fit core's 1% floor: Rockall, Annobon, Cocos Island and Rotuma out;
+  * the fit core's floor (1% of the largest spot-holding polygon or 1,000
+    km2): Rockall, Annobon, Cocos Island and Rotuma out; Tasmania, Tierra del
+    Fuego, Hainan, Cabinda, Musandam and Kaliningrad in (B1-2 review 2);
+    CORE_SKIP: Mauritius's Rodrigues out (B1-2 review 2);
+  * every file's quantization step at most 0.3 CSS px of longitude at its
+    565x300 view (NZ's Chatham Islands sit beside the map, past 180: B1-2
+    review 2);
   * the home nations, Akrotiri in Cyprus's hl, Kosovo's and Taiwan's units;
   * build_geo.fit_view at the 5 box shapes: every spot 18 px inside, no view
     at the whole-Earth floor, SG at the 40 km ceiling, at most 6 there;
@@ -189,8 +197,10 @@ extra = [s for s in r.get("outside_hl", []) if tuple(s) not in bg.BORDER_OK]
 ok(r.get("outside_hl") is not None and extra == [] and isinstance(r.get("maxArea"), float) and r["maxArea"] < 2 * math.pi and r.get("seam") == 0,
    "no spot inside another unit but the 8 pinned border spots; winding; no seam (other units: %s; worst area %s %s; seams %s)"
    % (extra, r.get("worst"), r.get("maxArea"), r.get("seams", [])[:6]))
-ok(sorted(map(tuple, r.get("outside_hl", []))) == sorted(bg.BORDER_OK) and len(bg.BORDER_OK) == 8,
-   "BORDER_OK is exactly the spots drawn just over a border (%s)" % sorted(map(tuple, r.get("outside_hl", []))))
+over = sorted(map(tuple, r.get("outside_hl", [])))
+ok(set(over) <= bg.BORDER_OK, "every spot drawn just over a border is in BORDER_OK (%s)" % over)
+if set(bg.BORDER_OK) - set(over):
+    print("  note: BORDER_OK entries no longer over a border (delete them from build_geo.BORDER_OK): %s" % sorted(set(bg.BORDER_OK) - set(over)))
 ok((r.get("pts") or {}).get("RU", 0) >= 1000 and (r.get("pts") or {}).get("FJ", 0) >= 100,
    "RU and FJ keep their detail (simplified on the sphere, shifted after) (RU %s, FJ %s)" % ((r.get("pts") or {}).get("RU"), (r.get("pts") or {}).get("FJ")))
 ok(r.get("q3") == {"UA:Simferopol": True, "SO:Hargeisa": True, "CY:Kyrenia": True, "CY:buffer": True, "EH:Laayoune": True,
@@ -214,6 +224,25 @@ bad_far = [(k, n) for k, (ax, lim, n) in far.items()
 fj_rot = [p for p in G["FJ"]["wg"]["core"] if p[1] > -15]
 ok(not bad_far and not fj_rot, "core floor: Rockall, Annobon, Cocos Island and Rotuma out of their guides' fit cores (%s %s)"
    % (bad_far, fj_rot[:2]))
+# B1-2 review 2: the 1% alone dropped land beside the mainland: a spotless polygon of 1,000 km2 or more stays
+lo_ = lambda k, i: min(p[i] for p in G[k]["wg"]["core"])
+hi_ = lambda k, i: max(p[i] for p in G[k]["wg"]["core"])
+kept = {"Tasmania": lo_("AU", 1) < -43.0, "Tierra del Fuego": lo_("AR", 1) < -54.5, "Hainan": lo_("CN", 1) < 18.6,
+        "Cabinda": hi_("AO", 1) > -5.0, "Musandam": hi_("OM", 1) > 26.0, "Kaliningrad": lo_("RU", 0) < 21.0}
+lost = [n for n, v in kept.items() if not v]
+ok(not lost and bg.GUIDE["core_km2"] == 1000, "core floor: Tasmania, Tierra del Fuego, Hainan, Cabinda, Musandam and Kaliningrad"
+   " (1,000 km2 or more) stay in their countries' fit cores (lost: %s)" % lost)
+ok(max(p[0] for p in G["MU"]["wg"]["core"]) < 60 and bg.CORE_SKIP == {"MU": [(62.9, -20.2, 64.0, -19.4)]},
+   "CORE_SKIP: Rodrigues out of Mauritius's fit core (core east to %s)" % max(p[0] for p in G["MU"]["wg"]["core"]))
+quant = []
+for k in SC:
+    v = bg.fit_view(G[k]["wg"]["core"], SC[k], 565, 300)
+    q = G[k]["transform"]["scale"][0] * v["r"] * math.pi / 180
+    if q > 0.3:
+        quant.append((k, round(q, 3)))
+ok(not quant, "every file's longitude quantization step <= 0.3 CSS px at its 565x300 view (NZ was 0.73 with the Chatham"
+   " Islands across 180; the widest now CA 0.29, Russia's Chukotka past 180 in a polygon reaching into its view, and RU"
+   " 0.25, its view the hemisphere) (over: %s)" % quant)
 ok(G["GB-ENG"]["wg"]["hl"] == ["GB-ENG"] and G["GB"]["wg"]["hl"] == ["GB-ENG", "GB-NIR", "GB-SCT", "GB-WLS"] and "GB" not in units(G["GB-ENG"])
    and all(G[k]["wg"]["hl"] == [k] for k in ("GB-SCT", "GB-WLS")) and not any("GB" in units(G[k]) for k in SC), "home nations")
 ok(any(c.startswith("X-") for c in G["CY"]["wg"]["hl"]) and units(G["XK"]) >= {"XK"} and units(G["TW"]) >= {"TW"},

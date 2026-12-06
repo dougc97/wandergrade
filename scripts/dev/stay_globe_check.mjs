@@ -40,9 +40,9 @@ const BASELINE = process.env.SG_BASELINE === '1';
 const results = [];
 const ok = (c, m) => { results.push(!!c); console.log((c ? '  PASS  ' : '  FAIL  ') + m); return !!c; };
 const BOX = '<div class="stayglobe" aria-hidden="true"></div>';
-const SLUG_ISO = { egypt: 'EG', portugal: 'PT', ethiopia: 'ET', japan: 'JP', russia: 'RU', singapore: 'SG', chile: 'CL', netherlands: 'NL',
-  indonesia: 'ID', england: 'GB-ENG', mexico: 'MX', 'puerto-rico': 'PR', algeria: 'DZ', bhutan: 'BT', czechia: 'CZ', moldova: 'MD',
-  latvia: 'LV', belarus: 'BY', kosovo: 'XK' };
+// every guide's slug -> its key (public/slugs.json), so any guide can be named in SG_GUIDES / SG_GUIDE (B1-2 review 2:
+// mauritius, australia, ... had no key here, and every check that compares the key failed on them)
+const SLUG_ISO = JSON.parse(fs.readFileSync(new URL('../../public/slugs.json', import.meta.url), 'utf8'));
 // A pending answer as a server with Canada's and Germany's lists still on their way gives it: dnt_pending, and
 // none of their marks yet.
 const PEND = ['ca', 'de'];
@@ -493,6 +493,20 @@ export default async (ctx) => {
     ok(frames.every((f) => f && f.length === 3 && f[1] && f[2]), `${tag}: both canvases at their own CSS size x2 at every step (never stretched: ${JSON.stringify(frames.slice(0, 4))}...)`);
     ok(sized(s) && bk === `${s.cw}x${s.ch}` && s.drawn === 'globe' && pinCheck(s).every,
       `${tag}: ends sharp at the new size (base ${bk}, box ${s.cw}x${s.ch}, canvas ${s.cvW}x${s.cvH})`);
+    // a flick (B1-2 review 2): the width changed and back within VG_SETTLE_MS: both canvases back at the box's top
+    // left (class fit, no transform), the base not drawn again (it was drawn for this size)
+    const wf = W - 20 * 16, g0 = await evaluate('window.__gr');
+    const fitState = `(() => { const b = document.querySelector('#guideStay .stayglobe'), cvs = b ? [...b.querySelectorAll('canvas')] : [];
+      return { w: b ? b.clientWidth : null, cvs: cvs.map((c) => [c.classList.contains('fit'), getComputedStyle(c).transform, getComputedStyle(c).left]) }; })()`;
+    await send('Emulation.setDeviceMetricsOverride', { width: wf - 30, height: H, deviceScaleFactor: 2, mobile: PHONE });
+    await sleep(50);
+    const mid = await evaluate(fitState);
+    await send('Emulation.setDeviceMetricsOverride', { width: wf, height: H, deviceScaleFactor: 2, mobile: PHONE });
+    await sleep(500);
+    const end = await evaluate(fitState), g1 = await evaluate('window.__gr');
+    console.log('FLICK ' + JSON.stringify({ wf, mid, end, draws: g1 - g0 }));
+    ok(mid.w !== end.w && end.cvs.length === 2 && end.cvs.every(([f, t, l]) => f && t === 'none' && l === '0px') && g1 === g0,
+      `${tag}: a flick (${wf - 30} and back to ${wf} within 150 ms): both canvases back at the box's top left, no base drawn (${JSON.stringify(end.cvs)}, ${g1 - g0} draws; mid ${JSON.stringify(mid)})`);
   } else if (CASE === 'theme') {
     const dir = process.env.SG_SHOTS || fileURLToPath(new URL('./shots/', import.meta.url));
     fs.mkdirSync(dir, { recursive: true });
@@ -726,21 +740,30 @@ export default async (ctx) => {
       return { names: t, page: m('800 13px "Plus Jakarta Sans", system-ui, sans-serif'), fallback: m('800 13px system-ui, sans-serif') }; })()`);
     if (probe && probe.names) probe.table = probe.names.map((n) => +[...n].reduce((a, c) => a + (PJ.w[c] || 0) * 0.13, 0).toFixed(1));
     console.log('FONT ' + JSON.stringify({ slug, w: W, tm, draws, held: st.fonts.map((f) => f[1].split('/').pop().slice(26, 32)), probe }));
-    const late = tm.fonts.filter((f) => f[0] >= tm.load);
+    // landed: when the files asked for by the first draw (stayFaces, just before it) were all in; a file the page's own
+    // text asks for later (jakarta.css's face, the same woff2, held 2 s too) is not the map's and may land after its
+    // redraw (moldova at 1280: one asked at 1.1 s)
+    const late = tm.fonts.filter((f) => f[0] >= tm.load), first0 = draws.length ? draws[0][0] : Infinity;
+    const mine = late.filter((f) => f[0] <= first0), landed = mine.length ? Math.max(...mine.map((f) => f[1])) : Infinity;
     ok(st.fonts.length > 0 && late.length > 0, `${tag} ${slug}: ${st.fonts.length} font file(s) asked after the load event (${tm.load} ms) held 2 s (${JSON.stringify(late)})`);
-    ok(draws.length >= 1 && !draws[0][1] && draws[0][2] && (!late.length || draws[0][0] < Math.min(...late.map((f) => f[1]))),
+    // the first draw: "PJS Map" not in for the names (document.fonts.check false), _sg.fontLate, before the files landed
+    ok(draws.length >= 1 && !draws[0][1] && draws[0][2] && draws[0][0] < landed,
       `${tag} ${slug}: the overlay drawn first with the face still out (${JSON.stringify(draws.slice(0, 1).map((d) => d.slice(0, 3)))})`);
-    ok(draws.length === 2 && draws[1][1] && !draws[1][2] && (!late.length || draws[1][0] >= Math.max(...late.map((f) => f[1]))),
-      `${tag} ${slug}: one overlay redraw once it landed, none after (${draws.length} draws; widths ${JSON.stringify(draws.map((d) => d[3]))})`);
-    // the redraw is in the face (B1-2 review 1: with font-display optional it drew the fallback again): its labels as
+    // after the files landed: the face's redraw (check true, fontLate false), and at most one more (the corner globe's
+    // 'lo' redraw may land late too; B1-2 review 2: the old "exactly 2 draws" failed on it), so no loop. Whether the
+    // first pass drew the fallback or the page's own Plus Jakarta Sans (often in for latin-ext already: the widths
+    // then the same) is not asked: the redraw's widths are.
+    const after = draws.filter((d) => d[0] >= landed), face = after.find((d) => d[1] && !d[2]);
+    ok(face && after.length <= 2 && after.every((d) => d[1] && !d[2]),
+      `${tag} ${slug}: one overlay redraw once the face landed, in the face (${after.length} after; ${draws.length} draws; widths ${JSON.stringify(draws.map((d) => d[3]))})`);
+    // the last draw is in the face (B1-2 review 1: with font-display optional it drew the fallback again): its labels as
     // wide as Plus Jakarta Sans 800's own advances say (pjs800_widths.json, within 1 px: the box is the text + 4, the
-    // chosen pill + 14), and an accented name's label not as wide as in the first draw's fallback
+    // chosen pill + 14), accented names too
     const PX = W <= 560 ? 12 : 13, want = (t, on) => [...t].reduce((a, c) => a + (PJ.w[c] || 0) * PX / 100, 0) + (on ? 14 : 4);
-    const second = draws[1] || [], off = (second[5] || []).map(([t, on], i) => [t, +(second[3][i] - want(t, on)).toFixed(2)]).filter(([, d]) => Math.abs(d) > 1);
-    const firstW = new Map(((draws[0] || [])[5] || []).map(([t], i) => [t, draws[0][3][i]]));
-    const accented = (second[5] || []).map(([t], i) => [t, firstW.get(t), second[3][i]]).filter(([t, a]) => /[^\x00-\x7f·…+]/.test(t) && a != null);
-    ok(second.length && !off.length && accented.length > 0 && accented.some(([, a, b]) => Math.abs(a - b) > 0.5),
-      `${tag} ${slug}: the redraw in the face: every label within 1 px of the face's advances (off: ${JSON.stringify(off)}), an accented name's width changed from the first draw (${JSON.stringify(accented)})`);
+    const last = draws[draws.length - 1] || [], off = (last[5] || []).map(([t, on], i) => [t, +(last[3][i] - want(t, on)).toFixed(2)]).filter(([, d]) => Math.abs(d) > 1);
+    const accented = (last[5] || []).map(([t]) => t).filter((t) => /[^\x00-\x7f·…+]/.test(t));
+    ok(last.length && !off.length,
+      `${tag} ${slug}: the labels in the face: every label within 1 px of the face's advances (off: ${JSON.stringify(off)}; accented: ${JSON.stringify(accented)})`);
     ok(!labelProblems(s).length && s.drawn === 'globe', `${tag} ${slug}: the labels still in the box (${labelProblems(s).slice(0, 3)})`);
   }
   // slice_fail's 404 is the browser's own log line for the file it was told to fail

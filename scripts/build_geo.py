@@ -67,8 +67,8 @@ key of public/stay-coords.json, TopoJSON, quantization 10000):
     either side of 180 kept as they are; then RU's and FJ's pieces shifted past 180 and merged, then the
     clip (planar, with the region's copies 360 degrees either side);
   * top-level "wg": {key, hl, spots (the hash), core}; spots outside their hl
-    in the unsimplified data must be exactly BORDER_OK, and none may move
-    across a border in the built file.
+    in the unsimplified data must be among BORDER_OK (one no longer there is
+    printed as a note), and none may move across a border in the built file.
 
 --verify (the section 8.6 step-6 checks for the layers the manifest lists),
 with node on the vendored public/vendor/d3geo.js:
@@ -140,12 +140,18 @@ BOX_SHAPES = [(320, 240), (360, 240), (430, 240), (480, 300), (565, 300)]
 GUIDE = {"quantization": 10000, "clip_pad": 0.10, "core_max": 120, "sector_deg": 3, "core_round": 3,
          "ref_shape": (480, 300), "dpr": 2, "interval_floor_km": 0.15, "zoom_slack": 0.3, "river_zoom": 4.7, "lake_zoom": 5.5,
          "densify": 0.004, "protect": 2, "seam_band": 0.2, "gzip_max": 32 * 1024, "gzip_median": 8 * 1024,
-         "core_share": 0.01, "island_px": 12, "island_near_px": 2, "nb_k": 2}
+         "core_share": 0.01, "core_km2": 1000, "island_px": 12, "island_near_px": 2, "nb_k": 2}
 # Stay spots that sit just inside a neighbouring site country even in the unsimplified 10m data (US point of
 # view). They are drawn where they are (true coordinates); any other spot outside its guide's hl fails the build.
+# An entry whose spot is gone (the monthly avoid-zone run) is only a note: delete it here.
 BORDER_OK = {("AR", "Iguazú Falls"), ("BY", "Białowieża"), ("DJ", "Lake Abbe"), ("LS", "Sani Pass"),
              ("LT", "Curonian Spit"), ("LU", "Moselle"), ("NP", "Everest"), ("ZM", "Devil's Pool")}
 HOME_NATIONS = ("GB-ENG", "GB-SCT", "GB-WLS")
+# Polygons kept out of a guide's fit core though the 800 km and 1% rules keep them (lon0, lat0, lon1, lat1 boxes,
+# a polygon wholly inside one drops out): Mauritius's Rodrigues (5.8% of the main island, 560 km east, no spot)
+# zoomed Mauritius's map out until all four spots folded into one pin over 99% sea (B1-2 review 2; spec 8.3's
+# "remote empty parts drop out"). It is still drawn where the view reaches it. Empty this to put it back.
+CORE_SKIP = {"MU": [(62.9, -20.2, 64.0, -19.4)]}
 # Land Natural Earth's US-view countries file leaves in no country (B1-2 review pass 1): the 10m map units erased
 # by every US-view unit leave these pieces over GAP_MIN_KM2, each claimed by the nearest pin within GAP_KM of its
 # vertex mean. Adjara (2,958 km2) is an error in that file: it is Georgian in every point of view ('mid', from the
@@ -304,12 +310,15 @@ def ring_km2(ring):
 def core_of(key, units, spots):
     """The guide's fit core, [[lon, lat], ...]: its own unit's polygons (the GB guide's: the four nations';
     a home nation's: its own unit) that hold a spot, or have a vertex within 800 km of one and are at least
-    1% of the largest polygon holding a spot (of the largest such polygon when none holds one), thinned to the
+    1% of the largest polygon holding a spot (of the largest such polygon when none holds one) or at least
+    1,000 km2 (Tasmania, Tierra del Fuego, Musandam, Cabinda: the 1% alone cut them off their countries' maps,
+    B1-2 review 2), thinned to the
     vertex farthest from the spots' mean in each 3-degree bearing sector (so at most 120 points, in sector
     order), rounded to 0.001 degree. Remote empty parts (France's overseas regions, Alaska, Hawaii, the
     Canaries) drop out, and so do the 10m data's far islets with no spot (Rockall off Scotland, Rotuma off
     Fiji, Cocos Island off Costa Rica, Annobon off Equatorial Guinea), which zoomed the map out for nothing
-    (B1-2 review pass 1; spec 8.3's simulation ran on 110m data, which has none of them)."""
+    (B1-2 review pass 1; spec 8.3's simulation ran on 110m data, which has none of them), and so does any
+    spotless polygon inside a CORE_SKIP box (Mauritius's Rodrigues, B1-2 review 2)."""
     S = [_unit(s["ll"][1], s["ll"][0]) for s in spots]
     cos_km = math.cos(FIT["core_km"] / FIT["R_E"])
     cand = []                                   # (ring, holds a spot), in the units' order
@@ -318,10 +327,12 @@ def core_of(key, units, spots):
             ring = poly[0]
             if any(in_polygon(s["ll"][1], s["ll"][0], poly) for s in spots):
                 cand.append((ring, True))
+            elif any(all(b[0] <= p[0] <= b[2] and b[1] <= p[1] <= b[3] for p in ring) for b in CORE_SKIP.get(key, [])):
+                continue
             elif any(_dot(_unit(p[0], p[1]), s) >= cos_km for p in ring for s in S):
                 cand.append((ring, False))
     big = max([ring_km2(r) for r, h in cand if h] or [ring_km2(r) for r, h in cand] or [0.0])
-    keep = [r for r, h in cand if h or ring_km2(r) >= GUIDE["core_share"] * big]
+    keep = [r for r, h in cand if h or ring_km2(r) >= min(GUIDE["core_share"] * big, GUIDE["core_km2"])]
     mx, my, mz = sum(v[0] for v in S), sum(v[1] for v in S), sum(v[2] for v in S)
     n = math.sqrt(mx * mx + my * my + mz * mz) or 1.0
     m = (mx / n, my / n, mz / n)
@@ -471,6 +482,40 @@ def shift_antimeridian(feature):
             poly[k] = out
     feature["geometry"] = {"type": "MultiPolygon", "coordinates": polys} if len(polys) != 1 else {"type": "Polygon", "coordinates": polys[0]}
     return feature
+
+
+def _pieces(geom):
+    """A geometry's pieces, each a list of point lists: a polygon's rings, a line's points."""
+    t = geom["type"]
+    return ([geom["coordinates"]] if t == "Polygon" else geom["coordinates"] if t == "MultiPolygon"
+            else [[geom["coordinates"]]] if t == "LineString" else [[ln] for ln in geom["coordinates"]] if t == "MultiLineString" else [])
+
+
+def _lon_span(fcs):
+    xs = [pt[0] for fc in fcs for f in fc["features"] for piece in _pieces(f["geometry"]) for part in piece for pt in part]
+    return max(xs) - min(xs) if xs else 0.0
+
+
+def wrap_near(fcs, lon0):
+    """Moves each polygon or line lying wholly more than 180 degrees of longitude west of lon0 by +360, and each
+    wholly more than 180 east by -360, so it sits beside the rest of the map, when that narrows the whole file's
+    span (its quantization grid's): NZ's Chatham Islands at -176.6 beside a view centred on 171 spread the grid
+    over 356 degrees, 8 times coarser than the other files', and Canada's carried Russia's Chukotka past 180
+    (B1-2 review 2). The feature collections change in place; returns whether they did."""
+    moved = json.loads(json.dumps(fcs))
+    for fc in moved:
+        for f in fc["features"]:
+            for piece in _pieces(f["geometry"]):
+                xs = [pt[0] for part in piece for pt in part]
+                d = 360 if max(xs) < lon0 - 180 else -360 if min(xs) > lon0 + 180 else 0
+                for part in piece if d else []:
+                    for pt in part:
+                        pt[0] += d
+    if _lon_span(moved) >= _lon_span(fcs) - 1e-9:
+        return False
+    for fc, m in zip(fcs, moved):
+        fc["features"] = m["features"]
+    return True
 
 
 def mapshaper(args, cwd):
@@ -976,6 +1021,10 @@ def build_guide(key, plan, units, lakes, rivers, tmp):
             if any(max(pt[0] for ring in poly for pt in ring) <= 0 for poly in ps) and any(max(pt[0] for pt in poly[0]) > 0 for poly in ps):
                 shift_antimeridian(f)
                 shifted = True
+    # pieces more than 180 degrees from the view's centre wrap round to it, when that narrows the file (wrap_near;
+    # RU's and FJ's pieces were readied to merge across 180 above and move together)
+    lon0 = plan["views"][BOX_SHAPES.index(GUIDE["ref_shape"])][0]["lon"]
+    wrap_near([got[n] for n in ("units", "lakes", "rivers") if n in got], lon0)
     names2 = [n for n in ("units", "lakes", "rivers") if n in got]
     for n in names2:
         write_json(os.path.join(d, n + "2.geojson"), got[n])
@@ -1009,7 +1058,7 @@ def build_guide(key, plan, units, lakes, rivers, tmp):
 
 def build_guides(only=None, jobs=6):
     """public/geo/g/<KEY>.json for every key of public/stay-coords.json (or only these), then checks that the
-    spots outside their guide's hl in the unsimplified data are exactly BORDER_OK. Keys no longer in
+    spots outside their guide's hl in the unsimplified data are all in BORDER_OK. Keys no longer in
     stay-coords.json lose their file."""
     from concurrent.futures import ThreadPoolExecutor
     stay = json.load(open(STAY, encoding="utf-8"))
@@ -1021,9 +1070,13 @@ def build_guides(only=None, jobs=6):
     with tempfile.TemporaryDirectory() as tmp:
         units, lakes, rivers = guide_sources(tmp)
         over = sorted(o for k in sorted(stay) for o in outside_hl(k, units, stay[k], hl_of(k, units, stay[k])))
-        if set(over) != BORDER_OK:
-            sys.exit("stay spots inside a unit outside their guide's hl (unsimplified 10m data): new %s, no longer %s"
-                     % (sorted(set(over) - BORDER_OK), sorted(BORDER_OK - set(over))))
+        # a new spot over a border fails; one no longer there (the monthly avoid-zone run took the spot out) is a
+        # note to delete it from BORDER_OK, not a data error (B1-2 review 2)
+        if set(over) - BORDER_OK:
+            sys.exit("stay spots inside a unit outside their guide's hl (unsimplified 10m data), not in BORDER_OK: %s"
+                     % sorted(set(over) - BORDER_OK))
+        if BORDER_OK - set(over):
+            print("note: BORDER_OK entries no longer over a border (delete them from build_geo.BORDER_OK): %s" % sorted(BORDER_OK - set(over)))
         plans = {k: guide_plan(k, units, stay[k]) for k in keys}
         with ThreadPoolExecutor(max_workers=jobs) as ex:
             rows = list(ex.map(lambda k: build_guide(k, plans[k], units, lakes, rivers, tmp), keys))
