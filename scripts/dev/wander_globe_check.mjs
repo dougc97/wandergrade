@@ -122,6 +122,13 @@
 //   share_enabled_after_tap  both lists empty: 📸 off, no "Save this map"; a tap on France marks it and turns 📸 on,
 //                  the box staying where it was on screen (on phones "Save this map" appears on its own line above
 //                  the box: the scroll compensated, as the flat map's click does); unmarked, both off again.
+//  The lazy script (B1-2 Task 9a; Globe view, the default seed):
+//   lazy_fail      /vg.js fails to load (blocked at the network: the script's error event fires, as for a 404): d3g loads,
+//                  vgLazyOk and the moved code (vgPaintMap) never arrive, the box shows the d3-failure state (the sea disc:
+//                  data-drawn "disc", no layer), nothing thrown by the page's own code (the only errors, if Chrome logs
+//                  any, are the network's for /vg.js, checked and taken off the list); Map view still works (its svg shown, a tap marks a country);
+//                  /vg.js let through again, Globe asks for it once more (counted from CDP's network events: the failed
+//                  script element leaves the page) and not for /vendor/d3geo.js, and draws the globe.
 //  The share image (Task 8):
 //   share_image    Globe view: 📸 saves wandergrade-wander-list-story-globe.png, 4320x7680, globe pixels (sea, land,
 //                  Been, Want) in the band y 3320-5400 at each globe's centre, the flags band as full as Map view's;
@@ -146,7 +153,7 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
   const kase = process.env.WG_CASE || 'switch', dark = process.env.WG_DARK === '1';
   const GLOBE = ['draw', 'drag', 'touch_scroll', 'spin', 'home', 'fs', 'isolation', 'marks_change_elsewhere', 'resize_mid_drag', 'heavy_traveller',
     'share_image', 'counts', 'marks_change_zoomed', 'zoom_wheel', 'zoom_buttons', 'no_dbl_zoom', 'fs_zoom', 'lod_requests', 'cont',
-    'drag_live_tilt', 'touch_zoomed_turn', 'pinch', 'resize_mid_gesture'];
+    'drag_live_tilt', 'touch_zoomed_turn', 'pinch', 'resize_mid_gesture', 'lazy_fail'];
   // B1-1c: tap to mark (Globe view; France, Spain and Italy unmarked, Germany and Malta Been)
   const TAP = ['tap_mark', 'tap_mark_fs', 'tap_mark_want', 'tap_no_gesture', 'tap_tiny', 'hover_title', 'share_enabled_after_tap', 'tap_jitter'];
   GLOBE.push(...TAP);
@@ -1689,6 +1696,64 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
       ok(fM.lit > 2000 && Math.abs(fG.lit - fM.lit) <= fM.lit * 0.05, `the flags band as full in the globe image as in Map view's (${fG.lit} vs ${fM.lit} bright px)`);
       if (seedObj.fx_wishlist && seedObj.fx_wishlist.includes('KE') && !(seedObj.fx_visited || []).includes('KE'))
         ok(Math.abs(kp[0] - 251) <= 14 && Math.abs(kp[1] - 146) <= 14 && Math.abs(kp[2] - 60) <= 14, `Map view: Kenya (Want only) in #fb923c ${JSON.stringify(kp)}`);
+    } else if (kase === 'lazy_fail') {
+      // B1-2 Task 9a: the vg code that runs only once d3 has loaded comes from /vg.js, beside /vendor/d3geo.js. It fails to
+      // load: the globe takes the d3-failure path (vgReady rejects: the sea disc, no layer), and nothing else breaks.
+      await media(true);
+      await send('Network.setBlockedURLs', { urls: ['*/vg.js*'] });
+      // every request for /vg.js and /vendor/d3geo.js the page makes, and each the block failed (the failed script element
+      // leaves the page, vgScript's onerror, so the DOM alone cannot count the asks)
+      const asks = { vg: [], d3: [], blocked: [] };
+      const offAsks = on((d) => {
+        if (d.method === 'Network.requestWillBeSent') {
+          const u = d.params.request.url;
+          if (/\/vg\.js\?v=/.test(u)) asks.vg.push(d.params.requestId);
+          else if (/\/vendor\/d3geo\.js\?v=/.test(u)) asks.d3.push(d.params.requestId);
+        } else if (d.method === 'Network.loadingFailed' && d.params.blockedReason && asks.vg.includes(d.params.requestId)) asks.blocked.push(d.params.blockedReason);
+      });
+      const e0 = errs.length;
+      await nav(url(), 2500);
+      ok(await ready(), 'the map and its switch are drawn');
+      await mapInView();
+      await sleep(1200);
+      const st = `(function(){ const b = _wlg.box; return { drawn: b && b.getAttribute('data-drawn'), d3: !!window.d3g, lazy: typeof vgLazyOk,
+        paint: typeof vgPaintMap, layer: !!vgLayerNow('lo'), view: wlView(), asked: _vgReq !== null,
+        scripts: [...document.querySelectorAll('script[src]')].map((x) => new URL(x.src, location.href).pathname).filter((x) => /^\\/(vendor|geo)\\/|^\\/vg\\.js$/.test(x)) }; })()`;
+      const a = await evaluate(st);
+      const a0 = { vg: asks.vg.length, d3: asks.d3.length, blocked: asks.blocked.slice() };
+      ok(a && a.view === 'globe' && a.drawn === 'disc' && a.d3 === true && a.lazy === 'undefined' && a.paint === 'undefined' && a.layer === false && a.asked === false
+         && a0.vg === 1 && a0.d3 === 1 && a0.blocked.length === 1 && a.scripts.join() === '/vendor/d3geo.js',
+         `/vg.js asked for once beside /vendor/d3geo.js and blocked (${JSON.stringify(a0)}): d3g in, vgLazyOk and vgPaintMap never arrive, the box shows the sea disc (data-drawn ${a && a.drawn}), no layer, the failed script gone, the slot cleared for a retry ${JSON.stringify(a)}`);
+      // the page's own code threw nothing: the only errors (if Chrome logs any for a blocked request) are the network's for
+      // /vg.js (taken off the list once checked)
+      const mine = errs.slice(e0), net = mine.filter((x) => /^log /.test(x) && /\/vg\.js\?v=/.test(x));
+      ok(net.length === mine.length, `nothing thrown by the page: the only errors are the network's for /vg.js (${net.length} of ${mine.length}) ${JSON.stringify(mine.slice(0, 4))}`);
+      errs.splice(e0, net.length === mine.length ? mine.length : 0);
+      // Map view still works: its svg, and a tap marks a country (the first of these whose middle is its own)
+      let g = await evaluate(geo);
+      let p = centre(g, 'map');
+      await press(p[0], p[1]);
+      g = await evaluate(geo);
+      const spot = await evaluate(`(function(){ for (const iso of ['PL', 'TD', 'KZ', 'MN', 'DZ']) { if (visited.has(iso)) continue;
+        const el = document.querySelector('#visitedMap > svg path[data-iso="' + iso + '"]'); if (!el) continue; const b = el.getBoundingClientRect();
+        const x = Math.round(b.left + b.width / 2), y = Math.round(b.top + b.height / 2), at = document.elementFromPoint(x, y);
+        if (at && at.getAttribute && at.getAttribute('data-iso') === iso) return { iso, x, y }; } return null; })()`);
+      if (spot) await press(spot.x, spot.y);
+      const marked = spot && await evaluate(`visited.has(${JSON.stringify(spot.iso)})`);
+      ok(g.attr === null && checked(g) === 'map' && g.svgDisp === 'block' && marked === true,
+         `Map view still works: data-wlv ${g.attr}, svg ${g.svgDisp}, a tap on ${spot && spot.iso} marked it (${marked})`);
+      // /vg.js let through again: Globe asks for it once more and draws the globe
+      await send('Network.setBlockedURLs', { urls: [] });
+      g = await evaluate(geo);
+      p = centre(g, 'globe');
+      await press(p[0], p[1]);
+      const drew = await globeReady();
+      const b = await evaluate(st);
+      offAsks();
+      const a1 = { vg: asks.vg.length, d3: asks.d3.length, blocked: asks.blocked.length };
+      ok(drew && b.drawn === 'globe' && b.lazy === 'boolean' && b.paint === 'function' && b.layer === true
+         && a1.vg === 2 && a1.d3 === 1 && a1.blocked === 1 && b.scripts.join() === '/vendor/d3geo.js,/vg.js',
+         `the next draw asks for /vg.js again (d3geo.js not again: ${JSON.stringify(a1)}) and draws the globe ${JSON.stringify(b)}`);
     } else if (kase === 'counts') {
       // every /api/count call the page makes, from before its first script, with its answer's status
       await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__counts = []; (function () { const f = window.fetch;

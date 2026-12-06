@@ -1,0 +1,602 @@
+// vg.js: the vector globes' code that runs only once d3 has loaded (B1-2
+// Task 9a, Appendix B 17). public/app.js's small-globes section loads it:
+// vgReady() asks for /vendor/d3geo.js and /vg.js?v=VG_CODE_V together, after
+// the page's load event, only when a globe draws, and resolves with d3g only
+// once both have run. A page that draws no globe never asks for this file.
+//
+// A plain script, like app.js: its top-level names are globals (esbuild with
+// no --format keeps them; scripts/test_min_js.py holds vg.min.js to that),
+// and its functions read app.js's (G_RAD, GUIDE_PARENT, countryCentroids,
+// globeProject, placeSpans, globeColorsOf, vgShade, VG_OCEAN, VG_UK,
+// VG_FOLD...) when they run. Its top level only declares: it never runs d3
+// or touches the page there, and it declares no name app.js declares (a
+// second declaration would throw). Its last line sets vgLazyOk, the sentinel
+// vgReady waits for.
+//
+// It goes out minified: scripts/build_min_js.py writes public/vg.min.js and
+// vg.min.js.sha256 (the sha256 of the vg.js it was built from), writes
+// VG_CODE_V (the first 8 hex of vg.min.js's sha256) into app.js, then builds
+// app.min.js. server.py serves /vg.js as vg.min.js while that hash is vg.js's
+// own (_vg_js_file), immutable with ?v=. After editing this file run
+// /usr/bin/python3 scripts/build_min_js.py and commit app.js, app.min.js*,
+// vg.js and vg.min.js* together.
+//
+// (Moved from app.js's small-globes section as it was at main 7daf5e9, the
+// code unchanged; test_globe_math's guard covers this file too.)
+
+// ---- the vector globes (B1): layers ------------------------------------------
+// [lon, lat] (degrees) -> a unit vector
+function vgVec(p) {
+  const l = p[0] * G_RAD, f = p[1] * G_RAD, cf = Math.cos(f);
+  return [cf * Math.cos(l), cf * Math.sin(l), Math.sin(f)];
+}
+function vgPolys(g) { return !g ? [] : g.type === "MultiPolygon" ? g.coordinates : g.type === "Polygon" ? [g.coordinates] : []; }
+// The cap round a list of rings (a polygon, or a line as one ring): v the
+// mean of the vertices' directions, a the widest angle from v to a vertex.
+// Never culled (a = pi) when the mean is no direction at all.
+function vgCap(rings) {
+  let sx = 0, sy = 0, sz = 0;
+  for (const ring of rings) for (const p of ring) { const q = vgVec(p); sx += q[0]; sy += q[1]; sz += q[2]; }
+  const m = Math.hypot(sx, sy, sz);
+  if (!(m > 1e-9)) return { v: [1, 0, 0], a: Math.PI };
+  const v = [sx / m, sy / m, sz / m];
+  let lo = 1;
+  for (const ring of rings) for (const p of ring) {
+    const q = vgVec(p), d = v[0] * q[0] + v[1] * q[1] + v[2] * q[2];
+    if (d < lo) lo = d;
+  }
+  return { v, a: Math.acos(Math.max(-1, Math.min(1, lo))) + 1e-12 };
+}
+function vgUnit(code, geo, c) {
+  const caps = vgPolys(geo.geometry).map(vgCap);
+  let big = 0;
+  for (const k of caps) if (k.a > big) big = k.a;
+  if (!c) {   // no centroid: the direction of the largest polygon
+    const k = caps.find((x) => x.a === big);
+    c = k ? [Math.atan2(k.v[1], k.v[0]) / G_RAD, Math.asin(Math.max(-1, Math.min(1, k.v[2]))) / G_RAD] : [0, 0];
+  }
+  return { code, geo, caps, big, c };
+}
+// Culling helpers kept beside a layer (its border lines', lakes' and
+// rivers' caps), out of the VgLayer shape.
+const _vgAux = new WeakMap();
+function vgAux(layer) {
+  let a = _vgAux.get(layer);
+  if (!a) {
+    const lines = (g) => (!g ? [] : g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : []);
+    a = { lines: layer.mesh.coordinates.map((ln) => vgCap([ln])),
+          lakes: layer.lakes ? layer.lakes.features.map((f) => vgCap([].concat(...vgPolys(f.geometry)))) : [],
+          rivers: layer.rivers ? layer.rivers.features.map((f) => vgCap(lines(f.geometry))) : [] };
+    _vgAux.set(layer, a);
+  }
+  return a;
+}
+// Where a cap can be drawn in a view (B1-1c, a tap's repaint: vgPaintMap's
+// clip, wlgPaintMarks): a function of the cap and a margin m (CSS px) giving
+// its box [x0, y0, x1, y1], m wider each way, or null. Orthographic is a
+// parallel projection, so it never draws two points further apart than their
+// chord: a cap of radius a under a quarter turn lies within 2 r sin(a/2) of
+// its centre's point (behind the globe or not); all of it within the disc.
+// A wider cap: the disc's box.
+function vgCapBoxes(view) {
+  const R = view.r, cx = view.cx, cy = view.cy, l0 = view.lon * G_RAD, f0 = view.lat * G_RAD;
+  const sl = Math.sin(l0), cl = Math.cos(l0), sf = Math.sin(f0), cf = Math.cos(f0);
+  return (k, m) => {
+    let x0 = cx - R, x1 = cx + R, y0 = cy - R, y1 = cy + R;
+    if (k.a < Math.PI / 2) {
+      const v = k.v, e = 2 * R * Math.sin(k.a / 2);
+      const x = cx + R * (-sl * v[0] + cl * v[1]), y = cy - R * (-sf * cl * v[0] - sf * sl * v[1] + cf * v[2]);
+      x0 = Math.max(x0, x - e); x1 = Math.min(x1, x + e); y0 = Math.max(y0, y - e); y1 = Math.min(y1, y + e);
+    }
+    return x0 > x1 || y0 > y1 ? null : [x0 - m, y0 - m, x1 + m, y1 + m];
+  };
+}
+
+// 'lo' from world.geojson: a unit per site code (both -99 features in one
+// "-99" unit, never coloured), its interior borders found here. A polygon a
+// later feature repeats is the later one's alone (vgLoRepeats: Norway's
+// copies of Svalbard are Svalbard's), as on the 2D map and the raster mask,
+// where the later feature wins: a Been Norway leaves Svalbard to its own mark.
+function vgBuildLo(geo) {
+  const C = countryCentroids(), byCode = new Map(), rep = vgLoRepeats(geo);
+  geo.features.forEach((f, fi) => {
+    const code = String((f.properties && f.properties.iso) || "");
+    if (!code || !f.geometry) return;
+    const all = vgPolys(f.geometry), polys = all.filter((p, pi) => !rep.has(fi + ":" + pi));
+    const e = byCode.get(code);
+    if (e) { e.polys.push(...polys); e.cut = e.cut || polys.length !== all.length; }
+    else byCode.set(code, { f, polys, cut: polys.length !== all.length });
+  });
+  const units = new Map();
+  for (const [code, e] of byCode) {
+    const one = !e.cut && e.polys.length === vgPolys(e.f.geometry).length;
+    const geometry = one ? e.f.geometry : { type: "MultiPolygon", coordinates: e.polys };
+    const feat = { type: "Feature", id: code, properties: { name: e.f.properties.name }, geometry };
+    units.set(code, vgUnit(code, feat, code === "-99" ? null : C[code]));
+  }
+  const layer = { name: "lo", units, land: { type: "GeometryCollection", geometries: [...units.values()].map((u) => u.geo.geometry) },
+                  mesh: { type: "MultiLineString", coordinates: vgLoMesh(geo) }, lakes: null, rivers: null, wg: null };
+  vgAux(layer);
+  return layer;
+}
+// The polygons of world.geojson that a later feature with another code
+// repeats ("<feature>:<polygon>" indexes): the outer rings' vertex counts
+// within a tenth (at least 1), shoelace areas within 2% and vertex means
+// within 0.1 degree. Strict on purpose: an enclave or a crescent (Israel's
+// and Croatia's middles lie in Palestine and Bosnia) is never a repeat. In
+// world.geojson only Norway's three Svalbard polygons are.
+function vgLoRepeats(geo) {
+  const P = [], out = new Set();
+  geo.features.forEach((f, fi) => {
+    if (!f.geometry) return;
+    const code = String((f.properties && f.properties.iso) || "");
+    vgPolys(f.geometry).forEach((p, pi) => {
+      const r = p[0] || [], n = Math.max(1, r.length - 1);
+      let a = 0, x = 0, y = 0;
+      for (let i = 0; i < n; i++) { const q = r[i], s = r[i + 1] || r[0]; x += q[0]; y += q[1]; a += q[0] * s[1] - s[0] * q[1]; }
+      P.push({ fi, pi, code, n, a: Math.abs(a / 2), x: x / n, y: y / n });
+    });
+  });
+  for (const A of P) {
+    for (const B of P) {
+      if (B.fi <= A.fi || B.code === A.code || Math.abs(A.x - B.x) > 0.1 || Math.abs(A.y - B.y) > 0.1) continue;
+      if (Math.abs(A.n - B.n) <= Math.max(1, A.n / 10) && Math.abs(A.a - B.a) <= 0.02 * Math.max(A.a, B.a)) { out.add(A.fi + ":" + A.pi); break; }
+    }
+  }
+  return out;
+}
+// world.geojson's interior borders: the segments found in exactly two
+// different features (a segment = its two ends, either way round), each
+// once, joined into maximal runs along a ring with the same feature pair
+// (a run through the ring's start joined up). A segment seen in one feature
+// only is coast and left out (the land's edge is crisp on its own), and so
+// is one with both ends on |lon| = 180 (the cut, not a border).
+function vgLoMesh(geo) {
+  const rings = [];
+  geo.features.forEach((f, fi) => { for (const poly of vgPolys(f.geometry)) for (const ring of poly) rings.push([fi, ring]); });
+  const key = (a, b) => (a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1]) ? a[0] + "," + a[1] + "|" + b[0] + "," + b[1] : b[0] + "," + b[1] + "|" + a[0] + "," + a[1]);
+  const owners = new Map();
+  for (const [fi, ring] of rings) {
+    for (let i = 0; i + 1 < ring.length; i++) {
+      const k = key(ring[i], ring[i + 1]), o = owners.get(k);
+      if (!o) owners.set(k, [fi]); else if (o.indexOf(fi) < 0) o.push(fi);
+    }
+  }
+  const cut = (p) => Math.abs(Math.abs(p[0]) - 180) < 1e-9, done = new Set(), out = [];
+  for (const [, ring] of rings) {
+    const runs = [];
+    let cur = null;
+    for (let i = 0; i + 1 < ring.length; i++) {
+      const a = ring[i], b = ring[i + 1], k = key(a, b), o = owners.get(k);
+      if (o.length !== 2 || done.has(k) || (cut(a) && cut(b))) { cur = null; continue; }
+      done.add(k);
+      const pair = Math.min(o[0], o[1]) + "|" + Math.max(o[0], o[1]);
+      if (cur && cur.pair === pair) cur.pts.push(b);
+      else { cur = { pts: [a, b], pair, i0: i }; runs.push(cur); }
+      cur.i1 = i;
+    }
+    if (runs.length > 1) {
+      const f0 = runs[0], fl = runs[runs.length - 1];
+      if (f0.i0 === 0 && fl.i1 === ring.length - 2 && f0.pair === fl.pair) { fl.pts.push(...f0.pts.slice(1)); runs.shift(); }
+    }
+    for (const r of runs) out.push(r.pts);
+  }
+  return out;
+}
+// A TopoJSON layer ('mid'; the guide files later): units from the object
+// "units" (id = code), the borders d3 finds between two different units,
+// lakes and rivers when the file has them.
+function vgBuildTopo(topo, name) {
+  const d3 = window.d3g, units = new Map();
+  for (const f of d3.feature(topo, topo.objects.units).features) {
+    if (!f.geometry || f.id == null) continue;
+    const code = String(f.id);
+    units.set(code, vgUnit(code, f, d3.geoCentroid(f)));
+  }
+  const o = topo.objects;
+  const layer = { name, units, land: { type: "GeometryCollection", geometries: [...units.values()].map((u) => u.geo.geometry) },
+                  mesh: d3.mesh(topo, o.units, (a, b) => a !== b),
+                  lakes: o.lakes ? d3.feature(topo, o.lakes) : null, rivers: o.rivers ? d3.feature(topo, o.rivers) : null, wg: topo.wg || null };
+  vgAux(layer);
+  return layer;
+}
+// The colours as a layer draws them: through GUIDE_PARENT (the parent's own
+// entry wins; among its places, the first), and on a layer that has the UK's
+// four nations, GB's colour on all four (Doug's whole-UK rule: Been or Want
+// to go anywhere in the UK colours the UK, at every level of detail, so no
+// colour changes when detail loads). -99, X-* and codes the layer lacks are
+// dropped. The places a detailed layer splits off from a site country that
+// world.geojson draws as part of it, or not at all (VG_FOLD: France's
+// overseas regions, French Guiana, Guadeloupe, Martinique, Reunion and
+// Mayotte; Appendix B 15), take that country's colour unless they have
+// their own, so a Been France keeps them coloured when 'mid' loads.
+// (Svalbard is its own place on every level: world.geojson's own feature
+// wins over Norway's copy, vgBuildLo. X-KAS, Siachen, stays unclaimed.)
+// (VG_UK and VG_FOLD are app.js's: its Wander List tap, wlgFlatCode, reads them too.)
+function vgColorsFor(layer, colors) {
+  const by = new Map();
+  for (const [iso0, c] of colors || []) {
+    const iso = GUIDE_PARENT[iso0] || iso0;
+    if (!c || (iso0 !== iso && by.has(iso))) continue;
+    by.set(iso, c);
+  }
+  const out = new Map(), uk = layer.units.has("GB-ENG") && by.get("GB");
+  for (const [iso, c] of by) {
+    if (iso === "-99" || iso.startsWith("X-") || !layer.units.has(iso) || (uk && VG_UK.includes(iso))) continue;
+    out.set(iso, c);
+  }
+  if (uk) for (const n of VG_UK) if (layer.units.has(n)) out.set(n, uk);
+  for (const p in VG_FOLD) {
+    const c = out.get(p);
+    if (c) for (const s of VG_FOLD[p]) if (layer.units.has(s) && !out.has(s)) out.set(s, c);
+  }
+  return out;
+}
+// Highlighted places as a layer has them: the code itself, else its
+// GUIDE_PARENT; GB on a layer with the four nations is all four. -99 and
+// X-* never.
+function vgCodesFor(layer, codes) {
+  const out = new Set();
+  for (const c0 of codes || []) {
+    const c = layer.units.has(c0) ? c0 : GUIDE_PARENT[c0] || c0;
+    if (c === "-99" || c.startsWith("X-")) continue;
+    if (c === "GB" && layer.units.has("GB-ENG")) { for (const n of VG_UK) if (layer.units.has(n)) out.add(n); }
+    else if (layer.units.has(c)) out.add(c);
+  }
+  return out;
+}
+
+// ---- the vector globes (B1): drawing -----------------------------------------
+// A view is today's {lon, lat, r, cx, cy, w, h} (CSS px). d3's orthographic
+// with the same centre agrees with globeProject (test_vglobe: 1e-6); it
+// clips to the hemisphere, and to the box once the sphere is larger.
+function vgProjection(view) {
+  const W = view.w || view.cx * 2, H = view.h || view.cy * 2;
+  const p = window.d3g.geoOrthographic().rotate([-view.lon, -view.lat]).scale(view.r).translate([view.cx, view.cy]).clipAngle(90);
+  if (view.cx - view.r < 0 || view.cy - view.r < 0 || view.cx + view.r > W || view.cy + view.r > H) p.clipExtent([[0, 0], [W, H]]);
+  return p;
+}
+// The site's globe look (round 16's colours and light, unchanged)
+const VG_LAND = "rgb(96,212,138)", VG_HLC = "rgb(10,125,40)";   // VG_OCEAN is app.js's (its sea disc before a layer)
+const VG_BORDER = "rgba(0,0,0,0.1)", VG_GRAT_C = "rgba(255,255,255,.14)";
+let _vgGrat = null;
+function vgGrat() {   // 30 degrees, as round 16's: meridians to 85, parallels 60S-60N
+  if (_vgGrat) return _vgGrat;
+  const lines = [];
+  for (let lo = -180; lo < 180; lo += 30) { const l = []; for (let la = -85; la <= 85; la += 5) l.push([lo, la]); lines.push(l); }
+  for (let la = -60; la <= 60; la += 30) { const l = []; for (let lo = -180; lo <= 180; lo += 5) l.push([lo, la]); lines.push(l); }
+  return (_vgGrat = { type: "MultiLineString", coordinates: lines });
+}
+// cap (v, a) can show in the view: within a of the visible angle round the
+// centre (asin of the farthest box corner over r; the hemisphere when the
+// whole disc fits)
+function vgSeen(view) {
+  const W = view.w || view.cx * 2, H = view.h || view.cy * 2, cx = view.cx, cy = view.cy;
+  const far = Math.max(Math.hypot(cx, cy), Math.hypot(W - cx, cy), Math.hypot(cx, H - cy), Math.hypot(W - cx, H - cy));
+  const vis = Math.asin(Math.min(1, far / view.r)), c = vgVec([view.lon, view.lat]);
+  return (k) => { const t = vis + k.a; return t >= Math.PI || c[0] * k.v[0] + c[1] * k.v[1] + c[2] * k.v[2] > Math.cos(t); };
+}
+// Recon D's fast path. A polygon wholly on the near side (its cap inside the
+// hemisphere: no clipping at the horizon) is projected directly from its
+// vertices' unit vectors, kept per layer, by the view's rotation (no trig a
+// vertex) into planar rings reused frame to frame, and drawn by d3's
+// identity geoPath; only polygons crossing the horizon go through the
+// clipping projection. d3 resamples none of these short Natural Earth edges
+// (test_vglobe: the same paths at precision 0.71 and 1), so the drawing is
+// d3's. At k 1 280 of 290 visible 'lo' polygons take it: a 4x-CPU frame's JS
+// fell from 20 ms to about 8.
+const _vgFast = new WeakMap();
+function vgFastOf(layer) {
+  let f = _vgFast.get(layer);
+  if (!f) {
+    f = new Map();
+    for (const u of layer.units.values()) {
+      f.set(u.code, vgPolys(u.geo.geometry).map((poly) => {
+        const rings = poly.map((ring) => {
+          const v = new Float64Array(ring.length * 3), xy = [];
+          ring.forEach((p, i) => { const q = vgVec(p); v[3 * i] = q[0]; v[3 * i + 1] = q[1]; v[3 * i + 2] = q[2]; xy.push([0, 0]); });
+          return { v, xy };
+        });
+        return { rings, coords: rings.map((r) => r.xy) };
+      }));
+    }
+    _vgFast.set(layer, f);
+  }
+  return f;
+}
+// A unit as the frame draws it: [] (culled: no cap can show), or up to two
+// items {flat, f}: its near-side polygons as one planar Feature (flat: the
+// identity path) and the rest that can show as one spherical Feature (d3's
+// clipping path; the unit's own Feature when that is all of it). id = code.
+function vgSplit(u, seen, fast, rot) {
+  const fp = fast.get(u.code), c = rot.c;
+  let flat = null, sph = null;
+  for (let i = 0; i < u.caps.length; i++) {
+    const k = u.caps[i];
+    if (!seen(k)) continue;
+    if (k.a < Math.PI / 2 && c[0] * k.v[0] + c[1] * k.v[1] + c[2] * k.v[2] > Math.sin(k.a) + 1e-9) {
+      for (const r of fp[i].rings) {
+        const v = r.v, xy = r.xy;
+        for (let j = 0, o = 0; j < xy.length; j++, o += 3) {
+          const p = xy[j];
+          p[0] = rot.cx + rot.r * (rot.ex * v[o] + rot.ey * v[o + 1]);
+          p[1] = rot.cy - rot.r * (rot.nx * v[o] + rot.ny * v[o + 1] + rot.nz * v[o + 2]);
+        }
+      }
+      (flat || (flat = [])).push(fp[i].coords);
+    } else (sph || (sph = [])).push(i);
+  }
+  const out = [];
+  if (flat) out.push({ flat: true, f: { type: "Feature", id: u.code, properties: null, geometry: { type: "MultiPolygon", coordinates: flat } } });
+  if (sph) {
+    const polys = vgPolys(u.geo.geometry);
+    out.push({ flat: false, f: sph.length === polys.length ? u.geo
+      : { type: "Feature", id: u.code, properties: null, geometry: { type: "MultiPolygon", coordinates: sph.map((i) => polys[i]) } } });
+  }
+  return out;
+}
+// The map layer of one globe into ctx (CSS px scaled by opts.scale, by
+// default the canvas's width over view.w); the caller clears and draws the
+// decoration (vgDecor) round it. Order (pinned by test_vglobe): the ocean
+// disc, all land, each colour, the highlight (it wins over a colour), lakes,
+// rivers (1 CSS px), interior borders, then the light: vgShade drawn over
+// the disc under "multiply" (fills and borders are lit, as the raster's
+// pixels were); then, unlit, the highlight's white outline (hlLine CSS px,
+// default 1) with a 45% white glow as wide again outside it, and the 30
+// degree graticule. Borders: none when r < 60 or opts.borders "none", else
+// clamp(r/350, 0.3, 0.6) CSS px of a 10% darkening (never black). Units
+// whose every cap is outside the view are skipped (culled); a unit partly
+// in view draws only its polygons that can show, those wholly on the near
+// side by the fast path (vgSplit). opts: {colors (Map code ->
+// [r, g, b], vgColorsFor's), highlight (Set), hlLine, borders: "auto" |
+// "none", graticule (true), water (true), shade: "draw" | "none" (the
+// surface shades with a multiply canvas of its own), scale, precision (d3's
+// resampling, CSS px: a moving frame's coarser 1 against the default 0.71
+// took 4 ms off a 4x-CPU frame), lines: "hair" (a moving frame: the borders
+// and the graticule at most one device px wide, their alpha scaled by the
+// width they lost, so they keep their weight; a canvas draws a line of one
+// device px or less as a hairline, without stroking its outline: 8-9 ms off
+// a 4x-CPU frame at k 1-1.6, where moving frames sat at the 33 ms limit)}.
+// Thin lines (borders, rivers, graticule)
+// join bevelled: round joins on thousands of short segments cost 3-7 ms of
+// raster a frame for nothing visible at 1 px. Returns {drawn, culled} (units),
+// fast: true when the fast path drew any polygon.
+// opts.clip (B1-1c, a tap's repaint: wlgPaintMarks): [[x0, y0, x1, y1], ...]
+// CSS px, the rects the caller has clipped the context to: only what can
+// reach them (vgCapBoxes, with the widest line's half and a px of
+// antialiasing) is projected and drawn, in the full frame's order (a colour
+// keeps its place when none of its units reach them: an enclave stays over
+// its surround), the graticule whole; inside them it draws the shapes a full
+// paint draws there, in its order and styles (a browser may antialias an
+// edge pixel a few levels apart, as it does when a colour's path has one
+// country more).
+function vgPaintMap(ctx, view, layer, opts) {
+  opts = opts || {};
+  const W = view.w || view.cx * 2, H = view.h || view.cy * 2, cx = view.cx, cy = view.cy, R = view.r, TAU = Math.PI * 2;
+  const proj = vgProjection(view);
+  if (opts.precision) proj.precision(opts.precision);
+  const s = opts.scale || ctx.canvas.width / W, path = window.d3g.geoPath(proj, ctx), seen = vgSeen(view);
+  const flatPath = window.d3g.geoPath(null, ctx), fast = vgFastOf(layer);
+  const l0 = view.lon * G_RAD, f0 = view.lat * G_RAD, sl = Math.sin(l0), cl = Math.cos(l0), sf = Math.sin(f0), cf = Math.cos(f0);
+  const rot = { c: vgVec([view.lon, view.lat]), cx, cy, r: R, ex: -sl, ey: cl, nx: -sf * cl, ny: -sf * sl, nz: cf };
+  const cols = opts.colors, hl = opts.highlight ? vgCodesFor(layer, opts.highlight) : null;
+  const clip = opts.clip || null, box = clip && vgCapBoxes(view), edge = 1 + 2 * (opts.hlLine || 1);
+  const meets = clip ? (k) => { const b = box(k, edge); return !!b && clip.some((c) => b[0] <= c[2] && b[2] >= c[0] && b[1] <= c[3] && b[3] >= c[1]); } : null;
+  const shown = meets ? (k) => seen(k) && meets(k) : seen;
+  const land = [], byCol = new Map(), hlGeo = [];
+  let drawn = 0, culled = 0, flats = 0;
+  for (const u of layer.units.values()) {
+    const g = vgSplit(u, shown, fast, rot);
+    if (!g.length && !(meets && u.caps.some(seen))) { culled++; continue; }
+    drawn++;
+    if (g.length && g[0].flat) flats++;
+    land.push(...g);
+    if (hl && hl.has(u.code)) { hlGeo.push(...g); continue; }
+    const c = cols && cols.get(u.code);
+    if (!c) continue;
+    const k = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
+    const list = byCol.get(k);
+    if (list) list.push(...g); else byCol.set(k, g.slice());
+  }
+  const draw = (g) => (g.flat ? flatPath : path)(g.f);
+  const fill = (style, geos) => { if (clip && !geos.length) return; ctx.fillStyle = style; ctx.beginPath(); for (const g of geos) draw(g); ctx.fill(); };
+  // a line w CSS px wide in rgba(rgb, a) (plain: that colour's constant), or a hairline (opts.lines)
+  const pen = (rgb, a, w, plain) => {
+    if (opts.lines === "hair" && w * s > 1) { ctx.lineWidth = 1 / s; ctx.strokeStyle = "rgba(" + rgb + "," + +Math.min(1, a * w * s).toFixed(3) + ")"; }
+    else { ctx.lineWidth = w; ctx.strokeStyle = plain; }
+  };
+  ctx.save();
+  ctx.setTransform(s, 0, 0, s, 0, 0);
+  ctx.fillStyle = VG_OCEAN;
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fill();
+  fill(VG_LAND, land);
+  for (const [k, geos] of byCol) fill(k, geos);
+  if (hlGeo.length) fill(VG_HLC, hlGeo);
+  const aux = vgAux(layer);
+  if (opts.water !== false) {
+    if (layer.lakes) {
+      // through d3's clipping path (fill() draws {flat, f} pieces: a bare Feature would draw nothing)
+      const lakes = layer.lakes.features.filter((f, i) => shown(aux.lakes[i])).map((f) => ({ flat: false, f }));
+      if (lakes.length) fill(VG_OCEAN, lakes);
+    }
+    const rv = layer.rivers && meets ? layer.rivers.features.filter((f, i) => meets(aux.rivers[i])) : null;
+    if (layer.rivers && layer.rivers.features.length && (!rv || rv.length)) {
+      ctx.strokeStyle = VG_OCEAN; ctx.lineWidth = 1; ctx.lineJoin = "bevel";
+      ctx.beginPath(); path(rv ? { type: "FeatureCollection", features: rv } : layer.rivers); ctx.stroke();
+    }
+  }
+  if (opts.borders !== "none" && R >= 60) {
+    const all = layer.mesh.coordinates, lines = all.filter((ln, i) => shown(aux.lines[i]));
+    if (lines.length) {
+      pen("0,0,0", 0.1, Math.min(0.6, Math.max(0.3, R / 350)), VG_BORDER); ctx.lineJoin = "bevel";
+      ctx.beginPath(); path(lines.length === all.length ? layer.mesh : { type: "MultiLineString", coordinates: lines }); ctx.stroke();
+    }
+  }
+  if (opts.shade !== "none") {
+    ctx.globalCompositeOperation = "multiply";
+    ctx.drawImage(vgShade(), cx - R, cy - R, 2 * R, 2 * R);
+    ctx.globalCompositeOperation = "source-over";
+  }
+  if (hlGeo.length) {   // outside the highlight only, and only on the disc
+    const lw = opts.hlLine || 1;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.clip();
+    ctx.beginPath(); ctx.rect(-2, -2, W + 4, H + 4); for (const g of hlGeo) draw(g); ctx.clip("evenodd");
+    ctx.beginPath(); for (const g of hlGeo) draw(g);
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "rgba(255,255,255,.45)"; ctx.lineWidth = 4 * lw; ctx.stroke();
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2 * lw; ctx.stroke();
+    ctx.restore();
+  }
+  if (opts.graticule !== false) {
+    pen("255,255,255", 0.14, 1, VG_GRAT_C); ctx.lineJoin = "bevel";
+    ctx.beginPath(); path(vgGrat()); ctx.stroke();
+  }
+  ctx.restore();
+  return flats ? { drawn, culled, fast: true } : { drawn, culled };
+}
+// The "zoom" dots (vgPaintTiny) a view shows, in drawing order (the last on
+// top): {code, x, y (CSS px), rad, c}. The Wander List globe's tap reads
+// them here too (wlgHit), so it hits what is drawn.
+function vgTinyDots(view, layer, colors, highlight) {
+  const R = view.r, rad = Math.min(4, Math.max(2.5, R * 0.04)), cols = new Map(colors || []), out = [];
+  for (const code of vgCodesFor(layer, highlight)) cols.set(code, G_HL);
+  for (const [code, c] of cols) {
+    const u = layer.units.get(code);
+    if (!u || 2 * u.big * R >= 4) continue;
+    const q = globeProject(u.c[0], u.c[1], view);
+    if (q[2]) out.push({ code, x: q[0], y: q[1], rad, c });
+  }
+  return out;
+}
+// The unit a layer draws at p ([lon, lat]), or null over the sea: d3's
+// geoContains on the polygons whose caps can hold p (vgCap's v and a; a cap
+// of a quarter turn or more is always tried), smallest cap first, the first
+// that holds it winning: an enclave a layer draws over its surround with no
+// hole for it (San Marino, Vatican City, Monaco on 'lo') is the enclave's,
+// as on the 2D map, which lists them later, on top. A lake inside a country
+// is that country's (the 2D map has no lakes). The Wander List globe's tap
+// (wlgHit) asks it of the layer its frame drew.
+function vgUnitAt(layer, p) {
+  const d3 = window.d3g, q = vgVec(p), H = Math.PI / 2, cand = [];
+  if (!d3 || !layer) return null;
+  for (const u of layer.units.values()) {
+    for (let i = 0; i < u.caps.length; i++) {
+      const k = u.caps[i];
+      if (k.a < H && q[0] * k.v[0] + q[1] * k.v[1] + q[2] * k.v[2] < Math.cos(k.a) - 1e-9) continue;
+      cand.push({ a: k.a, u, i });
+    }
+  }
+  cand.sort((x, y) => x.a - y.a);
+  for (const c of cand) if (d3.geoContains({ type: "Polygon", coordinates: vgPolys(c.u.geo.geometry)[c.i] }, p)) return c.u;
+  return null;
+}
+// Places too small to see, drawn after the front decoration (or last on a
+// map canvas). "zoom" (the zoomable Wander List): a coloured unit whose
+// largest polygon is under 4 CSS px across (2 big r < 4) gets a dot in its
+// colour at c, radius min(4, max(2.5, r 0.04)), a 1.2 px white edge; as
+// you zoom in, the dot gives way to the shape. "spans" (badge, Trip,
+// locator): round 16's rule, unchanged: a highlighted place spanning under
+// 1.5 degrees gets a ring min(9, max(5, r 0.26)) and a 1.8 px green dot, a
+// coloured one a dot. "none": nothing.
+function vgPaintTiny(ctx, view, layer, opts) {
+  opts = opts || {};
+  const mode = opts.tiny || "none";
+  if (mode !== "zoom" && mode !== "spans") return;
+  const W = view.w || view.cx * 2, s = opts.scale || ctx.canvas.width / W, R = view.r, TAU = Math.PI * 2;
+  const dot = (q, rad, c) => {
+    ctx.beginPath(); ctx.arc(q[0], q[1], rad, 0, TAU);
+    ctx.fillStyle = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")"; ctx.fill();
+    ctx.lineWidth = 1.2; ctx.strokeStyle = "#fff"; ctx.stroke();
+  };
+  ctx.save();
+  ctx.setTransform(s, 0, 0, s, 0, 0);
+  if (mode === "zoom") {
+    for (const d of vgTinyDots(view, layer, opts.colors, opts.highlight)) dot([d.x, d.y], d.rad, d.c);
+  } else {
+    const spans = placeSpans(), C = countryCentroids();
+    for (const iso0 of opts.highlight || []) {
+      const iso = GUIDE_PARENT[iso0] || iso0, c = C[iso];
+      if (iso === "-99" || !c || (spans[iso] != null && spans[iso] >= 1.5)) continue;
+      const q = globeProject(c[0], c[1], view);
+      if (!q[2]) continue;
+      ctx.beginPath(); ctx.arc(q[0], q[1], Math.min(9, Math.max(5, R * 0.26)), 0, TAU);
+      ctx.lineWidth = 3.4; ctx.strokeStyle = "rgba(6,26,52,.4)"; ctx.stroke();
+      ctx.lineWidth = 1.8; ctx.strokeStyle = "#fff"; ctx.stroke();
+      ctx.beginPath(); ctx.arc(q[0], q[1], 1.8, 0, TAU); ctx.fillStyle = VG_HLC; ctx.fill();
+    }
+    const cols = globeColorsOf({ colors: opts.colors });
+    if (cols.size) {
+      const hlP = new Set([...(opts.highlight || [])].map((i) => GUIDE_PARENT[i] || i)), rad = Math.min(4, Math.max(2.5, R * 0.04));
+      for (const [iso, c] of cols) {
+        const p = C[iso];
+        if (hlP.has(iso) || !p || (spans[iso] != null && spans[iso] >= 1.5)) continue;
+        const q = globeProject(p[0], p[1], view);
+        if (q[2]) dot(q, rad, c);
+      }
+    }
+  }
+  ctx.restore();
+}
+
+// ---- the Wander List globe's tap repaint (B1-1c; runs only after a tap found a place on a loaded layer) ----
+// wlgShow calls it only while _wlg.tapping, which wlgMarkAt sets only when wlgHit found a place on a layer
+// vgLayerNow has, and a layer is in only once vgReady resolved. _wlg, wlgPaced and the rest are app.js's.
+// A tap's mark repainted where it changed (B1-1c, review pass 1: spec 8's
+// full-screen speed): on the frame on screen as wlgPaint drew it (its
+// canvas, view, layer and lines; a moving frame's too, under any zoom
+// gesture's CSS transform, which it leaves to its own rest redraw), the
+// boxes of the places whose colour changed (each of their polygons that can
+// show, vgCapBoxes; a tiny place's dot, before or after; device-px aligned)
+// cleared and drawn again, clipped to them (vgPaintMap's clip: only what can
+// reach them, in the frame's own order; the dots on top), so inside them it
+// draws what a full paint draws there and outside them nothing changes. The
+// view, level, projection time and pending redraws are left as they were.
+// false (nothing drawn: wlgShow paints the whole frame): no frame (the sea
+// disc), or its canvas since swapped or resized.
+function wlgPaintMarks() {
+  const f = _wlg.frame, box = _wlg.box, cv = f && f.cv;
+  if (!f || cv !== _wlg.cv || cv.width !== f.cw || cv.height !== f.ch || !box || !box.isConnected) return false;
+  const x = cv.getContext("2d");
+  if (!x) return false;
+  if (_wlg.pm) wlgPaced(performance.now());  // a moving frame's cost ends here, at the latest
+  const v = f.view, layer = f.layer, s = f.cw / v.w, colors = vgColorsFor(layer, _wlg.marks || new Map());
+  const was = f.colors, codes = new Set(), key = (c) => (c ? c.join() : "");
+  for (const [c, col] of was) if (key(colors.get(c)) !== key(col)) codes.add(c);
+  for (const c of colors.keys()) if (!was.has(c)) codes.add(c);
+  f.colors = colors;
+  // the changed boxes in device px, 2 CSS px wider (antialiasing, a border's half), on the canvas; one touching or
+  // overlapping another joins it, and the grown box joins any other it now touches (no box left inside or across
+  // another); past 24, one box round them all
+  let rs = [];
+  const add = (b) => {
+    if (!b) return;
+    const r = [Math.max(0, Math.floor((b[0] - 2) * s)), Math.max(0, Math.floor((b[1] - 2) * s)), Math.min(f.cw, Math.ceil((b[2] + 2) * s)), Math.min(f.ch, Math.ceil((b[3] + 2) * s))];
+    if (r[2] <= r[0] || r[3] <= r[1]) return;
+    for (let i = rs.length - 1; i >= 0; i--) {
+      const q = rs[i];
+      if (r[0] > q[2] || r[2] < q[0] || r[1] > q[3] || r[3] < q[1]) continue;
+      r[0] = Math.min(r[0], q[0]); r[1] = Math.min(r[1], q[1]); r[2] = Math.max(r[2], q[2]); r[3] = Math.max(r[3], q[3]);
+      rs.splice(i, 1); i = rs.length;       // grown: look again at every box left
+    }
+    rs.push(r);
+  };
+  const capBox = vgCapBoxes(v), seen = vgSeen(v);
+  for (const c of codes) { const u = layer.units.get(c); if (u) for (const k of u.caps) if (seen(k)) add(capBox(k, 0)); }
+  for (const d of vgTinyDots(v, layer, was).concat(vgTinyDots(v, layer, colors))) if (codes.has(d.code)) add([d.x - d.rad - 1, d.y - d.rad - 1, d.x + d.rad + 1, d.y + d.rad + 1]);
+  if (!rs.length) return true;              // nothing on show changed (the far side, a place this level never draws)
+  if (rs.length > 24) rs = [rs.reduce((a, q) => [Math.min(a[0], q[0]), Math.min(a[1], q[1]), Math.max(a[2], q[2]), Math.max(a[3], q[3])])];
+  x.save();
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  for (const r of rs) x.clearRect(r[0], r[1], r[2] - r[0], r[3] - r[1]);
+  x.beginPath();
+  for (const r of rs) x.rect(r[0], r[1], r[2] - r[0], r[3] - r[1]);
+  x.clip();
+  vgPaintMap(x, v, layer, Object.assign({ colors, shade: "none", clip: rs.map((r) => r.map((n) => n / s)) }, f.how));
+  vgPaintTiny(x, v, layer, { tiny: "zoom", colors });
+  x.restore();
+  return true;
+}
+
+// Everything above has run: vgReady may resolve.
+var vgLazyOk = true;

@@ -44,8 +44,9 @@
 //   mem       G10: canvasPx of the Wander List's canvases (halo, map(s), the light: the shared shade, limb/gloss/rim) at rest at k after a moving frame
 //             (and after the next frame: a zoomed-in rest frame's low canvas), over box x dpr^2: {ratio, canvases}; gate <= 3
 //   lcp       G8: LCP of VP_N cold loads of VP_PAGE here and at VP_REF: {tip, ref}; gate tip median <= ref median + 50 ms
-//   requests  G8: every /vendor/ and /geo/ request of a cold VP_PAGE load against loadEventEnd: {reqs, loadEnd}; gate: none
-//             on the landing, data, wander-map and guide pages; on wander-globe the first starts after loadEventEnd
+//   requests  G8: every /vendor/, /geo/ and /vg.js (B1-2 Task 9a) request of a cold VP_PAGE load against loadEventEnd:
+//             {reqs, loadEnd}; gate: none on the landing, data, wander-map and guide pages; on wander-globe the first starts
+//             after loadEventEnd, and /vg.js is asked for beside /vendor/d3geo.js (once each)
 //   hit       B1-1c: wlgHit (a tap's hit test) at a 10 x 10 grid over the box, Europe in the middle, at k; the page's first
 //             call timed on its own, 300 ms after the frame: {cold, med, p90, max}; gate max <= 2 ms at VP_CPU (cold on file:
 //             it holds V8 compiling the functions on their first use, 1.4-2.2 ms at 4x)
@@ -129,12 +130,14 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
   if (KASE === 'requests') {
     await nav(pageUrl(BASE), 4500);
     const r = await evaluate(`(function(){ const n = performance.getEntriesByType('navigation')[0];
-      return { loadEnd: n ? +n.loadEventEnd.toFixed(1) : null, reqs: performance.getEntriesByType('resource').filter((e) => /\\/(vendor|geo)\\//.test(new URL(e.name).pathname))
+      return { loadEnd: n ? +n.loadEventEnd.toFixed(1) : null, reqs: performance.getEntriesByType('resource').filter((e) => /^\\/(vendor|geo)\\/|^\\/vg\\.js$/.test(new URL(e.name).pathname))
         .map((e) => ({ path: new URL(e.name).pathname, start: +e.startTime.toFixed(1) })) }; })()`);
     out({ case: 'requests', page: PAGE, vw, ...r });
     const reqs = (r && r.reqs) || [];
-    if (globePage) gate(reqs.length >= 1 && reqs.every((x) => x.start >= r.loadEnd), `G8 requests: ${PAGE}: ${reqs.length} globe requests, the first at ${reqs.length ? Math.min(...reqs.map((x) => x.start)) : '-'} ms, loadEventEnd ${r && r.loadEnd} ms`);
-    else gate(reqs.length === 0, `G8 requests: ${PAGE}: no /vendor/ or /geo/ request (${reqs.length})`);
+    const one = (q) => reqs.filter((x) => x.path === q).length === 1;
+    if (globePage) gate(reqs.length >= 2 && reqs.every((x) => x.start >= r.loadEnd) && one('/vg.js') && one('/vendor/d3geo.js'),
+      `G8 requests: ${PAGE}: ${reqs.length} globe requests (${reqs.map((x) => x.path).join(' ')}), /vg.js beside /vendor/d3geo.js, the first at ${reqs.length ? Math.min(...reqs.map((x) => x.start)) : '-'} ms, loadEventEnd ${r && r.loadEnd} ms`);
+    else gate(reqs.length === 0, `G8 requests: ${PAGE}: no /vendor/, /geo/ or /vg.js request (${reqs.length})`);
     if (refused.size) console.log('refused: ' + [...refused].join(' '));
     return;
   }

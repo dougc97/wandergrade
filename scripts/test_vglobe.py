@@ -43,6 +43,23 @@ and continentZoomBox hash as they did at 3044ba0 (test_globe_math's fn_src).
 What it holds the code to (Task 8 Step 1, for later rounds): VG_UNTOUCHED
 ["wander"], the Wander List's draw digest (vgRecDigest of its three canvases
 after wlgPaint(false) at 684x480@2, k 1 and k 4).
+
+What it holds the code to (B1-2 Task 9a, Appendix B 17 and 23): the vg code
+that runs only once d3 has loaded is public/vg.js, a plain script the page
+asks for beside /vendor/d3geo.js only when a globe draws (vgReady):
+  * lazy_moved: none of the moved names is declared in app.js, each is in
+    vg.js; no top-level name of vg.js is declared in app.js too (a second
+    declaration would throw); vg.js runs on its own (no app.js, no d3g):
+    its top level only declares; vgReady asks for /vg.js?v=VG_CODE_V and
+    /vendor/d3geo.js?v=GEO_LIB_V together, after load, and resolves with d3g
+    only once both have run (vgLazyOk), each asked again only while missing;
+  * lazy_no_vg: app.js and d3geo without vg.js: the landing, a guide with
+    stays (Egypt), the Wander List's Map view and its Globe view run with no
+    throw; the globe takes the d3-failure path (a /vg.js that fails, or
+    loads and does not run: the sea disc, no layer, nothing thrown in a
+    timer or a frame) and the next draw asks again;
+  * lazy_digest: VG_UNTOUCHED["wander"] is unchanged with the code in vg.js
+    (a pure move).
 """
 import hashlib
 import os
@@ -547,5 +564,155 @@ uw = jsc_json(DRV_UNTOUCHED, SUBS).get("untouched_wander") or {}
 ok(uw.get("wander") == VG_UNTOUCHED["wander"] and uw.get("lvl") == ["lo", "mid"] and uw.get("n") == [3, 2],
    "VG_UNTOUCHED: the Wander List's draw digest at 684x480@2 (Been FR DE JP GB-SCT, Want PE, (10, 45), k 1 'lo' and k 4 "
    "'mid') is %s (k1 %s, k4 %s; per canvas %s)" % (uw.get("wander"), uw.get("k1"), uw.get("k4"), uw.get("each")))
+
+
+# ---- B1-2 Task 9a: the code that runs only once d3 has loaded is public/vg.js (Appendix B 17 and 23) ----
+VGJS = read("public/vg.js") if os.path.isfile(P("public/vg.js")) else ""
+MOVED = ["vgVec", "vgPolys", "vgCap", "vgUnit", "vgAux", "vgCapBoxes", "vgBuildLo", "vgLoRepeats", "vgLoMesh", "vgBuildTopo",
+         "vgColorsFor", "vgCodesFor", "vgProjection", "vgGrat", "vgSeen", "vgFastOf", "vgSplit", "vgPaintMap", "vgTinyDots",
+         "vgUnitAt", "vgPaintTiny", "VG_LAND", "VG_HLC", "VG_BORDER", "VG_GRAT_C", "_vgAux", "_vgGrat", "_vgFast",
+         # the Wander List globe's tap repaint: wlgShow calls it only while _wlg.tapping, which wlgMarkAt sets only when
+         # wlgHit found a place on a layer vgLayerNow has, and a layer is in only once vgReady resolved (Appendix B 17)
+         "wlgPaintMarks"]
+TOP = re.compile(r"^(?:async\s+)?(?:function\*?\s+([A-Za-z_$][\w$]*)|(?:const|let|var)\s+([A-Za-z_$][\w$]*(?:\s*=[^;]*?)?(?:,\s*[A-Za-z_$][\w$]*\s*=[^,;]*?)*))", re.M)
+
+
+def top_names(src):
+    """Every top-level name a source declares at the start of a line (a const/let/var list: each of its names)."""
+    out = []
+    for m in TOP.finditer(src):
+        if m.group(1):
+            out.append(m.group(1))
+        else:
+            line = src[m.start():src.find("\n", m.start())]
+            out += re.findall(r"(?:^(?:const|let|var)\s+|,\s*)([A-Za-z_$][\w$]*)\s*=", line)
+    return out
+
+
+APP_TOP, VG_TOP = set(top_names(APP)), top_names(VGJS)
+in_app = [n for n in MOVED if n in APP_TOP]
+in_vg = [n for n in MOVED if n in VG_TOP]
+both = sorted(set(VG_TOP) & APP_TOP)
+ok(VGJS and not in_app and in_vg == MOVED and not both and VG_TOP.count("vgLazyOk") == 1,
+   "lazy_moved: the %d moved names are declared in vg.js and not in app.js (in app.js: %s; missing from vg.js: %s); "
+   "no top-level name in both (%s); vg.js declares its sentinel vgLazyOk" % (len(MOVED), in_app, [n for n in MOVED if n not in in_vg], both))
+DRV_LAZY_ALONE = r"""
+T("alone", () => { return { lazy: window.vgLazyOk === true, d3: !!window.d3g, fn: typeof vgPaintMap }; });
+"""
+# vg.js after the harness alone (no app.js, no d3g): its top level only declares (it reads app.js's names only when its
+# functions run, never d3 or the DOM at its top level)
+if VGJS:
+    import subprocess, tempfile
+    with tempfile.TemporaryDirectory() as d:
+        sp = os.path.join(d, "alone.js")
+        open(sp, "w", encoding="utf-8").write("\n".join([read("scripts/appjs_harness.js"), read("scripts/vg_harness.js"), VGJS,
+                                                          DRV_LAZY_ALONE, "print(JSON.stringify(vgOut));"]))
+        ra = subprocess.run(["/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc", sp], capture_output=True, text=True, timeout=60)
+    try:
+        alone = __import__("json").loads(ra.stdout.strip().splitlines()[-1]).get("alone")
+    except Exception:
+        alone = (ra.stderr or ra.stdout)[-400:]
+else:
+    alone = None
+ok(alone == {"lazy": True, "d3": False, "fn": "function"},
+   "lazy_moved: vg.js runs on its own (no app.js, no d3g) with no throw: its top level only declares (%s)" % (alone,))
+
+GEO_LIB = re.search(r'const GEO_LIB_V = "([0-9a-f]{8})";', APP).group(1)
+mv = re.search(r'const VG_CODE_V = "([0-9a-f]{8})";', APP)
+DRV_LAZY_READY = r"""
+{
+  document.readyState = "loading"; vgRecOn(); delete window.vgLazyOk; delete window.d3g;
+  const st = [];
+  const ask = (tag) => vgReady().then((d) => st.push([tag, "resolved", !!d && d === window.d3g]), () => st.push([tag, "rejected"]));
+  ask("a"); drainMicrotasks();
+  const before = vgScripts.length;
+  document.readyState = "complete"; vgFire(window, "load", {}); drainMicrotasks();
+  const src1 = vgScripts.map((s) => s.src);
+  // d3geo runs (vgScriptLoad sets d3g), /vg.js fails: nothing yet, then rejected
+  const i3 = src1.findIndex((s) => s.indexOf("/vendor/d3geo.js") === 0), iv = src1.findIndex((s) => s.indexOf("/vg.js") === 0);
+  vgScriptLoad(i3); const afterD3 = st.length; vgScriptFail(iv);
+  // the next ask: only /vg.js again (d3g is in); it loads and runs (vgLazyOk), so it resolves with d3g
+  ask("b"); drainMicrotasks();
+  const src2 = vgScripts.slice(src1.length).map((s) => s.src);
+  window.vgLazyOk = true; vgScriptLoad(src1.length);
+  // a third ask: both in, at once (no script)
+  ask("c"); drainMicrotasks();
+  T("lazy_ready", () => ({ before, src1, afterD3, src2, after: vgScripts.length, st }));
+}
+"""
+rl = jsc_json(DRV_LAZY_READY, SUBS, vendor=False, vg=False).get("lazy_ready") or {}
+want_src = ["/vendor/d3geo.js?v=" + GEO_LIB, "/vg.js?v=" + (mv.group(1) if mv else "?")]
+ok(mv and rl.get("before") == 0 and sorted(rl.get("src1") or []) == sorted(want_src) and rl.get("afterD3") == 0
+   and rl.get("src2") == want_src[1:] and rl.get("after") == 3
+   and rl.get("st") == [["a", "rejected"], ["b", "resolved", True], ["c", "resolved", True]],
+   "lazy_moved: vgReady asks for /vg.js?v=VG_CODE_V (%s) beside /vendor/d3geo.js?v=GEO_LIB_V after load, resolves with d3g "
+   "only once both ran, asks again only for the one that failed (%s)" % (mv and mv.group(1), rl or "no result"))
+
+DRV_LAZY_NO_VG = r"""
+document.readyState = "complete"; worldGeo = JSON.parse(read(WORLD));
+vgServeFiles({"/geo/": GEO, "/stay-coords.json": SC, "/hw-cities.json": HW, "/api/advisories": ADV}); vgRecOn();
+drainMicrotasks();
+const out = { lazy: typeof vgLazyOk, paint: typeof vgPaintMap, d3: !!window.d3g };
+const run = (f) => { try { f(); return null; } catch (e) { return String(e) + " @ " + String(e.stack || "").split("\n")[0]; } };
+// the landing (app.js's own start-up has run): no globe, nothing asked for
+out.landing = { asked: _vgReq !== null, scripts: vgScripts.length, globeReq: vgFetched.filter((u) => /\/(vendor|geo)\/|\/vg\.js/.test(u)) };
+// a guide with stays (Egypt): its block and its (raster) globe, frames run
+out.guide = { err: run(() => { ccGuideIso = "EG"; renderGuideStay("EG"); drainMicrotasks(); vgFrames(3); }),
+              stays: /staychip/.test($("guideStay").innerHTML), scripts: vgScripts.length };
+// the Wander List, Map view
+visited = new Set(["FR", "DE", "JP", "GB-SCT"]); wishlist = new Set(["PE"]);
+out.map = { err: run(() => { document.documentElement.setAttribute("data-wlv", "map"); renderVisited(); wlgShow(); drainMicrotasks(); vgFrames(2); }),
+            scripts: vgScripts.length };
+// the Wander List, Globe view: the box (DRV_UNTOUCHED's DOM), 'lo' asked for, /vg.js injected
+const BOX = { w: 684, h: 480 };
+const __dom = (e) => {
+  e.insertBefore = function (c, ref) { if (c.parentNode && c.parentNode !== this) c.parentNode.removeChild(c);
+    const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1);
+    const j = ref ? this.children.indexOf(ref) : -1; if (j < 0) this.children.push(c); else this.children.splice(j, 0, c); c.parentNode = this; return c; };
+  e.appendChild = function (c) { return this.insertBefore(c, null); };
+  e.removeChild = function (c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parentNode = null; return c; };
+  Object.defineProperty(e, "firstChild", { configurable: true, get() { return this.children[0] || null; } });
+  Object.defineProperty(e, "nextElementSibling", { configurable: true, get() { const p = this.parentNode; return p ? p.children[p.children.indexOf(this) + 1] || null : null; } });
+  return e; };
+const __ce = document.createElement;
+document.createElement = function (t) { const e = __dom(__ce.apply(this, arguments));
+  if (String(t).toLowerCase() === "div") { Object.defineProperty(e, "clientWidth", { configurable: true, get: () => BOX.w });
+    Object.defineProperty(e, "clientHeight", { configurable: true, get: () => BOX.h }); }
+  return e; };
+__dom(document.getElementById("visitedMap")); window.devicePixelRatio = 2;
+const g = {};
+g.err = run(() => { document.documentElement.setAttribute("data-wlv", "globe"); wlgShow(); drainMicrotasks(); });
+g.src = vgScripts.map((s) => s.src);
+g.err2 = run(() => { vgScriptFail(vgScripts.length - 1); wlgPaint(false); vgFrames(3); });
+g.drawn = _wlg.box && _wlg.box.getAttribute("data-drawn"); g.layer = !!vgLayerNow("lo"); g.loWait = _wlg.loWait; g.frame = !!_wlg.frame;
+// the next draw asks again; this /vg.js loads but does not run (a page that answered something else): the same path
+g.err3 = run(() => { wlgShow(); drainMicrotasks(); });
+g.src2 = vgScripts.map((s) => s.src).slice(g.src.length);
+g.err4 = run(() => { vgScriptLoad(vgScripts.length - 1); wlgPaint(false); vgFrames(3); });
+g.drawn2 = _wlg.box && _wlg.box.getAttribute("data-drawn"); g.layer2 = !!vgLayerNow("lo"); g.asked = _vgReq !== null;
+out.globe = g;
+out.errors = vgErrors.slice();
+T("lazy_no_vg", () => out);
+"""
+SUBS_NV = dict(SUBS, SC=P("public/stay-coords.json"), HW=P("public/hw-cities.json"), ADV=P("scripts/parity/fixture_advisories.json"))
+rn = jsc_json(DRV_LAZY_NO_VG, SUBS_NV, vg=False)
+nv = rn.get("lazy_no_vg") or {}
+gl = nv.get("globe") or {}
+vsrc = "/vg.js?v=" + (mv.group(1) if mv else "?")
+ok(nv.get("lazy") == "undefined" and nv.get("paint") == "undefined" and nv.get("d3") is True
+   and nv.get("landing") == {"asked": False, "scripts": 0, "globeReq": []}
+   and (nv.get("guide") or {}).get("err") is None and (nv.get("guide") or {}).get("stays") is True and (nv.get("guide") or {}).get("scripts") == 0
+   and (nv.get("map") or {}).get("err") is None and (nv.get("map") or {}).get("scripts") == 0,
+   "lazy_no_vg: without vg.js (d3g in) the landing asks for nothing, a guide with stays (EG) and the Wander List's Map view run "
+   "with no throw and no script (%s)" % ({k: nv.get(k) for k in ("lazy", "paint", "landing", "guide", "map")} if nv else rn.get("error")))
+ok(gl.get("err") is None and gl.get("src") == [vsrc] and gl.get("err2") is None and gl.get("drawn") == "disc" and gl.get("layer") is False
+   and gl.get("loWait") is False and gl.get("frame") is False and gl.get("err3") is None and gl.get("src2") == [vsrc]
+   and gl.get("err4") is None and gl.get("drawn2") == "disc" and gl.get("layer2") is False and gl.get("asked") is False
+   and nv.get("errors") == [],
+   "lazy_no_vg: Globe view asks for /vg.js only (d3g in); it fails: the d3-failure path (the sea disc, no layer, nothing thrown, "
+   "no error in a timer or a frame); the next draw asks again, and a /vg.js that loads but does not run takes the same path (%s)"
+   % (gl or rn.get("error")))
+ok(uw.get("wander") == VG_UNTOUCHED["wander"] and "vgPaintMap" in VG_TOP and "vgPaintMap" not in APP_TOP,
+   "lazy_digest: VG_UNTOUCHED[\"wander\"] %s with vgPaintMap and the rest drawing from vg.js (a pure move)" % uw.get("wander"))
 
 finish()

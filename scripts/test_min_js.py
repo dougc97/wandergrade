@@ -29,6 +29,13 @@ What it holds the code to:
   * the routes: /app.js?v= is the copy, immutable, gzipped; a stale copy is
     never served at any URL (/app.min.js and its hash file are 404s); the
     homepage's stamp is _app_js_version's.
+  * /vg.js (B1-2 Task 9a: the vector globes' code that runs only once d3 has
+    loaded, which the page asks for only when a globe draws), the same way:
+    public/vg.min.js current (vg.min.js.sha256 names vg.js's sha256), app.js's
+    VG_CODE_V the first 8 hex of vg.min.js's sha256 (build_min_js.py writes
+    it, then builds app.min.js), every top-level name of vg.js the same kind
+    with the same parameter count in vg.min.js (run after app.js and
+    app.min.js), and its guard (_vg_js_file) and routes as /app.js's.
 """
 import contextlib
 import gzip
@@ -64,6 +71,21 @@ current = os.path.isfile(MIN) and stored == sha(readb(SRC))
 results.append(ok(current, "app.min.js is built from this app.js (%s)%s"
                   % (stored[:12] or "no hash", "" if current else
                      ": run /usr/bin/python3 scripts/build_min_js.py and commit public/app.min.js*")))
+
+# --- /vg.js's copy is current, and app.js names it ------------------------------------------
+VSRC, VMIN, VSHA = P("public", "vg.js"), P("public", "vg.min.js"), P("public", "vg.min.js.sha256")
+vstored = open(VSHA, encoding="utf-8").read().split()[0] if os.path.isfile(VSHA) else ""
+vcurrent = os.path.isfile(VSRC) and os.path.isfile(VMIN) and vstored == sha(readb(VSRC))
+results.append(ok(vcurrent, "vg.min.js is built from this vg.js (%s)%s"
+                  % (vstored[:12] or "no hash", "" if vcurrent else
+                     ": run /usr/bin/python3 scripts/build_min_js.py and commit public/vg.js, public/vg.min.js*")))
+vcode = re.search(r'^const VG_CODE_V = "([0-9a-f]{8})";', open(SRC, encoding="utf-8").read(), re.M)
+vwant = sha(readb(VMIN))[:8] if os.path.isfile(VMIN) else None
+results.append(ok(vcode is not None and vcode.group(1) == vwant,
+                  "app.js's VG_CODE_V (%s) is the first 8 hex of vg.min.js's sha256 (%s)" % (vcode and vcode.group(1), vwant)))
+chk = subprocess.run(["/usr/bin/python3", P("scripts", "build_min_js.py"), "--check"], capture_output=True, text=True, timeout=55)
+results.append(ok(chk.returncode == (0 if current and vcurrent and vcode and vcode.group(1) == vwant else 1),
+                  "build_min_js.py --check agrees (exit %d: %s)" % (chk.returncode, chk.stdout.strip().replace("\n", "; "))))
 
 # --- both files under jsc ---------------------------------------------------------------
 APP = open(SRC, encoding="utf-8").read()
@@ -158,6 +180,38 @@ if ran:
                       "the grades and fares lines of %d guides (%d graded) are the same" % (len(GUIDES), drew)))
 
 
+# --- vg.js and vg.min.js keep the same top-level names (each run after its app.js) --------------
+if os.path.isfile(VSRC) and os.path.isfile(VMIN):
+    VG = open(VSRC, encoding="utf-8").read()
+    VNAMES = []
+    for m in re.finditer(r"^(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)|^(?:const|let|var)\s+([A-Za-z_$][\w$]*)", VG, re.M):
+        n = m.group(1) or m.group(2)
+        if n not in VNAMES:
+            VNAMES.append(n)
+    VPROBE = "const __vn = {};\n" + "".join(
+        'try { __vn[%s] = [typeof %s, typeof %s === "function" ? %s.length : null]; } '
+        'catch (e) { __vn[%s] = ["throws"]; }\n' % (json.dumps(n), n, n, n, json.dumps(n)) for n in VNAMES) + "print(JSON.stringify(__vn));"
+
+    def run_vg(app, vg, d, tag):
+        sp = os.path.join(d, tag + ".js")
+        open(sp, "w", encoding="utf-8").write(HARNESS + "\n" + app + "\n" + vg + "\n" + VPROBE)
+        r = subprocess.run([JSC, sp], capture_output=True, text=True, timeout=50)
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except Exception:
+            return {"error": (r.stderr or r.stdout)[-600:]}
+
+    with tempfile.TemporaryDirectory() as d:
+        va = run_vg(APP, VG, d, "vsrc")
+        vb = run_vg(open(MIN, encoding="utf-8").read(), open(VMIN, encoding="utf-8").read(), d, "vmin")
+    vlost = [n for n in VNAMES if va.get(n) != vb.get(n)]
+    vdef = sum(1 for n in VNAMES if (va.get(n) or ["undefined"])[0] not in ("undefined", "throws"))
+    results.append(ok("error" not in va and "error" not in vb and len(VNAMES) >= 25 and not vlost and vdef == len(VNAMES),
+                      "every top-level name of vg.js is the same kind, with the same parameter count, in vg.min.js "
+                      "(%d names, %d defined; differing: %s) %s" % (len(VNAMES), vdef, vlost[:8], va.get("error", "") or vb.get("error", ""))))
+else:
+    results.append(ok(False, "public/vg.js and public/vg.min.js exist"))
+
 # --- the guard and the stamp, on files of their own -------------------------------------
 @contextlib.contextmanager
 def log():
@@ -167,12 +221,15 @@ def log():
 
 
 real = (server.APP_JS, server.APP_MIN_JS, server.APP_MIN_SHA, server.MIN_JS)
+vreal = (server.VG_JS, server.VG_MIN_JS, server.VG_MIN_SHA)
 
 
 def point(d):
     server.APP_JS, server.APP_MIN_JS = os.path.join(d, "app.js"), os.path.join(d, "app.min.js")
     server.APP_MIN_SHA = server.APP_MIN_JS + ".sha256"
-    server._app_js_memo = None
+    server.VG_JS, server.VG_MIN_JS = os.path.join(d, "vg.js"), os.path.join(d, "vg.min.js")
+    server.VG_MIN_SHA = server.VG_MIN_JS + ".sha256"
+    server._min_js_memo.clear()
 
 
 def write(p, data):
@@ -287,11 +344,44 @@ with tempfile.TemporaryDirectory() as d:
             for p in ("/app.min.js", "/app.min.js.sha256", "/app.min.js?v=1", "/./app.min.js"):
                 st_, _, _ = get(p)
                 results.append(ok(st_ == 404, "%s is a 404" % p))
+
+            # /vg.js: the same guard, on its own files
+            vsrc, vmini = b"function vgOne(a) { return a + 1; }\nvar vgLazyOk = true;\n" * 60, b"function vgOne(a){return a+1}var vgLazyOk=!0;\n" * 30
+            write(server.VG_JS, vsrc)
+            write(server.VG_MIN_JS, vmini)
+            write(server.VG_MIN_SHA, ("%s  vg.js\n" % sha(vsrc)).encode())
+            with log() as buf:
+                v1 = [server._vg_js_file() for _ in range(4)]
+                sv, hv, bv = get("/vg.js?v=abcd1234")
+                sg_, hg, bg_ = get("/vg.js?v=abcd1234", gz=True)
+            results.append(ok(set(v1) == {server.VG_MIN_JS} and lines(buf) == ["[min-js] serving vg.min.js for /vg.js"]
+                              and sv == 200 and bv == vmini and hv.get("Cache-Control") == "public, max-age=31536000, immutable"
+                              and hv.get("Content-Type") == "application/javascript; charset=utf-8"
+                              and hg.get("Content-Encoding") == "gzip" and gzip.decompress(bg_) == vmini,
+                              "/vg.js?v= is vg.min.js while its hash is vg.js's: immutable, gzipped on request, one log line (%s)" % lines(buf)))
+            write(server.VG_JS, vsrc + b"vgOne(2);\n")
+            with log() as buf:
+                sv2, _, bv2 = get("/vg.js?v=abcd1234")
+                sv3, _, bv3 = get("/vg.js?v=abcd1234")
+            ln = lines(buf)
+            results.append(ok(sv2 == 200 and bv2 == readb(server.VG_JS) and bv3 == bv2 and len(ln) == 1
+                              and ln[0].startswith("[min-js] serving vg.js as written: vg.min.js was built from vg.js %s" % sha(vsrc)[:12]),
+                              "vg.js edited, no rebuild: vg.js as written, one line for two requests (%s)" % ln[:1]))
+            server.MIN_JS = False
+            with log() as buf:
+                off_v = server._vg_js_file()
+            server.MIN_JS = True
+            results.append(ok(off_v == server.VG_JS and len(lines(buf)) == 1 and "FX_MIN_JS=0" in lines(buf)[0],
+                              "FX_MIN_JS=0: vg.js as written"))
+            for p in ("/vg.min.js", "/vg.min.js.sha256", "/vg.min.js?v=1", "/./vg.min.js"):
+                st_, _, _ = get(p)
+                results.append(ok(st_ == 404, "%s is a 404" % p))
         finally:
             httpd.shutdown()
     finally:
         server.APP_JS, server.APP_MIN_JS, server.APP_MIN_SHA, server.MIN_JS = real
-        server._app_js_memo = None
+        server.VG_JS, server.VG_MIN_JS, server.VG_MIN_SHA = vreal
+        server._min_js_memo.clear()
         server._static_memo.clear()
 
 # --- the real files, as the site serves them --------------------------------------------
@@ -313,6 +403,16 @@ try:
     results.append(ok(not current or (body == readb(MIN) and len(body) < 0.55 * len(readb(SRC))),
                       "with the committed copy current, that is app.min.js (%d of app.js's %d bytes)"
                       % (len(body), len(readb(SRC)))))
+    with log():
+        try:
+            with urllib.request.urlopen(BASE + "/vg.js?v=" + (vcode.group(1) if vcode else "x"), timeout=30) as r:
+                vbody, vcc = r.read(), r.headers.get("Cache-Control")
+        except urllib.error.HTTPError as e:
+            vbody, vcc = b"", "HTTP %d" % e.code
+    results.append(ok(vcurrent and vbody == readb(VMIN) and len(vbody) < 0.6 * len(readb(VSRC))
+                      and vcc == "public, max-age=31536000, immutable",
+                      "/vg.js?v=VG_CODE_V is vg.min.js, immutable (%d of vg.js's %d bytes; %s)"
+                      % (len(vbody), len(readb(VSRC)) if os.path.isfile(VSRC) else 0, vcc)))
 finally:
     httpd.shutdown()
 

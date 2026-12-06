@@ -348,12 +348,18 @@ def _asset_version(name):
 # Environment, which restarts the server) serves app.js as written. The
 # choice is kept while the three files' mtimes and sizes hold: app.js is
 # hashed once per change, not per request.
+# /vg.js (B1-2 Task 9a: the vector globes' code that runs only once d3 has
+# loaded, which the page asks for only when a globe draws) goes out the same
+# way: public/vg.min.js while public/vg.min.js.sha256 names vg.js's sha256.
 MIN_JS = os.environ.get("FX_MIN_JS", "1").strip() != "0"
 APP_JS = os.path.join(PUBLIC, "app.js")
 APP_MIN_JS = os.path.join(PUBLIC, "app.min.js")
 APP_MIN_SHA = APP_MIN_JS + ".sha256"
-_app_js_memo = None        # (the files' stat keys and the switch, path served)
-_app_js_lock = threading.Lock()
+VG_JS = os.path.join(PUBLIC, "vg.js")
+VG_MIN_JS = os.path.join(PUBLIC, "vg.min.js")
+VG_MIN_SHA = VG_MIN_JS + ".sha256"
+_min_js_memo = {}          # source path -> (the files' stat keys and the switch, path served)
+_min_js_lock = threading.Lock()
 
 
 def _stat_key(path):
@@ -364,45 +370,56 @@ def _stat_key(path):
     return st.st_mtime_ns, st.st_size
 
 
-def _choose_app_js():
-    """(path to serve for /app.js, why app.js is served as written or None)."""
+def _choose_min_js(src, mini, sha_path):
+    """(path to serve for a source's URL, why the source is served as written or None)."""
+    s_name, m_name = os.path.basename(src), os.path.basename(mini)
     if not MIN_JS:
-        return APP_JS, "FX_MIN_JS=0"
-    if not os.path.isfile(APP_MIN_JS):
-        return APP_JS, "no app.min.js"
+        return src, "FX_MIN_JS=0"
+    if not os.path.isfile(mini):
+        return src, "no %s" % m_name
     try:
-        with open(APP_MIN_SHA, encoding="utf-8") as f:
+        with open(sha_path, encoding="utf-8") as f:
             stored = (f.read().split() or [""])[0].lower()
-        with open(APP_JS, "rb") as f:
+        with open(src, "rb") as f:
             actual = hashlib.sha256(f.read()).hexdigest()
     except (OSError, ValueError) as e:
-        return APP_JS, "no app.min.js.sha256 (%s)" % e.__class__.__name__
+        return src, "no %s.sha256 (%s)" % (m_name, e.__class__.__name__)
     if not re.fullmatch(r"[0-9a-f]{64}", stored):
-        return APP_JS, "app.min.js.sha256 holds no sha256"
+        return src, "%s.sha256 holds no sha256" % m_name
     if stored != actual:
-        return APP_JS, ("app.min.js was built from app.js %s, app.js is now %s: rebuild with "
-                        "/usr/bin/python3 scripts/build_min_js.py" % (stored[:12], actual[:12]))
-    return APP_MIN_JS, None
+        return src, ("%s was built from %s %s, %s is now %s: rebuild with "
+                     "/usr/bin/python3 scripts/build_min_js.py" % (m_name, s_name, stored[:12], s_name, actual[:12]))
+    return mini, None
+
+
+def _min_js_file(src, mini, sha_path):
+    """The file a source's URL serves: its minified copy while that is
+    current, else the source. Each new choice writes one line to the log."""
+    key = (MIN_JS, mini, sha_path, _stat_key(src), _stat_key(mini), _stat_key(sha_path))
+    memo = _min_js_memo.get(src)
+    if memo is not None and memo[0] == key:
+        return memo[1]
+    with _min_js_lock:
+        memo = _min_js_memo.get(src)
+        if memo is not None and memo[0] == key:
+            return memo[1]
+        path, why = _choose_min_js(src, mini, sha_path)
+        if why:
+            print("[min-js] serving %s as written: %s" % (os.path.basename(src), why), flush=True)
+        else:
+            print("[min-js] serving %s for /%s" % (os.path.basename(mini), os.path.basename(src)), flush=True)
+        _min_js_memo[src] = (key, path)
+    return path
 
 
 def _app_js_file():
-    """The file /app.js serves: app.min.js while it is current, else app.js.
-    Each new choice writes one line to the log."""
-    global _app_js_memo
-    key = (MIN_JS, _stat_key(APP_JS), _stat_key(APP_MIN_JS), _stat_key(APP_MIN_SHA))
-    memo = _app_js_memo
-    if memo is not None and memo[0] == key:
-        return memo[1]
-    with _app_js_lock:
-        if _app_js_memo is not None and _app_js_memo[0] == key:
-            return _app_js_memo[1]
-        path, why = _choose_app_js()
-        if why:
-            print("[min-js] serving app.js as written: %s" % why, flush=True)
-        else:
-            print("[min-js] serving app.min.js for /app.js", flush=True)
-        _app_js_memo = (key, path)
-    return path
+    """The file /app.js serves: app.min.js while it is current, else app.js."""
+    return _min_js_file(APP_JS, APP_MIN_JS, APP_MIN_SHA)
+
+
+def _vg_js_file():
+    """The file /vg.js serves: vg.min.js while it is current, else vg.js."""
+    return _min_js_file(VG_JS, VG_MIN_JS, VG_MIN_SHA)
 
 
 def _app_js_version():
@@ -4300,14 +4317,17 @@ class Handler(BaseHTTPRequestHandler):
         if os.path.commonpath([PUBLIC, safe]) != PUBLIC:
             self._send_json({"error": "forbidden"}, 403)
             return
-        # The minified copy has one URL, /app.js, and only while it is
-        # current (_app_js_file); its own path and hash file aren't pages.
+        # Each minified copy has one URL, /app.js or /vg.js, and only while
+        # it is current (_app_js_file, _vg_js_file); its own path and hash
+        # file aren't pages.
         name = os.path.relpath(safe, PUBLIC)
-        if name in ("app.min.js", "app.min.js.sha256"):
+        if name in ("app.min.js", "app.min.js.sha256", "vg.min.js", "vg.min.js.sha256"):
             self._send_not_found()
             return
         if name == "app.js":
             safe = _app_js_file()
+        elif name == "vg.js":
+            safe = _vg_js_file()
         # ?v=-stamped code and styles, and the vector globes' map files under
         # /geo/ (their ?v= is app.js's GEO_DATA_V, which changes with any of
         # them), are immutable; .geojson keeps its day, other .json 10 minutes.

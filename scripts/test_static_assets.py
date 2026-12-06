@@ -24,6 +24,8 @@ What it holds the code to:
   * the vector globes' files: /geo/*.json?v= and /vendor/d3geo.js?v= go out
     immutable for a year, /geo/ without v= ten minutes like other .json
     (stay-coords.json?v= too), /ppp.json?v= not immutable, world.geojson a day;
+    /vg.js?v= (B1-2 Task 9a) immutable too, as the minified copy
+    (public/vg.min.js, current), and /vg.min.js and its hash file are 404s;
   * _static_bytes: a text file is read once and gzipped once while its
     mtime and size hold, read again when either changes; an image is never
     kept; the font files go out immutable, jakarta.css and og.png not.
@@ -229,6 +231,18 @@ try:
                       "/geo/world-50m.json?v= immutable (application/json), 10 minutes without v; /ppp.json?v= not immutable,"
                       " /stay-coords.json?v= 10 minutes, /world.geojson?v=9 a day; /vendor/d3geo.js?v= immutable"
                       " (application/javascript) (%s)" % [h.get("Cache-Control") for h in (h1, h2, h3, h3b, h4, h5)]))
+
+    # B1-2 Task 9a: /vg.js?v= is the minified copy (as /app.js is), immutable; its own path and hash file aren't pages
+    vmin_p = os.path.join(PUBLIC, "vg.min.js")
+    vmin = open(vmin_p, "rb").read() if os.path.isfile(vmin_p) else None
+    st6, h6, b6 = get("/vg.js?v=x")
+    st7, h7, b7 = get("/vg.js?v=x", gz=True)
+    nf = [p for p in ("/vg.min.js", "/vg.min.js?v=x", "/vg.min.js.sha256") if get(p)[0] != 404]
+    results.append(ok(st6 == 200 and vmin is not None and b6 == vmin and h6.get("Cache-Control") == imm
+                      and (h6.get("Content-Type") or "").startswith("application/javascript")
+                      and h7.get("Content-Encoding") == "gzip" and gzip.decompress(b7) == vmin and not nf,
+                      "/vg.js?v= is public/vg.min.js (%s bytes), immutable (application/javascript), gzipped on request; "
+                      "/vg.min.js, /vg.min.js?v= and /vg.min.js.sha256 are 404s (not: %s)" % (len(b6) if st6 == 200 else st6, nf)))
 
     _, _, home = get("/")
     home = home.decode("utf-8")

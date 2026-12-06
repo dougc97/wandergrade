@@ -3,9 +3,13 @@ that calls app.js's functions and stores results with T(name, f)); it runs
 
     scripts/appjs_harness.js + scripts/vg_harness.js
     + (function(){<public/vendor/d3geo.js>;window.d3g=d3g;})();   (vendor=True)
-    + public/app.js + driver + print(JSON.stringify(vgOut))
+    + public/app.js + public/vg.js (vg=True) + driver + print(JSON.stringify(vgOut))
 
-as one script under macOS's jsc and returns vgOut as a dict. See
+as one script under macOS's jsc and returns vgOut as a dict. public/vg.js
+(B1-2 Task 9a) is the vg code that runs only once d3 has loaded: the page
+injects it beside /vendor/d3geo.js (app.js vgReady); here it follows app.js,
+as it does in the page, and its top-level names are globals. vg=False leaves
+it out (the page's state while /vg.js has not loaded, or failed). See
 scripts/vg_harness.js for the fakes (recording canvases, local fetch, timers,
 frames, events).
 
@@ -14,7 +18,7 @@ frames, events).
     ok(r.get("k") == [...], "what it checks")
     finish()
 
-jsc_json(driver, subs=None, vendor=True, timeout=120) -> dict
+jsc_json(driver, subs=None, vendor=True, timeout=120, vg=True) -> dict
     subs: {"NAME": value}: each whole-word NAME in the driver becomes
     json.dumps(value) (paths, key lists). On any failure (jsc error, timeout,
     no JSON on stdout's last line) the result is {"error": "..."}.
@@ -49,11 +53,14 @@ def _substitute(driver, subs):
     return driver
 
 
-def jsc_json(driver, subs=None, vendor=True, timeout=120):
+def jsc_json(driver, subs=None, vendor=True, timeout=120, vg=True):
     parts = [_read("scripts", "appjs_harness.js"), _read("scripts", "vg_harness.js")]
     if vendor:
         parts.append("(function(){" + _read("public", "vendor", "d3geo.js") + ";window.d3g=d3g;})();")
-    parts += [_read("public", "app.js"), _substitute(driver, subs), "print(JSON.stringify(vgOut));"]
+    parts.append(_read("public", "app.js"))
+    if vg and os.path.isfile(os.path.join(ROOT, "public", "vg.js")):
+        parts.append(_read("public", "vg.js"))
+    parts += [_substitute(driver, subs), "print(JSON.stringify(vgOut));"]
     with tempfile.TemporaryDirectory() as d:
         sp = os.path.join(d, "run.js")
         with open(sp, "w", encoding="utf-8") as f:

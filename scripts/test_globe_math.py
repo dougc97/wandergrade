@@ -23,7 +23,9 @@ What it holds the code to:
     and England highlights the UK;
   * Doug's spin globe is untouched: drawMap, startGlobe, drawGlobe,
     sphereCache and landMask hash as on main, and the new code calls none
-    of them.
+    of them: neither the small-globes section nor public/vg.js (B1-2, the
+    vector globes' code that loads only when a globe draws), and every vg
+    name app.js declares lives in that section.
 """
 import hashlib, json, os, re, subprocess, sys, tempfile
 
@@ -394,6 +396,18 @@ sec = APP[a0:a1] if 0 < a0 < a1 else ""
 code = re.sub(r"^\s*//.*$", "", sec, flags=re.M)
 results.append(ok(sec and not re.search(r"\b(drawGlobe|startGlobe|sphereCache|landMask|WORLD_LAND_ENC|_landMask|_sph)\b", code),
                   "the small-globe section calls none of the spin globe's code"))
+# B1-2 Task 9a: the vector globes' code that runs only once d3 has loaded is public/vg.js. The guard covers it too: it
+# names none of the spin globe's code, and every vg name (vg*, VG_*, _vg*) app.js declares at the top level is inside
+# the small-globes section, so this guard sees each of them, wherever its code runs.
+VGP = P("public", "vg.js")
+VG = open(VGP, encoding="utf-8").read() if os.path.isfile(VGP) else ""
+vcode = re.sub(r"^\s*//.*$", "", VG, flags=re.M)
+results.append(ok(VG and not re.search(r"\b(drawGlobe|startGlobe|sphereCache|landMask|WORLD_LAND_ENC|_landMask|_sph)\b", vcode),
+                  "public/vg.js calls none of the spin globe's code"))
+vg_out = [m.group(1) for m in re.finditer(r"^(?:async\s+)?(?:function\*?\s+|(?:const|let|var)\s+)((?:vg|VG_|_vg)\w*)", APP, re.M)
+          if not (a0 <= m.start() < a1)]
+results.append(ok(0 < a0 < a1 and not vg_out,
+                  "every vg name app.js declares lives in the small-globes section (outside it: %s)" % vg_out))
 
 print("\n%d/%d passed" % (sum(1 for x in results if x), len(results)))
 sys.exit(0 if all(results) else 1)
