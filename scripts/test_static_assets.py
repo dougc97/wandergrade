@@ -232,6 +232,15 @@ try:
                       " /stay-coords.json?v= 10 minutes, /world.geojson?v=9 a day; /vendor/d3geo.js?v= immutable"
                       " (application/javascript) (%s)" % [h.get("Cache-Control") for h in (h1, h2, h3, h3b, h4, h5)]))
 
+    # B1-2 Task 9: the Where to stay map files sit one folder down (/geo/g/<KEY>.json) and take the same rule
+    st8, h8, b8 = get("/geo/g/EG.json?v=x")
+    st9, h9, _ = get("/geo/g/GB-ENG.json")
+    results.append(ok(st8 == 200 and h8.get("Cache-Control") == imm and (h8.get("Content-Type") or "").startswith("application/json")
+                      and b8 == open(os.path.join(PUBLIC, "geo", "g", "EG.json"), "rb").read()
+                      and st9 == 200 and h9.get("Cache-Control") == "public, max-age=600",
+                      "/geo/g/EG.json?v= immutable (application/json, the committed bytes), 10 minutes without v (%s %s, %s %s)"
+                      % (st8, h8.get("Cache-Control"), st9, h9.get("Cache-Control"))))
+
     # B1-2 Task 9a: /vg.js?v= is the minified copy (as /app.js is), immutable; its own path and hash file aren't pages
     vmin_p = os.path.join(PUBLIC, "vg.min.js")
     vmin = open(vmin_p, "rb").read() if os.path.isfile(vmin_p) else None

@@ -55,6 +55,12 @@ galleries change:
   /usr/bin/python3 scripts/gen_stay_spots.py --check --dir <feed copy> --us <rss copy>   # from local copies
 A run that writes the file (not --check) then rebuilds public/hw-cities.json
 from it, offline (scripts/build_hw_cities.py: each spot's Hostelworld city page).
+
+After changing public/stay-coords.json, run /usr/bin/python3 scripts/build_geo.py --guides
+(network on its first run: Natural Earth's pinned files and mapshaper), then
+scripts/build_min_js.py: each "Where to stay" map file in public/geo/g/
+records a hash of its guide's spots and is fitted to them, so
+scripts/test_geo_data.py fails until the map files are rebuilt.
 """
 
 import contextlib

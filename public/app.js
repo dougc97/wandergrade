@@ -8005,7 +8005,7 @@ const GEO_LIB_V = "007e54e9";
 // The map files under /geo/ (scripts/build_geo.py, Natural Earth v5.1.2): the
 // first 8 hex of scripts/geo/manifest.json's hash, rewritten by build_geo.py
 // --manifest (never by hand), so every /geo/...?v= changes with any file.
-const GEO_DATA_V = "16720d6a";
+const GEO_DATA_V = "dff9a3c6";
 // /vg.js (public/vg.js, B1-2 Task 9a): the first 8 hex of vg.min.js's sha256,
 // written by scripts/build_min_js.py (never by hand), so its ?v= is immutable.
 const VG_CODE_V = "138be6fd";

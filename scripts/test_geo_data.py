@@ -20,6 +20,27 @@ What it holds the files to ('mid', public/geo/world-50m.json):
     least 1000 vertices, 40k-150k in the file's units and lakes, Germany's
     area within 3% of world.geojson's;
   * world.geojson itself is untouched and still requested as ?v=9 (spec 3).
+
+And the guide files (B1-2 Task 9, public/geo/g/<KEY>.json, one per key of
+public/stay-coords.json, Natural Earth's US point-of-view borders):
+  * 188 files, all in the manifest; G7: at most 32 KB gzipped, median 8 KB;
+  * each file's wg.spots is spots_hash() of the guide's spots as
+    stay-coords.json has them now (so editing it without a rebuild fails);
+  * under jsc: no spot inside a unit outside its guide's hl except the 8
+    pinned BORDER_OK spots, and those 8 still are (the build keeps the
+    outlines round border spots unsimplified); every unit and lake winds the
+    right way; no seam on 180 (land on both sides of it: two rings' edges
+    along it over the same latitudes, or a border along it); RU and FJ keep
+    their detail;
+  * Doug's Q3 (US point of view): Crimea in UA, Somaliland in SO, North
+    Cyprus (Kyrenia at 33.32, 35.33: the plan's 35.34 is 128 m out to sea
+    even in the unsimplified 10m coast) and the buffer zone in CY, Western
+    Sahara whole (Laayoune and
+    Tifariti in EH, not in MA), Gaza and the West Bank in PS;
+  * the home nations, Akrotiri in Cyprus's hl, Kosovo's and Taiwan's units;
+  * build_geo.fit_view at the 5 box shapes: every spot 18 px inside, no view
+    at the whole-Earth floor, SG at the 40 km ceiling, at most 6 there;
+  * gen_stay_spots.py's docs say to rebuild after editing stay-coords.json.
 """
 import gzip
 import hashlib
@@ -86,4 +107,118 @@ ok((r.get("ruPts") or 0) >= 1000 and 40000 <= (r.get("allPts") or 0) <= 150000 a
    % (r.get("ruPts"), r.get("allPts"), r.get("unitPts"), (r.get("deArea") or 0) / (r.get("deLo") or 1)))
 ok(sha(read_bytes("public/world.geojson")) == "52c994ca579610a783926ddc7fadd9dbdea1c0bb7294fad7ef2261abaf4284f6"
    and APP.count('fetch("/world.geojson?v=9")') == 1, "world.geojson untouched and still requested as ?v=9 (§3)")
+
+# ---- the guide files (B1-2 Task 9) ----
+import build_geo as bg  # noqa: E402
+
+SC = json.load(open(P("public/stay-coords.json"), encoding="utf-8"))
+missing = [k for k in SC if not os.path.isfile(P("public/geo/g/%s.json" % k))]
+if not ok(not missing, "every stay guide has its file in public/geo/g (%d missing%s)" % (len(missing), ", e.g. " + ", ".join(sorted(missing)[:5]) if missing else "")):
+    finish()
+G = {k: json.load(open(P("public/geo/g/%s.json" % k), encoding="utf-8")) for k in SC}
+gzlen = lambda rel: len(gzip.compress(read_bytes(rel), 9))
+units = lambda topo: {g.get("id") for g in topo["objects"]["units"]["geometries"]}
+gz = sorted(gzlen("public/geo/g/%s.json" % k) for k in SC)
+ok(len(G) == 188 and all("public/geo/g/%s.json" % k in M["files"] for k in SC) and gz[-1] <= 32768 and gz[94] <= 8192,
+   "188 files in the manifest; G7 max 32 KB, median 8 KB (%d files, max %d, median %d bytes gzipped)" % (len(G), gz[-1], gz[94]))
+ok(all(sha(read_bytes(f)) == h for f, h in M["files"].items()) and len(M["files"]) == 189,
+   "the manifest pins every file under public/geo (%d listed)" % len(M["files"]))
+ok(all(set(G[k]["objects"]) == {"units", "lakes", "rivers"} and set(G[k]["wg"]) == {"key", "hl", "spots", "core"} and G[k]["wg"]["key"] == k
+       and G[k].get("transform") and 0 < len(G[k]["wg"]["core"]) <= 120 for k in SC),
+   "each file: objects units, lakes, rivers; quantized; wg {key, hl, spots, core}, core <= 120 points")
+stale = [k for k in SC if G[k]["wg"]["spots"] != bg.spots_hash(SC[k])]
+ok(not stale, "spots hash matches stay-coords.json (rebuild after editing it) (stale: %s)" % stale[:8])
+
+DRV_GUIDES = r"""
+{
+  const SC = JSON.parse(read(SCP)), out = { outside_hl: [], maxArea: 0, worst: null, seam: 0, seams: [], pts: {}, q3: {}, nofile: [] };
+  const npts = (g) => { let n = 0; const walk = (c) => { if (typeof c[0] === "number") n++; else c.forEach(walk); }; if (g) walk(g.coordinates); return n; };
+  const on180 = (p) => Math.abs(Math.abs(p[0]) - 180) < 0.01;
+  const Q3 = [["UA", "Simferopol", 34.10, 44.95], ["SO", "Hargeisa", 44.06, 9.56], ["CY", "Kyrenia", 33.32, 35.33], ["CY", "buffer", 33.36, 35.17],
+              ["EH", "Laayoune", -13.20, 27.15], ["EH", "Tifariti", -10.57, 26.16], ["MA", "Laayoune", -13.20, 27.15],
+              ["PS", "Gaza", 34.47, 31.50], ["PS", "Ramallah", 35.20, 31.90]];
+  const files = {};
+  for (const k of KEYS) {
+    const topo = JSON.parse(read(DIR + "/" + k + ".json")), hl = topo.wg.hl;
+    const units = d3g.feature(topo, topo.objects.units).features, lakes = d3g.feature(topo, topo.objects.lakes).features;
+    files[k] = units;
+    for (const f of units.concat(lakes)) { const a = d3g.geoArea(f); if (a > out.maxArea) { out.maxArea = a; out.worst = k + ":" + (f.id || "lake"); } }
+    // a seam is land on both sides of 180: edges along it from two rings over the same latitudes (RU's or FJ's
+    // pieces left unmerged), or a border between two units along it; a coast or the clip edge near 180 is one-sided
+    const E = [];
+    units.forEach((u) => { const g = u.geometry; (g.type === "Polygon" ? [g.coordinates] : g.coordinates).forEach((poly, pi) => poly.forEach((ring, ri) => {
+      for (let i = 1; i < ring.length; i++) if (on180(ring[i - 1]) && on180(ring[i]) && ring[i - 1][1] !== ring[i][1])
+        E.push([u.id + ":" + pi + ":" + ri, Math.min(ring[i - 1][1], ring[i][1]), Math.max(ring[i - 1][1], ring[i][1])]); })); });
+    for (let i = 0; i < E.length; i++) for (let j = i + 1; j < E.length; j++)
+      if (E[i][0] !== E[j][0] && Math.min(E[i][2], E[j][2]) - Math.max(E[i][1], E[j][1]) > 1e-6) { out.seam++; out.seams.push(k); }
+    for (const line of d3g.mesh(topo, topo.objects.units, (a, b) => a !== b).coordinates)
+      for (let i = 1; i < line.length; i++) if (on180(line[i - 1]) && on180(line[i])) { out.seam++; out.seams.push(k); }
+    const own = units.find((f) => f.id === k);
+    if (own) out.pts[k] = npts(own.geometry);
+    for (const s of SC[k]) {
+      const p = [s.ll[1], s.ll[0]], inside = units.filter((f) => d3g.geoContains(f, p)).map((f) => f.id);
+      if (inside.some((c) => hl.indexOf(c) < 0)) out.outside_hl.push([k, s.n]);
+    }
+  }
+  for (const [k, name, lon, lat] of Q3) {
+    const f = (files[k] || []).find((u) => u.id === k);
+    out.q3[k + ":" + name] = !!f && d3g.geoContains(f, [lon, lat]);
+  }
+  for (const key of Object.keys(out)) T(key, () => out[key]);
+}
+"""
+r = jsc_json(DRV_GUIDES, {"DIR": P("public/geo/g"), "KEYS": sorted(SC), "SCP": P("public/stay-coords.json")}, timeout=300)
+ok("error" not in r, "the guide driver ran under jsc %s" % str(r.get("error", ""))[:600])
+extra = [s for s in r.get("outside_hl", []) if tuple(s) not in bg.BORDER_OK]
+ok(r.get("outside_hl") is not None and extra == [] and isinstance(r.get("maxArea"), float) and r["maxArea"] < 2 * math.pi and r.get("seam") == 0,
+   "no spot inside another unit but the 8 pinned border spots; winding; no seam (other units: %s; worst area %s %s; seams %s)"
+   % (extra, r.get("worst"), r.get("maxArea"), r.get("seams", [])[:6]))
+ok(sorted(map(tuple, r.get("outside_hl", []))) == sorted(bg.BORDER_OK) and len(bg.BORDER_OK) == 8,
+   "BORDER_OK is exactly the spots drawn just over a border (%s)" % sorted(map(tuple, r.get("outside_hl", []))))
+ok((r.get("pts") or {}).get("RU", 0) >= 1000 and (r.get("pts") or {}).get("FJ", 0) >= 100,
+   "RU and FJ keep their detail (simplified on the sphere, shifted after) (RU %s, FJ %s)" % ((r.get("pts") or {}).get("RU"), (r.get("pts") or {}).get("FJ")))
+ok(r.get("q3") == {"UA:Simferopol": True, "SO:Hargeisa": True, "CY:Kyrenia": True, "CY:buffer": True, "EH:Laayoune": True,
+                   "EH:Tifariti": True, "MA:Laayoune": False, "PS:Gaza": True, "PS:Ramallah": True}, "Q3: US point-of-view borders (%s)" % r.get("q3"))
+ok(G["GB-ENG"]["wg"]["hl"] == ["GB-ENG"] and G["GB"]["wg"]["hl"] == ["GB-ENG", "GB-NIR", "GB-SCT", "GB-WLS"] and "GB" not in units(G["GB-ENG"])
+   and all(G[k]["wg"]["hl"] == [k] for k in ("GB-SCT", "GB-WLS")) and not any("GB" in units(G[k]) for k in SC), "home nations")
+ok(any(c.startswith("X-") for c in G["CY"]["wg"]["hl"]) and units(G["XK"]) >= {"XK"} and units(G["TW"]) >= {"TW"},
+   "Akrotiri joins CY's hl; XK, TW units (CY hl %s)" % G["CY"]["wg"]["hl"])
+ok(all((k in G[k]["wg"]["hl"] or k == "GB") and G[k]["wg"]["hl"] == sorted(G[k]["wg"]["hl"]) for k in SC)
+   and all(set(G[k]["wg"]["hl"]) <= units(G[k]) for k in SC),
+   "each hl (sorted) names the guide's own unit and only units in its file")
+
+
+class Fits:
+    """bg.fit_view per guide and box shape, from the file's own core."""
+    def __init__(self, G, SC, shapes):
+        self.bad_spots, self.at_floor, self.at_ceiling, self.behind = [], [], set(), []
+        for k in sorted(SC):
+            for w, h in shapes:
+                v = bg.fit_view(G[k]["wg"]["core"], SC[k], w, h)
+                lam0, phi0 = math.radians(v["lon"]), math.radians(v["lat"])
+                for s in SC[k]:
+                    phi, lam = math.radians(s["ll"][0]), math.radians(s["ll"][1])
+                    x = math.cos(phi) * math.sin(lam - lam0)
+                    y = -(math.cos(phi0) * math.sin(phi) - math.sin(phi0) * math.cos(phi) * math.cos(lam - lam0))
+                    cosc = math.sin(phi0) * math.sin(phi) + math.cos(phi0) * math.cos(phi) * math.cos(lam - lam0)
+                    X, Y = v["cx"] + v["r"] * x, v["cy"] + v["r"] * y
+                    if cosc <= 0:
+                        self.behind.append((k, s["n"]))
+                    if not (18 - 1e-6 <= X <= w - 18 + 1e-6 and 18 - 1e-6 <= Y <= h - 18 + 1e-6):
+                        self.bad_spots.append((k, w, h, s["n"], round(X, 2), round(Y, 2)))
+                if v["r"] <= bg.FIT["floor"] * min(w, h) + 1e-9:
+                    self.at_floor.append((k, w, h))
+                if v["r"] >= min(w, h) * bg.FIT["R_E"] / bg.FIT["km"] - 1e-9:
+                    self.at_ceiling.add(k)
+        self.at_ceiling = sorted(self.at_ceiling)
+
+
+F = Fits(G, SC, bg.BOX_SHAPES)
+ok(F.bad_spots == [] and F.behind == [] and F.at_floor == [] and "SG" in F.at_ceiling and len(F.at_ceiling) <= 6,
+   "spots >= 18 px inside; no floor; SG at the 40 km ceiling (bad %s, floor %s, ceiling %s)" % (F.bad_spots[:4], F.at_floor[:4], F.at_ceiling))
+ok(bg.FIT == {"pad": 18, "floor": 0.43, "km": 40, "core_km": 800, "R_E": 6371.0}
+   and bg.BOX_SHAPES == [(320, 240), (360, 240), (430, 240), (480, 300), (565, 300)], "the fit constants (Task 10's STAY_FIT mirrors them)")
+ok(bg.spots_hash([{"ll": [29.987, 31.2118], "n": "Giza"}]) == sha(json.dumps([[29.987, 31.2118, "Giza"]], ensure_ascii=False, separators=(",", ":")).encode("utf-8"))[:12],
+   "spots_hash: sha256 of [[lat, lon, name], ...], 12 hex")
+ok("build_geo.py --guides" in read("scripts/gen_stay_spots.py"), "the generator's docs say to rebuild")
 finish()
