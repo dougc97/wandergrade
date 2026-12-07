@@ -231,11 +231,14 @@ T("outline", () => { const f = (o) => { const ops = paint(W, o); return [strokes
   return [f({ highlight: new Set(["DE"]) }), f({ highlight: new Set(["DE"]), hlLine: 2 }), f({})]; });
 T("borders", () => [40, 100, 175, 300].map((r) => borderWidths(paint({ ...W, r }, {}))));
 // B1 fixer: lines "hair" (moving frames): a border or graticule line wider than 1 device px is drawn 1 device px
-// wide with its alpha scaled by its width (the same ink, Skia's cheap hairline); thinner ones and the highlight as before
+// wide with its alpha scaled by its width (the same ink, Skia's cheap hairline); thinner ones as before. B1-3 review 2:
+// the highlight's edge on a moving frame is one white hairline, unclipped (no glow, no evenodd or disc clip)
 T("hair", () => { const f = (r, o) => { const ops = paint({ ...W, r }, o);
     return [...new Set(ops.map((op, i) => [op, i]).filter(([op]) => /^stroke\(/.test(op)).map(([, i]) => { const st = vgStateAt(ops, i); return st.strokeStyle + "@" + css(st, 2); }))].sort(); };
+  const clips = (o) => paint({ ...W, r: 206.4 }, o).filter((op) => /^clip\(/.test(op)).length;
   const hl = new Set(["DE"]);
-  return { r100: f(100, { lines: "hair" }), r206: f(206.4, { lines: "hair", highlight: hl }), rest: f(206.4, { highlight: hl }) }; });
+  return { r100: f(100, { lines: "hair" }), r206: f(206.4, { lines: "hair", highlight: hl }), rest: f(206.4, { highlight: hl }),
+           clips: [clips({ lines: "hair", highlight: hl }), clips({ highlight: hl }) > 0] }; });
 T("no_seam_stroke", () => seamStrokes(paint({ ...W, lon: 179, lat: 66 }, {})));
 T("seam_facts", () => [seamFacts(paint(SV, {})), seamFacts(paint(SV, {}, L.mid))]);
 T("graticule", () => [hasGrat(paint(W, {})), hasGrat(paint(W, { graticule: false }))]);
@@ -454,10 +457,11 @@ b = r.get("borders")
 ok(b == [[], [0.3], [0.5], [0.6]], "borders: none under r 60, else clamp(r/350, 0.3, 0.6) CSS px (%s)" % b)
 hr = r.get("hair") or {}
 ok(hr == {"r100": ["rgba(0,0,0,0.1)@0.3", "rgba(255,255,255,0.28)@0.5"],
-          "r206": ["#fff@2", "rgba(0,0,0,0.118)@0.5", "rgba(255,255,255,.45)@4", "rgba(255,255,255,0.28)@0.5"],
-          "rest": ["#fff@2", "rgba(0,0,0,0.1)@0.59", "rgba(255,255,255,.14)@1", "rgba(255,255,255,.45)@4"]},
+          "r206": ["#fff@0.5", "rgba(0,0,0,0.118)@0.5", "rgba(255,255,255,0.28)@0.5"],
+          "rest": ["#fff@2", "rgba(0,0,0,0.1)@0.59", "rgba(255,255,255,.14)@1", "rgba(255,255,255,.45)@4"], "clips": [0, True]},
    "B1 fixer: lines 'hair' draws a border/graticule line over 1 device px at 1 device px, alpha x its device width "
-   "(0.1 x 0.59 x 2, 0.14 x 1 x 2); a thinner border (r 100: 0.6 device px) and the highlight unchanged; at rest as before (%s)" % hr)
+   "(0.1 x 0.59 x 2, 0.14 x 1 x 2); a thinner border (r 100: 0.6 device px) unchanged; the highlight's edge one white "
+   "hairline with no glow and no clip (B1-3 review 2); at rest as before (%s)" % hr)
 ok(r.get("no_seam_stroke") == 0, "no_seam_stroke: no border drawn along the 180 degree cut (%s)" % r.get("no_seam_stroke"))
 sf = r.get("seam_facts")
 sf = sf if isinstance(sf, list) and all(isinstance(x, dict) for x in sf) else [{}, {}]

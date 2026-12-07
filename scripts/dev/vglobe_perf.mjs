@@ -6,7 +6,7 @@
 // Env:
 //   VP_BASE   the local server
 //   VP_CASE   wander (G1) | zoomtween (G1, tweens) | zoom (G2) | rest (G3) | mem (G10) | lcp (G8) | requests (G8) | hit | tap |
-//             flattap (B1-1c) | stay (G4, B1-2) | badge (G5, B1-3) | share (G6, B1-3) | trip (B1-3, on file)
+//             flattap (B1-1c) | stay (G4, B1-2) | badge (G5, B1-3) | share (G6, B1-3) | trip (B1-3)
 //   VP_BOX    WxH@dpr. The Wander List box: 684x480 (a 1280x900 desktop viewport) or 360x360 (a 390x844 phone: touch, a phone
 //             UA); with VP_FS=1 it is the viewport itself (390x844@3, 1280x800@2) and ⛶ is opened first. lcp/requests: the
 //             viewport's width picks 390 (phone) or 1280.
@@ -76,10 +76,11 @@
 //             call to the card flushed (a 1 px getImageData); toBlob not included. The page's first share (the light sized for
 //             the card, the decoration at 4x, V8's first runs of the 4x drawing), then 2 more, 400 ms apart, each on a fresh
 //             card: {first, all, max, n, lv}; gate every one <= 800 ms
-//   trip      B1-3 review 1 (on file, no gate: the spec gives the Trip route's globe no frame budget; G1, 33 ms, is the
-//             Wander List's): 24 moving paints (tgPaint(true), the centre turned 2.5° and tilted 0.8° a paint, one per
+//   trip      B1-3 review 1: 24 moving paints (tgPaint(true), the centre turned 2.5° and tilted 0.8° a paint, one per
 //             animation frame) at VP_CPU, each timed to every canvas of the box flushed (a 1 px getImageData), then the
-//             sharp one at rest: {isos, box, dpr, med, p90, max, rest}
+//             sharp one at rest: {isos, box, dpr, med, p90, max, rest}; gate p90 <= 33 ms (B1-3 review 2: the spec gives the
+//             Trip route's globe no frame budget, so the Wander List's G1 figure is held for it: the 8-country default at
+//             360x260@3 and 280x280@2)
 import { readFileSync } from 'fs';
 import { enableWikiCache } from './wikicache.mjs';
 
@@ -374,7 +375,7 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
     const res = { case: 'trip', isos: TRIPS, box: r.box.join('x'), want: bw + 'x' + bh, dpr: r.dpr, map: r.map, cpu: CPU,
       med: r1(p(r.ms, 0.5)), p90: r1(p(r.ms, 0.9)), max: r1(Math.max(...r.ms)), rest: r1(r.rest) };
     out(res);
-    console.log(`  NOTE  Trip moving paint: ${TRIPS.length} countries, ${res.box}@${res.dpr}: median ${res.med}, p90 ${res.p90}, max ${res.max} ms; at rest ${res.rest} ms at ${CPU}x (on file: no spec gate; the Wander List's G1 is p90 <= 33)`);
+    gate(res.p90 <= 33, `Trip moving paint: ${TRIPS.length} countries, ${res.box}@${res.dpr}: p90 ${res.p90} <= 33 ms (median ${res.med}, max ${res.max}; at rest ${res.rest}) at ${CPU}x (B1-3 review 2: the Wander List's G1 figure, held for Trip too)`);
     if (refused.size) console.log('refused: ' + [...refused].join(' '));
     if (errs.length) console.log('(console errors: see below)');
     return;

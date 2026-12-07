@@ -774,6 +774,15 @@ T("trip_drag_drawin", () => { const C = countryCentroids();
   const dragRaf = _tg.dragRaf; vgFire(window, "pointerup", pe("mouse", 11, 158, 149, { buttons: 0 }));
   if (_tg.raf) { cancelAnimationFrame(_tg.raf); _tg.raf = 0; } _tg.drawn = true;
   return [pending, seen.map((o) => (o[1] === "hair" ? "moving" : "still")), dragRaf, _tg.frames - f0]; });
+// B1-3 review 2: a press held still while the route draws in is not a drag yet: the draw-in's frames paint still (the
+// map drawn once, sharp, not re-projected each frame at the moving quality), and letting go paints nothing more
+T("trip_press_still", () => { const C = countryCentroids();
+  tgOn(280, 280, { route: { legs: [{ a: C.TH, b: C.VN, dashed: false }], stops: [{ ll: C.TH, label: "1" }, { ll: C.VN, label: "2" }] } });
+  _tg.drawn = false; _tg.t = 0; _tg.vis = true; tgDrawIn(); const f0 = _tg.frames;
+  const held = optSpy(() => { vgFire(__tg, "pointerdown", pe("mouse", 13, 140, 140)); for (let i = 0; i < 160 && !_tg.drawn; i++) vgFrames(1); });
+  const frames = _tg.frames - f0, after = optSpy(() => { vgFire(window, "pointerup", pe("mouse", 13, 140, 140, { buttons: 0 })); vgFrames(2); });
+  if (_tg.raf) { cancelAnimationFrame(_tg.raf); _tg.raf = 0; } _tg.drawn = true;
+  return [frames > 10, held.length, after.length, _tg.mapKey !== "", _tg.drag]; });
 // a still paint redraws the map only for a new view, size or countries (the overlay every time)
 T("trip_still", () => { tgOn(280, 280); const o0 = _tg.ov.ops;
   const a = spyCount("vgPaintMap", () => { tgPaint(false); tgPaint(false); }), ov = _tg.ov.ops !== o0;
@@ -841,6 +850,10 @@ results.append(ok(t16.get("trip_move_opts") == [1, [[1, "hair"], [None, None]]],
 results.append(ok(t16.get("trip_drag_drawin") == [True, ["moving"] * 3, 0, 3],
                   "a drag while the route draws in: one paint a frame (the draw-in's, moving), the drag scheduling none of its own "
                   "([draw-in pending, paints over 3 frames, drag frame, draw-in frames] %s)" % t16.get("trip_drag_drawin")))
+results.append(ok(t16.get("trip_press_still") == [True, 0, 0, True, None],
+                  "a press held still through the route's draw-in: no paint re-projects the map (it stays sharp, drawn once), and "
+                  "letting go paints nothing more ([draw-in ran, map paints held, map paints after, map at rest, drag] %s)"
+                  % t16.get("trip_press_still")))
 results.append(ok(t16.get("trip_still") == [0, True, 1, 1],
                   "a still paint (the draw-in's frames, a resize to the same size) redraws the overlay alone; new countries or a new "
                   "view redraw the map ([same, overlay drawn, countries, view] %s)" % t16.get("trip_still")))

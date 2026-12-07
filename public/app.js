@@ -8082,7 +8082,7 @@ const GEO_LIB_V = "007e54e9";
 const GEO_DATA_V = "ce2100ff";
 // /vg.js (public/vg.js, B1-2 Task 9a): the first 8 hex of vg.min.js's sha256,
 // written by scripts/build_min_js.py (never by hand), so its ?v= is immutable.
-const VG_CODE_V = "b9df90e0";
+const VG_CODE_V = "1d715315";
 // Orthographic projection, centred on view {lon, lat}, radius r (CSS px)
 // around (cx, cy): [x, y, visible] (visible: on the hemisphere facing us).
 function globeProject(lon, lat, view) {
@@ -8513,7 +8513,8 @@ function globeColorsOf(opts) {
   return out;
 }
 // One globe on a canvas whose CSS size is view.w x view.h (its width/height
-// attributes in device pixels, DPR capped at 2 by the caller), in vector
+// attributes in device pixels: opts.scale per CSS px, else the canvas's width
+// over view.w; globeBadge caps the DPR at 2, the story card draws at 4), in vector
 // since B1-3 (Task 15: vg.js vgGlobe, a vgComposite). opts: {highlight:
 // Set<iso>, colors: Map<iso, [r, g, b]> (0-255: a country filled in its
 // colour, no outline; a place too small to see gets a dot in it; highlight
@@ -9934,6 +9935,10 @@ const TG_DRAWIN_MS = 1400;
 const _tg = { el: null, ro: null, io: null, vis: false, ctr: null, fitSig: "", hl: [], home: null, route: null,
               ov: null, map: null, back: null, mapKey: "", t: 0, drawn: false, raf: 0, drag: null, dragRaf: 0, frames: 0, marks: [], lo: null };
 const tgWrap = (lon) => (((lon % 360) + 540) % 360) - 180;
+// A paint is a moving one only once a press has turned the globe: a press
+// held still (through the draw-in, a resize) keeps the map sharp and drawn
+// once (B1-3 review 2).
+const tgMoving = () => !!(_tg.drag && _tg.drag.moved);
 const tgVec = (p) => { const l = p[0] * G_RAD, f = p[1] * G_RAD; return [Math.cos(f) * Math.cos(l), Math.cos(f) * Math.sin(l), Math.sin(f)]; };
 // The view's centre: the 3-degree grid point whose farthest place is the
 // nearest (ties: the first), and a zoom that fills the disc with them —
@@ -10025,7 +10030,7 @@ function tripGlobeUpdate() {
   el.setAttribute("aria-label", "Your route on a globe: from " + (ctx.origin === "US" ? "the US" : countryName(ctx.origin))
     + " to " + isos.map(countryName).join(", ") + " and back");
   if (route && !_tg.drawn) tgDrawIn();
-  else tgPaint(!!_tg.drag);
+  else tgPaint(tgMoving());
 }
 // Observers and the drag, once per box (renderTripBar carries the box over).
 function tgBind(el) {
@@ -10036,7 +10041,7 @@ function tgBind(el) {
   if (_tg.lo === false) _tg.lo = null;   // a failed 'lo': asked for once more, by the new box's first paint
   _tg.ov = el.querySelector("canvas:last-of-type");
   _tg.vis = !window.IntersectionObserver;
-  if (window.ResizeObserver) { _tg.ro = new ResizeObserver(() => tgPaint(!!_tg.drag)); _tg.ro.observe(el); }
+  if (window.ResizeObserver) { _tg.ro = new ResizeObserver(() => tgPaint(tgMoving())); _tg.ro.observe(el); }
   if (window.IntersectionObserver) {
     _tg.io = new IntersectionObserver((es) => {
       _tg.vis = es[es.length - 1].isIntersecting;
@@ -10053,8 +10058,8 @@ document.addEventListener("visibilitychange", () => {
 });
 // The arcs drawing in, home first, each leg in proportion to its length.
 function tgDrawIn() {
-  if (_tg.drawn || reducedMotion()) { _tg.drawn = true; tgPaint(!!_tg.drag); return; }
-  tgPaint(!!_tg.drag);
+  if (_tg.drawn || reducedMotion()) { _tg.drawn = true; tgPaint(tgMoving()); return; }
+  tgPaint(tgMoving());
   if (_tg.raf || !_tg.vis || document.hidden) return;   // it starts (or resumes) once on screen
   const t0 = performance.now() - _tg.t * TG_DRAWIN_MS;
   const step = (now) => {
@@ -10063,7 +10068,7 @@ function tgDrawIn() {
     _tg.frames++;
     _tg.t = Math.min(1, Math.max(0, (now - t0) / TG_DRAWIN_MS));
     if (_tg.t >= 1) _tg.drawn = true;
-    tgPaint(!!_tg.drag);
+    tgPaint(tgMoving());
     if (!_tg.drawn) _tg.raf = requestAnimationFrame(step);
   };
   _tg.raf = requestAnimationFrame(step);
@@ -10092,7 +10097,7 @@ function tgPaint(moving) {
   if (!w || !h) return;
   const dpr = Math.min(window.devicePixelRatio || 1, VG_DPR_MAX), dw = Math.round(w * dpr), dh = Math.round(h * dpr), s = dw / w;
   const view = tgView(w, h), lo = vgLayerNow("lo"), hl = new Set(_tg.hl), TAU = Math.PI * 2;
-  if (!lo && _tg.lo == null) _tg.lo = vgLayer("lo").then(() => { _tg.lo = null; tgPaint(!!_tg.drag); }, () => { _tg.lo = false; });
+  if (!lo && _tg.lo == null) _tg.lo = vgLayer("lo").then(() => { _tg.lo = null; tgPaint(tgMoving()); }, () => { _tg.lo = false; });
   let map = _tg.map;
   if (!map || map.parentNode !== el) {
     map = _tg.map = document.createElement("canvas");

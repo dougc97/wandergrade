@@ -181,6 +181,14 @@ T("route_marks", () => { const C = countryCentroids(), v = { lon: 100, lat: 15, 
     return [k ? "stroke" : "fill", k ? s.strokeStyle : s.fillStyle, k ? s.lineWidth : null, a ? a[3] : dashAt(p.i), a ? null : p.cmds.filter((q) => /^(moveTo|lineTo)$/.test(q[0])).length]; });
   const n = Math.max(8, Math.ceil(distKm(C.VN, far) / 111.2 / 2)), all = gcPoints(C.VN, far, n), near = all.filter((q) => globeProject(q[0], q[1], v)[2]).length;
   return { front: front > 0, marks, near: [near, all.length], labels: ops.filter((o, i) => i > front && /^fillText\(/.test(o)).map((o) => o.split(",")[0]) }; });
+// G10 for the badges, Task 19's "badge LRU" read as the LRU (B1-3 review 2, Appendix B 30): the 24 badges it keeps, one
+// postcard's canvas, the "gd" slot and the light, over 24 badge boxes x dpr^2 (the dpr as drawn: capped at 2)
+T("badge_g10", () => { const out = [], isos = Object.keys(countryCentroids()).filter((i) => i !== "-99").slice(0, 24);
+  for (const d of [1, 1.5, 2, 3]) for (const px of [72, 104]) { window.devicePixelRatio = d; _gBadges.clear(); _vgDecor.delete("gd"); _vgShadeCv = null;
+    let b = null; for (const i of isos) b = globeBadge(i, px);
+    const dd = Math.min(d, 2), pc = vgRecCanvas(b.width, b.height);
+    out.push([px + "@" + d, _gBadges.size, Math.round(canvasPx({ dom: [pc, ..._gBadges.values()], slot: "gd" }) / (24 * px * px * dd * dd) * 1000) / 1000]); }
+  window.devicePixelRatio = 2; return out; });
 T("errors", () => vgErrors.slice());
 """
 
@@ -189,6 +197,10 @@ DRIVER_OWN = r"""
 document.readyState = "complete"; worldGeo = JSON.parse(read(WORLD)); vgRecOn(); window.devicePixelRatio = 2; drainMicrotasks();
 T("disc_first", () => { const c = vgRecCanvas(144, 144), r = globeDraw(c, globeViewFor("FR", 72), { highlight: new Set(["FR"]) });
   return [r, fillStyles(c.ops), vgDrawn(c.ops).length, !!vgLayerNow("lo"), _vgLayerP.has("lo")]; });
+// B1-3 review 2: before 'lo' too, a canvas drawn over (opts.scale given) is not cleared; one without a scale is
+T("disc_first_scale", () => { const v = globeViewFor("FR", 72), a = vgRecCanvas(144, 144), b = vgRecCanvas(144, 144);
+  globeDraw(a, v, { highlight: new Set(["FR"]) }); globeDraw(b, v, { highlight: new Set(["FR"]), scale: 2 });
+  const cl = (c) => c.ops.some((o) => o.startsWith("clearRect")); return [cl(a), cl(b), b.ops.includes("setTransform(2,0,0,2,0,0)"), !!vgLayerNow("lo")]; });
 // each its own ask: globeDraw's above is dropped first (B1-3 review 1: one test hid the other's)
 T("badge_kicks_lo", () => { _vgLayerP.clear(); _vgLayerOk.clear(); const a = globeBadge("JP", 72), n = vgLayerNow("lo") ? 1 : 0, asked = _vgLayerP.has("lo");
   drainMicrotasks(); return [a, n, asked, !!globeBadge("JP", 72)]; });
@@ -271,6 +283,13 @@ df = G("disc_first") or []
 results.append(ok(df == [False, ["rgb(38,122,202)"], 2, False, True],
                   "before 'lo' is in: globeDraw draws the sea disc between its decoration's halo and front (two canvases), returns"
                   " false and asks for 'lo' (not in yet, asked for) (%s)" % df))
+dfs = G("disc_first_scale")
+results.append(ok(dfs == [True, False, True, False],
+                  "  ... and a canvas drawn over (opts.scale 2) is not cleared, under setTransform(2...); one without a scale is (%s)" % dfs))
+bg = G("badge_g10") or []
+results.append(ok(len(bg) == 8 and all(r[1] == 24 and r[2] <= 3 for r in bg),
+                  "G10, the badge LRU: its 24 badges, a postcard's canvas, the \"gd\" slot and the light within 3 x 24 badge boxes x dpr^2"
+                  " at 72 and 104 px, 1x-3x (%s)" % bg))
 bk = G("badge_kicks_lo")
 results.append(ok(bk == [None, 0, True, True], "badge_kicks_lo: null until 'lo' is in, which it asks for itself; a badge once it lands (%s)" % bk))
 bc = G("badge_cap")

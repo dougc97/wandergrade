@@ -142,6 +142,9 @@
 //                  of colour x the light (and the limb); then Been France + Want Tonga, Palau, the Marshalls, Cayman: Tonga's centroid pixel within dE 10
 //                  of WISH_GLOBE_RGB (its dot), the other three dotted too; then a one-globe Europe list: across Portugal's
 //                  west coast at 39.5N, ocean to land within 3 output px (the stretched raster was 8-10).
+//   share_fail     (B1-3 review 2) Globe view with /vg.js refused (the globe on its sea disc): 📸 still saves a card, Map
+//                  view's story (wandergrade-wander-list-story.png, "downloaded"), with no globe_image ping and nothing
+//                  thrown by the page (the only errors the network's for /vg.js).
 //  Accessibility (Task 10; Map by default):
 //   a11y           Tab reaches the switch once, on its checked button (roving tabindex), and leaves it with the
 //                  next Tab; arrows switch views and move focus, aria-checked following; the accessibility tree
@@ -162,7 +165,7 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
   const kase = process.env.WG_CASE || 'switch', dark = process.env.WG_DARK === '1';
   const GLOBE = ['draw', 'drag', 'touch_scroll', 'spin', 'home', 'fs', 'isolation', 'marks_change_elsewhere', 'resize_mid_drag', 'heavy_traveller',
     'share_image', 'counts', 'marks_change_zoomed', 'zoom_wheel', 'zoom_buttons', 'no_dbl_zoom', 'fs_zoom', 'lod_requests', 'cont',
-    'drag_live_tilt', 'touch_zoomed_turn', 'pinch', 'resize_mid_gesture', 'lazy_fail'];
+    'drag_live_tilt', 'touch_zoomed_turn', 'pinch', 'resize_mid_gesture', 'lazy_fail', 'share_fail'];
   // B1-1c: tap to mark (Globe view; France, Spain and Italy unmarked, Germany and Malta Been)
   const TAP = ['tap_mark', 'tap_mark_fs', 'tap_mark_want', 'tap_no_gesture', 'tap_tiny', 'hover_title', 'share_enabled_after_tap', 'tap_jitter'];
   GLOBE.push(...TAP);
@@ -1881,6 +1884,37 @@ export default async ({ send, on, evaluate, setSize, scheme, nav, sleep, errs, s
       ok(drew && b.drawn === 'globe' && b.lazy === 'boolean' && b.paint === 'function' && b.layer === true
          && a1.vg === 2 && a1.d3 === 1 && a1.blocked === 1 && b.scripts.join() === '/vendor/d3geo.js,/vg.js',
          `the next draw asks for /vg.js again (d3geo.js not again: ${JSON.stringify(a1)}) and draws the globe ${JSON.stringify(b)}`);
+    } else if (kase === 'share_fail') {
+      // B1-3 review 2: Globe view's story needs d3 and vg.js ('lo', then 'mid'); with /vg.js refused, 📸 saves Map view's
+      // story instead of an error (downloadVisitedImage, B1-3 review 1)
+      await media(true);
+      await send('Network.setBlockedURLs', { urls: ['*/vg.js*'] });
+      await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__counts = []; (function () { const f = window.fetch;
+        window.fetch = function (u, o) { if (String(u).indexOf('/api/count') >= 0) window.__counts.push(o && o.body); return f.apply(this, arguments); }; })();` });
+      const e0 = errs.length;
+      await nav(url(), 2500);
+      ok(await ready(), 'the map and its switch are drawn');
+      await mapInView();
+      await sleep(1200);
+      const pre = await evaluate(`(function(){ return { view: wlView(), drawn: _wlg.box && _wlg.box.getAttribute('data-drawn'), lazy: typeof vgLazyOk,
+        btn: !!document.getElementById('visitedImage') && !document.getElementById('visitedImage').disabled }; })()`);
+      await evaluate(`(function(){ navigator.canShare = () => false; window.__dl = [];
+        HTMLAnchorElement.prototype.click = function () { if (this.download) window.__dl.push(this.download); };
+        document.getElementById('visitedImage').click(); return 1; })()`);
+      let r = null;
+      for (let i = 0; i < 100 && !r; i++) {
+        r = await evaluate(`(function(){ const s = document.getElementById('status'); const t = s ? s.textContent.trim() : '';
+          return window.__dl.length || /share image/i.test(t) ? { dl: window.__dl.slice(), st: t.slice(0, 120), counts: window.__counts.slice() } : null; })()`);
+        if (!r) await sleep(200);
+      }
+      ok(pre && pre.view === 'globe' && pre.drawn === 'disc' && pre.lazy === 'undefined' && pre.btn,
+         `Globe view on its sea disc with /vg.js refused, 📸 on ${JSON.stringify(pre)}`);
+      ok(r && r.dl.length === 1 && r.dl[0] === 'wandergrade-wander-list-story.png' && /downloaded/i.test(r.st) && !/could not/i.test(r.st),
+         `📸 still saves a card: Map view's story ${JSON.stringify(r && { dl: r.dl, st: r.st })}`);
+      ok(r && !r.counts.includes('globe_image'), `no globe_image ping for Map view's story ${JSON.stringify(r && r.counts)}`);
+      const mine = errs.slice(e0), net = mine.filter((x) => /^log /.test(x) && /\/vg\.js\?v=/.test(x));
+      ok(net.length === mine.length, `nothing thrown by the page: the only errors are the network's for /vg.js (${net.length} of ${mine.length}) ${JSON.stringify(mine.slice(0, 4))}`);
+      errs.splice(e0, net.length === mine.length ? mine.length : 0);
     } else if (kase === 'counts') {
       // every /api/count call the page makes, from before its first script, with its answer's status
       await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__counts = []; (function () { const f = window.fetch;

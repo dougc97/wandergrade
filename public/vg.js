@@ -379,7 +379,11 @@ function vgSplit(u, seen, fast, rot) {
 // and the graticule at most one device px wide, their alpha scaled by the
 // width they lost, so they keep their weight; a canvas draws a line of one
 // device px or less as a hairline, without stroking its outline: 8-9 ms off
-// a 4x-CPU frame at k 1-1.6, where moving frames sat at the 33 ms limit)}.
+// a 4x-CPU frame at k 1-1.6, where moving frames sat at the 33 ms limit;
+// and the highlight's edge one white hairline on its outline, unclipped: the
+// clip and the two wide strokes were 9-10 ms of a 4x-CPU Trip frame for a
+// route through Canada and the US, the disc's clip alone 2.5 ms; B1-3
+// review 2)}.
 // Thin lines (borders, rivers, graticule)
 // join bevelled: round joins on thousands of short segments cost 3-7 ms of
 // raster a frame for nothing visible at 1 px. Returns {drawn, culled} (units),
@@ -460,7 +464,10 @@ function vgPaintMap(ctx, view, layer, opts) {
     ctx.drawImage(vgShade(), cx - R, cy - R, 2 * R, 2 * R);
     ctx.globalCompositeOperation = "source-over";
   }
-  if (hlGeo.length) {   // outside the highlight only, and only on the disc
+  if (hlGeo.length && opts.lines === "hair") {   // a moving frame: one white hairline on the edge, no clip
+    ctx.lineJoin = "bevel"; ctx.lineWidth = 1 / s; ctx.strokeStyle = "#fff";
+    ctx.beginPath(); for (const g of hlGeo) draw(g); ctx.stroke();
+  } else if (hlGeo.length) {   // outside the highlight only, and only on the disc
     const lw = opts.hlLine || 1, o = 4 * lw + 4, out = (x, y) => (x - cx) ** 2 + (y - cy) ** 2 > (R - 2) ** 2;
     ctx.save();
     if (out(0, 0) || out(W, 0) || out(0, H) || out(W, H)) { ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.clip(); }
@@ -629,7 +636,7 @@ function wlgPaintMarks() {
 // "none"), each at its rect, at opts.scale device px per CSS px (default the
 // canvas's width over the view's). opts.clear (default true): the canvas
 // cleared first. A null layer: the sea disc inside the decoration, false.
-// Where to stay's base (B1-2); B1-3's badge, Trip and share images.
+// Where to stay's base (B1-2); B1-3's badge and story globes (vgGlobe).
 function vgComposite(canvas, view, layer, opts) {
   opts = opts || {};
   const W = view.w || view.cx * 2, s = opts.scale || canvas.width / W, x = canvas.getContext("2d");
@@ -653,9 +660,10 @@ function vgComposite(canvas, view, layer, opts) {
 }
 
 // ---- the small globes (B1-3, Task 15): app.js globeDraw once 'lo' is in ------
-// The postcard's badge (globeBadge), the Trip route's globe and the share
-// images: vgComposite (slot opts.slot, default "gd") with globeDraw's opts:
-// the colours as the layer has them (vgColorsFor: a guide-only place as its
+// The postcard's badge (globeBadge) and the story image's globes
+// (wlgShareGlobes; the Trip route draws its own, B1-3 Task 16): vgComposite
+// (slot opts.slot, default "gd") with globeDraw's opts: the colours as the
+// layer has them (vgColorsFor: a guide-only place as its
 // parent, -99 never), borders ("auto": vgPaintMap's, from r 60), the
 // graticule (default on), tiny ("spans", default: round 16's ring and dots),
 // over the canvas uncleared when opts.scale is given; the shared light at
@@ -666,7 +674,8 @@ function vgComposite(canvas, view, layer, opts) {
 // estimated: 3.6 CSS px rgba(6,26,52,.35) under 1.8 px white, round caps),
 // home (a white dot r 4.5 in a 2 px rgba(6,26,52,.75) edge) and dots (stop
 // markers: r 7 with a label, else 4, the site green in a 1.5 px white edge,
-// the label 800 10px white, centred). true.
+// the label 800 10px white, centred): globeDraw's options (Task 15), with
+// no caller passing them since Trip draws its route itself (tgOverlay). true.
 function vgGlobe(canvas, view, layer, opts) {
   opts = opts || {};
   const W = view.w || view.cx * 2, H = view.h || view.cy * 2, s = opts.scale || canvas.width / W;
