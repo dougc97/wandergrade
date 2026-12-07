@@ -231,7 +231,7 @@ _HTML_DEFAULTS = {
     "GUIDE_ACTS": "",
     "ACTS_VISITED": "",
     # "What's in season" (guide_sizers.season), for the month a first visit
-    # plans for: after the month table on a phone, under the fares from 900px.
+    # plans for: after the month table on a phone, under the stays from 900px.
     "GUIDE_SEASON": "",
     "VALUE_ACTIVE": ' class="active"',
     "GUIDE_ACTIVE": "",

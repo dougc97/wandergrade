@@ -3250,10 +3250,10 @@ let _fareColSeq = 0;
 // /api/geo answering late), the fares or their month curves landing, the
 // served line let go, the rates back, another travel month. Its strip and
 // FX line hide while they are fetched again, and the column went with them:
-// from 900px What's in season sits under it (Doug, 2026-11-28), and a late
-// German answer took it 282px up and 105px back down under a reader at the
-// stays (Japan at 1000, CLS 0.14 where main, with the column at the foot of
-// the right one, moved nothing). So the column keeps its height until every
+// from 900px What's in season sat under it then (the month table does now),
+// and a late German answer took it 282px up and 105px back down under a
+// reader at the stays (Japan at 1000, CLS 0.14 where main, with the column at
+// the foot of the right one, moved nothing). So the column keeps its height until every
 // redraw under way has settled, then takes its own, keeping the room on
 // screen or above it (keepRoomInView), as when it first settles.
 let _fareHold = null;   // {iso, n}: the redraws under way and the column they hold

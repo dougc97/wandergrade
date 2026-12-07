@@ -538,18 +538,18 @@
         <button type="button" data-go="guideStay">🏨 Where to stay</button>
       </nav>
       <!-- Two columns from 900px up (styles.css .guidegrid), each stacking on
-           its own: visa, safety, weather chart and the month table folded
-           under its button (GUIDE_MONTHS) on the left; stays + insurance,
-           fares + FX and what's in season on the right. They used to be
+           its own: visa, safety, weather chart, fares + FX and the month
+           table folded under its button (GUIDE_MONTHS) on the left; stays +
+           insurance and what's in season on the right. They used to be
            three shared rows (visa | AI, safety | stays, chart | fares), each
            as tall as its taller side, and a long advisory (Egypt's three
-           "avoid" areas) left
-           a blank band under the stays. The DOM order is the phone order and a
-           screen reader's: the two column wrappers only group neighbours
-           that already sit together in it (.lcol: visa, safety; .gcol: fares,
-           rule, stays, with what's in season right before the fares) and
-           are display:contents below 900px, so a phone lays out exactly the
-           boxes it would without them. The pair wrappers
+           "avoid" areas) left a blank band under the stays. The wrappers
+           are no box below 900px but one: .lcol (visa, safety) and .gcol
+           (what's in season, rule, stays) are display:contents there, and
+           .gtail (the fares, then .gcol) a flex column that lays out what's
+           in season first, so a phone has the blocks where it had them. A
+           screen reader reads the fares before what's in season (it shares
+           the right column's wrapper with the stays). The pair wrappers
            (staycol, farecol) keep each pair one box: stays + insurance, and
            fares + FX. -->
       <div class="guidegrid">
@@ -568,12 +568,7 @@
         <div id="guideSafety" class="guidevisa">{{GUIDE_SAFETY}}</div>
         </div>
         <div id="bestDetail" class="bestdetail{{CHART_LOADING}}">{{GUIDE_CHART}}</div>{{GUIDE_MONTHS}}
-        <div class="gcol">
-        <!-- What's in season: a phone reads it after the month table and
-             before the fares (this wrapper is no box there); from 900px it
-             ends the right column, under the fares and FX (Doug, 2026-11-28:
-             the right column was the shorter on every guide). -->
-        <div id="guideSeason" class="guideseason">{{GUIDE_SEASON}}</div>
+        <div class="gtail">
         <!-- .loading: its blocks hold their places until renderGuide's two
              fills have settled (styles.css). FM_PICK: the strip's room for
              the reader's From, set before the column is parsed (server.py
@@ -584,6 +579,11 @@
           <div id="guideFares" class="guidefares"{{FARES_HIDDEN}}>{{GUIDE_FARES}}</div>{{GUIDE_HOLD}}
           <div id="guideFx" class="guidefx" hidden></div>
         </div>
+        <div class="gcol">
+        <!-- What's in season: a phone lays it out after the month table and
+             before the fares (.gtail's order); from 900px it ends the right
+             column, under the stays. -->
+        <div id="guideSeason" class="guideseason">{{GUIDE_SEASON}}</div>
         <hr class="softrule">
         <!-- Where-to-stay sits above what-to-do: it is the money section, and on
              a phone it was two screens down. Insurance rides directly under it —
@@ -596,6 +596,7 @@
                when a country has no stays to show. -->
           <div id="guideStay" class="guidestay">{{GUIDE_STAY}}</div>
           <div id="guideInsurance" class="afflink">{{GUIDE_INSURANCE}}</div>
+        </div>
         </div>
         </div>
       </div>

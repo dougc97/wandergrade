@@ -1,22 +1,26 @@
 """The guide's two columns and the crawler block's hand-off, as far as
 layout shift goes (index.html .guidegrid, styles.css, app.js renderGuide):
 
-  - the grid's blocks stay in the phone's (and a screen reader's) order —
-    visa, safety, chart, month table, What's in season, fare column, rule,
-    stays — the two
-    column wrappers only group neighbours (.lcol: visa, safety; .gcol:
-    What's in season, fares, rule, stays) and are display:contents below
-    900px, so a phone lays out the same boxes;
+  - a phone lays the grid's blocks out as before — visa, safety, chart,
+    month table, What's in season, fare column, rule, stays — the left
+    and right column wrappers (.lcol: visa, safety; .gcol: What's in
+    season, rule, stays) display:contents there; the fare column and the
+    right one share a third (.gtail), a flex column below 900px that puts
+    What's in season first (order), as the DOM has the fare column first
+    (a screen reader reads the fares before What's in season, the one
+    swap), the fare column unseen until What's in season is in, the rule's
+    bottom margin and the insurance note's going (a block layout collapsed
+    them into their neighbours);
   - from 900px each column stacks on its own: visa + safety (row 1), the
-    chart (row 2) and the folded month table (row 3, the grid's one
-    flexible row) on the left; the stays, then the fares, then What's in
-    season on the right from the top (rows 1-3; Doug, 2026-11-28); the month
-    table, opened, fits the left column as it fits a phone;
+    chart (row 2), the fare column (row 3) and the folded month table
+    (row 4, the grid's one flexible row) on the left; the stays, then What's
+    in season on the right from the top (rows 1-4); the month table,
+    opened, fits the left column as it fits a phone;
   - so until anything follows the grid (all of it has arrived), styles.css
     keeps every block but the visa line unseen in its place, and the grid is
     followed by an element in index.html, or the rule would never let go;
   - nothing in styles.css or app.js un-hides them before that;
-  - from 900px the fare column (over What's in season) holds its FX line
+  - from 900px the fare column (over the month table) holds its FX line
     at 86px and draws it at 86px too, drops a block that never came once it
     settles, and the advisory is held at its own per-level heights, not the
     rows';
@@ -104,12 +108,30 @@ def gcls(el):
     return (el[1].get("class") or "").split()
 
 
+WRAPS = ("lcol", "gcol", "gtail")
+
+
 def flat(children):
-    """The blocks as a phone lays them out: the .lcol and .gcol wrappers are display:contents there."""
+    """The blocks in DOM order (a screen reader's) through the column wrappers."""
     out = []
     for c in children:
-        if c[0] == "div" and ("gcol" in gcls(c) or "lcol" in gcls(c)):
+        if c[0] == "div" and set(WRAPS) & set(gcls(c)):
             out += flat(c[2])
+        else:
+            out.append(c)
+    return out
+
+
+def phone(children):
+    """The blocks as a phone lays them out: .lcol and .gcol are display:contents there, and .gtail a flex
+    column in which What's in season has order -1 (styles.css; the rest keep order 0, so DOM order)."""
+    out = []
+    for c in children:
+        if c[0] == "div" and "gtail" in gcls(c):
+            kids = flat(c[2])
+            out += sorted(kids, key=lambda k: -1 if k[1].get("id") == "guideSeason" else 0)
+        elif c[0] == "div" and set(WRAPS) & set(gcls(c)):
+            out += phone(c[2])
         else:
             out.append(c)
     return out
@@ -117,6 +139,11 @@ def flat(children):
 
 PHONE = ["#guideVisa", "#guideSafety", "#bestDetail", "{{GUIDE_MONTHS}}", "#guideSeason",
          "div.farecol", "hr.softrule", "div.staycol"]
+# The DOM's (a screen reader's): the fare column before What's in season, so it
+# can sit in the left column from 900px while What's in season and the stays
+# share the right one's wrapper.
+DOM = ["#guideVisa", "#guideSafety", "#bestDetail", "{{GUIDE_MONTHS}}", "div.farecol", "#guideSeason",
+       "hr.softrule", "div.staycol"]
 t = Tree()
 t.feed(HTML)
 hit = find(t.root, lambda e: e[0] == "div" and (e[1].get("class") or "").split(" ")[0] == "guidegrid")
@@ -128,21 +155,30 @@ grid, card = hit if hit else (None, None)
 INERT_TOKENS = ("{{GUIDE_VISA_ALT}}", "{{FM_PICK}}")
 raw = [label(c) for c in flat(grid[2])] if grid else []
 order = [x for x in raw if x not in INERT_TOKENS]
-results.append(ok(order == PHONE, "the grid's blocks are in the phone's reading order: %s" % order))
+results.append(ok(order == DOM, "the grid's blocks in DOM (reading) order: %s" % order))
+porder0 = [label(c) for c in phone(grid[2]) if label(c) not in INERT_TOKENS] if grid else []
+results.append(ok(porder0 == PHONE, "a phone lays them out in its old order (.gtail's order): %s" % porder0))
 results.append(ok(all(x in raw for x in INERT_TOKENS)
                   and raw.index("{{GUIDE_VISA_ALT}}") == raw.index("#guideVisa") + 1
                   and raw.index("{{FM_PICK}}") + 1 == raw.index("div.farecol"),
                   "the visa line's other stand-ins follow it, the strip's script comes right before the fare column: %s" % raw))
-top = [(label(c), [label(k) for k in c[2] if label(k) not in INERT_TOKENS] if {"gcol", "lcol"} & set(gcls(c)) else None)
-       for c in grid[2]] if grid else []
-results.append(ok(top == [("div.lcol", ["#guideVisa", "#guideSafety"]), ("#bestDetail", None),
+
+
+def tops(kids):
+    return [(label(c), tops(c[2]) if set(WRAPS) & set(gcls(c)) else None) for c in kids
+            if label(c) not in INERT_TOKENS]
+
+
+top = tops(grid[2]) if grid else []
+results.append(ok(top == [("div.lcol", [("#guideVisa", None), ("#guideSafety", None)]), ("#bestDetail", None),
                           ("{{GUIDE_MONTHS}}", None),
-                          ("div.gcol", ["#guideSeason", "div.farecol", "hr.softrule", "div.staycol"])],
-                  "the two column wrappers group only neighbours, visa + safety and What's in season, fares, rule, "
-                  "stays: %s" % top))
-inwrap = {label(c): [label(k) for k in c[2]] for c in (grid[2] if grid else []) if {"gcol", "lcol"} & set(gcls(c))}
-results.append(ok("{{GUIDE_VISA_ALT}}" in inwrap.get("div.lcol", []) and "{{FM_PICK}}" in inwrap.get("div.gcol", []),
-                  "the visa stand-ins sit in the left wrapper with the visa line, the strip's script in the right one with the fares"))
+                          ("div.gtail", [("div.farecol", None),
+                                         ("div.gcol", [("#guideSeason", None), ("hr.softrule", None), ("div.staycol", None)])])],
+                  "the wrappers: visa + safety (.lcol), then after the chart and month table the fare column and the "
+                  "right column (What's in season, rule, stays: .gcol) in one (.gtail): %s" % top))
+inwrap = {label(c): [label(k) for k in c[2]] for c in (grid[2] if grid else []) if set(WRAPS) & set(gcls(c))}
+results.append(ok("{{GUIDE_VISA_ALT}}" in inwrap.get("div.lcol", []) and "{{FM_PICK}}" in inwrap.get("div.gtail", []),
+                  "the visa stand-ins sit in the left wrapper with the visa line, the strip's script in .gtail with the fares"))
 after = []
 if card:
     i = next(k for k, c in enumerate(card[2]) if c is grid)
@@ -172,50 +208,75 @@ gos = [k[1].get("data-go") for k in navel[0][2]] if navel else []
 results.append(ok(gos == ["bestDetail", "guideStay"],
                   "the jump buttons: When to go and Where to stay only (%s)" % gos))
 
-# styles.css: below 900px the wrappers are no box at all; from 900px each is
-# a flex column — visa + safety in row 1 on the left (the chart under them in
-# row 2, the folded month table in row 3, the flexible one), stays + fares +
-# What's in season in rows 1-3 on the right (Doug, 2026-11-28: the right
-# column was the shorter on every guide) — so each side stacks on its own.
+# styles.css: below 900px .lcol and .gcol are no box at all and .gtail is a
+# flex column that reads What's in season, the fare column, the rule, the
+# stays (What's in season first by order: the DOM has the fare column first).
+# Its items keep their margins inside them, where a block layout collapsed
+# two into their neighbours: the rule's 14px into the stays' 20 under it, and
+# the insurance note's 12 into the 18 of the rule under the grid. From 900px
+# each column wrapper is a flex column and .gtail no box: visa + safety in
+# row 1 on the left, the chart in row 2, the fare column in row 3, the folded
+# month table in row 4 (the flexible one); the stays and What's in season in
+# rows 1-4 on the right — so each side stacks on its own.
 outside = re.sub(r"@media[^{]*\{(?:[^{}]|\{[^{}]*\})*\}", "", CSS)
 results.append(ok(re.search(r"^\.lcol, \.gcol \{ display: contents; \}$", outside, re.M)
-                  and not re.search(r"\.[lg]col[^{]*\{[^}]*display: (?!contents)", outside),
-                  "below 900px .lcol and .gcol are display:contents (outside every media query), and nothing else sets their display"))
+                  and not re.search(r"\.[lg]col[^{]*\{[^}]*display: (?!contents)", outside)
+                  and not re.search(r"\.gtail[^{}]*\{", re.sub(r"/\*.*?\*/", "", outside, flags=re.S)),
+                  "below 900px .lcol and .gcol are display:contents (outside every media query), and nothing else sets "
+                  "their display; .gtail is set inside the two media queries only"))
+m899 = [b for b in re.findall(r"@media \(max-width: 899px\) \{\n((?:  [^\n]*\n)+)\}", CSS) if ".gtail" in b]
+pblk = m899[0] if len(m899) == 1 else ""
+results.append(ok(pblk.splitlines() == [
+                      "  .gtail { display: flex; flex-direction: column; }",
+                      "  .gtail #guideSeason { order: -1; }",
+                      "  .gtail:not(:has(#guideSeason)) > .farecol { visibility: hidden; }",
+                      "  .gtail hr { margin-bottom: 0; }",
+                      "  .gtail #guideInsurance .affnote { margin-bottom: 0; }"]
+                  and CSS.count(".gtail #guideSeason") == 1 and len(re.findall(r"order:\s*-1", pblk)) == 1,
+                  "below 900px .gtail is a flex column, What's in season first in it (the fare column unseen until "
+                  "it is in: a frame painted before it), the rule's and the insurance note's bottom margins kept out "
+                  "(what the block layout collapsed): %r" % pblk))
 m900 = [b for b in re.findall(r"@media \(min-width: 900px\) \{(.*?)\n\}", CSS, re.S) if ".guidegrid" in b]
 blk = m900[0] if m900 else ""
 results.append(ok(re.search(r"\.guidegrid \{ display: grid; grid-template-columns: 1fr 1fr; "
-                            r"grid-template-rows: auto auto 1fr;", blk)
-                  and ".gcol { display: flex; flex-direction: column; grid-row: 1 / 4; grid-column: 2; }" in blk
-                  and ".lcol { display: flex; flex-direction: column; grid-row: 1; grid-column: 1; }" in blk,
-                  "from 900px: a 2-column grid of rows auto auto 1fr, visa + safety a flex column in row 1 on "
-                  "the left, stays + fares + What's in season one in rows 1-3 on the right (from the top: no AI row "
-                  "over it)"))
+                            r"grid-template-rows: auto auto auto 1fr;", blk)
+                  and ".gcol { display: flex; flex-direction: column; grid-row: 1 / 5; grid-column: 2; }" in blk
+                  and ".lcol { display: flex; flex-direction: column; grid-row: 1; grid-column: 1; }" in blk
+                  and ".gtail { display: contents; }" in blk
+                  and ".guidegrid > *, .gtail > * { min-width: 0; }" in blk,
+                  "from 900px: a 2-column grid of rows auto auto auto 1fr, visa + safety a flex column in row 1 on "
+                  "the left, the stays + What's in season one in rows 1-4 on the right (from the top), .gtail no "
+                  "box, each grid item no wider than its column"))
 results.append(ok("#bestDetail { grid-row: 2; grid-column: 1; }" in blk and "#guideAI" not in blk
-                  and "#when-to-go { grid-row: 3; grid-column: 1; }" in blk
+                  and ".gtail > .farecol { grid-row: 3; grid-column: 1; }" in blk
+                  and "#when-to-go { grid-row: 4; grid-column: 1; }" in blk
                   and not re.search(r"#guideAI\s*\{[^}]*grid-(?:row|column)", CSS)
-                  and not re.search(r"#guide(?:Visa|Safety|Season)\s*\{[^}]*grid-(?:row|column)", CSS),
-                  "from 900px: the chart row 2 and the folded month table row 3 (the flexible one) on the left; "
-                  "nothing places an AI block or What's in season on the grid; visa and safety placed by their "
-                  "wrapper only (no shared first row)"))
+                  and not re.search(r"#guide(?:Visa|Safety|Season|Fares|Fx)\s*\{[^}]*grid-(?:row|column)", CSS),
+                  "from 900px: the chart row 2, the fare column row 3 (right under the chart) and the folded month "
+                  "table row 4 (the flexible one) on the left; nothing places an AI block or What's in season on "
+                  "the grid; visa and safety placed by their wrapper only (no shared first row)"))
 results.append(ok(".gcol > .staycol { order: -1; }" in blk and ".gcol > hr { display: none; }" in blk
-                  and ".gcol > #guideSeason { order: 1; }" in blk
+                  and "#guideSeason { order" not in blk
                   and not re.search(r"\.(?:farecol|staycol)[^{]*\{[^}]*order:", CSS.replace(".gcol > .staycol { order: -1; }", "")),
-                  "from 900px the right column reads stays, fares, What's in season (placed by order: the DOM keeps "
-                  "the phone's), and the phone's rule between the fares and the stays goes"))
-results.append(ok(re.findall(r"#when-to-go \{[^}]*\}", CSS) == ["#when-to-go { grid-row: 3; grid-column: 1; }"],
+                  "from 900px the right column reads stays, then What's in season (placed by order: the DOM has What's "
+                  "in season first), and the phone's rule over the stays goes"))
+results.append(ok(re.findall(r"#when-to-go \{[^}]*\}", CSS) == ["#when-to-go { grid-row: 4; grid-column: 1; }"],
                   "the month table is no longer a full-width row under both columns"))
 fit = re.search(r"@media \(max-width: 560px\), \(min-width: 900px\) \{\n((?:  [^\n]*\n)+)\}", CSS)
 results.append(ok(fit is not None and ".whentogo .wtg2 { display: block;" in fit.group(1)
                   and ".whentogo th, .whentogo td { padding: 6px 5px; }" in fit.group(1),
                   "the opened month table stacks each cell's second unit from 900px as on a phone, so it fits the left "
                   "column as it fits 360px"))
-results.append(ok(not re.search(r"\.(?:staycol|farecol)\s*\{[^}]*grid-(?:row|column)", CSS),
-                  "nothing places the stays or the fares on the grid themselves (their wrapper does)"))
+results.append(ok(not re.search(r"\.staycol\s*\{[^}]*grid-(?:row|column)", CSS)
+                  and len(re.findall(r"\.farecol\s*\{[^}]*grid-(?:row|column)", CSS)) == 1,
+                  "the fare column is placed on the grid once (row 3, left), the stays by their wrapper"))
 results.append(ok(".guidegrid:not(:has(+ *)) > :not(.lcol),\n"
                   "  .guidegrid:not(:has(+ *)) > .lcol > :not(#guideVisa) { visibility: hidden; }" in blk,
-                  "from 900px, until anything follows the grid, every block but the visa line is unseen"))
+                  "from 900px, until anything follows the grid, every block but the visa line is unseen (.gtail and "
+                  "all in it too: visibility is inherited through a display:contents box)"))
 results.append(ok(CSS.count(".guidegrid:not(:has(+ *))") == 2,
-                  "that rule (its two selectors) is in the 900px block only (below it the grid is a plain block in DOM order)"))
+                  "that rule (its two selectors) is in the 900px block only (below it the grid lays out in flow, the "
+                  "fare column alone held back until What's in season, laid out before it, is in)"))
 
 # The trip and AI buttons beside "Things to do in X" (.actwrap). From 900px a
 # grid whose items are the two blocks' own children (#actDetail and #guideAI
@@ -241,14 +302,14 @@ results.append(ok(not re.search(r"\.actwrap[^{]*\{[^}]*display", re.sub(r"/\*.*?
                   "below 900px .actwrap is a plain block (the buttons follow the list); the grid's AI cell and its "
                   "half-width buttons are gone"))
 
-# The fare column ends the right-hand column from 900px, so what it holds
-# sets the month table's top where that column is the longer: its FX line is
-# held at the half-width column's 86px. (Once the column has settled a block
+# The fare column sits over the month table in the left column from 900px,
+# so what it holds sets the month table's top, and where that column is the
+# longer the grid's foot: its FX line is held at the half-width column's 86px. (Once the column has settled a block
 # that never came takes no room at every width: .guidefares[hidden],
 # .guidefx[hidden], checked below.) Below 900px the 86px rules are absent
 # (phones unchanged).
 fare900 = re.findall(r"@media \(min-width: 900px\) \{\n((?:  [^\n]*\n)+)\}", CSS)
-fblk = next((b for b in fare900 if ".farecol" in b), "")
+fblk = next((b for b in fare900 if "#guideFx" in b), "")
 results.append(ok(".farecol.loading > #guideFx[hidden] { min-height: 86px; }" in fblk,
                   "from 900px: the FX line held at 86px"))
 # Its heading takes one line or two in the column above ~1150px, by the
@@ -321,44 +382,61 @@ def sizers_in(el):
     return out
 
 
-def col_of(el):
-    return "right" if "gcol" in gcls(el) else "left" if "lcol" in gcls(el) else None
+def col_of(el, side=None):
+    """{block id: the column it is in from 900px} for every block under el: .lcol's the left, .gcol's
+    the right, the fare column's the left when it is in neither (its own cell, row 3), the chart's
+    and the month table's the left (rows 2 and 4)."""
+    out = {}
+    for c in el[2]:
+        if c[0] in INERT:
+            continue
+        s = "right" if "gcol" in gcls(c) else "left" if "lcol" in gcls(c) or ("farecol" in gcls(c) and not side) else side
+        if c[1].get("id"):
+            out[c[1]["id"]] = s or ("left" if c[1]["id"] in ("bestDetail", "when-to-go") else None)
+        out.update(col_of(c, s))
+    return out
 
 
 placed = {}
+cols = col_of(pgrid) if pgrid else {}
 for c in (pgrid[2] if pgrid else []):
     if c[0] in INERT:
         continue
     for i in sizers_in(c):
-        placed.setdefault(i, (label(c), col_of(c)))
-porder = [label(c) for c in flat(pgrid[2]) if c[0] not in INERT] if pgrid else []
+        placed.setdefault(i, cols.get(i))
+dorder = [label(c) for c in flat(pgrid[2]) if c[0] not in INERT] if pgrid else []
+porder = [label(c) for c in phone(pgrid[2]) if c[0] not in INERT] if pgrid else []
 # index.html's tokens are a block (GUIDE_MONTHS: #when-to-go, when the guide
 # has one) or nothing that lays out.
-SERVED = [x for x in PHONE if not x.startswith("{{")]
-i_m = SERVED.index("#bestDetail") + 1
-results.append(ok(porder in (SERVED, SERVED[:i_m] + ["#when-to-go"] + SERVED[i_m:]),
-                  "the rendered guide's grid is in the phone's order too: %s" % porder))
-results.append(ok(placed.get("guideVisa") == ("div.lcol", "left") and placed.get("guideSafety") == ("div.lcol", "left"),
+with_m = (lambda L: [x for x in L if not x.startswith("{{")], lambda L: [("#when-to-go" if x == "{{GUIDE_MONTHS}}" else x) for x in L])
+results.append(ok(porder in (with_m[0](PHONE), with_m[1](PHONE)) and dorder in (with_m[0](DOM), with_m[1](DOM)),
+                  "the rendered guide's grid: a phone's order and the DOM's as index.html's (%s; %s)" % (porder, dorder)))
+results.append(ok(placed.get("guideVisa") == "left" and placed.get("guideSafety") == "left",
                   "the visa and safety stand-ins are in the left column's wrapper (%s, %s)"
                   % (placed.get("guideVisa"), placed.get("guideSafety"))))
-results.append(ok(placed.get("bestDetail") == ("#bestDetail", None) and placed.get("guideSeason") == ("div.gcol", "right"),
-                  "the chart's stand-in is in its own grid cell, What's in season's in the right column's wrapper (%s, %s)"
-                  % (placed.get("bestDetail"), placed.get("guideSeason"))))
-results.append(ok(placed.get("guideStay") == ("div.gcol", "right") and placed.get("guideInsurance") == ("div.gcol", "right"),
+results.append(ok(placed.get("bestDetail") == "left" and placed.get("guideSeason") == "right",
+                  "the chart's stand-in is in its own cell on the left, What's in season's in the right column's wrapper "
+                  "(%s, %s)" % (placed.get("bestDetail"), placed.get("guideSeason"))))
+results.append(ok(placed.get("guideStay") == "right" and placed.get("guideInsurance") == "right",
                   "the stays and insurance stand-ins are in the right column's wrapper, in .staycol (%s, %s)"
                   % (placed.get("guideStay"), placed.get("guideInsurance"))))
-book = next((c for c in (pgrid[2] if pgrid else []) if "gcol" in gcls(c)), None)
-results.append(ok(book is not None and [label(k) for k in book[2] if k[0] not in INERT]
-                  == ["#guideSeason", "div.farecol", "hr.softrule", "div.staycol"]
-                  and find(book, lambda e: e[1].get("id") == "guideStay") and find(book, lambda e: e[1].get("id") == "guideFares"),
-                  "the rendered right-column wrapper holds What's in season, the fare column, the rule and the stays, "
-                  "in that order"))
+results.append(ok(cols.get("guideFares") == "left" and cols.get("guideFx") == "left",
+                  "the fares strip and the FX line are in the fare column, on the left from 900px (%s, %s)"
+                  % (cols.get("guideFares"), cols.get("guideFx"))))
+tail = next((c for c in (pgrid[2] if pgrid else []) if "gtail" in gcls(c)), None)
+book = next((c for c in (tail[2] if tail else []) if "gcol" in gcls(c)), None)
+results.append(ok(tail is not None and [label(k) for k in tail[2] if k[0] not in INERT] == ["div.farecol", "div.gcol"]
+                  and book is not None and [label(k) for k in book[2] if k[0] not in INERT]
+                  == ["#guideSeason", "hr.softrule", "div.staycol"]
+                  and find(book, lambda e: e[1].get("id") == "guideStay") and find(tail, lambda e: e[1].get("id") == "guideFares"),
+                  "the rendered .gtail holds the fare column, then the right column's wrapper: What's in season, the "
+                  "rule and the stays, in that order"))
 left = next((c for c in (pgrid[2] if pgrid else []) if "lcol" in gcls(c)), None)
 results.append(ok(left is not None and [label(k) for k in left[2] if k[0] not in INERT] == ["#guideVisa", "#guideSafety"],
                   "the rendered left-column wrapper holds the visa line and the advisory, in that order"))
-results.append(ok(sum(1 for c in (pgrid[2] if pgrid else []) if "gcol" in gcls(c)) == 1
-                  and sum(1 for c in (pgrid[2] if pgrid else []) if "lcol" in gcls(c)) == 1,
-                  "the rendered grid has the two wrappers, as index.html"))
+results.append(ok([w for c in (pgrid[2] if pgrid else []) for w in WRAPS if w in gcls(c)] == ["lcol", "gtail"]
+                  and book is not None and sum(1 for c in tail[2] if "gcol" in gcls(c)) == 1,
+                  "the rendered grid has the three wrappers, as index.html"))
 results.append(ok(sorted(placed) == ["bestDetail", "guideInsurance", "guideSafety", "guideSeason", "guideStay", "guideVisa"],
                   "every grid block the server stands in for has its stand-in (%s)" % sorted(placed)))
 paw = find(pt.root, lambda e: e[0] == "div" and "actwrap" in gcls(e))
@@ -373,8 +451,8 @@ results.append(ok(paw is not None and [label(c) for c in paw[0][2] if c[0] not i
 # England, Scotland and Wales draw the UK's strip. Looked up whole they got no
 # hold, and the strip landed late and took all under it down (on main, the
 # rule over "What to do" 45px at 1280 and 1000 for England and Wales, 20 for
-# Scotland); from 900px it ends the right-hand column, the longer one on all
-# three. Cached fares and a cached curve with 3 months of the window, stubbed
+# Scotland); from 900px it sits over the month table in the left column.
+# Cached fares and a cached curve with 3 months of the window, stubbed
 # (no fetch).
 _conf, _gcm = server.flights.is_configured, server.flights.get_country_monthly
 _hit = server._flights_cache.get(server.flightvalue.DEFAULT_ORIGIN)
@@ -436,7 +514,7 @@ results.append(ok(fares_top is not None and fx_gap is not None and fx_gap.group(
 # its blocks' margins inside (as the flex item it is from 900px), and their
 # bottom margins are 0 so the rule under it keeps its 18px.
 below900 = re.findall(r"@media \(max-width: 899px\) \{\n((?:  [^\n]*\n)+)\}", CSS)
-fcb = next((b for b in below900 if ".farecol" in b), "")
+fcb = next((b for b in below900 if "flow-root" in b), "")
 results.append(ok(".farecol { display: flow-root; }" in fcb
                   and ".farecol > :is(#guideFares, #guideFx) { margin-bottom: 0; }" in fcb,
                   "below 900px the fare column keeps its blocks' margins inside (it starts under the block above "
@@ -606,9 +684,10 @@ results.append(ok(fn is not None and "INK" in fn.group(0) and "window.scrollBy(0
 # column drawn again for the guide it shows, once settled (a first visit's
 # From learned late, the fares landing, another month), keeps its height
 # while its strip and FX line are fetched again, then takes its own, keeping
-# the room on screen or above it. From 900px What's in season sits under it:
-# a late German answer took it 282px up and 105px down (Japan at 1000, at
-# the stays, CLS 0.14; main 0).
+# the room on screen or above it. What sits under it moved with it: a late
+# German answer took What's in season, under it then, 282px up and 105px
+# down (Japan at 1000, at the stays, CLS 0.14; main 0); from 900px the month
+# table sits under it now.
 gfr = re.search(r"^let _fareHold = null;.*?^function guideFareRedraw\(iso, fx\) \{.*?^\}\n", APP, re.M | re.S)
 krv = re.search(r"^function keepRoomInView\(host, r0\) \{.*?^\}\n", APP, re.M | re.S)
 results.append(ok(gfr and krv and "guideFareRedraw(ccGuideIso, true)" in APP

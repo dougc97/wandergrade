@@ -505,8 +505,8 @@ def chart(iso, name_in_text, hazards):
 def insurance(iso):
     """The insurance line as fillGuideInsurance draws it. Its note's bottom
     margin runs out of the block (into the stays + insurance box, .staycol,
-    which from 900px sits over the fares in the right-hand column), which a
-    held height can't stand in for: 12px short at 1280."""
+    which from 900px heads the right-hand column over What's in season),
+    which a held height can't stand in for: 12px short at 1280."""
     return _wrap(iso, '<div class="staybtns"><a class="staybtn">🛡️ Travel insurance (EKTA) <span class="ext">↗</span></a></div>'
                  '<p class="affnote">Some links in this section are affiliate links — we may earn a commission, '
                  'at no extra cost to you.</p>')
