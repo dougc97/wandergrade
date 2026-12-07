@@ -208,11 +208,10 @@ select { padding: 7px 10px; border: 1px solid var(--border-input); border-radius
 
 /* "What's in season" (index.html #guideSeason, app.js renderGuideSeason):
    on a phone after the month table, from 900px at the foot of the right
-   column under the stays. Its heading starts at the block's own 16px top
-   margin at every width (the block is a flex item and the h3's margin no
-   longer collapses into it). The column is as wide as the left one it
-   left, so its rows wrap as they did there. No seasonal list,
-   no block, no room. */
+   column. Its heading starts at the block's own 16px top margin at every
+   width (the block is a flex item and the h3's margin no longer collapses
+   into it). The column is as wide as the left one it left, so its rows
+   wrap as they did there. No seasonal list, no block, no room. */
 .guideseason { margin-top: 16px; }
 .guideseason:empty { display: none; }
 .guideseason > .acth3, .guideseason > .gsizer > .acth3 { margin-top: 0; }
@@ -1397,7 +1396,10 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
    Ethiopia's 296). The stays globe (round 17, +310px) then made the right
    column the taller on most guides (Japan 1113px to the left's 540 at
    1280), and the fares + FX moved under the weather chart (round 25, Doug
-   2026-12-07). The grid's height follows the taller column, so every hold
+   2026-12-07; where a long advisory makes the left column the taller, as
+   Colombia's, the blank is under the right one now). A guide with no stays
+   keeps the fares + FX at the head of the right column (data-nostay,
+   below). The grid's height follows the taller column, so every hold
    in either one (the chart's .loading, .farecol.loading, #guideFx 86px,
    #guideInsurance, the stand-ins) must stay exact, or a late change there
    moves the rule, the newsletter box and the footer under the grid.
@@ -1406,10 +1408,11 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
    insurance. .lcol and .gcol are display:contents there, and .gtail (the
    fares, then .gcol: the HTML has the fares first, as What's in season
    and the stays share .gcol) a flex column that puts What's in season
-   first. Its items keep their margins inside them, where a block layout
-   collapsed two into a neighbour (the rule's 14px into the stays' 20 under
-   it, the insurance note's 12 into the 18 of the rule under the grid):
-   both go. A frame painted while the page arrives, before What's in
+   first (to 899.98px: a zoomed window can be 899.5px wide, and with
+   neither block applying the fares drew over it). Its items keep their
+   margins inside them, where a block layout collapsed two into a
+   neighbour (the rule's 14px into the stays' 20 under it, the insurance
+   note's 12 into the 18 of the rule under the grid): both go. A frame painted while the page arrives, before What's in
    season is in, would show the fare column in its place: it waits unseen.
    From 900px four rows: 1 the visa + safety wrapper, 2 the chart, 3 the
    fare column, 4 the folded month table; the right column's wrapper spans
@@ -1426,7 +1429,7 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
    taller (two lines below ~1060px) a shared row took both columns up and
    back with it (Egypt at 1000: 0.0095 a load shared, 0.0048 free). */
 .lcol, .gcol { display: contents; }
-@media (max-width: 899px) {
+@media (max-width: 899.98px) {
   .gtail { display: flex; flex-direction: column; }
   .gtail #guideSeason { order: -1; }
   .gtail:not(:has(#guideSeason)) > .farecol { visibility: hidden; }
@@ -1446,6 +1449,21 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
   #when-to-go { grid-row: 4; grid-column: 1; }
   .gcol { display: flex; flex-direction: column; grid-row: 1 / 5; grid-column: 2; }
   .gcol > hr { display: none; }
+  /* No stays (data-nostay="1", the server's before the first paint, app.js's
+     before an in-app guide paints): the right column would be What's in
+     season alone (Belarus 108px beside 881 at 1280), so the fare column
+     heads it as before round 25, .gtail the right column's box and .gcol
+     none. An in-app guide marked only once the stays' file is in ("late")
+     keeps the fare column where it painted. */
+  #tab-guide[data-nostay="1"] .gtail { display: flex; flex-direction: column; grid-row: 1 / 5; grid-column: 2; }
+  #tab-guide[data-nostay="1"] .gtail > .gcol { display: contents; }
+  /* An advisory held at its level's usual height (data-grow, renderGuideSafety:
+     no stand-in, as in-app) can come in taller as Canada's notes land, and
+     took the fare column under it down with the chart (Egypt at 1000,
+     scrolled to the chart, the notes 1.8 s late: CLS 0.108, 0.059 with the
+     column on the right): the column waits unseen until it has filled
+     (0.093: the grid's foot still moves where the left column is taller). */
+  #tab-guide:not([data-nostay="1"]) .guidegrid:has(#guideSafety[data-grow].filling) .farecol { visibility: hidden; }
   /* Placed, not in reading order: the stays + insurance come after What's in
      season in the HTML, and the fare column after the month table. A frame
      painted while the page was still arriving, before the stays, showed the
@@ -3797,8 +3815,9 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
   .farecol.loading > #guideFx[hidden] { min-height: 86px; }
 }
 /* From 900px the fare column sits in the left column over the month table
-   (index.html .guidegrid): what it holds sets where that block starts. The
-   FX line arrives last, from its own fetch, and
+   (index.html .guidegrid; no stays: over What's in season on the right):
+   what it holds sets where that block starts. The FX line arrives last,
+   from its own fetch, and
    in the half-width column its heading takes two lines (86px) on nearly
    every guide up to ~1150px (170 of the 174 that draw it at 1000) and on
    about half of them above it (98 at 1280), one line (68) on the rest: no
@@ -3816,7 +3835,8 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
 /* From 900px each column stacks on its own (index.html .guidegrid): a held
    block moves only what is under it in its column — the visa line the
    advisory, the chart, the fares and the fold, the advisory the chart, the
-   fares and the fold, the stays What's in season. (The trip and AI buttons
+   fares and the fold, the stays What's in season (no stays: the fares head
+   the right column). (The trip and AI buttons
    left the column for the "Things to do in X" heading line, round 15: the
    column is as wide, so the medians below stand, re-measured 2026-11-28.)
    So each is held at its own median in the half-width column (a US reader's

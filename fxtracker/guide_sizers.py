@@ -25,7 +25,7 @@ where it empties a block before refilling it holds the wrapper's height
 until then (holdSizer). "Things to do in X" (acts) has one too since it
 moved right under the photos (round 15), where anything it gained as it
 filled moved the whole guide under it, and so has "What's in season"
-(season), which left that block for a place under the weather chart.
+(season), which left that block for one of its own in When to go.
 
 The markup mirrors renderGuideVisa / renderGuideSafety / renderWatchouts /
 renderGuideHealth / renderGuideAI / renderCountryClimate / renderGuideStay /
@@ -505,8 +505,8 @@ def chart(iso, name_in_text, hazards):
 def insurance(iso):
     """The insurance line as fillGuideInsurance draws it. Its note's bottom
     margin runs out of the block (into the stays + insurance box, .staycol,
-    which from 900px heads the right-hand column over What's in season),
-    which a held height can't stand in for: 12px short at 1280."""
+    which from 900px heads the right-hand column), which a held height
+    can't stand in for: 12px short at 1280."""
     return _wrap(iso, '<div class="staybtns"><a class="staybtn">🛡️ Travel insurance (EKTA) <span class="ext">↗</span></a></div>'
                  '<p class="affnote">Some links in this section are affiliate links — we may earn a commission, '
                  'at no extra cost to you.</p>')
@@ -636,8 +636,9 @@ def acts(iso, name_in_text, no_bookings=False):
 
 def season(iso, month, today=None):
     """"What's in season" as renderGuideSeason draws it for the travel month
-    `month` (1-12), under the weather chart and the month table (round 15:
-    it was the second half of "Things to do in X", and it is about timing):
+    `month` (1-12), after the month table on a phone and at the foot of the
+    right column from 900px (round 15: it was the second half of "Things to
+    do in X", and it is about timing):
     the heading ("now" for this month, else the month's name) and a row per
     seasonal item — emoji, words, the avoid-zone ⓘ's room where Canada's
     table marks the place, its months, the "in season" / "not in <month>"

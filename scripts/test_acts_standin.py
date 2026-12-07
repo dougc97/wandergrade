@@ -223,7 +223,7 @@ results.append(ok(sl == [{"cls": ["none"], "hid": "true", "img": False}, {"cls":
 results.append(ok(all('class="guidetours"' in SZ[i] and "guidetours" not in SZ_NOB[i] for i in GUIDES)
                   and "What's in season" not in jp and "seasrow" not in jp and "actgrid" not in jp
                   and "What's in season" not in "".join(SZ.values()),
-                  "the block is the things to do alone: What's in season left it (it goes under the weather chart)"))
+                  "the block is the things to do alone: What's in season left it (it has its own block)"))
 # The heading alone at the top, the rest in .actbody: from 900px the heading
 # shares its line with the trip and AI buttons (.actwrap's grid), the body
 # runs full width under them; the stand-in the same.

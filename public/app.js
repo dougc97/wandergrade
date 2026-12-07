@@ -3250,12 +3250,12 @@ let _fareColSeq = 0;
 // /api/geo answering late), the fares or their month curves landing, the
 // served line let go, the rates back, another travel month. Its strip and
 // FX line hide while they are fetched again, and the column went with them:
-// from 900px What's in season sat under it then (the month table does now),
-// and a late German answer took it 282px up and 105px back down under a
-// reader at the stays (Japan at 1000, CLS 0.14 where main, with the column at
-// the foot of the right one, moved nothing). So the column keeps its height until every
-// redraw under way has settled, then takes its own, keeping the room on
-// screen or above it (keepRoomInView), as when it first settles.
+// a late German answer took what is under it (What's in season then) 282px
+// up and 105px back down under a reader at the stays (Japan at 1000, CLS
+// 0.14, where main, with the column at the foot of the right one, moved
+// nothing). So the column keeps its height until every redraw under way
+// has settled, then takes its own, keeping the room on screen or above it
+// (keepRoomInView), as when it first settles.
 let _fareHold = null;   // {iso, n}: the redraws under way and the column they hold
 function guideFareRedraw(iso, fx) {
   const jobs = () => (fx ? [renderGuideFares(iso), renderGuideFx(iso)] : [renderGuideFares(iso)]);
@@ -4179,9 +4179,10 @@ function renderGuideStay(iso, refocus) {
     if (guideNoBookings(iso) !== false) return none();
     // Spots = the country's top places (from the curated gallery), each a
     // stay-search anchor. None: no block and no jump chip (data-nostay; the
-    // file was still on its way when the guide drew).
+    // file was still on its way when the guide drew). "late", not "1": the
+    // fare column stays in the column it painted in (styles.css).
     const spots = spotsIn(cc);
-    if (!spots.length) { if (gtab) gtab.setAttribute("data-nostay", "1"); return none(); }
+    if (!spots.length) { if (gtab && !gtab.hasAttribute("data-nostay")) gtab.setAttribute("data-nostay", "late"); return none(); }
     if (_staySpotIso !== iso) { _staySpotIso = iso; _staySpotIdx = 0; }
     if (_staySpotIdx >= spots.length) _staySpotIdx = 0;
     const sp = spots[_staySpotIdx];
@@ -4884,12 +4885,15 @@ function renderGuideSafety(iso) {
   // edge then serves for 5 minutes; a country Canada doesn't write about)
   // is held at its level's usual height, and a block that comes in shorter
   // keeps that room on screen or above it (keepRoomInView): from 900px the
-  // advisory heads the left column, which moves on its own, and the chart,
-  // the month fold and What's in season went up under a reader at the stays
-  // (Canada at 1000: 78px, CLS 0.029, where main's shared row with the stays
-  // moved nothing).
+  // advisory heads the left column, which moves on its own, and what is
+  // under it there went up under a reader at the stays (Canada at 1000:
+  // 78px, CLS 0.029, where main's shared row with the stays moved nothing).
+  // Held so (no inline height: data-grow) it can also come in taller, so
+  // from 900px the fare column under it waits unseen until it has filled
+  // (styles.css).
   const bare = iso === window.__WGGC__ && !host.dataset.drawn && !host.querySelector(".gsizer");
   holdSizer(host, iso);
+  if (host.style.minHeight) delete host.dataset.grow; else host.dataset.grow = "1";
   host.innerHTML = ""; host.hidden = false; host.classList.add("filling");
   // Without its stand-in the block can grow as it fills (its level's usual
   // height is a floor): renderGuide waits for that before it lets the
@@ -4903,7 +4907,7 @@ function renderGuideSafety(iso) {
     filled();
     if (ccGuideIso !== iso) return;
     const r0 = bare && !host.hidden ? host.getBoundingClientRect() : null;
-    host.classList.remove("filling"); host.style.minHeight = ""; host.dataset.drawn = iso;
+    host.classList.remove("filling"); host.style.minHeight = ""; host.dataset.drawn = iso; delete host.dataset.grow;
     keepRoomInView(host, r0);
   };
   ensureAdvisories().then(() => {
@@ -14609,7 +14613,7 @@ let zoneDrawnIso = null;
 function syncZoneMarks(iso) {
   if (zoneDrawnIso !== iso || ccGuideIso !== iso) return;
   const w = _watchoutCache[iso];
-  // The things to do's markers, and What's in season's under the chart.
+  // The things to do's markers, and What's in season's.
   for (const host of ["#actDetail", "#guideSeason"]) {
     for (const el of document.querySelectorAll(host + " .zonemark[data-zm]")) {
       if (zoneTipFor(iso, +el.dataset.zm, w) !== (el.dataset.tip || "")) el.outerHTML = zoneSpan(iso, +el.dataset.zm, w);
@@ -14680,8 +14684,8 @@ function renderActivity(iso) {
     + tourBtn(viatorURL(name), "Viator") + (gyg ? tourBtn(gyg, "GetYourGuide") : "") + `</span></div>
     <p class="affnote">Affiliate link${gyg ? "s" : ""} — we may earn a commission, at no extra cost to you.</p></div>`;
   // h3 under the h2 (an h4 skipped a level); .acth3 keeps the h4's size.
-  // What's in season left this block: it is about timing, and sits under the
-  // weather chart.
+  // What's in season left this block: it is about timing, and has its own
+  // (renderGuideSeason).
   // No "· Asia" on this heading: the weather heading already says it.
   host.innerHTML = `
     <div class="besthead"><h2>Things to do in ${esc(nameT)} ${vis}</h2></div><div class="actbody">
@@ -14700,16 +14704,16 @@ function renderActivity(iso) {
   return loadActivityThumbs(iso);   // settles once every row's photo is in or known missing
 }
 
-// "What's in season" under the weather chart and the month table
-// (index.html #guideSeason): what nature and the calendar are doing, row by
-// row, for the travel month the rest of the page plans for (?vmn=, a
-// month-bar click), not the calendar month. It was the second half of
-// "Things to do in X" and left it (round 15): it is about timing, and that
-// block now sits right under the photos. The server writes this block for
-// the month a first visit plans for (guide_sizers.season: the same markup,
-// unseen); another month changes only the tags' words, which keep one
-// width (styles.css), so it is as tall for any month. No seasonal list,
-// nothing: the block takes no room (styles.css).
+// "What's in season" (index.html #guideSeason: after the month table on a
+// phone, at the foot of the right column from 900px): what nature and the
+// calendar are doing, row by row, for the travel month the rest of the page
+// plans for (?vmn=, a month-bar click), not the calendar month. It was the
+// second half of "Things to do in X" and left it (round 15): it is about
+// timing, and that block now sits right under the photos. The server writes
+// this block for the month a first visit plans for (guide_sizers.season: the
+// same markup, unseen); another month changes only the tags' words, which
+// keep one width (styles.css), so it is as tall for any month. No seasonal
+// list, nothing: the block takes no room (styles.css).
 function renderGuideSeason(iso) {
   const host = $("guideSeason");
   if (!host) return;

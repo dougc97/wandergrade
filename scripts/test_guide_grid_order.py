@@ -224,7 +224,9 @@ results.append(ok(re.search(r"^\.lcol, \.gcol \{ display: contents; \}$", outsid
                   and not re.search(r"\.gtail[^{}]*\{", re.sub(r"/\*.*?\*/", "", outside, flags=re.S)),
                   "below 900px .lcol and .gcol are display:contents (outside every media query), and nothing else sets "
                   "their display; .gtail is set inside the two media queries only"))
-m899 = [b for b in re.findall(r"@media \(max-width: 899px\) \{\n((?:  [^\n]*\n)+)\}", CSS) if ".gtail" in b]
+# To 899.98px, not 899: a zoomed window can be 899.5px wide, and with neither
+# block applying .gtail drew the fares over What's in season.
+m899 = [b for b in re.findall(r"@media \(max-width: 899\.98px\) \{\n((?:  [^\n]*\n)+)\}", CSS) if ".gtail" in b]
 pblk = m899[0] if len(m899) == 1 else ""
 results.append(ok(pblk.splitlines() == [
                       "  .gtail { display: flex; flex-direction: column; }",
@@ -233,7 +235,7 @@ results.append(ok(pblk.splitlines() == [
                       "  .gtail hr { margin-bottom: 0; }",
                       "  .gtail #guideInsurance .affnote { margin-bottom: 0; }"]
                   and CSS.count(".gtail #guideSeason") == 1 and len(re.findall(r"order:\s*-1", pblk)) == 1,
-                  "below 900px .gtail is a flex column, What's in season first in it (the fare column unseen until "
+                  "to 899.98px .gtail is a flex column, What's in season first in it (the fare column unseen until "
                   "it is in: a frame painted before it), the rule's and the insurance note's bottom margins kept out "
                   "(what the block layout collapsed): %r" % pblk))
 m900 = [b for b in re.findall(r"@media \(min-width: 900px\) \{(.*?)\n\}", CSS, re.S) if ".guidegrid" in b]
@@ -270,6 +272,37 @@ results.append(ok(fit is not None and ".whentogo .wtg2 { display: block;" in fit
 results.append(ok(not re.search(r"\.staycol\s*\{[^}]*grid-(?:row|column)", CSS)
                   and len(re.findall(r"\.farecol\s*\{[^}]*grid-(?:row|column)", CSS)) == 1,
                   "the fare column is placed on the grid once (row 3, left), the stays by their wrapper"))
+# A guide with no stays (data-nostay="1": the server's, and app.js's before an
+# in-app guide paints) keeps the fare column at the head of the right column,
+# over What's in season, as before round 25: there the right column would be
+# What's in season alone (Belarus 108px beside 881 at 1280). .gtail is the
+# right column's box then, .gcol none. Marked once the stays' file is in, an
+# in-app guide gets "late", which keeps the fare column where it painted.
+results.append(ok('#tab-guide[data-nostay="1"] .gtail { display: flex; flex-direction: column; grid-row: 1 / 5; '
+                  'grid-column: 2; }' in blk
+                  and '#tab-guide[data-nostay="1"] .gtail > .gcol { display: contents; }' in blk
+                  and CSS.count('[data-nostay="1"]') == 3,
+                  "from 900px a guide with no stays has the fare column at the head of the right column (.gtail the "
+                  "column's box, .gcol none), keyed on the before-paint mark only"))
+results.append(ok('gtab.setAttribute("data-nostay", "1")' in APP
+                  and 'if (gtab && !gtab.hasAttribute("data-nostay")) gtab.setAttribute("data-nostay", "late");' in APP
+                  and APP.count('setAttribute("data-nostay"') == 2,
+                  "app.js marks an in-app guide with no stays \"1\" before it paints, \"late\" once the stays' file is in"))
+# An advisory held at its level's usual height (no stand-in: in-app, or the
+# page's own served without one) can come in taller as Canada's notes land;
+# from 900px the fare column under it then waits unseen (data-grow, set by
+# renderGuideSafety while it fills on the stylesheet's hold), as it moved
+# with the chart (Egypt at 1000, scrolled, the notes 1.8 s late: CLS 0.108,
+# 0.059 with the column on the right).
+sg = re.search(r"^function renderGuideSafety\(iso\) \{.*?^\}\n", APP, re.M | re.S)
+sgs = sg.group(0) if sg else ""
+results.append(ok('#tab-guide:not([data-nostay="1"]) .guidegrid:has(#guideSafety[data-grow].filling) .farecol '
+                  '{ visibility: hidden; }' in blk
+                  and "  holdSizer(host, iso);\n  if (host.style.minHeight) delete host.dataset.grow; else host.dataset.grow = \"1\";\n" in sgs
+                  and 'host.classList.remove("filling"); host.style.minHeight = ""; host.dataset.drawn = iso; delete host.dataset.grow;' in sgs
+                  and APP.count("dataset.grow") == 3,
+                  "from 900px the fare column under an advisory filling on the stylesheet's hold waits unseen "
+                  "(renderGuideSafety marks it data-grow after holdSizer and clears it as the block settles)"))
 results.append(ok(".guidegrid:not(:has(+ *)) > :not(.lcol),\n"
                   "  .guidegrid:not(:has(+ *)) > .lcol > :not(#guideVisa) { visibility: hidden; }" in blk,
                   "from 900px, until anything follows the grid, every block but the visa line is unseen (.gtail and "
@@ -356,9 +389,14 @@ server._adv_cache["us"] = (_now, {"source_name": "U.S. State Department", "items
 server.watchouts.cached = lambda iso: {"iso": iso, "source": "Global Affairs Canada", "watchouts": [], "regional": []}
 try:
     page = server._render_index("EG").decode("utf-8")
+    page_aq = server._render_index("AQ").decode("utf-8")   # Antarctica: no stay spots (guide_sizers.stay)
 except Exception as e:   # noqa: BLE001
-    page = ""
+    page = page_aq = ""
     print("  render failed:", e)
+tg = lambda pg: next(iter(re.findall(r'<section class="tab" id="tab-guide"[^>]*>', pg)), "")
+results.append(ok('data-nostay="1"' in tg(page_aq) and "data-nostay" not in tg(page),
+                  "the server marks a guide with no stays data-nostay=\"1\" (Ethiopia), not one with them (Egypt): %s"
+                  % [tg(page_aq)[:120], tg(page)[:120]]))
 pt = Tree()
 pt.feed(page)
 phit = find(pt.root, lambda e: e[0] == "div" and "guidegrid" in gcls(e))

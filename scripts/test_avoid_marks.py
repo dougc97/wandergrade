@@ -27,8 +27,8 @@ beside a place inside one of its "Avoid all travel" zones
     renderGuideSeason (run under jsc, scripts/appjs_harness.js) write the
     same markers, character for character, for every marked guide
     (renderActivity the "Top things to do" ones, renderGuideSeason the
-    "What's in season" ones: that block left the things to do for a place
-    under the weather chart, round 15) — with no Canada answer, with
+    "What's in season" ones: that block left the things to do for one of
+    its own, round 15) — with no Canada answer, with
     Canada's real answer of 2026-10-30, a failed answer, and answers showing
     the blocks reworded or gone (each marker then stays, invisible), Saudi
     Arabia with one of its two blocks reworded; when Canada's answer lands
@@ -431,7 +431,7 @@ for s, notes in STATES.items():
             if e["s"] == "activity":
                 placed.append("<strong>%s</strong>%s" % (html.escape(e["i"]), m) in body
                               and '<span class="actlabel">%s%s</span>' % (AM.esc(e["i"]), m) in page)
-            else:   # What's in season: its own block under the weather chart
+            else:   # What's in season: its own block
                 placed.append("<strong>%s</strong>%s" % (html.escape(e["i"]), m) in body
                               and "<span>%s%s</span>" % (AM.esc(e["i"]), m) in seas and AM.esc(e["i"]) not in page)
 results.append(ok(same_snip and all(same_snip),
@@ -463,7 +463,7 @@ results.append(ok(bool(sy) and sy["toStale"] == [fr["reworded"], n_et] and sy["t
                   and sy["saSync"][0] == fr["sa"] and sy["saSync"][0] != sy["saCold"],
                   "when Canada's answer lands after the list drew (syncZoneMarks), each marker takes the tip a fresh"
                   " draw would give it, in place, rewriting only the markers that changed: Ethiopia's five (four"
-                  " things to do, one season row under the chart) go stale and come back, Saudi Arabia's drops its"
+                  " things to do, one season row) go stale and come back, Saudi Arabia's drops its"
                   " reworded Yemen quote"))
 results.append(ok(bool(sy) and all(sy[k] == [sy["cold2"], 0] for k in ("other", "undrawn", "away"))
                   and sy["control"][0] == fr["reworded"],

@@ -1,15 +1,18 @@
 // guide_cols_check.mjs — the guide's two columns (round 25): from 900px the fares + FX right under the weather chart on
 // the left, over the folded month table, and the stays then What's in season on the right, each column stacking on its
-// own; below 900px every block where it was; and every server stand-in where its drawn block lands.
+// own (a guide with no stays, data-nostay="1": the fare column heads the right column, over What's in season, as before
+// round 25); below 900px every block where it was; and every server stand-in where its drawn block lands.
 //   GC_BASE=http://127.0.0.1:12800 GC_CASE=place GC_W=1280 GC_GUIDES=japan,egypt CDP_TIMEOUT=50 node cdp.mjs ./guide_cols_check.mjs
 // Cases (one width a run):
 //   place    from 900px, settled: the fare column in the left column, as wide as the chart, right under it, and the month
 //            table right under the fare column; the stays at the top of the right column and What's in season right
 //            under them; every block in a column starting where the one before it ends, its own margins apart (no gap
-//            the other column opened)
+//            the other column opened); with no stays (data-nostay="1") the month table right under the chart and, on the
+//            right, the stays + insurance box, the fare column, then What's in season
 //   standin  each grid block's box (from the grid's top) as the server paints it (app.js refused: the stand-ins and
 //            holds alone) and once app.js has drawn and settled, within 0.5px; and the grid's own top and height
-//   phone    below 900px, against GC_REF (the merge base's server, the same data): every element in the grid and the
+//   phone    below 900px (or from 900px for a guide with no stays, laid out as on the merge base), against GC_REF
+//            (the merge base's server, the same data): every element in the grid and the
 //            rule, crawler block, newsletter box and footer after it at the same place and size, settled (GC_OPEN=1:
 //            the month table opened on both); the stays + insurance box (.staycol, which paints nothing) now holds
 //            the stays' 20px top margin inside it (a flex item of .gtail), so only its foot and sides are compared (its
@@ -42,7 +45,7 @@ const SNAP = `(function () {
       mt: parseFloat(cs.marginTop) || 0, mb: parseFloat(cs.marginBottom) || 0, sz: !!el.querySelector('.gsizer') }; };
   var Q = { visa: '#guideVisa', safety: '#guideSafety', chart: '#bestDetail', fold: '#when-to-go', season: '#guideSeason',
     farecol: '.guidegrid .farecol', fares: '#guideFares', fx: '#guideFx', irule: '.guidegrid hr', staycol: '.guidegrid .staycol',
-    stay: '#guideStay', ins: '#guideInsurance', lcol: '.guidegrid .lcol', gcol: '.guidegrid .gcol',
+    stay: '#guideStay', ins: '#guideInsurance', lcol: '.guidegrid .lcol', gcol: '.guidegrid .gcol', gtail: '.guidegrid .gtail',
     orule: '.guidegrid + hr', ssr: '.ssrguide', sub: '#subscribe', foot: 'footer' };
   var B = {}; for (var k in Q) B[k] = r(document.querySelector(Q[k]));
   var WRAP = /^(lcol|gcol|gtail)$/;
@@ -68,7 +71,7 @@ const SNAP = `(function () {
   var stayPaint = scs ? [scs.backgroundColor, scs.backgroundImage, scs.borderTopWidth, scs.borderBottomWidth, scs.boxShadow, scs.outlineStyle].join(' ') : '';
   var g = document.getElementById('tab-guide');
   return { gridH: G.height, gridW: G.width, gridTop: G.top + sy, docH: document.documentElement.scrollHeight, B: B, all: all, cols: cols,
-    stayPaint: stayPaint, lb: lb, rb: rb, level: g.getAttribute('data-level'), fm: g.getAttribute('data-fm'), nostay: g.hasAttribute('data-nostay'),
+    stayPaint: stayPaint, lb: lb, rb: rb, level: g.getAttribute('data-level'), fm: g.getAttribute('data-fm'), nostay: g.getAttribute('data-nostay'),
     open: !!(document.getElementById('when-to-go') || {}).open };
 })()`;
 
@@ -109,13 +112,22 @@ export default async ({ send, on, evaluate, nav, sleep, errs, scheme }) => {
       const bad = [];
       if (!(near(B.lcol.x, 0) && near(B.lcol.y, 0))) bad.push('visa + safety not at the top left');
       if (!under('lcol', 'chart') || !near(B.chart.x, 0)) bad.push('chart not right under visa + safety');
+      if (s.nostay === '1') {   // no stays: the right column's box is .gtail (.gcol none), the fare column at its head
+        const R = B.gtail, sc = B.staycol && B.staycol.d !== 'none';
+        if (vis(B.fold) && !(near(B.fold.x, 0) && under('chart', 'fold'))) bad.push(`month table not right under the chart (${f1(B.fold.y)})`);
+        if (!(R && R.x > s.gridW / 2 && near(R.w, B.chart.w) && near(R.y, 0))) bad.push(`right column not at the top right (${R ? f1(R.x) + ', ' + f1(R.y) : 'none'})`);
+        if (sc && R && !near(B.staycol.y, R.y + B.staycol.mt)) bad.push('stays + insurance box not first on the right');
+        if (!(B.farecol.x > s.gridW / 2 && near(B.farecol.w, B.chart.w) && (sc ? under('staycol', 'farecol') : R && near(B.farecol.y, R.y + B.farecol.mt)))) bad.push(`fare column not at the head of the right column (x ${f1(B.farecol.x)} y ${f1(B.farecol.y)})`);
+        if (vis(B.season) && !under('farecol', 'season')) bad.push(`What's in season not right under the fare column (${f1(B.season.y)})`);
+      } else {
       if (!(near(B.farecol.x, 0) && near(B.farecol.w, B.chart.w) && under('chart', 'farecol'))) bad.push(`fare column not right under the chart (x ${f1(B.farecol.x)} y ${f1(B.farecol.y)} w ${f1(B.farecol.w)}; chart foot ${f1(B.chart.y + B.chart.h)})`);
       if (vis(B.fold) && !(near(B.fold.x, 0) && under('farecol', 'fold'))) bad.push(`month table not right under the fare column (${f1(B.fold.y)})`);
       if (!(B.gcol.x > s.gridW / 2 && near(B.gcol.w, B.chart.w) && near(B.gcol.y, 0))) bad.push(`right column not at the top right (${f1(B.gcol.x)}, ${f1(B.gcol.y)})`);
       if (vis(B.staycol) && !near(B.staycol.y, B.gcol.y + B.staycol.mt)) bad.push('stays not first on the right');
       if (vis(B.season) && !(vis(B.staycol) ? under('staycol', 'season') : near(B.season.y, B.gcol.y + B.season.mt))) bad.push(`What's in season not right under the stays (${f1(B.season.y)})`);
+      }
       if (vis(B.irule)) bad.push('the phone rule shows');
-      ok(!bad.length, `${slug} @${W} place: lb ${f1(s.lb)} rb ${f1(s.rb)} grid ${f1(s.gridH)} fares ${f1(B.farecol.h)}${bad.length ? ' — ' + bad.join('; ') : ''}`);
+      ok(!bad.length, `${slug} @${W} place${s.nostay ? ' (nostay ' + s.nostay + ')' : ''}: lb ${f1(s.lb)} rb ${f1(s.rb)} grid ${f1(s.gridH)} fares ${f1(B.farecol.h)}${bad.length ? ' — ' + bad.join('; ') : ''}`);
     } else if (CASE === 'standin') {
       const a = await load(BASE, slug, true), b = await load(BASE, slug, false);
       if (a.error || b.error) { ok(false, `${slug} ${a.error || b.error}`); continue; }

@@ -9,9 +9,9 @@ The server writes the advisory's stand-in only with Canada's notes in hand
 serves for 5 minutes, and a country Canada doesn't write about get none, and
 the block is held at its level's usual height (styles.css). From 900px the
 advisory heads the left column, which moves on its own (round 15), so a block
-that came in shorter took the chart, the month fold and What's in season up
-under a reader at the stays (Canada at 1000: 78px, CLS 0.029; main's shared
-row with the stays moved nothing). What it holds the code to:
+that came in shorter took what is under it in that column up under a reader
+at the stays (Canada at 1000: 78px, CLS 0.029; main's shared row with the
+stays moved nothing). What it holds the code to:
   * on the page's own guide with no stand-in, a block that comes in shorter
     than the room it was held at keeps that room on screen or above it
     (above, Chrome's scroll anchoring can't be counted on from 900px);
