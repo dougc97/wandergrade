@@ -225,18 +225,19 @@ results.append(ok(re.search(r"^\.lcol, \.gcol \{ display: contents; \}$", outsid
                   "below 900px .lcol and .gcol are display:contents (outside every media query), and nothing else sets "
                   "their display; .gtail is set inside the two media queries only"))
 # To 899.98px, not 899: a zoomed window can be 899.5px wide, and with neither
-# block applying .gtail drew the fares over What's in season.
+# block applying .gtail drew the fares above What's in season.
 m899 = [b for b in re.findall(r"@media \(max-width: 899\.98px\) \{\n((?:  [^\n]*\n)+)\}", CSS) if ".gtail" in b]
 pblk = m899[0] if len(m899) == 1 else ""
 results.append(ok(pblk.splitlines() == [
                       "  .gtail { display: flex; flex-direction: column; }",
                       "  .gtail #guideSeason { order: -1; }",
-                      "  .gtail:not(:has(#guideSeason)) > .farecol { visibility: hidden; }",
+                      "  .gtail:not(:has(#guideSeason + hr)) > .farecol { visibility: hidden; }",
                       "  .gtail hr { margin-bottom: 0; }",
                       "  .gtail #guideInsurance .affnote { margin-bottom: 0; }"]
                   and CSS.count(".gtail #guideSeason") == 1 and len(re.findall(r"order:\s*-1", pblk)) == 1,
                   "to 899.98px .gtail is a flex column, What's in season first in it (the fare column unseen until "
-                  "it is in: a frame painted before it), the rule's and the insurance note's bottom margins kept out "
+                  "it has arrived whole, the rule after it: a frame painted mid-block), the rule's and the insurance "
+                  "note's bottom margins kept out "
                   "(what the block layout collapsed): %r" % pblk))
 m900 = [b for b in re.findall(r"@media \(min-width: 900px\) \{(.*?)\n\}", CSS, re.S) if ".guidegrid" in b]
 blk = m900[0] if m900 else ""
@@ -273,21 +274,26 @@ results.append(ok(not re.search(r"\.staycol\s*\{[^}]*grid-(?:row|column)", CSS)
                   and len(re.findall(r"\.farecol\s*\{[^}]*grid-(?:row|column)", CSS)) == 1,
                   "the fare column is placed on the grid once (row 3, left), the stays by their wrapper"))
 # A guide with no stays (data-nostay="1": the server's, and app.js's before an
-# in-app guide paints) keeps the fare column at the head of the right column,
-# over What's in season, as before round 25: there the right column would be
-# What's in season alone (Belarus 108px beside 881 at 1280). .gtail is the
-# right column's box then, .gcol none. Marked once the stays' file is in, an
-# in-app guide gets "late", which keeps the fare column where it painted.
+# in-app guide paints) keeps the fare column on the right, under the stays +
+# insurance box (the insurance line or nothing) and above What's in season,
+# as before round 25: there the right column would be What's in season alone
+# (Belarus 108px beside 881 at 1280). .gtail is the right column's box then,
+# .gcol none. Marked only after it painted (the stays' file late, or drawn
+# again), an in-app guide gets "late", which keeps the fare column there.
 results.append(ok('#tab-guide[data-nostay="1"] .gtail { display: flex; flex-direction: column; grid-row: 1 / 5; '
                   'grid-column: 2; }' in blk
                   and '#tab-guide[data-nostay="1"] .gtail > .gcol { display: contents; }' in blk
                   and CSS.count('[data-nostay="1"]') == 3,
-                  "from 900px a guide with no stays has the fare column at the head of the right column (.gtail the "
-                  "column's box, .gcol none), keyed on the before-paint mark only"))
-results.append(ok('gtab.setAttribute("data-nostay", "1")' in APP
-                  and 'if (gtab && !gtab.hasAttribute("data-nostay")) gtab.setAttribute("data-nostay", "late");' in APP
-                  and APP.count('setAttribute("data-nostay"') == 2,
-                  "app.js marks an in-app guide with no stays \"1\" before it paints, \"late\" once the stays' file is in"))
+                  "from 900px a guide with no stays has the fare column in the right column, under any insurance "
+                  "line (.gtail the column's box, .gcol none), keyed on the before-paint mark only"))
+rs = re.search(r"^function renderGuideStay\(iso, refocus\) \{.*?^\}\n", APP, re.M | re.S)
+rss = rs.group(0) if rs else ""
+results.append(ok('gtab.setAttribute("data-nostay", redraw && gtab.getAttribute("data-nostay") !== "1" ? "late" : "1");' in rss
+                  and 'if (gtab && !gtab.hasAttribute("data-nostay")) gtab.setAttribute("data-nostay", "late");' in rss
+                  and APP.count('setAttribute("data-nostay"') == 2
+                  and re.search(r"const redraw = host\.dataset\.for === iso;[^\n]*\n  holdSizer\(host, iso\);", rss),
+                  "app.js marks an in-app guide with no stays \"1\" before it paints, \"late\" once the stays' file is in "
+                  "or when the same guide is drawn again unmarked (redraw read before holdSizer sets data-for)"))
 # An advisory held at its level's usual height (no stand-in: in-app, or the
 # page's own served without one) can come in taller as Canada's notes land;
 # from 900px the fare column under it then waits unseen (data-grow, set by
@@ -395,7 +401,7 @@ except Exception as e:   # noqa: BLE001
     print("  render failed:", e)
 tg = lambda pg: next(iter(re.findall(r'<section class="tab" id="tab-guide"[^>]*>', pg)), "")
 results.append(ok('data-nostay="1"' in tg(page_aq) and "data-nostay" not in tg(page),
-                  "the server marks a guide with no stays data-nostay=\"1\" (Ethiopia), not one with them (Egypt): %s"
+                  "the server marks a guide with no stays data-nostay=\"1\" (Antarctica), not one with them (Egypt): %s"
                   % [tg(page_aq)[:120], tg(page)[:120]]))
 pt = Tree()
 pt.feed(page)

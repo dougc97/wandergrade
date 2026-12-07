@@ -2431,8 +2431,8 @@ def _render_index(gc_iso=None):
             # render_guide's layout hints: styles.css holds the empty blocks
             # at the sizes for the guide's advisory level (data-level) and the
             # weather chart for its number of hazard lines (data-hz, 1 or 2+),
-            # and no stays block where no stays come (data-nostay: Ethiopia,
-            # whose places are all in zones Canada says to avoid — held, the
+            # and no stays block where no stays come (data-nostay: a country
+            # with no stay spots, guide_sizers.stay: Antarctica — held, the
             # insurance line rose 135px at 1280 when it went — and every
             # country a government says not to travel to, whoever the reader
             # follows: _guide_no_bookings).

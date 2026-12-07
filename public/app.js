@@ -4143,6 +4143,7 @@ function renderGuideStay(iso, refocus) {
   // it keeps its held height (styles.css). Hidden, the stays column beside
   // the advisory collapsed to the insurance line and the weather chart under
   // both rode up 135px and back down when the stays came (1280).
+  const redraw = host.dataset.for === iso;   // the same guide drawn again (a month change)
   holdSizer(host, iso);
   // Opened in-app before the stays' files have landed (no stand-in, so the
   // block sits on its CSS :empty hold): Hostelworld's fixed-width button
@@ -4161,14 +4162,17 @@ function renderGuideStay(iso, refocus) {
   // has no spots in stay-coords.json (the French Southern Territories,
   // Antarctica: reached in-app from another guide, their "Where to stay"
   // chip stayed and scrolled to the newsletter box). After the first guide
-  // the file is in hand, so the chip goes before the guide paints.
+  // the file is in hand, so the chip goes before the guide paints. Drawn
+  // again after it painted without "1", "late": the fare column stays in
+  // the column it painted in (styles.css).
   const gtab = $("tab-guide");
   if (gtab) {
     if (_ssrNoStay === null) _ssrNoStay = gtab.hasAttribute("data-nostay");
     const nb = guideNoBookings(iso);
     if (nb === true || (nb === null && advisories && dntSettled(advisories))
         || (iso === window.__WGGC__ && _ssrNoStay)
-        || (_stayCoords && !spotsIn(_stayCoords).length)) gtab.setAttribute("data-nostay", "1");
+        || (_stayCoords && !spotsIn(_stayCoords).length))
+      gtab.setAttribute("data-nostay", redraw && gtab.getAttribute("data-nostay") !== "1" ? "late" : "1");
     else gtab.removeAttribute("data-nostay");
   }
   const none = () => { if (ccGuideIso === iso) { host.hidden = true; host.style.minHeight = ""; } };

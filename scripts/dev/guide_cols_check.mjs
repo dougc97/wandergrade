@@ -1,7 +1,8 @@
 // guide_cols_check.mjs — the guide's two columns (round 25): from 900px the fares + FX right under the weather chart on
 // the left, over the folded month table, and the stays then What's in season on the right, each column stacking on its
-// own (a guide with no stays, data-nostay="1": the fare column heads the right column, over What's in season, as before
-// round 25); below 900px every block where it was; and every server stand-in where its drawn block lands.
+// own (a guide with no stays, data-nostay="1": the fare column in the right column, under any insurance line and above
+// What's in season, as before round 25); below 900px every block where it was; and every server stand-in where its
+// drawn block lands.
 //   GC_BASE=http://127.0.0.1:12800 GC_CASE=place GC_W=1280 GC_GUIDES=japan,egypt CDP_TIMEOUT=50 node cdp.mjs ./guide_cols_check.mjs
 // Cases (one width a run):
 //   place    from 900px, settled: the fare column in the left column, as wide as the chart, right under it, and the month
@@ -112,12 +113,12 @@ export default async ({ send, on, evaluate, nav, sleep, errs, scheme }) => {
       const bad = [];
       if (!(near(B.lcol.x, 0) && near(B.lcol.y, 0))) bad.push('visa + safety not at the top left');
       if (!under('lcol', 'chart') || !near(B.chart.x, 0)) bad.push('chart not right under visa + safety');
-      if (s.nostay === '1') {   // no stays: the right column's box is .gtail (.gcol none), the fare column at its head
+      if (s.nostay === '1') {   // no stays: the right column's box is .gtail (.gcol none), the fare column under any insurance line
         const R = B.gtail, sc = B.staycol && B.staycol.d !== 'none';
         if (vis(B.fold) && !(near(B.fold.x, 0) && under('chart', 'fold'))) bad.push(`month table not right under the chart (${f1(B.fold.y)})`);
         if (!(R && R.x > s.gridW / 2 && near(R.w, B.chart.w) && near(R.y, 0))) bad.push(`right column not at the top right (${R ? f1(R.x) + ', ' + f1(R.y) : 'none'})`);
         if (sc && R && !near(B.staycol.y, R.y + B.staycol.mt)) bad.push('stays + insurance box not first on the right');
-        if (!(B.farecol.x > s.gridW / 2 && near(B.farecol.w, B.chart.w) && (sc ? under('staycol', 'farecol') : R && near(B.farecol.y, R.y + B.farecol.mt)))) bad.push(`fare column not at the head of the right column (x ${f1(B.farecol.x)} y ${f1(B.farecol.y)})`);
+        if (!(B.farecol.x > s.gridW / 2 && near(B.farecol.w, B.chart.w) && (sc ? under('staycol', 'farecol') : R && near(B.farecol.y, R.y + B.farecol.mt)))) bad.push(`fare column not next on the right (x ${f1(B.farecol.x)} y ${f1(B.farecol.y)})`);
         if (vis(B.season) && !under('farecol', 'season')) bad.push(`What's in season not right under the fare column (${f1(B.season.y)})`);
       } else {
       if (!(near(B.farecol.x, 0) && near(B.farecol.w, B.chart.w) && under('chart', 'farecol'))) bad.push(`fare column not right under the chart (x ${f1(B.farecol.x)} y ${f1(B.farecol.y)} w ${f1(B.farecol.w)}; chart foot ${f1(B.chart.y + B.chart.h)})`);

@@ -1398,9 +1398,8 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
    1280), and the fares + FX moved under the weather chart (round 25, Doug
    2026-12-07; where a long advisory makes the left column the taller, as
    Colombia's, the blank is under the right one now). A guide with no stays
-   keeps the fares + FX at the head of the right column (data-nostay,
-   below). The grid's height follows the taller column, so every hold
-   in either one (the chart's .loading, .farecol.loading, #guideFx 86px,
+   keeps the fares + FX on the right, as before (data-nostay, below). The
+   grid's height follows the taller column, so every hold in either one (the chart's .loading, .farecol.loading, #guideFx 86px,
    #guideInsurance, the stand-ins) must stay exact, or a late change there
    moves the rule, the newsletter box and the footer under the grid.
    Below 900px the blocks lay out as they always have: visa, safety, chart,
@@ -1409,11 +1408,13 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
    fares, then .gcol: the HTML has the fares first, as What's in season
    and the stays share .gcol) a flex column that puts What's in season
    first (to 899.98px: a zoomed window can be 899.5px wide, and with
-   neither block applying the fares drew over it). Its items keep their
+   neither block applying the fares drew above it). Its items keep their
    margins inside them, where a block layout collapsed two into a
    neighbour (the rule's 14px into the stays' 20 under it, the insurance
-   note's 12 into the 18 of the rule under the grid): both go. A frame painted while the page arrives, before What's in
-   season is in, would show the fare column in its place: it waits unseen.
+   note's 12 into the 18 of the rule under the grid): both go. A frame
+   painted while the page arrives, before What's in season has arrived
+   whole (the rule after it), drew the fare column under part of it and
+   then moved it down (Japan at 390: 259px): it waits unseen.
    From 900px four rows: 1 the visa + safety wrapper, 2 the chart, 3 the
    fare column, 4 the folded month table; the right column's wrapper spans
    all four. A spanning item's extra height goes to the row that has room
@@ -1432,7 +1433,7 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
 @media (max-width: 899.98px) {
   .gtail { display: flex; flex-direction: column; }
   .gtail #guideSeason { order: -1; }
-  .gtail:not(:has(#guideSeason)) > .farecol { visibility: hidden; }
+  .gtail:not(:has(#guideSeason + hr)) > .farecol { visibility: hidden; }
   .gtail hr { margin-bottom: 0; }
   .gtail #guideInsurance .affnote { margin-bottom: 0; }
 }
@@ -1451,10 +1452,11 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
   .gcol > hr { display: none; }
   /* No stays (data-nostay="1", the server's before the first paint, app.js's
      before an in-app guide paints): the right column would be What's in
-     season alone (Belarus 108px beside 881 at 1280), so the fare column
-     heads it as before round 25, .gtail the right column's box and .gcol
-     none. An in-app guide marked only once the stays' file is in ("late")
-     keeps the fare column where it painted. */
+     season alone (Belarus 108px beside 881 at 1280), so it reads as before
+     round 25: the stays + insurance box (the insurance line or nothing),
+     the fare column, What's in season; .gtail the right column's box and
+     .gcol none. An in-app guide marked only after it painted (the stays'
+     file late, or drawn again: "late") keeps the fare column there. */
   #tab-guide[data-nostay="1"] .gtail { display: flex; flex-direction: column; grid-row: 1 / 5; grid-column: 2; }
   #tab-guide[data-nostay="1"] .gtail > .gcol { display: contents; }
   /* An advisory held at its level's usual height (data-grow, renderGuideSafety:
@@ -3814,8 +3816,8 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
   .farecol.loading > #guideFares[hidden] { min-height: 186px; }
   .farecol.loading > #guideFx[hidden] { min-height: 86px; }
 }
-/* From 900px the fare column sits in the left column over the month table
-   (index.html .guidegrid; no stays: over What's in season on the right):
+/* From 900px the fare column sits in the left column above the month table
+   (index.html .guidegrid; no stays: above What's in season on the right):
    what it holds sets where that block starts. The FX line arrives last,
    from its own fetch, and
    in the half-width column its heading takes two lines (86px) on nearly
@@ -3835,8 +3837,8 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
 /* From 900px each column stacks on its own (index.html .guidegrid): a held
    block moves only what is under it in its column — the visa line the
    advisory, the chart, the fares and the fold, the advisory the chart, the
-   fares and the fold, the stays What's in season (no stays: the fares head
-   the right column). (The trip and AI buttons
+   fares and the fold, the stays What's in season (no stays: the fares are
+   on the right, under any insurance line). (The trip and AI buttons
    left the column for the "Things to do in X" heading line, round 15: the
    column is as wide, so the medians below stand, re-measured 2026-11-28.)
    So each is held at its own median in the half-width column (a US reader's
@@ -3916,8 +3918,8 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
    and an advisory that runs longer (fares by month go by data-fm, like any
    guide's). Its own medians, of all 24. */
 #tab-guide[data-level="4"] :is(#guideStay, #guideInsurance):empty { display: none; }
-/* A guide with no stay spots at all (data-nostay, from the server): none of
-   its places is outside the zones Canada says to avoid (Ethiopia). */
+/* A guide with no stay spots at all (data-nostay, from the server): it has
+   no places (Antarctica), or none outside the zones Canada says to avoid. */
 #tab-guide[data-nostay] #guideStay:empty { display: none; }
 /* …and no "Where to stay" jump chip pointing at it (it scrolled to the
    newsletter box on Syria, Yemen, Antarctica): with only "When to go" left,
