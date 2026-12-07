@@ -1399,9 +1399,10 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
    2026-12-07; where a long advisory makes the left column the taller, as
    Colombia's, the blank is under the right one now). A guide with no stays
    keeps the fares + FX on the right, as before (data-nostay, below). The
-   grid's height follows the taller column, so every hold in either one (the chart's .loading, .farecol.loading, #guideFx 86px,
-   #guideInsurance, the stand-ins) must stay exact, or a late change there
-   moves the rule, the newsletter box and the footer under the grid.
+   grid's height follows the taller column, so every hold in either one
+   (the chart's .loading, .farecol.loading, #guideFx 86px, #guideInsurance,
+   the stand-ins) must stay exact, or a late change there moves the rule,
+   the newsletter box and the footer under the grid.
    Below 900px the blocks lay out as they always have: visa, safety, chart,
    month table, What's in season, fares + FX, a phone-only rule, stays +
    insurance. .lcol and .gcol are display:contents there, and .gtail (the

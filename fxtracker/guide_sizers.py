@@ -25,7 +25,7 @@ where it empties a block before refilling it holds the wrapper's height
 until then (holdSizer). "Things to do in X" (acts) has one too since it
 moved right under the photos (round 15), where anything it gained as it
 filled moved the whole guide under it, and so has "What's in season"
-(season), which left that block for one of its own in When to go.
+(season), which left that block for one of its own.
 
 The markup mirrors renderGuideVisa / renderGuideSafety / renderWatchouts /
 renderGuideHealth / renderGuideAI / renderCountryClimate / renderGuideStay /
