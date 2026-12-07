@@ -3,7 +3,7 @@
 // timing-dependent shift of a block placed in an earlier grid row than blocks the HTML sends first
 // (a slow link shows it only now and then). A proxy on M_PROXY forwards everything else to the
 // server on M_UP. Prints layout shifts and, frame by frame, each .guidegrid block's top and visibility
-// (the blocks themselves: through the .lcol and .gcol wrappers, as a phone lays them out).
+// (the blocks themselves: through the .lcol, .gtail and .gcol wrappers).
 // Usage: M_PROXY=8964 M_UP=8962 M_SLUG=puerto-rico M_SPLIT='<div class="staycol">' M_W=1280 M_H=900 \
 //          CDP_TIMEOUT=28 node scripts/dev/cdp.mjs ./scripts/dev/split_cls.mjs
 // Env: M_PAUSE (ms, 1500) M_MOBILE M_RUNS (2) M_WC=0 (no Wikimedia disk cache)
@@ -38,7 +38,7 @@ export default async ({ send, on, evaluate, setSize, sleep }) => {
         rect: (e.sources || []).slice(0, 2).map((s) => [Math.round(s.previousRect.y), Math.round(s.currentRect.y)]) }); } }).observe({ type: 'layout-shift', buffered: true });
     let last = '';
     const tick = () => { const g = document.querySelector('.guidegrid');
-      if (g) { const parts = [...g.querySelectorAll(':scope > :not(.lcol, .gcol), :scope > :is(.lcol, .gcol) > *')].filter((c) => c.id || c.className).map((c) => (c.id ? '#' + c.id : '.' + c.className.split(' ')[0]) + '@' + Math.round(c.getBoundingClientRect().top + scrollY) + (getComputedStyle(c).visibility === 'hidden' ? '(hidden)' : ''));
+      if (g) { const parts = [...g.querySelectorAll(':scope > *, :scope :is(.lcol, .gtail, .gcol) > *')].filter((c) => (c.id || c.className) && !/^(lcol|gtail|gcol)$/.test(c.classList[0] || '')).map((c) => (c.id ? '#' + c.id : '.' + c.className.split(' ')[0]) + '@' + Math.round(c.getBoundingClientRect().top + scrollY) + (getComputedStyle(c).visibility === 'hidden' ? '(hidden)' : ''));
         const k = parts.join(' '); if (k !== last) { window.__frames.push(Math.round(performance.now()) + ' ' + k); last = k; } }
       if (performance.now() < 8000) requestAnimationFrame(tick); };
     requestAnimationFrame(tick); }` });
