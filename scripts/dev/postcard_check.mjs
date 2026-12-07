@@ -31,6 +31,7 @@
 //   PC_WARM   1: a warm visit (the page loaded once first and its first four rows' postcards opened, so its
 //             files and their photos are in the browser's cache), then loaded again for the case
 //   PC_W, PC_H the viewport (below 700 wide: a phone, touch + a phone UA)
+//   PC_ANYW   1: run round 24's desktop cases (gap, frompick, geohidden, lategeo, monthsw, owed, xlate) below 960px too
 //   PC_SEED   localStorage to start from, JSON of strings ('{"fx_origin":"DE"}')
 //   PC_FIX    recorded /api answers, <dir>/<sha1(path + query)>.json ({status, ct, body base64})
 //   PC_PAR    scripts/parity/fixtures (non-USD rates, IN/GB/DE flights)
@@ -117,8 +118,18 @@ async function intercept({ send, on, sleep }, opt = {}) {
   return st;
 }
 
+// Round 24's desktop cases check the globe's place right after the words (pcPin, --pcw), which the card lays out only
+// from 960px; below that the globe sits on the photo and they fail the same on every tree. Below 960 they print a note
+// and run nothing (B1-3 review 1); PC_ANYW=1 runs them anyway.
+const DESK_ONLY = ['gap', 'frompick', 'geohidden', 'lategeo', 'monthsw', 'owed', 'xlate'];
+
 export default async (ctx) => {
   const { send, on, evaluate, setSize, nav, shot, sleep, errs } = ctx;
+  if (DESK_ONLY.includes(CASE) && W < 960 && !process.env.PC_ANYW) {
+    console.log(`  SKIP  ${CASE}@${W}: round 24's layout (the globe right after the words) starts at 960px; below it the globe sits on the photo`);
+    console.log(`RESULT 0/0 ${CASE}@${W} (desktop only: run at 960px or wider)`);
+    return;
+  }
   const seed = process.env.PC_SEED || '';
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     window.__cls = 0; window.__shifts = [];
@@ -721,6 +732,14 @@ export default async (ctx) => {
       requestAnimationFrame(f); return 1; })()`);
     await click(`#topCards tr[data-iso="${a}"] td.rank`);
     const t0 = await evaluate('performance.now()');
+    // the card's open slides the rows under it down: "before" is read once they stand still (3 frames alike, 1.2 s at
+    // most), not mid-slide (B1-3 review 1: a slow first frame put a read 1/64 px short of the end)
+    await evaluate(`(() => new Promise((res) => { let last = '', n = 0; const t = performance.now();
+      const f = () => { const nx = document.querySelector('#topCards tr[data-iso="${b}"]'), c = document.querySelector('tr.pcrow .postcard');
+        const k = (nx ? nx.getBoundingClientRect().top : 0) + '|' + (c ? c.getBoundingClientRect().height : 0);
+        if (k === last) n++; else { n = 0; last = k; }
+        if (n >= 3 || performance.now() - t > 1200) res(1); else requestAnimationFrame(f); };
+      requestAnimationFrame(f); }))()`);
     const m = (q) => evaluate(`(() => { const c = document.querySelector('tr.pcrow .postcard'); const nx = document.querySelector('#topCards tr[data-iso="${b}"]');
       const v = c && c.querySelector('.pcfact[data-k="visa"]'); const i = c && c.querySelector('img.pcimg');
       return { h: c ? Math.round(c.getBoundingClientRect().height * 100) / 100 : null, next: nx ? Math.round(nx.getBoundingClientRect().top * 100) / 100 : null,

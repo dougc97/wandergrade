@@ -2541,7 +2541,7 @@ results.append(ok(bvs.count('addEventListener("click", wlgClick)') == 1
 # --- Task 8: the share image with one or two globes ---------------------------------------
 dv = (re.search(r"^async function downloadVisitedImage\(.*?^\}", APP, re.M | re.S) or [""])[0]
 SG17 = (re.search(r"^function wlgShareGlobes\(.*?^\}", APP, re.M | re.S) or [""])[0]
-WAIT17 = 'if (globe) await Promise.all([vgLayer("lo"), vgLayer("mid").catch(() => null)]);'
+WAIT17 = 'if (globe) globe = await Promise.all([vgLayer("lo"), vgLayer("mid").catch(() => null)]).then(() => true, () => false);'
 results.append(ok('orientation === "story" && wlView() === "globe"' in dv
                   and '"wandergrade-wander-list-story-globe.png"' in dv
                   and '"wandergrade-wander-list-story.png"' in dv and '"wandergrade-wander-list-map.png"' in dv
@@ -3174,6 +3174,17 @@ DRV17_FAIL = r"""
 visited = new Set(["FR", "JP"]); wishlist = new Set(["PE"]); vgFailFetch("/geo/world-50m"); vgFetched.length = 0;
 T("dl_mid_failed", () => share17());
 """
+# B1-3 review 1: 'lo' failing (d3 and vg.js refused): Map view's story instead (no globes, its file name, no globe count)
+DRV17_LOFAIL = r"""
+visited = new Set(["FR", "JP"]); wishlist = new Set(["PE"]); vgFetched.length = 0;
+delete window.d3g; window.vgLazyOk = false; _vgReq = null; _vgLayerP.clear(); _vgLayerOk.clear();
+T("dl_lo_failed", () => { STUBS17(); const names = [], F0 = File; File = function (parts, name, o) { names.push(name); return F0.apply(this, arguments); };
+  const counts = [], wc = wlCount; wlCount = function (k) { counts.push(k); return wc.apply(this, arguments); };
+  const sp = spyShare(), n0 = vgScripts.length; downloadVisitedImage("story");
+  for (let i = 0; i < 12; i++) { drainMicrotasks(); vgRunTimers(0); for (let k = 0; k < vgScripts.length; k++) if (!vgScripts[k].__f) { vgScripts[k].__f = 1; vgScriptFail(k); } }
+  sp.off(); File = F0; wlCount = wc;
+  return { seen: sp.seen, names, counts: counts.filter((k) => k === "globe_image"), said: said.slice(), scripts: vgScripts.length - n0 }; });
+"""
 DRV17_MAP = r"""
 visited = new Set(["FR", "JP"]); wishlist = new Set(["PE"]); de.removeAttribute("data-wlv"); vgFetched.length = 0;
 T("dl_map", () => share17());
@@ -3214,8 +3225,9 @@ T("share_shade", () => { fresh(); window.devicePixelRatio = 1; visited = new Set
 J17w = jsc_json("{" + PRE5 + HELP5 + PRE17 + DRV17_WAIT + "}", SUBS5, timeout=240)
 J17f = jsc_json("{" + PRE5 + HELP5 + PRE17 + DRV17_FAIL + "}", SUBS5, timeout=240)
 J17m = jsc_json("{" + PRE5 + HELP5 + PRE17 + DRV17_MAP + "}", SUBS5, timeout=240)
+J17l = jsc_json("{" + PRE5 + HELP5 + PRE17 + DRV17_LOFAIL + "}", SUBS5, timeout=240)
 J17 = jsc_json("{" + PRE5 + LAYERS5 + HELP5 + PRE17 + DRV17 + "}", SUBS5, timeout=300)
-for nm, jj in (("wait", J17w), ("mid failed", J17f), ("map view", J17m), ("drawing", J17)):
+for nm, jj in (("wait", J17w), ("mid failed", J17f), ("map view", J17m), ("lo failed", J17l), ("drawing", J17)):
     e17 = jj.get("error") or {k: v["error"] for k, v in jj.items() if isinstance(v, dict) and "error" in v}
     results.append(ok(jj and not e17, "jsc ran the B1-3 Task 17 %s cases %s" % (nm, e17 or "")))
 dw = J17w.get("dl_wait") or []
@@ -3233,6 +3245,11 @@ dm = J17m.get("dl_map") or {}
 results.append(ok(dm.get("seen") == [] and dm.get("geo") == [] and dm.get("lo") is False and dm.get("mid") is False
                   and (dm.get("said") or [[None]])[-1][0] == "ok",
                   "Map view's story: no globes, no layer asked for (no d3 work, no /geo/ request) %s" % dm))
+dl_ = J17l.get("dl_lo_failed") or {}
+results.append(ok(dl_.get("seen") == [] and dl_.get("names") == ["wandergrade-wander-list-story.png"] and dl_.get("counts") == []
+                  and (dl_.get("said") or [[None]])[-1][0] == "ok" and dl_.get("scripts", 0) >= 1,
+                  "'lo' failing (d3 and vg.js refused): 📸 in Globe view still saves a card, Map view's story (no globes, its "
+                  "file name, no globe count) %s" % dl_))
 stn = J17.get("share_tiny") or {}
 results.append(ok(stn.get("n") == 2 and stn.get("isos") == ["KY", "MH", "PW", "TO"] and stn.get("want", 0) >= 4
                   and stn.get("each") == [1] * stn.get("want", -1) and stn.get("dots") == stn.get("want")

@@ -9929,7 +9929,8 @@ const TG_DRAWIN_MS = 1400;
 // own; the map; the halo, vgDecor slot "trip"); mapKey: what the map canvas
 // holds; t: the draw-in, 0..1; drawn: done (once a page); frames: draw-in
 // frames and marks: the markers as last placed (tests); lo: the wait for
-// 'lo' (B1-3).
+// 'lo' (B1-3; false: it failed, not asked for again until a new box or a
+// press).
 const _tg = { el: null, ro: null, io: null, vis: false, ctr: null, fitSig: "", hl: [], home: null, route: null,
               ov: null, map: null, back: null, mapKey: "", t: 0, drawn: false, raf: 0, drag: null, dragRaf: 0, frames: 0, marks: [], lo: null };
 const tgWrap = (lon) => (((lon % 360) + 540) % 360) - 180;
@@ -10032,6 +10033,7 @@ function tgBind(el) {
   if (_tg.ro) _tg.ro.disconnect();
   if (_tg.io) _tg.io.disconnect();
   _tg.el = el; _tg.ro = _tg.io = null; _tg.map = _tg.back = null; _tg.mapKey = "";
+  if (_tg.lo === false) _tg.lo = null;   // a failed 'lo': asked for once more, by the new box's first paint
   _tg.ov = el.querySelector("canvas:last-of-type");
   _tg.vis = !window.IntersectionObserver;
   if (window.ResizeObserver) { _tg.ro = new ResizeObserver(() => tgPaint(!!_tg.drag)); _tg.ro.observe(el); }
@@ -10068,8 +10070,9 @@ function tgDrawIn() {
 }
 // One frame, at the screen's density up to VG_DPR_MAX. The map canvas
 // re-projected from 'lo' (spec 8.4, B1-3 Task 16: no cached base, no 1x
-// frames): on every moving paint (a drag's frame, at VG_MOVE_PRECISION, the
-// sharp one at rest after it), and on a still one when its view, size or
+// frames): on every moving paint (a drag's frame, at VG_MOVE_PRECISION with
+// hairline borders and graticule, the Wander List's moving frame; the sharp
+// one at rest after it), and on a still one when its view, size or
 // countries changed (the draw-in's frames leave it); the light sized to the
 // box (G10), and the decoration's front (limb, gloss, rim: vgDecorFront)
 // drawn over the map there; the halo a canvas of its own under it (vgDecor
@@ -10078,7 +10081,10 @@ function tgDrawIn() {
 // 'lo' is asked for by the first paint with a size (a box bound while its
 // tab is hidden asks for nothing), the sea disc until it lands, then
 // painted again; data-drawn "disc" until then, "route" (the globe and its
-// route) or "globe" after.
+// route) or "globe" after. If it fails (d3 or vg.js refused, offline), it
+// is not asked for again by the frames or redraws that follow (_tg.lo
+// false): only by a new box (tgBind) or a press on this one (B1-3 review 1;
+// Where to stay's rule: d3 or vg.js failing is not asked for again here).
 function tgPaint(moving) {
   const el = _tg.el, ov = _tg.ov;
   if (!el || !el.isConnected || !ov) return;
@@ -10086,7 +10092,7 @@ function tgPaint(moving) {
   if (!w || !h) return;
   const dpr = Math.min(window.devicePixelRatio || 1, VG_DPR_MAX), dw = Math.round(w * dpr), dh = Math.round(h * dpr), s = dw / w;
   const view = tgView(w, h), lo = vgLayerNow("lo"), hl = new Set(_tg.hl), TAU = Math.PI * 2;
-  if (!lo && !_tg.lo) _tg.lo = vgLayer("lo").then(() => { _tg.lo = null; tgPaint(!!_tg.drag); }, () => { _tg.lo = null; });
+  if (!lo && _tg.lo == null) _tg.lo = vgLayer("lo").then(() => { _tg.lo = null; tgPaint(!!_tg.drag); }, () => { _tg.lo = false; });
   let map = _tg.map;
   if (!map || map.parentNode !== el) {
     map = _tg.map = document.createElement("canvas");
@@ -10113,7 +10119,7 @@ function tgPaint(moving) {
       x.clearRect(0, 0, dw, dh);
       if (lo) {
         vgShade(wlgShadePx(w, h, dpr));
-        vgPaintMap(x, view, lo, moving ? { highlight: hl, precision: VG_MOVE_PRECISION } : { highlight: hl });
+        vgPaintMap(x, view, lo, moving ? { highlight: hl, precision: VG_MOVE_PRECISION, lines: "hair" } : { highlight: hl });
       }
       x.setTransform(s, 0, 0, s, 0, 0);
       if (!lo) { x.fillStyle = VG_OCEAN; x.beginPath(); x.arc(view.cx, view.cy, view.r, 0, TAU); x.fill(); }
@@ -10261,6 +10267,7 @@ function tgSpread(mk, w, h) {
 // carries the whole movement from the press.
 function tgDragStart(e) {
   if (e.button !== 0 || _tg.drag || !_tg.ctr || !_tg.el) return;
+  if (_tg.lo === false) _tg.lo = null;   // a failed 'lo': asked for once more, by the press's next paint
   const el = _tg.el, st = _tg.drag = { id: e.pointerId, mouse: e.pointerType === "mouse", x0: e.clientX, y0: e.clientY, lx: e.clientX, ly: e.clientY,
                                        moved: false, lock: null };
   try { el.setPointerCapture(e.pointerId); } catch (x) {}
@@ -19102,9 +19109,11 @@ async function downloadVisitedImage(orientation) {
     loadVisited(); loadWishlist();
     // Globe view shares globes (the story only), named -globe, drawn from the
     // map layers: 'lo', and 'mid' (the 50m world, asked for here if no zoom
-    // has; failing, the globes draw from 'lo')
-    const globe = orientation === "story" && wlView() === "globe";
-    if (globe) await Promise.all([vgLayer("lo"), vgLayer("mid").catch(() => null)]);
+    // has; failing, the globes draw from 'lo'). 'lo' failing (d3 or vg.js
+    // refused, offline): Map view's story instead, never no card (B1-3
+    // review 1; the next press asks again)
+    let globe = orientation === "story" && wlView() === "globe";
+    if (globe) globe = await Promise.all([vgLayer("lo"), vgLayer("mid").catch(() => null)]).then(() => true, () => false);
     const { svg, W, H, flag } = buildVisitedShareSVG(orientation, SHARE_PINS, globe);
     const blobUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
     const img = new Image();

@@ -5,6 +5,7 @@
 //   TR_BASE   the local server (never production)
 //   TR_CASE   modes | drag | keys | share | fail | late | context | origin | one | empty | big | real | shots | cls
 //             | globe | turn | motion   (the route's globe, Task 6; in vector, dragged both ways live, B1-3 Task 16)
+//             | lazy_fail   (B1-3 review 1: /vg.js refused, then let through)
 //   TR_W      viewport width (below 700: a phone, touch + a phone UA)
 //   TR_FAIL   net | 503   (fail: how /api/trip-legs fails)
 //   TR_N      cls: countries on the trip (0, 1, 3, 8); TR_NET=latency,kbps a slow link (cache off); TR_RUNS loads
@@ -50,7 +51,7 @@ function legsFixture(u) {
 async function intercept({ send, on, sleep }, opt = {}) {
   let wiki = null;
   await enableWikiCache((m, p) => (m === 'Fetch.enable' ? Promise.resolve() : send(m, p)), (fn) => { wiki = fn; });
-  const st = { refused: [], legs: [], legsAnswered: 0, world: 0, third: [] };
+  const st = { refused: [], legs: [], legsAnswered: 0, world: 0, third: [], vg: [], failVg: false };
   const json = (id, body, code = 200) => send('Fetch.fulfillRequest', { requestId: id, responseCode: code,
     responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'Cache-Control', value: 'no-store' }],
     body: Buffer.from(body).toString('base64') });
@@ -63,6 +64,7 @@ async function intercept({ send, on, sleep }, opt = {}) {
     if (/wikipedia\.org$|wikimedia\.org$/.test(u.hostname)) return wiki(d);
     if (u.hostname !== '127.0.0.1') { st.third.push(u.hostname); return send('Fetch.failRequest', { requestId: id, errorReason: 'BlockedByClient' }); }
     if (u.pathname === '/world.geojson') st.world++;
+    if (u.pathname === '/vg.js') { st.vg.push(Date.now()); if (st.failVg) return send('Fetch.failRequest', { requestId: id, errorReason: 'Failed' }); }
     if (u.pathname === '/api/geo') return json(id, '{}');
     const base = u.searchParams.get('base');
     if (u.pathname === '/api/rates' && base && base !== 'USD' && process.env.TR_PAR) {
@@ -204,7 +206,8 @@ export default async (ctx) => {
     return s.legs.length === s.rows.length + 1 && s.legs.every((l, i) => l.from === want[i] && l.to === want[i + 1]);
   };
   const finish = () => {
-    const bad = errs.filter((e) => !/trip-legs|ERR_BLOCKED_BY_CLIENT|status of 503/.test(e));
+    // lazy_fail: its own refused /vg.js loads (counted by the case) are expected
+    const bad = errs.filter((e) => !/trip-legs|ERR_BLOCKED_BY_CLIENT|status of 503/.test(e) && !(CASE === 'lazy_fail' && /ERR_FAILED|Failed to load resource|vg\.js/.test(e)));
     if (CASE !== 'cls') ok(!bad.length, `${tag}: no console errors (${JSON.stringify(bad.slice(0, 3))})`);
     ok(!st.refused.length && !st.third.length, `${tag}: no production or third-party request (${JSON.stringify(st.refused.concat(st.third).slice(0, 3))})`);
     console.log(`RESULT ${results.filter(Boolean).length}/${results.length}`);
@@ -544,6 +547,42 @@ export default async (ctx) => {
     const cls1 = await evaluate('window.__cls');
     ok(cls1 === cls0, `${tag}: no layout shift from the reorder's redraw (${cls0} -> ${cls1})`);
     ok(s.sw <= s.cw, `${tag}: no sideways scroll (${s.sw} <= ${s.cw})`);
+    return finish();
+  }
+
+  if (CASE === 'lazy_fail') {
+    // /vg.js refused (offline before any globe was drawn, a blocker): the box shows the sea disc and asks for it once,
+    // never again by a frame (the draw-in, a resize) or a redraw of the list; let through, a press on the box asks once
+    // more and the globe draws (B1-3 review 1: before, every draw-in frame injected the script again, ~90 in 1.5 s).
+    st.failVg = true;
+    await seed(trip(['KH', 'TH', 'VN']));
+    await nav(BASE + '/?tab=trip', 0);
+    await waitFor(filled);
+    await box('#tripBar .tripglobe');
+    await sleep(3000);
+    const t1 = Date.now(), n1 = st.vg.length, g1 = await globe();
+    await sleep(1500);
+    const n2 = st.vg.length;
+    ok(n1 === 1 && n2 === n1 && g1 && g1.drawn === 'disc',
+       `${tag}: /vg.js refused: asked for ${n1} time(s) over the load, the redraws of the list and the draw-in (once), none in the 1.5 s after (${n2 - n1}); the sea disc (${g1 && g1.drawn})`);
+    const errN = errs.filter((e) => /ERR_FAILED|Failed to load resource|vg\.js/.test(e)).length;
+    ok(errN <= n2 + 1, `${tag}: a console error per refused load at most (${errN} for ${n2})`);
+    st.failVg = false;
+    const at = await evaluate(`(() => { const b = document.querySelector('#tripBar .tripglobe').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+    if (PHONE) {
+      await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x + 30, y: at.y }] });
+      for (let k = 1; k <= 6; k++) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at.x + 30 - 10 * k, y: at.y }] }); await sleep(16); }
+      await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } else {
+      const mv = (type, x, y, btn = 'left', buttons = 1) => send('Input.dispatchMouseEvent', { type, x, y, button: btn, buttons, clickCount: 1 });
+      await mv('mouseMoved', at.x, at.y, 'none', 0); await mv('mousePressed', at.x, at.y);
+      for (let k = 1; k <= 6; k++) { await mv('mouseMoved', at.x - 10 * k, at.y); await sleep(16); }
+      await mv('mouseReleased', at.x - 60, at.y);
+    }
+    const drew = await waitFor(`(() => document.querySelector('#tripBar .tripglobe').getAttribute('data-drawn') === 'route')()`, 8000);
+    const n3 = st.vg.length, g3 = await globe();
+    ok(drew === true && n3 === n2 + 1 && g3 && g3.drawn === 'route' && g3.green > 200,
+       `${tag}: let through, a press on the box asks once more (${n3 - n2}) and the globe draws with its route (${g3 && g3.drawn}, ${g3 && g3.green} green px)`);
     return finish();
   }
 

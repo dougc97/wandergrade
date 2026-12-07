@@ -687,6 +687,28 @@ T("trip_hidden", () => { _vgLayerP.clear(); _vgLayerOk.clear(); vgFetched.length
 T("trip_disc", () => { _tg.el = null; tgBindSync({ route: null }); const m = _tg.map.ops, k = tgEl().children;
   return [tgEl().getAttribute("data-drawn"), m.some((op, i) => op === "fill()" && (vgStateAt(m, i) || {}).fillStyle === VG_OCEAN),
           m.some((op) => op.startsWith("createRadialGradient")), m.includes("strokeStyle=rgba(195,228,255,.7)"), k.length, k[1] === _tg.map, k[2] === _tg.ov]; });
+// B1-3 review 1: a route already in when the box first paints: "disc", then "route" once 'lo' lands
+T("trip_lo_route", () => { _vgLayerP.clear(); _vgLayerOk.clear(); _tg.el = null; const C = countryCentroids();
+  tgBindSync({ route: { legs: [{ a: C.TH, b: C.VN, dashed: false }], stops: [{ ll: C.TH, label: "1" }, { ll: C.VN, label: "2" }] } });
+  const a = tgEl().getAttribute("data-drawn"); drainMicrotasks(); return [a, tgEl().getAttribute("data-drawn")]; });
+// d3 and vg.js refused: ten frames (a drag's, the draw-in's) ask for them once, not once a frame; a new box (tgBind) or
+// a press on the box asks once more; then let through, the globe draws
+T("trip_lo_fail", () => { delete window.d3g; window.vgLazyOk = false; _vgReq = null; _vgLayerP.clear(); _vgLayerOk.clear(); _tg.el = null; _tg.lo = null;
+  __tg = tgBox(280, 280); tgBind(__tg); _tg.ctr = { lon: 100, lat: 15, z: 1 }; _tg.hl = ["TH", "VN"]; _tg.route = null; _tg.drawn = false;
+  const n0 = vgScripts.length, failAll = () => { for (let i = 0; i < vgScripts.length; i++) if (!vgScripts[i].__f) { vgScripts[i].__f = 1; vgScriptFail(i); } drainMicrotasks(); };
+  const per = [];
+  for (let f = 0; f < 10; f++) { tgPaint(true); drainMicrotasks(); failAll(); per.push(vgScripts.length - n0); }
+  const sticky = _tg.lo;
+  __tg = tgBox(280, 280); tgBind(__tg); tgPaint(false); drainMicrotasks(); failAll(); const again = vgScripts.length - n0;
+  for (let f = 0; f < 5; f++) { tgPaint(true); drainMicrotasks(); failAll(); }
+  const still = vgScripts.length - n0;
+  vgFire(__tg, "pointerdown", { pointerId: 3, pointerType: "mouse", button: 0, buttons: 1, clientX: 140, clientY: 140 });
+  vgFire(window, "pointerup", { pointerId: 3, pointerType: "mouse", button: 0, buttons: 0, clientX: 140, clientY: 140 });
+  const armed = _tg.lo;
+  tgPaint(false); drainMicrotasks();
+  const k = vgScripts.length; for (let i = 0; i < vgScripts.length; i++) if (!vgScripts[i].__f) { vgScripts[i].__f = 1; window.vgLazyOk = true; vgScriptLoad(i); }
+  drainMicrotasks();
+  return { per, sticky, again, still, armed, asked: k - n0, drawn: tgEl().getAttribute("data-drawn") }; });
 T("trip_errors", () => vgErrors.slice());
 """
 tl = jsc_json(TRIP_LO, {"WORLD": P("public", "world.geojson")}, timeout=120)
@@ -696,6 +718,16 @@ results.append(ok(tl.get("trip_lo_wait") == ["disc", "globe"] and tl.get("trip_e
 results.append(ok(tl.get("trip_lo_globe") == "TH,VN", "  ... the globe it paints then is vector, on the map canvas: the trip's countries one green fill (%s)" % tl.get("trip_lo_globe")))
 results.append(ok(tl.get("trip_hidden") == [0, 0, None],
                   "a Trip box bound with no size (its tab hidden) asks for no map layer and no script, and paints nothing (%s)" % tl.get("trip_hidden")))
+results.append(ok(tl.get("trip_lo_route") == ["disc", "route"],
+                  "  ... with its route already in: the sea disc first (disc), then the globe with its route once 'lo' lands "
+                  "(route), never \"route\" over a bare disc (%s)" % tl.get("trip_lo_route")))
+tf = tl.get("trip_lo_fail") or {}
+results.append(ok(tf.get("per") == [2] * 10 and tf.get("sticky") is False and tf.get("again") == 4 and tf.get("still") == 4
+                  and tf.get("armed") is None and tf.get("asked") == 6 and tf.get("drawn") == "globe",
+                  "trip_lo_fail: d3 and vg.js refused, ten moving paints ask for them once (scripts injected after each frame: "
+                  "%s), not once a frame; a new box asks once more (%s) and the frames after it do not (%s); a press "
+                  "on the box re-arms it (%s); let through, the globe draws (%s, %s)"
+                  % (tf.get("per"), tf.get("again"), tf.get("still"), tf.get("armed"), tf.get("asked"), tf.get("drawn") or tl.get("error"))))
 results.append(ok(tl.get("trip_disc") == ["disc", True, True, True, 3, True, True],
                   "trip_disc: before 'lo', the map canvas holds the sea disc and the limb and rim over it; halo, map, overlay (%s)" % tl.get("trip_disc")))
 
@@ -729,6 +761,19 @@ T("trip_one_frame", () => { tgOn(280, 280); vgFire(__tg, "pointerdown", pe("mous
   const a = spyCount("vgPaintMap", () => { for (let k = 1; k <= 3; k++) vgFire(window, "pointermove", pe("mouse", 9, 140 + 5 * k, 140 + 4 * k)); });
   const b = spyCount("vgPaintMap", () => vgFrames(1)), c = spyCount("vgPaintMap", () => vgFrames(2));
   vgFire(window, "pointerup", pe("mouse", 9, 155, 152, { buttons: 0 })); return [a, b, c]; });
+// B1-3 review 1: a moving paint draws at VG_MOVE_PRECISION with hairlines (the Wander List's moving frame), a still one
+// at the defaults; a drag while the draw-in runs paints once a frame (the draw-in's frame, moving), never twice
+const optSpy = (f) => { const seen = [], real = vgPaintMap; vgPaintMap = function (c, v, l, o) { seen.push([o.precision || null, o.lines || null]); return real.apply(this, arguments); };
+  try { f(); } finally { vgPaintMap = real; } return seen; };
+T("trip_move_opts", () => { tgOn(280, 280); return [VG_MOVE_PRECISION, optSpy(() => { tgPaint(true); _tg.ctr.lon += 1; tgPaint(false); })]; });
+T("trip_drag_drawin", () => { const C = countryCentroids();
+  tgOn(280, 280, { route: { legs: [{ a: C.TH, b: C.VN, dashed: false }], stops: [{ ll: C.TH, label: "1" }, { ll: C.VN, label: "2" }] } });
+  _tg.drawn = false; _tg.t = 0; _tg.vis = true; tgDrawIn(); const pending = !!_tg.raf, f0 = _tg.frames;
+  vgFire(__tg, "pointerdown", pe("mouse", 11, 140, 140));
+  const seen = optSpy(() => { for (let k = 1; k <= 3; k++) { vgFire(window, "pointermove", pe("mouse", 11, 140 + 6 * k, 140 + 3 * k)); vgFrames(1); } });
+  const dragRaf = _tg.dragRaf; vgFire(window, "pointerup", pe("mouse", 11, 158, 149, { buttons: 0 }));
+  if (_tg.raf) { cancelAnimationFrame(_tg.raf); _tg.raf = 0; } _tg.drawn = true;
+  return [pending, seen.map((o) => (o[1] === "hair" ? "moving" : "still")), dragRaf, _tg.frames - f0]; });
 // a still paint redraws the map only for a new view, size or countries (the overlay every time)
 T("trip_still", () => { tgOn(280, 280); const o0 = _tg.ov.ops;
   const a = spyCount("vgPaintMap", () => { tgPaint(false); tgPaint(false); }), ov = _tg.ov.ops !== o0;
@@ -790,6 +835,12 @@ results.append(ok(len(qs) == 4 and qs[0] == {"turned": True} and qs[1] == {"turn
 results.append(ok(t16.get("trip_per_frame") == 5, "trip_per_frame: every moving paint re-projects 'lo' (no cached base): %s of 5" % t16.get("trip_per_frame")))
 results.append(ok(t16.get("trip_one_frame") == [0, 1, 0], "one paint per animation frame, however many moves came in it ([moves, frame, frames after] %s)"
                   % t16.get("trip_one_frame")))
+results.append(ok(t16.get("trip_move_opts") == [1, [[1, "hair"], [None, None]]],
+                  "a moving paint draws the map at VG_MOVE_PRECISION with hairline borders and graticule (the Wander List's "
+                  "moving frame), the sharp one at rest at the defaults ([VG_MOVE_PRECISION, [moving, still]] %s)" % t16.get("trip_move_opts")))
+results.append(ok(t16.get("trip_drag_drawin") == [True, ["moving"] * 3, 0, 3],
+                  "a drag while the route draws in: one paint a frame (the draw-in's, moving), the drag scheduling none of its own "
+                  "([draw-in pending, paints over 3 frames, drag frame, draw-in frames] %s)" % t16.get("trip_drag_drawin")))
 results.append(ok(t16.get("trip_still") == [0, True, 1, 1],
                   "a still paint (the draw-in's frames, a resize to the same size) redraws the overlay alone; new countries or a new "
                   "view redraw the map ([same, overlay drawn, countries, view] %s)" % t16.get("trip_still")))

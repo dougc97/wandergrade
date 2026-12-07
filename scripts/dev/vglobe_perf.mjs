@@ -6,7 +6,7 @@
 // Env:
 //   VP_BASE   the local server
 //   VP_CASE   wander (G1) | zoomtween (G1, tweens) | zoom (G2) | rest (G3) | mem (G10) | lcp (G8) | requests (G8) | hit | tap |
-//             flattap (B1-1c) | stay (G4, B1-2) | badge (G5, B1-3) | share (G6, B1-3)
+//             flattap (B1-1c) | stay (G4, B1-2) | badge (G5, B1-3) | share (G6, B1-3) | trip (B1-3, on file)
 //   VP_BOX    WxH@dpr. The Wander List box: 684x480 (a 1280x900 desktop viewport) or 360x360 (a 390x844 phone: touch, a phone
 //             UA); with VP_FS=1 it is the viewport itself (390x844@3, 1280x800@2) and ⛶ is opened first. lcp/requests: the
 //             viewport's width picks 390 (phone) or 1280.
@@ -30,6 +30,9 @@
 //             VP_COLDX: global functions to time inside it as well (comma list; medians, inclusive: x; x.flush: the two
 //             canvases' flush after the paint)
 //   VP_SHAREX share: global functions to time inside the page's first share as well (comma list; inclusive ms: firstX)
+//   trip:     VP_ISOS the trip (default IS,NO,FI,CA,US,JP,NZ,FJ: over the pole and across the Pacific, Canada and the US among
+//             them; TH,VN,KH a short one); VP_BOX the route's box: 360x260 (a 390x844 phone), 480x300 (768x1024), else
+//             280x280 (1280x900), at the screen's dpr (tgPaint caps it at 3)
 // Cases (each prints one JSON line, then a PASS/FAIL line against its gate):
 //   wander    G1: 30 moving frames (wlgPaint(true), both axes turned 1.2° and 0.4° a frame, one frame per animation
 //             frame) at k, each timed with a 1 px getImageData that flushes the canvas's deferred drawing; the level
@@ -73,6 +76,10 @@
 //             call to the card flushed (a 1 px getImageData); toBlob not included. The page's first share (the light sized for
 //             the card, the decoration at 4x, V8's first runs of the 4x drawing), then 2 more, 400 ms apart, each on a fresh
 //             card: {first, all, max, n, lv}; gate every one <= 800 ms
+//   trip      B1-3 review 1 (on file, no gate: the spec gives the Trip route's globe no frame budget; G1, 33 ms, is the
+//             Wander List's): 24 moving paints (tgPaint(true), the centre turned 2.5° and tilted 0.8° a paint, one per
+//             animation frame) at VP_CPU, each timed to every canvas of the box flushed (a 1 px getImageData), then the
+//             sharp one at rest: {isos, box, dpr, med, p90, max, rest}
 import { readFileSync } from 'fs';
 import { enableWikiCache } from './wikicache.mjs';
 
@@ -96,9 +103,10 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
   if (!m) { console.log('VP_BOX must be WxH@dpr'); return; }
   const bw = +m[1], bh = +m[2], dpr = +m[3];
   // the viewport: the box's own (full screen), else the one whose Wander List box is that size
-  const BADGE = KASE === 'badge';
-  const phone = FS ? bw <= 560 : BADGE ? bw < 100 : bw <= 400;
-  const STAY = KASE === 'stay', tablet = STAY && !phone && bw <= 480;
+  const BADGE = KASE === 'badge', TRIP = KASE === 'trip';
+  // trip: the route's box is 260 high on a phone, 300 on a tablet, 280 beside the list from 901px
+  const phone = FS ? bw <= 560 : BADGE ? bw < 100 : TRIP ? bh <= 260 : bw <= 400;
+  const STAY = KASE === 'stay', tablet = TRIP ? bh === 300 : STAY && !phone && bw <= 480;
   const vw = FS ? bw : phone ? 390 : tablet ? 768 : 1280, vh = FS ? bh : phone ? 844 : tablet ? 1024 : 900;
   if (['lcp', 'requests'].includes(KASE) && !FS && !phone && bw !== 684) console.log('(lcp/requests: viewport ' + vw + 'x' + vh + ')');
 
@@ -125,13 +133,15 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
   await send('Network.setCacheDisabled', { cacheDisabled: true });
 
   const onPage = KASE === 'lcp' || KASE === 'requests';
-  const globePage = !BADGE && (!onPage || PAGE === 'wander-globe');
+  const globePage = !BADGE && !TRIP && (!onPage || PAGE === 'wander-globe');
+  const TRIPS = (process.env.VP_ISOS || 'IS,NO,FI,CA,US,JP,NZ,FJ').split(',').filter(Boolean);
   const GUIDE = process.env.VP_GUIDE || 'EG';
   // any guide: its slug from public/slugs.json
   const SLUG = Object.fromEntries(Object.entries(JSON.parse(readFileSync(new URL('../../public/slugs.json', import.meta.url), 'utf8'))).map(([s, iso]) => [iso, s]));
-  const PATH = BADGE ? '/' : STAY ? '/guide/' + (SLUG[GUIDE] || 'egypt')
+  const PATH = BADGE ? '/' : TRIP ? '/?tab=trip' : STAY ? '/guide/' + (SLUG[GUIDE] || 'egypt')
     : onPage ? ({ landing: '/', data: '/?tab=data', 'wander-map': '/?tab=visited', 'wander-globe': '/?tab=visited', guide: '/guide/japan' }[PAGE] || '/?tab=visited') : '/?tab=visited';
   const seed = process.env.VP_SEED ? JSON.parse(process.env.VP_SEED) : BADGE ? {}
+    : TRIP ? { fx_origin: 'US', fx_homecur: 'USD', fx_homecur_manual: '0', fx_trip: JSON.stringify(TRIPS), fx_tripmonth: '0' }
     : Object.assign({ fx_visited: BEEN, fx_wishlist: WANT }, globePage ? { wg_wlview: 'globe' } : {});
   const seedJs = Object.entries(seed).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(typeof v === 'string' ? v : JSON.stringify(v))});`).join(' ');
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.clear(); ${seedJs} } catch (e) {}` });
@@ -342,6 +352,29 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
     out(res);
     gate(r.ms.length === isos.length && !pre.asked && pre.badges === 0 && res.max <= 20,
       `G5 badge: ${size}px at ${pre.dpr}x (${r.px} px canvas): the page's first badge ${res.first} ms, then ${res.rest.join(', ')} (max ${res.max}) at ${CPU}x (<= 20)`);
+    if (refused.size) console.log('refused: ' + [...refused].join(' '));
+    if (errs.length) console.log('(console errors: see below)');
+    return;
+  }
+  if (TRIP) {
+    await nav(pageUrl(BASE), 1500);
+    let drawn = false;
+    for (let i = 0; i < 80 && !drawn; i++) { drawn = await evaluate(`(function(){ const g = document.querySelector('#tripBar .tripglobe'); return !!(g && g.getAttribute('data-drawn') === 'route' && _tg.drawn); })()`) === true; if (!drawn) await sleep(200); }
+    if (!drawn) { console.log('the Trip globe never drew its route'); return; }
+    await evaluate(`(function(){ document.querySelector('#tripBar .tripglobe').scrollIntoView({ block: 'center', behavior: 'instant' }); return 1; })()`);
+    await sleep(800);
+    await send('Emulation.setCPUThrottlingRate', { rate: CPU });
+    const r = await evaluate(`(async function(){ const out = [], c0 = Object.assign({}, _tg.ctr), el = _tg.el, flush = () => { for (const cv of el.querySelectorAll('canvas')) if (cv.width) cv.getContext('2d').getImageData(0, 0, 1, 1); };
+      for (let i = 0; i < 24; i++) { _tg.ctr.lon = c0.lon + 2.5 * i; _tg.ctr.lat = Math.max(-60, Math.min(60, c0.lat + 0.8 * i));
+        const t = performance.now(); tgPaint(true); flush(); out.push(performance.now() - t); await new Promise((res) => requestAnimationFrame(res)); }
+      _tg.ctr.lon = c0.lon; _tg.ctr.lat = c0.lat; const t = performance.now(); tgPaint(false); flush(); const rest = performance.now() - t;
+      return { ms: out, rest, box: [el.clientWidth, el.clientHeight], dpr: Math.min(devicePixelRatio || 1, VG_DPR_MAX), map: _tg.map ? [_tg.map.width, _tg.map.height] : null }; })()`);
+    await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    if (!r || r.EXC) { console.log('run failed ' + JSON.stringify(r)); return; }
+    const res = { case: 'trip', isos: TRIPS, box: r.box.join('x'), want: bw + 'x' + bh, dpr: r.dpr, map: r.map, cpu: CPU,
+      med: r1(p(r.ms, 0.5)), p90: r1(p(r.ms, 0.9)), max: r1(Math.max(...r.ms)), rest: r1(r.rest) };
+    out(res);
+    console.log(`  NOTE  Trip moving paint: ${TRIPS.length} countries, ${res.box}@${res.dpr}: median ${res.med}, p90 ${res.p90}, max ${res.max} ms; at rest ${res.rest} ms at ${CPU}x (on file: no spec gate; the Wander List's G1 is p90 <= 33)`);
     if (refused.size) console.log('refused: ' + [...refused].join(' '));
     if (errs.length) console.log('(console errors: see below)');
     return;

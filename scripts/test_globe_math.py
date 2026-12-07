@@ -165,6 +165,22 @@ T("gloss_rim", () => { const v = { lon: -8, lat: 39.5, r: 260, cx: 282.5, cy: 15
   const front = (o) => vgDrawn(draw(v, Object.assign({ highlight: hl }, o)).ops).filter((x) => rimWidth(x.ops) > 0)[0] || null;
   const a = front({}), b = front({ gloss: false, rimMax: 4 }), c = front({ rimMax: 40 });
   return { aEll: hasGloss(a && a.ops), bEll: hasGloss(b && b.ops), aRim: rimWidth(a && a.ops), bRim: rimWidth(b && b.ops), cRim: rimWidth(c && c.ops) }; });
+// B1-3 review 1: the badge's DPR cap (a 3x screen's badge is size x 2) and its 24-entry LRU; a badge drawn after a
+// larger light keeps it (vgGlobe grows the shared light, never makes it smaller)
+T("badge_cap", () => { _gBadges.clear(); window.devicePixelRatio = 3; vgShade(512); const c = globeBadge("JP", 72), light = _vgShadeCv.width;
+  for (const i of ["FR", "DE", "IT", "ES", "PT", "GB", "IE", "NL", "BE", "CH", "AT", "PL", "CZ", "HU", "GR", "TR", "EG", "MA", "KE", "ZA", "BR", "AR", "CL", "PE", "MX"]) globeBadge(i, 72);
+  window.devicePixelRatio = 2; return [c.width, light, _gBadges.size, _gBadges.has("JP|2|72"), _gBadges.has("FR|2|72"), _gBadges.has("DE|2|72"), _gBadges.has("MX|2|72")]; });
+// opts.arcs, home and dots (round 16's route marks): a pass of their own after the decoration's front and the tiny
+// places; an arc 3.6 rgba(6,26,52,.35) under 1.8 #fff, dashed [3,4] when estimated, its near-side points only; home
+// white r 4.5 in a 2 px edge; a labelled stop r 7, the site green, its label; a plain one r 4; a far-side stop none
+T("route_marks", () => { const C = countryCentroids(), v = { lon: 100, lat: 15, r: 100, cx: 120, cy: 120, w: 240, h: 240 }, far = [-100, 40];
+  const c = draw(v, { highlight: new Set(["TH"]), arcs: [{ a: C.TH, b: C.VN, dashed: false }, { a: C.VN, b: far, dashed: true }], home: C.TH, dots: [{ ll: C.VN, label: "2" }, C.KH, far] });
+  const ops = c.ops, front = ops.reduce((a, o, i) => (/^drawImage\(/.test(o) ? i : a), -1);
+  const dashAt = (i) => { let d = "[]"; for (let k = front; k < i; k++) { const m = /^setLineDash\((.*)\)$/.exec(ops[k]); if (m) d = m[1]; } return d; };
+  const marks = vgPaths(ops).filter((p) => p.i > front).map((p) => { const s = st(ops, p.i), a = p.cmds.find((q) => q[0] === "arc"), k = /^stroke/.test(p.op);
+    return [k ? "stroke" : "fill", k ? s.strokeStyle : s.fillStyle, k ? s.lineWidth : null, a ? a[3] : dashAt(p.i), a ? null : p.cmds.filter((q) => /^(moveTo|lineTo)$/.test(q[0])).length]; });
+  const n = Math.max(8, Math.ceil(distKm(C.VN, far) / 111.2 / 2)), all = gcPoints(C.VN, far, n), near = all.filter((q) => globeProject(q[0], q[1], v)[2]).length;
+  return { front: front > 0, marks, near: [near, all.length], labels: ops.filter((o, i) => i > front && /^fillText\(/.test(o)).map((o) => o.split(",")[0]) }; });
 T("errors", () => vgErrors.slice());
 """
 
@@ -172,8 +188,10 @@ T("errors", () => vgErrors.slice());
 DRIVER_OWN = r"""
 document.readyState = "complete"; worldGeo = JSON.parse(read(WORLD)); vgRecOn(); window.devicePixelRatio = 2; drainMicrotasks();
 T("disc_first", () => { const c = vgRecCanvas(144, 144), r = globeDraw(c, globeViewFor("FR", 72), { highlight: new Set(["FR"]) });
-  return [r, fillStyles(c.ops), vgDrawn(c.ops).length, !!vgLayerNow("lo")]; });
-T("badge_kicks_lo", () => { const a = globeBadge("JP", 72), n = vgLayerNow("lo") ? 1 : 0; drainMicrotasks(); return [a, n, !!globeBadge("JP", 72)]; });
+  return [r, fillStyles(c.ops), vgDrawn(c.ops).length, !!vgLayerNow("lo"), _vgLayerP.has("lo")]; });
+// each its own ask: globeDraw's above is dropped first (B1-3 review 1: one test hid the other's)
+T("badge_kicks_lo", () => { _vgLayerP.clear(); _vgLayerOk.clear(); const a = globeBadge("JP", 72), n = vgLayerNow("lo") ? 1 : 0, asked = _vgLayerP.has("lo");
+  drainMicrotasks(); return [a, n, asked, !!globeBadge("JP", 72)]; });
 """
 
 js = jsc_json(HELPERS + DRIVER.replace("@@PROJ@@", PROJ).replace("@@VIEWS@@", VIEWS), SUBS, timeout=300)
@@ -250,11 +268,27 @@ results.append(ok(gl == {"aEll": True, "bEll": False, "aRim": 10, "bRim": 4, "cR
                   " changes nothing) (%s)" % gl))
 results.append(ok(G("errors") == [], "no error thrown in a timer or a frame (%s)" % G("errors")))
 df = G("disc_first") or []
-results.append(ok(df == [False, ["rgb(38,122,202)"], 2, False],
+results.append(ok(df == [False, ["rgb(38,122,202)"], 2, False, True],
                   "before 'lo' is in: globeDraw draws the sea disc between its decoration's halo and front (two canvases), returns"
-                  " false and asks for 'lo' (not in yet) (%s)" % df))
+                  " false and asks for 'lo' (not in yet, asked for) (%s)" % df))
 bk = G("badge_kicks_lo")
-results.append(ok(bk == [None, 0, True], "badge_kicks_lo: null until 'lo' is in, which it asks for; a badge once it lands (%s)" % bk))
+results.append(ok(bk == [None, 0, True, True], "badge_kicks_lo: null until 'lo' is in, which it asks for itself; a badge once it lands (%s)" % bk))
+bc = G("badge_cap")
+results.append(ok(bc == [144, 512, 24, False, False, True, True],
+                  "globeBadge: a 3x screen's 72 px badge is 144 px (DPR capped at 2); a larger light (512) is kept, not rebuilt for it;"
+                  " the 24 most recent kept, the oldest let go (%s)" % bc))
+rm = G("route_marks") or {}
+A_, W_, G_ = "rgba(6,26,52,.35)", "#fff", "rgb(10,125,40)"
+mk = rm.get("marks") or []
+want_mk = [["stroke", A_, 3.6, "[]"], ["stroke", W_, 1.8, "[]"], ["stroke", A_, 3.6, "[3,4]"], ["stroke", W_, 1.8, "[3,4]"],
+           ["fill", "#fff", None, 4.5], ["stroke", "rgba(6,26,52,.75)", 2, 4.5],
+           ["fill", G_, None, 7], ["stroke", W_, 1.5, 7], ["fill", G_, None, 4], ["stroke", W_, 1.5, 4]]
+near_ = rm.get("near") or [None, None]
+results.append(ok(rm.get("front") is True and [m[:4] for m in mk] == want_mk and mk[2][4] == near_[0] and 0 < mk[2][4] < near_[1]
+                  and rm.get("labels") == ["fillText(2"],
+                  "globeDraw's route marks (arcs, home, dots), after the front and the tiny places: arcs 3.6 dark under 1.8 white,"
+                  " dashed when estimated, near-side points only (%s of %s); home r 4.5; stops r 7 labelled and r 4; a far-side"
+                  " stop none (%s)" % (mk[2][4] if len(mk) > 2 else None, near_[1], [m[:4] for m in mk])))
 # the round 18 byte goldens are gone with the raster
 results.append(ok(("GOLD" + "EN") not in open(os.path.abspath(__file__), encoding="utf-8").read(), "no byte goldens left in this test"))
 
