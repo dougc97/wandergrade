@@ -1400,16 +1400,18 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
    column the taller on most guides (Japan 1113px to the left's 540 at
    1280). Now the right column is the stays and the fare column, about the
    same height on every guide, and the left one's length follows the
-   advisory and the seasonal list: the blank under the shorter column is
-   much as it was in round 25 on average (18 guides at 1280: 123px then,
-   118 now), smaller under a long advisory (Colombia 464 to 124), larger
-   beside a short advisory and a short list (the UK 85 to 255). Every guide
-   reads the same, with or without stays (with none, the right column is
-   the insurance line, if any, and the fares). The grid's height follows
-   the taller column, so every hold in either one (the chart's .loading,
-   .farecol.loading, #guideFx 86px, #guideInsurance, the stand-ins) must
-   stay exact, or a late change there moves the rule, the newsletter box
-   and the footer under the grid.
+   advisory and the seasonal list: on the 162 guides with stays the blank
+   under the shorter column went from 117px on average in round 25 to 94
+   at 1280 (median 97 to 72; 128 to 114 at 1000), smaller under a long
+   advisory (Colombia 463 to 156), larger beside a short advisory and a
+   short list (Panama, with no fares strip, 81 to 320). Every guide reads
+   the same, with or without stays: on the 28 with none (Level 4 places,
+   Antarctica) the right column is the insurance line, if any, and the
+   fares, and the blank under it grew (388 to 635 at 1280). The grid's
+   height follows the taller column, so every hold in either one (the
+   chart's .loading, .farecol.loading, #guideFx 86px, #guideInsurance, the
+   stand-ins) must stay exact, or a late change there moves the rule, the
+   newsletter box and the footer under the grid.
    Below 900px the two column wrappers (.lcol: visa, safety; .gcol: fares,
    rule, stays) are display:contents — the boxes a phone lays out are the
    ones it had, in the DOM order: visa, safety, chart, month table, What's
