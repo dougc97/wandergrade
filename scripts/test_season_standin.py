@@ -8,8 +8,9 @@ avoid-marks.json.
 
 It was the second half of "Things to do in X"; it is about timing, so it sits
 in When to go now (round 15, Doug's call he can overrule): under the weather
-chart and the month table on a phone, at the foot of the right column, under
-the stays (no stays: the fares), from 900px. What it holds the code to:
+chart and the month table, on a phone and from 900px, where it ends the left
+column (round 26, Doug 2026-12-08: it belongs with the best time to visit).
+What it holds the code to:
   * the served stand-in (guide_sizers.season) is the block renderGuideSeason
     draws, word for word and tag for tag, on all 190 guides, for every one
     of the 12 travel months (the server writes the month a first visit's
@@ -24,11 +25,10 @@ the stays (no stays: the fares), from 900px. What it holds the code to:
   * renderGuide draws it with the things to do, a travel-month change
     (redrawGuideMonth) draws it again, and Canada's late answer
     (syncZoneMarks) reaches its markers too;
-  * index.html: #guideSeason first in the right column's wrapper, after the
-    fare column, and a phone still reads chart, month table, What's in
-    season, fares (styles.css .gtail puts it first there); the homepage
-    leaves it empty; a guide's page carries its stand-in for the server's
-    month.
+  * index.html: #guideSeason right after the month table's token, its own
+    grid item (no wrapper), so a phone reads chart, month table, What's in
+    season, fares; the homepage leaves it empty; a guide's page carries its
+    stand-in for the server's month.
 """
 import datetime, json, os, re, subprocess, sys, tempfile, time
 
@@ -182,16 +182,16 @@ results.append(ok(".actgrid" not in CSS and "actgrid" not in APP,
 
 # --- index.html and the server ------------------------------------------------------------------
 # A phone reads it after the month table and before the fares; from 900px it
-# ends the right column, under the stays (Doug, 2026-11-28; round 25 took the
-# fares to the left column): it is the first child of the right column's
-# wrapper (.gcol, no box below 900px), which follows the fare column in .gtail,
-# a flex column below 900px that puts it first (order: -1).
-results.append(ok(re.search(r"\{\{GUIDE_MONTHS\}\}\n\s*<div class=\"gtail\">\n.*?</div>\n\s*<div class=\"gcol\">\n(?:\s*<!--.*?-->\n)?"
-                            r"\s*<div id=\"guideSeason\" class=\"guideseason\">\{\{GUIDE_SEASON\}\}</div>\n", HTML, re.S)
-                  is not None and HTML.count("{{GUIDE_SEASON}}") == 1
-                  and "  .gtail #guideSeason { order: -1; }" in "".join(re.findall(r"@media \(max-width: 899\.98px\) \{\n((?:  [^\n]*\n)+)\}", CSS)),
-                  "index.html: #guideSeason first in the right column's wrapper, after the fare column, holding its own; "
-                  "below 900px it comes first in .gtail"))
+# ends the left column, under the month table (round 26, Doug 2026-12-08): it
+# is a grid item of its own between the month table's token and the right
+# column's wrapper (.gcol, no box below 900px), so the DOM order, and a
+# phone's, is the one it always had.
+results.append(ok(re.search(r"\{\{GUIDE_MONTHS\}\}\n(?:\s*<!--.*?-->\n)?"
+                            r"\s*<div id=\"guideSeason\" class=\"guideseason\">\{\{GUIDE_SEASON\}\}</div>\n"
+                            r"\s*<div class=\"gcol\">\n", HTML, re.S)
+                  is not None and HTML.count("{{GUIDE_SEASON}}") == 1,
+                  "index.html: #guideSeason right after the month table's token, its own grid item before the right "
+                  "column's wrapper, holding its own"))
 import server  # noqa: E402
 server._warm_watchouts = lambda iso: None
 server._warm_popularity = lambda: None
@@ -210,18 +210,19 @@ mm = re.search(r'<div id="guideSeason" class="guideseason">(.*?)</div>\n', page,
 results.append(ok('<div id="guideSeason" class="guideseason"></div>' in home and "{{GUIDE_SEASON}}" not in home + page
                   and mm is not None and mm.group(1) == sz_th
                   and page.index('id="guideSeason"') > page.index('id="when-to-go"') > page.index('id="bestDetail"')
-                  and page.index('class="farecol') < page.index('id="guideSeason"') < page.index('class="staycol'),
-                  "Thailand's page carries it after the chart, the month table and the fares, before the stays; the "
+                  and page.index('id="guideSeason"') < page.index('class="farecol') < page.index('class="staycol'),
+                  "Thailand's page carries it after the chart and the month table, before the fares and the stays; the "
                   "homepage's is empty"))
-# From 900px: at the foot of the right column, under the stays (styles.css
-# .gcol order), its rows one column there as they were in the left column, which
-# is as wide.
+# From 900px: at the foot of the left column, the grid's fourth row (the
+# flexible one), under the month table; its rows one column there as they
+# were in the right column, which is as wide.
 m900 = "".join(b for b in re.findall(r"@media \(min-width: 900px\) \{(.*?)\n\}", CSS, re.S) if ".guidegrid" in b)
-results.append(ok(".gcol > .staycol { order: -1; }" in m900 and "#guideSeason { order" not in m900
-                  and not re.search(r"#guideSeason\s*\{[^}]*grid-(?:row|column)", CSS)
+results.append(ok("#guideSeason { grid-row: 4; grid-column: 1; }" in m900 and "#when-to-go { grid-row: 3; grid-column: 1; }" in m900
+                  and "#guideSeason { order" not in CSS
+                  and len(re.findall(r"#guideSeason\s*\{[^}]*grid-(?:row|column)", CSS)) == 1
                   and not re.search(r"\.seasrow[^{]*\{[^}]*grid", CSS),
-                  "from 900px it ends the right column (the stays, then What's in season), placed by order, not on "
-                  "the grid; its rows stay one column"))
+                  "from 900px it ends the left column (row 4, under the month table's row 3), placed on the grid once; "
+                  "its rows stay one column"))
 results.append(ok(not OUTSIDE, "nothing tried to reach another host %s" % OUTSIDE))
 
 print("%d/%d passed" % (sum(bool(r) for r in results), len(results)))

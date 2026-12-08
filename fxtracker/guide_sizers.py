@@ -636,9 +636,9 @@ def acts(iso, name_in_text, no_bookings=False):
 
 def season(iso, month, today=None):
     """"What's in season" as renderGuideSeason draws it for the travel month
-    `month` (1-12), after the month table on a phone and at the foot of the
-    right column from 900px (round 15: it was the second half of "Things to
-    do in X", and it is about timing):
+    `month` (1-12), after the month table, on a phone and from 900px, where
+    it ends the left column (round 26; round 15: it was the second half of
+    "Things to do in X", and it is about timing):
     the heading ("now" for this month, else the month's name) and a row per
     seasonal item — emoji, words, the avoid-zone ⓘ's room where Canada's
     table marks the place, its months, the "in season" / "not in <month>"

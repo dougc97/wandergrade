@@ -272,9 +272,9 @@ results.append(ok(tpl.count("{{GUIDE_MONTHS}}") == 1 and "{{GUIDE_CHART}}</div>{
 # and a guide without a table carry none): ES5 like index.html's other inline
 # scripts; it opens the fold when the address names it or an element inside it
 # (a month row), by id, never a selector built from the address.
-op = re.search(r'</details>(<script>.*?</script>)\n        <div class="gtail">', au, re.S)
+op = re.search(r'</details>(<script>.*?</script>)\n(?:\s*<!--.*?-->\n)?        <div id="guideSeason"', au, re.S)
 ops = op.group(1) if op else ""
-results.append(ok(op is not None and ops == server._FOLD_OPEN and "<script>" not in home.split('<div class="gtail">')[0][-400:]
+results.append(ok(op is not None and ops == server._FOLD_OPEN and "<script>" not in home.split('<div id="guideSeason"')[0][-400:]
                   and not re.search(r"\b(?:let|const)\b|=>", ops) and "getElementById(h)" in ops
                   and "f.contains(e)" in ops and "f.open=true" in ops and "querySelector" not in ops,
                   "a pre-paint script right after the fold opens it for #when-to-go or a month row (ES5, by id)"))

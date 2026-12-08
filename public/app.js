@@ -3250,12 +3250,13 @@ let _fareColSeq = 0;
 // /api/geo answering late), the fares or their month curves landing, the
 // served line let go, the rates back, another travel month. Its strip and
 // FX line hide while they are fetched again, and the column went with them:
-// a late German answer took what is under it (What's in season then) 282px
+// a late German answer took what was under it (What's in season then) 282px
 // up and 105px back down under a reader at the stays (Japan at 1000, CLS
-// 0.14, where main, with the column at the foot of the right one, moved
-// nothing). So the column keeps its height until every redraw under way
-// has settled, then takes its own, keeping the room on screen or above it
-// (keepRoomInView), as when it first settles.
+// 0.14). From 900px it ends the right column now (round 26), whose foot is
+// the grid's wherever that column is the taller, with the rule, the
+// newsletter box and the footer under it. So the column keeps its height
+// until every redraw under way has settled, then takes its own, keeping the
+// room on screen or above it (keepRoomInView), as when it first settles.
 let _fareHold = null;   // {iso, n}: the redraws under way and the column they hold
 function guideFareRedraw(iso, fx) {
   const jobs = () => (fx ? [renderGuideFares(iso), renderGuideFx(iso)] : [renderGuideFares(iso)]);
@@ -4143,7 +4144,6 @@ function renderGuideStay(iso, refocus) {
   // it keeps its held height (styles.css). Hidden, the stays column beside
   // the advisory collapsed to the insurance line and the weather chart under
   // both rode up 135px and back down when the stays came (1280).
-  const redraw = host.dataset.for === iso;   // the same guide drawn again (a month change)
   holdSizer(host, iso);
   // Opened in-app before the stays' files have landed (no stand-in, so the
   // block sits on its CSS :empty hold): Hostelworld's fixed-width button
@@ -4162,17 +4162,14 @@ function renderGuideStay(iso, refocus) {
   // has no spots in stay-coords.json (the French Southern Territories,
   // Antarctica: reached in-app from another guide, their "Where to stay"
   // chip stayed and scrolled to the newsletter box). After the first guide
-  // the file is in hand, so the chip goes before the guide paints. Drawn
-  // again after it painted without "1", "late": the fare column stays in
-  // the column it painted in (styles.css).
+  // the file is in hand, so the chip goes before the guide paints.
   const gtab = $("tab-guide");
   if (gtab) {
     if (_ssrNoStay === null) _ssrNoStay = gtab.hasAttribute("data-nostay");
     const nb = guideNoBookings(iso);
     if (nb === true || (nb === null && advisories && dntSettled(advisories))
         || (iso === window.__WGGC__ && _ssrNoStay)
-        || (_stayCoords && !spotsIn(_stayCoords).length))
-      gtab.setAttribute("data-nostay", redraw && gtab.getAttribute("data-nostay") !== "1" ? "late" : "1");
+        || (_stayCoords && !spotsIn(_stayCoords).length)) gtab.setAttribute("data-nostay", "1");
     else gtab.removeAttribute("data-nostay");
   }
   const none = () => { if (ccGuideIso === iso) { host.hidden = true; host.style.minHeight = ""; } };
@@ -4183,10 +4180,9 @@ function renderGuideStay(iso, refocus) {
     if (guideNoBookings(iso) !== false) return none();
     // Spots = the country's top places (from the curated gallery), each a
     // stay-search anchor. None: no block and no jump chip (data-nostay; the
-    // file was still on its way when the guide drew). "late", not "1": the
-    // fare column stays in the column it painted in (styles.css).
+    // file was still on its way when the guide drew).
     const spots = spotsIn(cc);
-    if (!spots.length) { if (gtab && !gtab.hasAttribute("data-nostay")) gtab.setAttribute("data-nostay", "late"); return none(); }
+    if (!spots.length) { if (gtab) gtab.setAttribute("data-nostay", "1"); return none(); }
     if (_staySpotIso !== iso) { _staySpotIso = iso; _staySpotIdx = 0; }
     if (_staySpotIdx >= spots.length) _staySpotIdx = 0;
     const sp = spots[_staySpotIdx];
@@ -4893,8 +4889,8 @@ function renderGuideSafety(iso) {
   // under it there went up under a reader at the stays (Canada at 1000:
   // 78px, CLS 0.029, where main's shared row with the stays moved nothing).
   // Held so (no inline height: data-grow) it can also come in taller, so
-  // from 900px the fare column under it waits unseen until it has filled
-  // (styles.css).
+  // from 900px What's in season, under the chart and the month fold in that
+  // column, waits unseen until it has filled (styles.css).
   const bare = iso === window.__WGGC__ && !host.dataset.drawn && !host.querySelector(".gsizer");
   holdSizer(host, iso);
   if (host.style.minHeight) delete host.dataset.grow; else host.dataset.grow = "1";
@@ -14708,8 +14704,8 @@ function renderActivity(iso) {
   return loadActivityThumbs(iso);   // settles once every row's photo is in or known missing
 }
 
-// "What's in season" (index.html #guideSeason: after the month table on a
-// phone, at the foot of the right column from 900px): what nature and the
+// "What's in season" (index.html #guideSeason: after the month table, on a
+// phone and from 900px, where it ends the left column): what nature and the
 // calendar are doing, row by row, for the travel month the rest of the page
 // plans for (?vmn=, a month-bar click), not the calendar month. It was the
 // second half of "Things to do in X" and left it (round 15): it is about
