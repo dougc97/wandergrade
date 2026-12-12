@@ -12,12 +12,10 @@
 //            before it ends, its own margins apart (no gap the other column opened); no phone rule
 //   standin  each grid block's box (from the grid's top) as the server paints it (app.js refused: the stand-ins and
 //            holds alone) and once app.js has drawn and settled, within 0.5px; and the grid's own top and height
-//   phone    below 900px, against GC_REF (round 25's server, the same data): every element in the grid and the
-//            rule, crawler block, newsletter box and footer after it at the same place and size, settled (GC_OPEN=1:
-//            the month table opened on both); the stays + insurance box (.staycol, which paints nothing) held the
-//            stays' 20px top margin inside it in round 25 (a flex item of .gtail) and lets it through now, as before
-//            round 25, so only its foot and sides are compared (its sides alone when it is empty: a Level 4 guide's,
-//            no height, sits 14px higher)
+//   phone    below 900px, against GC_REF (any reference server on the same data: main, for a branch): every element
+//            in the grid and the rule, crawler block, newsletter box and footer after it at the same place and size,
+//            settled (GC_OPEN=1: the month table opened on both), and the stays + insurance box (.staycol) painting
+//            nothing
 //   measure  appends one JSON line per guide to GC_OUT: the two columns' bottoms in the grid (lb, rb), the grid's height,
 //            the fare column's and What's in season's heights and which column each block is in
 // Env: GC_GUIDES slugs (default japan), GC_DARK=1, GC_INAPP=ISO (place / phone / measure: the homepage, then the guide
@@ -46,10 +44,10 @@ const SNAP = `(function () {
       mt: parseFloat(cs.marginTop) || 0, mb: parseFloat(cs.marginBottom) || 0, sz: !!el.querySelector('.gsizer') }; };
   var Q = { visa: '#guideVisa', safety: '#guideSafety', chart: '#bestDetail', fold: '#when-to-go', season: '#guideSeason',
     farecol: '.guidegrid .farecol', fares: '#guideFares', fx: '#guideFx', irule: '.guidegrid hr', staycol: '.guidegrid .staycol',
-    stay: '#guideStay', ins: '#guideInsurance', lcol: '.guidegrid .lcol', gcol: '.guidegrid .gcol', gtail: '.guidegrid .gtail',
+    stay: '#guideStay', ins: '#guideInsurance', lcol: '.guidegrid .lcol', gcol: '.guidegrid .gcol',
     orule: '.guidegrid + hr', ssr: '.ssrguide', sub: '#subscribe', foot: 'footer' };
   var B = {}; for (var k in Q) B[k] = r(document.querySelector(Q[k]));
-  var WRAP = /^(lcol|gcol|gtail)$/;
+  var WRAP = /^(lcol|gcol)$/;
   var key = function (el) { if (el.id) return '#' + el.id; var parts = [], e = el;
     while (e && e !== grid && !e.id) { var p = e.parentElement, c0 = e.classList[0] || '';
       if (!WRAP.test(c0)) { var i = 0; for (var s of p.children) { if (s === e) break; if (s.tagName === e.tagName && (s.classList[0] || '') === c0) i++; }
@@ -141,7 +139,6 @@ export default async ({ send, on, evaluate, nav, sleep, errs, scheme }) => {
       const diff = [], only = [];
       for (const k of Object.keys(a.all)) { if (!b.all[k]) { only.push('-' + k); continue; }
         const d = a.all[k].map((v, i) => b.all[k][i] - v);
-        if (k === 'grid>div.staycol') d.splice(1, 3, a.all[k][3] || b.all[k][3] ? (b.all[k][1] + b.all[k][3]) - (a.all[k][1] + a.all[k][3]) : 0, d[2]);
         if (d.some((x) => Math.abs(x) > TOL)) diff.push(k + ' ' + d.map(f1).join('/')); }
       if (b.stayPaint && b.stayPaint !== 'rgba(0, 0, 0, 0) none 0px 0px none none') diff.push('.staycol paints: ' + b.stayPaint);
       for (const k of Object.keys(b.all)) if (!a.all[k]) only.push('+' + k);

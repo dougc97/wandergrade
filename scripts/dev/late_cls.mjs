@@ -11,6 +11,9 @@
 // L_SCROLL=chart: once the guide is open, the reader scrolls so the Best time chart is at the top of the screen
 //   (what is under it is then on screen when late data lands). L_SEED='{"fx_origin":"GB"}': localStorage items set
 //   before each run, as raw strings. L_DARK=1. L_SETTLE: ms to wait after the open (default L_DELAY + 3500).
+// L_PRE (inapp): a JS expression run on the settled homepage just before the open, e.g. a wrong or stale
+//   per-origin strip list (server.py _fare_strips, the #fareStrips block app.js reads on the first guide it draws):
+//   L_PRE='(function(e){var j=JSON.parse(e.textContent);j.US+="PA";e.textContent=JSON.stringify(j)})(document.getElementById("fareStrips"))'
 // Counted: layout shifts (no recent input) from the open (inapp) or the start (cold), with time, value and first
 // sources, the grid foot's top (.guidegrid + hr) and #guideFx's top just after the open and at the end, and which
 // requests were held. One JSON line per run, then SUMMARY with the median.
@@ -57,6 +60,7 @@ export default async ({ send, on, evaluate, nav, sleep, scheme }) => {
     if (MODE === 'inapp') {
       await nav(first, 3500);
       await evaluate(`(async function () { await document.fonts.ready; return 1; })()`);
+      if (E.L_PRE) await evaluate(`(function () { ${E.L_PRE}; return 1; })()`);
       t0 = await evaluate(`(function () { var t = performance.now(); openGuideFor(${JSON.stringify(ISO)}); return t; })()`);
     } else await nav(first, 0);
     await sleep(300);
