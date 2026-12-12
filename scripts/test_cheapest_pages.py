@@ -674,9 +674,13 @@ results.append(ok(configured or all(v[1] == "public, max-age=300" for v in codes
                   "cached 5 minutes when nothing is missing (%s)" % sorted({v[1] for v in codes.values()})))
 results.append(ok(calls[0] == 1, "13 requests, one render (memoized): %d" % calls[0]))
 st, hd, body = get("/cheapest/november")
-results.append(ok(calls[0] == 1 and "Cheapest countries to visit in November 2026" in body
+# The server titles a month by its next occurrence from today (UTC, as
+# _cheap_page dates it): "November 2026" until 2026-11-30, 2027 from
+# December. Written as 2026, this failed from 2026-12-01 with nothing wrong.
+nov = RC.year_for(11, time.strftime("%Y-%m-%d", time.gmtime()))
+results.append(ok(calls[0] == 1 and "Cheapest countries to visit in November %d" % nov in body
                   and '<link rel="canonical" href="https://wandergrade.com/cheapest/november">' in body,
-                  "the November page from the memo, canonical to itself"))
+                  "the November page from the memo (November %d, its next occurrence), canonical to itself" % nov))
 server._adv_cache["us"] = (now, copy.deepcopy(FIX["adv_us"]))     # a refreshed list: a new object
 get("/cheapest/september")
 results.append(ok(calls[0] == 2, "a refreshed list re-renders"))

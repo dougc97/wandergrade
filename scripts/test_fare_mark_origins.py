@@ -32,6 +32,9 @@ recorded US fares (scripts/parity/fixture_*.json) and British fares
     draws: a From the geo seed brings after the first paint keeps the served
     room until the column settles, as before this branch (changed in that
     frame, it merged with the FX line's change into one bigger move).
+The recorded curves are moved on to today's window from the one the guides
+named here were picked in (REC_MONTH): read as recorded, the checks naming
+Sweden failed from 2026-12-01 with nothing wrong in the code.
 """
 import datetime, json, os, re, subprocess, sys, tempfile, time
 
@@ -76,10 +79,30 @@ SEED = {"US": (jl("scripts", "parity", "fixture_flights.json"), jl("scripts", "p
                jl("scripts", "parity", "fixtures", "GBP", "flight_value.json"))}
 
 
+# The month whose 12-month window the guides named below were picked in
+# (2026-11-28): the recorded curves are moved as many months on as today is
+# past it, so each guide's months stand where they stood in that window.
+# Read as recorded, the window moved on under them: on 2026-12-01 Sweden's
+# US curve (2026-11, 2026-12, 2027-08) lost its November, and with it the
+# strip, and the checks naming Sweden failed with nothing wrong in the code.
+REC_MONTH = 2026 * 12 + 10      # 2026-11, as year * 12 + month - 1
+_t0 = datetime.date.today()
+SHIFT = _t0.year * 12 + _t0.month - 1 - REC_MONTH
+
+
+def moved(m):
+    """A recorded month key moved SHIFT months on, and its last day (a fare
+    departing on it: never flown before today, whatever day of the month)."""
+    n = int(m[:4]) * 12 + int(m[5:7]) - 1 + SHIFT
+    y, mo = divmod(n, 12)
+    nxt = datetime.date(y + (mo + 1) // 12, (mo + 1) % 12 + 1, 1)
+    return "%04d-%02d" % (y, mo + 1), (nxt - datetime.timedelta(days=1)).isoformat()
+
+
 def seed(origins=("US", "GB")):
     """The origins' fares payloads and their route curves in the server's
     caches, as a warm server holds them (every city of every row cached,
-    empty where the recording has no curve)."""
+    empty where the recording has no curve), the months moved on (moved)."""
     now = time.time()
     for o in origins:
         fares, fv = SEED[o]
@@ -87,7 +110,8 @@ def seed(origins=("US", "GB")):
         per_city = {}
         for c in fv["countries"].values():
             for m, (price, city) in (c.get("curve") or {}).items():
-                per_city.setdefault(city, {})[m] = {"price": price, "stops": 0, "departure_at": m + "-28T10:00:00Z"}
+                k, last = moved(m)
+                per_city.setdefault(city, {})[k] = {"price": price, "stops": 0, "departure_at": last + "T10:00:00Z"}
         for row in fares["countries"]:
             for city in flights.country_cities(row):
                 flights._monthly_cache[(hub, city, "usd")] = (now, now, {
