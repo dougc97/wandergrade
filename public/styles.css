@@ -3802,6 +3802,13 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
   .farecol.loading > #guideFares[hidden] { min-height: 186px; }
   .farecol.loading > #guideFx[hidden] { min-height: 86px; }
 }
+/* Where app.js has laid the strip's own heading out in it (fareStripHold),
+   it holds the strip's own height: the fixed one above fitted a one-line
+   heading (two on a phone), and a long route line ("United States →
+   United Kingdom" in the half-width column at 1000) wrapped, the strip
+   coming in 20px taller under a drawn "Your USD" line. The fixed holds stay
+   for the server's hidden strip, which is empty. */
+.farecol.loading > #guideFares[hidden][data-hold] { min-height: 0; }
 /* From 900px the fare column ends the right column, under the stays +
    insurance (index.html .guidegrid; round 26): what it holds sets the grid's
    foot where that column is the taller. The FX line arrives last, from its

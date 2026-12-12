@@ -26,7 +26,11 @@ recorded US and British fares (scripts/parity), never a fare host:
     a guide's shell strings), its bytes only [A-Z?] codes in JSON, and the
     page memo renders a page again when it changes, the homepage included
     (it reads no other origin's fares);
-  * a server error building it leaves it out (the page is never lost).
+  * a server error building it leaves it out (the page is never lost);
+  * the strip's held room is the strip's own height: app.js fareStripHold
+    lays its heading out unseen (the route line the strip draws), over the
+    bars' and link line's fixed boxes (a long route line wrapped and the
+    strip came in 20px taller than the fixed 167px hold).
 Its size is printed: the price in bytes of every page.
 """
 import datetime, gzip, json, os, re, subprocess, sys, tempfile, time
@@ -277,6 +281,52 @@ results.append(ok(js.get("none") is None and js.get("bad") is None
                   and js.get("odd") == [None, True, False, False, None, None, False],
                   "no block or a malformed one is null (nothing held); a code after the '?' is null; codes are read "
                   "two letters at a time (HT is not in 'JPTH'); a blank or missing code is null %s" % {k: js.get(k) for k in ("none", "bad", "odd")}))
+
+# --- the held room is the strip's own height (fareStripHold) ------------------------------------
+# Held at a fixed 167px (186 on a phone), a strip whose route line wraps (the
+# United Kingdom from the US in the half-width column at 1000) came in 20px
+# taller under the drawn "Your USD" line. Its room now holds its heading laid
+# out unseen: the same route line the strip draws (fareStripRoute), over the
+# bars' and link line's fixed boxes; the fixed height stays the floor of the
+# server's empty hidden strip only.
+CSS = open(os.path.join(ROOT, "public", "styles.css"), encoding="utf-8").read()
+fr = re.search(r"\nfunction fareStripRoute\(originName, iso, approx, cur\) \{.*?\n\}\n", APP, re.S)
+fh = re.search(r"\nfunction fareStripHold\(iso\) \{.*?\n\}\n", APP, re.S)
+JS = (fr.group(0) if fr else "") + (fh.group(0) if fh else "") + r"""
+var esc = function (t) { return String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;"); };
+var NAMES = { US: "United States", GB: "United Kingdom", "GB-ENG": "England", JP: "Japan" }, from = "US", rate = null;
+var countryName = function (i) { return NAMES[i] || i; }, originIso = function () { return from; };
+var flightFmt = function () { return rate ? { approx: "≈", cur: rate } : { approx: "", cur: "USD" }; };
+var out = [fareStripHold("GB")]; from = "GB"; rate = "GBP"; out.push(fareStripHold("JP"), fareStripRoute("United Kingdom", "JP", "≈", "GBP"));
+print(JSON.stringify(out));
+"""
+with tempfile.TemporaryDirectory() as d:
+    sp = os.path.join(d, "h.js")
+    open(sp, "w", encoding="utf-8").write(JS)
+    r = subprocess.run([JSC, sp], capture_output=True, text=True, timeout=30)
+try:
+    hold = json.loads(r.stdout.strip().splitlines()[-1])
+except Exception:
+    hold = [(r.stderr or r.stdout)[-300:]]
+want_hold = ['<span class="fareshead">✈️ Fares by month<span class="legendinfo">ⓘ</span> <span class="muted">United States → '
+             'United Kingdom · round-trip, USD</span></span><div class="bars farebars"></div><div class="faresearch"></div>',
+             '<span class="fareshead">✈️ Fares by month<span class="legendinfo">ⓘ</span> <span class="muted">United Kingdom → '
+             'Japan · round-trip, ≈GBP</span></span><div class="bars farebars"></div><div class="faresearch"></div>',
+             "United Kingdom → Japan · round-trip, ≈GBP"]
+results.append(ok(hold == want_hold,
+                  "the held strip is its heading as the strip draws it (the reader's From, the display currency) over "
+                  "empty bars and an empty link line %s" % ("" if hold == want_hold else hold)))
+results.append(ok("' <span class=\"muted\">' + esc(fareStripRoute(originName, iso, approx, cur))" in APP
+                  and APP.count("fareStripRoute(") == 3 and APP.count("fareStripHold(") == 2,
+                  "the drawn strip's route line is the same function's (fareStripRoute), and renderGuideFares alone "
+                  "writes the hold"))
+hide = re.search(r"  if \(!keep\) \{\n    host\.hidden = true;\n.*?\n  \}\n  const fm = await ensureFareMonths\(iso\);", APP, re.S)
+results.append(ok(hide is not None and 'fc.classList.contains("loading")' in hide.group(0)
+                  and "setBlockHTML(host, fareStripHold(iso))" in hide.group(0) and 'host.dataset.hold = "1"' in hide.group(0)
+                  and ".farecol.loading > #guideFares[hidden][data-hold] { min-height: 0; }" in CSS
+                  and CSS.index("#guideFares[hidden][data-hold]") > CSS.index(".farecol.loading > #guideFares[hidden] { min-height: 186px; }"),
+                  "a strip hidden while the fare column loads holds this guide's heading (data-hold), and its fixed "
+                  "167/186px floor gives way to it"))
 
 results.append(ok(not OUTSIDE, "nothing tried to reach another host %s" % sorted(set(OUTSIDE))))
 print("%d/%d passed" % (sum(results), len(results)))

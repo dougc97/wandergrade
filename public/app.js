@@ -3517,7 +3517,22 @@ async function renderGuideFares(iso) {
   const served = (servedFaresOnScreen && iso === window.__WGGC__) || (!host.hidden && host._wgServedKept === curveKey);
   const keep = served || (!host.hidden && host._wgCurve === curveKey);
   servedFaresOnScreen = false;
-  if (!keep) host.hidden = true;
+  if (!keep) {
+    host.hidden = true;
+    // Hidden while the fare column loads, it holds this strip's own height
+    // (where its room is held: data-fm, .farecol.loading): its heading laid
+    // out unseen over the bars' and the link line's fixed boxes. Held at a
+    // fixed 167px (186 on a phone), a heading that wraps where the names are
+    // long came in taller and took the "Your USD" line and the grid's foot
+    // 20px down as it landed (the United Kingdom at 1000 from the US), and
+    // one that doesn't wrap on a phone came in 19px shorter.
+    const fc = host.parentElement;
+    if (fc && fc.classList.contains("loading")) {
+      setBlockHTML(host, fareStripHold(iso));
+      host._wgDraw = null;
+      host.dataset.hold = "1";
+    }
+  }
   const fm = await ensureFareMonths(iso);
   if (ccGuideIso !== iso) return;
   const none = () => { if (served && !host.hidden) host._wgServedKept = curveKey; else host.hidden = true; };
@@ -3599,7 +3614,7 @@ async function renderGuideFares(iso) {
     + " The ✈️ search link is an affiliate link: we may earn a commission, at no extra cost to you.";
   const strip = (link) => '<span class="fareshead">✈️ Fares by month'
     + '<span class="legendinfo" data-tip="' + esc(tip) + '" title="">ⓘ</span>'
-    + ' <span class="muted">' + esc(originName + " → " + countryName(iso) + " · round-trip, " + approx + cur)
+    + ' <span class="muted">' + esc(fareStripRoute(originName, iso, approx, cur))
     + "</span></span>"
     + '<div class="bars farebars" role="img" aria-label="' + esc(ariaFares) + '">' + cols + "</div>"
     + '<div class="faresearch">' + link + "</div>";
@@ -3626,6 +3641,21 @@ async function renderGuideFares(iso) {
       if (host._wgHtml === html) host._wgHtml = strip(link);
     }, () => {});
   }
+}
+// The strip's route line, "United States → Japan · round-trip, USD": the
+// drawn strip's and its held room's (fareStripHold), so the two wrap alike.
+function fareStripRoute(originName, iso, approx, cur) {
+  return originName + " → " + countryName(iso) + " · round-trip, " + approx + cur;
+}
+// The strip as its room is held while the fare column loads: its heading as
+// renderGuideFares will draw it (the reader's From, the display currency),
+// the bars' and the link line's boxes empty. Hidden, never seen; its height
+// is the strip's (styles.css #guideFares[data-hold]).
+function fareStripHold(iso) {
+  const { approx, cur } = flightFmt();
+  return '<span class="fareshead">✈️ Fares by month<span class="legendinfo">ⓘ</span> <span class="muted">'
+    + esc(fareStripRoute(countryName(originIso()), iso, approx, cur))
+    + '</span></span><div class="bars farebars"></div><div class="faresearch"></div>';
 }
 // The fare chart's one booking link: the travel month's flights from the
 // route's hub ("✈️ Search Dec flights from NYC ↗"), or the cheapest month's
