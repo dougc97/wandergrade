@@ -3785,7 +3785,8 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
    18px, until review #11 took it up under the grades.) Those that never
    come go with the class. The strip only where the page
    knows it will come (data-fm: the server's cached curves for the default
-   origin, or renderGuide's flight-value data): production draws it for
+   origin, or renderGuide's flight-value data, or for a guide opened in-app
+   the server's per-origin list, app.js fareStripKnown): production draws it for
    about half the graded guides, and held on the rest it was given back
    when /api/flight-months came back empty, the two lines under it jumping
    up 154px (CLS 0.14 at 1280 on Slovakia; 0.002 held only where it comes). */

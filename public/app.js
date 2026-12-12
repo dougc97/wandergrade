@@ -3177,10 +3177,22 @@ function renderGuide(iso) {
     // reader's, data-fx) in one 296px move on the UK's guide for a first
     // visit from Britain, which Chrome scored above the two apart (CLS 0.216
     // against 0.191 at 390, scrolled down).
-    const fvC = flightValue && flightValue.origin === originIso() && flightValue.countries
-      && flightValue.countries[iso];
+    // Any other guide (opened in-app: Top Picks, search, the map) holds it
+    // where the server's caches say the reader's origin draws it
+    // (fareStripKnown, every guide for every cached origin): held nowhere,
+    // its strip opened its room over the drawn "Your USD" line when the fares
+    // came after it, and took the line and the grid's foot 181px down (Japan
+    // at 1280, fares 4 s late, a reader at the chart: CLS 0.105 against 0.058
+    // held, the in-app open's own 0.052 in both; Colombia at 390, 0.204-0.231
+    // against 0.136). Not known there (an origin with no cached fares, a
+    // curve not cached yet): nothing held, as before. The page's own guide
+    // drawn again reads it too where the server's lists don't name the
+    // origin: the mark as it stands was the last guide's.
+    const o = originIso();
+    const fvC = flightValue && flightValue.origin === o && flightValue.countries && flightValue.countries[iso];
     const fm = fvC && !fvC.pending ? (fvC.n_curve || 0) >= 3
-      : iso === window.__WGGC__ ? (ssr ? null : servedFareMark(gtab, originIso())) : false;
+      : iso === window.__WGGC__ ? (ssr ? null : servedFareMark(gtab, o) ?? fareStripKnown(o, iso))
+      : fareStripKnown(o, iso) === true;
     if (fm) gtab.setAttribute("data-fm", "1");
     else if (fm === false) gtab.removeAttribute("data-fm");
     // The FX line likewise (data-fx): none for a currency the reader holds
@@ -3312,6 +3324,24 @@ function servedFareMark(gtab, o) {
   if (y) return y.includes("," + o + ",");
   if (n) return !n.includes("," + o + ",");
   return null;
+}
+// Whether guide iso's fares strip will draw for a reader flying from o, as
+// the server's caches knew when the page was made (server.py _fare_strips:
+// per origin, the two-letter guide codes that draw it, then after "?" those
+// not known yet): true or false, null where it isn't known (no such origin
+// cached, a curve not cached, no block). England, Scotland and Wales read
+// the UK's, as /api/flight-months answers them. The page can be 5 minutes
+// old (the edge's copy): the Flights data, once in, decides instead.
+let _fareStrips;
+function fareStripKnown(o, iso) {
+  if (_fareStrips === undefined) {
+    try { _fareStrips = JSON.parse(($("fareStrips") || {}).textContent || "null"); } catch (e) { _fareStrips = null; }
+  }
+  const s = _fareStrips && _fareStrips[o];
+  if (typeof s !== "string" || !/^[A-Z]{2}/.test(iso || "")) return null;
+  const [y, u = ""] = s.split("?"), k = iso.slice(0, 2);
+  const has = (t) => (t.match(/[A-Z]{2}/g) || []).includes(k);
+  return has(u) ? null : has(y);
 }
 // The crawler block's leftover room goes once the activities have settled,
 // and nothing on the reader's screen moves for it, nor does their place in

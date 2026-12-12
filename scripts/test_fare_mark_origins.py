@@ -31,7 +31,9 @@ recorded US fares (scripts/parity/fixture_*.json) and British fares
     renderGuide asks it for its own guide only, and not as that guide first
     draws: a From the geo seed brings after the first paint keeps the served
     room until the column settles, as before this branch (changed in that
-    frame, it merged with the FX line's change into one bigger move).
+    frame, it merged with the FX line's change into one bigger move); any
+    other guide holds it as the page's strips block (fareStripKnown,
+    test_fare_strips.py) says its reader's origin draws it.
 The recorded curves are moved on to today's window from the one the guides
 named here were picked in (REC_MONTH): read as recorded, the checks naming
 Sweden failed from 2026-12-01 with nothing wrong in the code.
@@ -226,11 +228,15 @@ results.append(ok('data-fmy=",GB,"' in tag(page["HR"]) and 'data-fm="1"' not in 
                   and "data-fmy" not in tag(page["JP"]),
                   "Croatia's page lists Britain as drawing it, Sweden's as not, Japan's lists nobody: %s / %s / %s"
                   % (tag(page["HR"])[30:], tag(page["SE"])[30:], tag(page["JP"])[30:])))
+# Every page also carries every cached origin's strips for the guides opened
+# in-app (server.py _fare_strips, test_fare_strips.py): Britain's joins it.
+FS = re.compile(r'<script type="application/json" id="fareStrips">[^<]*</script>')
 results.append(ok(page["HR"].count(script) == 1 and (script + '<div class="farecol loading">') in page["HR"]
                   and page["SE"].count(script) == 1 and script not in page["JP"]
-                  and page["JP"] == plain["JP"],
+                  and FS.sub("", page["JP"]) == FS.sub("", plain["JP"]) and '"GB":' in FS.search(page["JP"]).group(0)
+                  and '"GB":' not in FS.search(plain["JP"]).group(0),
                   "the script comes once, right before the fare column, only on a page with a list; Japan's page "
-                  "is byte for byte the page with no other origin cached"))
+                  "is byte for byte the page with no other origin cached but for Britain's line in the strips block"))
 results.append(ok("{{FM_PICK}}<div class=\"farecol loading\">" in HTML and server._HTML_DEFAULTS.get("FM_PICK") == ""
                   and "{{FM_PICK}}" not in server._render_index(None).decode("utf-8"),
                   "index.html has the token right before the fare column; the homepage leaves it empty"))
@@ -318,34 +324,52 @@ except Exception:
 results.append(ok(m == [True, False, False, True, True, None, None],
                   "servedFareMark: a listed origin draws it under data-fmy and doesn't under data-fmn, any other "
                   "reads the mark's way, and with no list it answers null (the mark stands) %s" % m))
-results.append(ok(re.search(r"iso === window\.__WGGC__ \? \(ssr \? null : servedFareMark\(gtab, originIso\(\)\)\) : false;", APP) is not None
+results.append(ok(re.search(r"iso === window\.__WGGC__ \? \(ssr \? null : servedFareMark\(gtab, o\) \?\? fareStripKnown\(o, iso\)\)\n"
+                            r"\s+: fareStripKnown\(o, iso\) === true;", APP) is not None
                   and APP.count("servedFareMark(") == 2,
-                  "renderGuide asks servedFareMark for its own guide only (another guide holds nothing until its "
-                  "fares are in), and nowhere else"))
+                  "renderGuide asks servedFareMark for its own guide only (another guide holds what the server's "
+                  "strips block says its reader's origin draws: fareStripKnown), and nowhere else"))
 
 # --- renderGuide's mark, run under jsc: not as the page's guide first draws ---------------------
-blk = re.search(r"\n(    const fvC = flightValue .*?\n)(?=    // The FX line likewise)", APP, re.S)
-JS2 = (fn.group(0) if fn else "") + r"""
-var window = { __WGGC__: "GB" }, flightValue = null, origin = "GB";
+blk = re.search(r"\n(    const o = originIso\(\);\n    const fvC = flightValue .*?\n)(?=    // The FX line likewise)", APP, re.S)
+fsk = re.search(r"\nlet _fareStrips;\nfunction fareStripKnown\(o, iso\) \{.*?\n\}\n", APP, re.S)
+JS2 = (fn.group(0) if fn else "") + (fsk.group(0) if fsk else "") + r"""
+var window = { __WGGC__: "GB" }, flightValue = null, origin = "GB", strips = null;
+var $ = function (id) { return id === "fareStrips" && strips != null ? { textContent: strips } : null; };
 var originIso = function () { return origin; };
 var mk = function (a) { return { getAttribute: function (k) { return k in a ? a[k] : null; },
   hasAttribute: function (k) { return k in a; }, setAttribute: function (k, v) { a[k] = String(v); },
   removeAttribute: function (k) { delete a[k]; } }; };
 var run = function (iso, attrs, opt) {
   opt = opt || {}; var gtab = mk(attrs), ssr = opt.later ? null : {};
-  flightValue = opt.fv || null; origin = opt.o || "GB";
+  flightValue = opt.fv || null; origin = opt.o || "GB"; strips = opt.fs || null; _fareStrips = undefined;
   (function () { BLOCK })();
   return gtab.hasAttribute("data-fm");
 };
+// The strips block (server.py _fare_strips): Britain draws Croatia's and
+// Japan's strip, not Sweden's or its own; Panama not known yet.
+var FS = JSON.stringify({ GB: "HRJP?PA", US: "GBJP" });
 print(JSON.stringify({
   firstLate: run("GB", { "data-fm": "1", "data-fmn": ",GB," }),
   firstSaved: run("GB", { "data-fmn": ",GB," }),
+  firstFs: run("GB", { "data-fm": "1" }, { fs: FS }),
   laterGone: run("GB", { "data-fm": "1", "data-fmn": ",GB," }, { later: 1 }),
   laterCome: run("GB", { "data-fmy": ",GB," }, { later: 1 }),
   laterUS: run("GB", { "data-fm": "1", "data-fmn": ",GB," }, { later: 1, o: "US" }),
   laterNoList: run("GB", { "data-fm": "1" }, { later: 1 }),
+  laterNoListFsNo: run("GB", { "data-fm": "1" }, { later: 1, fs: FS }),
+  laterNoListFsYes: run("GB", {}, { later: 1, o: "US", fs: FS }),
+  laterNoListFsUnknown: run("GB", { "data-fm": "1" }, { later: 1, o: "DE", fs: FS }),
   other: run("SE", { "data-fm": "1", "data-fmn": ",GB," }),
-  fvIn: run("GB", { "data-fmn": ",GB," }, { fv: { origin: "GB", countries: { GB: { n_curve: 5 } } } })
+  otherFsYes: run("HR", {}, { fs: FS }),
+  otherFsNo: run("SE", { "data-fm": "1" }, { fs: FS }),
+  otherFsUnknown: run("PA", { "data-fm": "1" }, { fs: FS }),
+  otherFsOrigin: run("HR", { "data-fm": "1" }, { o: "US", fs: FS }),
+  otherFsNoOrigin: run("JP", { "data-fm": "1" }, { o: "DE", fs: FS }),
+  otherFsBad: run("JP", { "data-fm": "1" }, { fs: "{" }),
+  fvIn: run("GB", { "data-fmn": ",GB," }, { fv: { origin: "GB", countries: { GB: { n_curve: 5 } } } }),
+  fvOverFs: run("HR", {}, { fs: FS, fv: { origin: "GB", countries: { HR: { n_curve: 2 } } } }),
+  fvPendingFs: run("HR", {}, { fs: FS, fv: { origin: "GB", countries: { HR: { pending: true } } } })
 }));
 """
 with tempfile.TemporaryDirectory() as d:
@@ -356,14 +380,19 @@ try:
     rg = json.loads(r.stdout.strip().splitlines()[-1])
 except Exception:
     rg = {"error": (r.stderr or r.stdout)[-300:]}
-RG = {"firstLate": True, "firstSaved": False, "laterGone": False, "laterCome": True, "laterUS": True,
-      "laterNoList": True, "other": False, "fvIn": True}
+RG = {"firstLate": True, "firstSaved": False, "firstFs": True, "laterGone": False, "laterCome": True, "laterUS": True,
+      "laterNoList": True, "laterNoListFsNo": False, "laterNoListFsYes": True, "laterNoListFsUnknown": True,
+      "other": False, "otherFsYes": True, "otherFsNo": False, "otherFsUnknown": False, "otherFsOrigin": False,
+      "otherFsNoOrigin": False, "otherFsBad": False, "fvIn": True, "fvOverFs": False, "fvPendingFs": True}
 results.append(ok(rg == RG,
                   "renderGuide: as the page's guide first draws, a From the geo seed brought after the first paint "
                   "keeps the served room (the column settles it, as before), and a saved From keeps what the "
-                  "first-paint script set; drawn again later, the listed origins get theirs (gone for a Briton "
-                  "under data-fmn, there under data-fmy), a US reader and a guide with no list keep the mark; "
-                  "another guide holds nothing; the Flights data, once in, decides %s" % ("" if rg == RG else rg)))
+                  "first-paint script set, the strips block or not; drawn again later, the listed origins get theirs "
+                  "(gone for a Briton under data-fmn, there under data-fmy), a US reader keeps the mark, and with no "
+                  "list the strips block decides where it knows the origin's answer (the mark stands where it "
+                  "doesn't); another guide holds the room exactly where the block says the reader's origin draws "
+                  "it (none where it doesn't, isn't known, the origin isn't in it, or there is no block); the "
+                  "Flights data, once in, decides, pending countries aside %s" % ("" if rg == RG else rg)))
 
 # --- England, Scotland and Wales are served the UK's strip ----------------------------------------
 # Their room is held by the UK's row (_fare_strip_known, by the code's first two

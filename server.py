@@ -327,6 +327,9 @@ _HTML_DEFAULTS = {
     # before first paint (_FM_PICK), only where another origin's strip
     # differs from the page's mark; nothing elsewhere.
     "FM_PICK": "",
+    # Every guide's strip for every cached origin, for a guide opened in-app
+    # (_fare_strips); nothing on a server with no fares cached.
+    "FARE_STRIPS": "",
 }
 _html_tpl = None
 
@@ -1915,6 +1918,59 @@ def _fm_pick():
     return _FM_PICK.replace("FROMS", "," + ",".join(sorted(flights.ORIGIN_HUBS)) + ",")
 
 
+# Every guide's fares strip for every origin whose fares are cached, as
+# _fare_strip_known answers it, for a guide app.js opens in-app (Top Picks,
+# search, the map: no server stand-ins, no data-fm of its own): its
+# renderGuide holds the strip's room from this (fareStripKnown) until the
+# Flights data for the reader's origin is in. Nothing was held there, and
+# where the fares answered after the "Your USD" line had drawn, the strip's
+# room opened over it and took it and all under it down 181px (Japan at
+# 1280, fares 4 s late, a reader at the chart: CLS 0.070 on main, 0.10 in
+# round 26 with the grid's foot moving too). A JSON block before app.js:
+# {"GB":"AEAL…","US":"AEAM…?BT"}, per origin the two-letter guide codes
+# (England, Scotland and Wales read the UK's, as the server holds them)
+# whose strip will draw, then after "?" those not known yet (a route's
+# curve not cached); every other code won't draw. No origin cached, or no
+# fares on this server: "" (nothing held, as before). 277 bytes (192
+# gzipped) for the US and Britain on the recorded fares.
+_fs_memo = [None]   # (origins, their fares entries, curve entries, local day, until, block), swapped whole
+
+
+def _fare_strips():
+    """The page's <script type="application/json" id="fareStrips"> block,
+    memoized as _fv_build is: on each origin's cached fares (by identity),
+    every cached route curve (an equal snapshot is an unchanged cache), the
+    local day (the 12-month window) and the first moment a curve would read
+    differently with no write."""
+    try:
+        if not flights.is_configured():
+            return ""
+        now = time.time()
+        origins = tuple(o for o in sorted(flights.ORIGIN_HUBS) if o in _flights_cache)
+        hits = tuple(_flights_cache.get(o) for o in origins)
+        entries = flights.monthly_entries()
+        day = datetime.now().date()
+        memo = _fs_memo[0]
+        if memo and memo[0] == origins and all(a is b for a, b in zip(memo[1], hits)) \
+                and memo[3] == day and now < memo[4] and memo[2] == entries:
+            return memo[5]
+        until = flights.monthly_read_until(entries, now)
+        keys = sorted({iso[:2].upper() for _s, iso in render_guide.all_slugs()})
+        out = {}
+        for o in origins:
+            known = {k: _fare_strip_known(o, k) for k in keys}
+            yes = "".join(k for k in keys if known[k])
+            unk = "".join(k for k in keys if known[k] is None)
+            out[o] = yes + ("?" + unk if unk else "")
+        block = ('<script type="application/json" id="fareStrips">%s</script>\n  '
+                 % json.dumps(out, separators=(",", ":"))) if out else ""
+        _fs_memo[0] = (origins, hits, entries, day, until, block)
+        return block
+    except Exception as e:   # nothing held, as before: never the page
+        print("[fare-strips] %s" % e, file=sys.stderr, flush=True)
+        return ""
+
+
 # flightvalue.build for the default origin, as the server's pages read it:
 # twice per guide (_guide_fv, _guide_lines) and per home render (_home_sizers,
 # _home_picks), plus /cheapest's, at 1.3 ms a call: 2.6 ms of a 5.8 ms guide.
@@ -2390,6 +2446,7 @@ def _render_index(gc_iso=None):
     vals = dict(_HTML_DEFAULTS)
     vals["GUIDE_LINKS"] = _guide_links()
     vals["GUIDE_COUNT"] = str(_guide_count())
+    vals["FARE_STRIPS"] = _fare_strips()
     if not gc_iso:
         vals.update(_home_sizers())
         try:
@@ -2485,8 +2542,9 @@ def _render_index(gc_iso=None):
 #     the advisory lists, rates, PPP, fares, flight values, FX trend, health
 #     and guide-facts documents, Canada's notes or the popularity figures; each
 #     cache replaces what it holds, never edits it), and the values it read
-#     (fares configured, warm pass done, failed lists, the UTC and local day)
-#     are equal: any change re-renders at once;
+#     (fares configured, warm pass done, failed lists, the UTC and local day,
+#     every guide's strip for every cached origin) are equal: any change
+#     re-renders at once;
 #   - its Cache-Control decision is still PAGE_MEMO_CACHE: a page that would go
 #     out no-store now is rendered fresh, as before;
 #   - it is younger than PAGE_MEMO_TTL, so anything not listed above moves
@@ -2549,8 +2607,12 @@ def _page_inputs(iso):
         if not (pop or {}).get("arrivals"):
             _warm_popularity()         # as _home_picks does
         objs += (pop,)
+    # And every guide's strip for every cached origin (_fare_strips, memoized
+    # on those fares and curves itself), by value: the homepage reads no
+    # other origin's fares, and a curve written for one changes fv only
+    # while the default origin's fares are in.
     vals = (configured, flightvalue.has_warmed(flightvalue.DEFAULT_ORIGIN), frozenset(_adv_failed),
-            time.strftime("%Y-%m-%d", time.gmtime()), datetime.now().date())
+            time.strftime("%Y-%m-%d", time.gmtime()), datetime.now().date(), _fare_strips())
     return objs, vals
 
 
