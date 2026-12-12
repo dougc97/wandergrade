@@ -112,18 +112,20 @@ export function served(url, e) {
   if (f === 'new') stats.apiNew++; else if (f === 'old') stats.apiOld++;
   return FORM === 'old' ? { ...e, body: Buffer.from(text, 'utf8') } : e;
 }
-export async function enableWikiCache(send, on) {
-  // The by-path index is built here, before the page loads: built at the first lookup that needs it (an
-  // unscaled original's thumb on the other host), its scan of the metas (~0.7 s for 6k entries) stalled
-  // that load's every request.
+// opts.patterns: more Fetch patterns to pause (a check's own, e.g. local /api/ requests to hold late), given to the
+// one Fetch.enable this makes (a second Fetch.enable would replace the Wikimedia patterns); opts.other(d): called with
+// each paused request that isn't Wikipedia/Wikimedia (it must continue or fulfil it); without it, such a request goes on.
+const WIKI = /^https?:\/\/[^/]*\.(wikipedia|wikimedia)\.org\//;
+export async function enableWikiCache(send, on, opts = {}) {
   byPath();
   on(async (d) => {
     if (d.method !== 'Fetch.requestPaused') return;
     const { requestId, request } = d.params;
+    if (!WIKI.test(request.url)) { if (opts.other) opts.other(d); else send('Fetch.continueRequest', { requestId }); return; }
     const e = served(request.url, await getEntry(request.url));
     const hs = e.headers.map(([name, value]) => ({ name, value }));
     if (!hs.some((h) => h.name.toLowerCase() === 'access-control-allow-origin')) hs.push({ name: 'Access-Control-Allow-Origin', value: '*' });
     await send('Fetch.fulfillRequest', { requestId, responseCode: e.status, responseHeaders: hs, body: e.body.toString('base64') });
   });
-  await send('Fetch.enable', { patterns: [{ urlPattern: '*://*.wikipedia.org/*' }, { urlPattern: '*://*.wikimedia.org/*' }] });
+  await send('Fetch.enable', { patterns: [{ urlPattern: '*://*.wikipedia.org/*' }, { urlPattern: '*://*.wikimedia.org/*' }].concat(opts.patterns || []) });
 }
