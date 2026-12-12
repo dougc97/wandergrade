@@ -29,7 +29,10 @@ stays moved nothing). What it holds the code to:
     didn't come keeps its room on screen or above it (a returning German reader on Egypt, the first after a
     restart: the strip's room went from under a reader at the stays, CLS
     0.081 against main's 0.028); below the screen, with everything come, or
-    on a later draw, it takes its own height.
+    on a later draw, it takes its own height;
+  * and on any draw, a strip's room held (data-fm) for a strip that didn't
+    come (a guide opened in-app on a stale strips block, server.py
+    _fare_strips) stays on screen or above it.
 """
 import json, os, subprocess, sys, tempfile
 
@@ -106,6 +109,12 @@ DRIVER = r"""
   };
   out.fc.inView = fcRun(true, 300, 86); out.fc.above = fcRun(true, -500, 86); out.fc.below = fcRun(true, 900, 86);
   out.fc.full = fcRun(true, 300, 272); out.fc.notFirst = fcRun(false, 300, 86);
+  // Any draw: the strip's room held (data-fm) and the strip not come (still hidden).
+  const gt = document.getElementById("tab-guide"), gf = document.getElementById("guideFares");
+  gt.setAttribute("data-fm", "1"); gf.hidden = true;
+  out.fc.owedInView = fcRun(false, 300, 86); out.fc.owedAbove = fcRun(false, -500, 86); out.fc.owedBelow = fcRun(false, 900, 86);
+  gf.hidden = false; out.fc.owedCame = fcRun(false, 300, 86);
+  gt.removeAttribute("data-fm"); gf.hidden = true; out.fc.notHeld = fcRun(false, 300, 86);
   print(JSON.stringify(out));
 })().catch((e) => print(JSON.stringify({ error: String(e && e.stack || e) })));
 """
@@ -136,6 +145,13 @@ if "error" not in js:
     results.append(ok(F["below"] == ["", False, "EG"] and F["full"] == ["", False, "EG"] and F["notFirst"] == ["", False, "EG"],
                       "below the screen, with everything come, and on a later draw it takes its own height "
                       "(%s, %s, %s)" % (F["below"], F["full"], F["notFirst"])))
+    results.append(ok(F["owedInView"] == ["272px", False, "EG"] and F["owedAbove"] == ["272px", False, "EG"]
+                      and F["owedBelow"] == ["", False, "EG"] and F["owedCame"] == ["", False, "EG"]
+                      and F["notHeld"] == ["", False, "EG"],
+                      "on any draw, a strip's room held (data-fm: a guide opened in-app on the server's word) for a "
+                      "strip that didn't come stays on screen and above it, and goes below the screen; where the "
+                      "strip came, or no room was held, the column takes its own height (%s)"
+                      % {k: F[k] for k in ("owedInView", "owedAbove", "owedBelow", "owedCame", "notHeld")}))
 if "error" not in js:
     results.append(ok(js["wait"] == {"bare": "pending", "standin": "settled"},
                       "renderGuideSafety's promise: pending while a block without its stand-in fills, settled at once "

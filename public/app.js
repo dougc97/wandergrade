@@ -3301,8 +3301,17 @@ function guideFareRedraw(iso, fx) {
 // (there the stays weren't in view); England at 390 for a first visit
 // located in Britain, at the stays: 0.1852 against 0.0580, the strip's room
 // that main doesn't hold for England (d592971) among it.
+// Any guide likewise where the strip's room was held (data-fm) and the strip
+// didn't come: held on the server's word for a guide opened in-app
+// (fareStripKnown), a page up to 5 minutes old at the edge can be wrong, and
+// given back, the room took what is under the column up under a reader at
+// the chart (Panama listed for the US by hand, at 390: the rule and the
+// stays 200px up, CLS +0.058). Where the strip came, or nothing was held for
+// it, the column takes its own height, as before.
 function settleFareCol(fc, iso, first) {
-  const r0 = first ? fc.getBoundingClientRect() : null;
+  const gtab = $("tab-guide"), strip = $("guideFares");
+  const owed = !!gtab && gtab.hasAttribute("data-fm") && !!strip && strip.hidden;
+  const r0 = first || owed ? fc.getBoundingClientRect() : null;
   fc.classList.remove("loading"); fc.dataset.drawn = iso;
   keepRoomInView(fc, r0);
 }
