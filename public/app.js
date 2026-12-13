@@ -18691,11 +18691,78 @@ function wlgShareGlobes(ctx) {
   if (lit && _vgShadeCv !== sh && _wlg.lastView) wlgShadeAt(_wlg.lastView);
   return lay.length;
 }
+// The globe story's pins (round 29; Doug, 2026-12-13: "can we add the red
+// markers for the globe as well so the marked countries also stick out like
+// the map?"): the map card's red pushpin (buildVisitedShareSVG's path,
+// colours and size, in the same story units: a globe's R 195 is 3.4 units a
+// degree at its centre, the flat map 2.9, so the same pin reads the same)
+// on each Been place, its tip at the map card's point (countryCentroids),
+// projected as the globe is painted (vgProjection of its view). England,
+// Scotland or Wales pin the UK, once: the globes paint the UK for them
+// (markedIn; the map card has no point for a home nation, so no pin there).
+// Each place once, on the globe whose centre is nearest it: the two faces
+// overlap (Doug's 34: Iceland 33° from one centre, 69° from the other) and a
+// pin on both reads as two places. Not past WLG_PIN_DEG from that centre:
+// the rim's ring (vgDecor's, R/26 wide on R) starts at 78.8°, and from about
+// 75° the land under the tip is squeezed to a quarter (cos 75°) against the
+// darkened limb (the 120-place check's Falklands at 76.8° and Fiji at 78°
+// stood with their tips on the ring's inner edge); nor where its head (6.9
+// round, 12 over the tip) would pass the ring's inner three quarters: a place
+// high on a globe (R 195: past 65.9° straight up). Seen at 4x, a head on the
+// ring's inner half still sits on the globe (Turkey, with Doug's 34 and New
+// Zealand: 1.0 past R) as long as the ring's outer quarter shows past it, so
+// the globe's outline is never cut. Doug's 34 are all within 57° (Japan, on
+// the Europe globe), the head 20.9 units inside R at the closest. Antarctica
+// keeps its medallion (no globe shows it, as on the map card). Each Been
+// place as {iso, g: its globe in lay (-1: none), x, y (story units), deg,
+// drop: null | "far" | "rim" | "nopoint"}, in drawing order: top to bottom,
+// a lower pin's head over a higher one's point, as pins in a board.
+const WLG_PIN_DEG = 75;
+const SHARE_PIN_D = "M0,0 C-1.5,-3 -6.5,-7.5 -6.5,-12 A6.5,6.5 0 1 1 6.5,-12 C6.5,-7.5 1.5,-3 0,0 Z";
+const SHARE_PIN_HEAD = 12, SHARE_PIN_R = 6.5 + 0.4;   // the head's centre over the tip; its radius with half the 0.8 stroke
+function wlgSharePins(lay) {
+  const C = countryCentroids(), out = [];
+  const vs = lay.map((g) => tgVec([g.lon, g.lat])), proj = lay.map((g) =>
+    vgProjection({ lon: g.lon, lat: g.lat, r: g.R, cx: g.cx, cy: g.cy, w: STORY_W, h: STORY_H }));
+  for (const iso of wlgMarkIsos([...(visited || [])])) {
+    const v = tgVec(C[iso]);
+    let g = -1, best = -2;
+    vs.forEach((c, i) => { const d = c[0] * v[0] + c[1] * v[1] + c[2] * v[2]; if (d > best) { best = d; g = i; } });
+    const deg = Math.acos(Math.max(-1, Math.min(1, best))) / G_RAD, L = lay[g], q = g < 0 ? null : proj[g](C[iso]);
+    const p = { iso, g, x: q ? q[0] : null, y: q ? q[1] : null, deg, drop: null };
+    if (!q || !isFinite(q[0]) || !isFinite(q[1])) p.drop = "nopoint";
+    else if (deg > WLG_PIN_DEG) p.drop = "far";
+    else if (Math.hypot(q[0] - L.cx, q[1] - SHARE_PIN_HEAD - L.cy) + SHARE_PIN_R > L.R + Math.max(1, L.R / 26) / 4) p.drop = "rim";
+    out.push(p);
+  }
+  return out.sort((a, b) => (a.y == null) - (b.y == null) || a.y - b.y || (a.iso < b.iso ? -1 : 1));
+}
+// ... drawn onto the story (ctx in story units, as wlgShareGlobes left it),
+// after the globes and before the flags (which never reach a disc). Returns
+// how many.
+function wlgSharePinsDraw(ctx) {
+  let cs = wlgShareSplit();
+  if (!cs.length) cs = [wlgCentre([], travelOrigin())];
+  const pins = wlgSharePins(wlgShareLayout(cs)).filter((p) => !p.drop);
+  if (!pins.length) return 0;
+  const body = new Path2D(SHARE_PIN_D);
+  for (const p of pins) {
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.fillStyle = "#ff4d57"; ctx.fill(body);
+    ctx.lineWidth = 0.8; ctx.miterLimit = 4; ctx.strokeStyle = "#0a0c10"; ctx.stroke(body);   // SVG's miter limit, the map card's
+    ctx.beginPath(); ctx.arc(0, -SHARE_PIN_HEAD, 2.6, 0, Math.PI * 2);
+    ctx.fillStyle = "#fff"; ctx.fill();
+    ctx.restore();
+  }
+  return pins.length;
+}
 
 // orientation: "landscape" (1200x630, for X/LinkedIn/FB) or "story" (1080x1920,
 // for Instagram/TikTok Stories). Returns { svg, W, H, flag } — flags are drawn
 // on the canvas afterward (SVG can't render emoji). globe (the story only):
-// no flat map or pins (downloadVisitedImage draws the globes in that band),
+// no flat map or pins (downloadVisitedImage draws the globes in that band,
+// and their pins: wlgSharePinsDraw),
 // the Antarctica medallion only when Antarctica is marked (no globe shows
 // it: it's left out of their split), and the legend in the globe's colours.
 function buildVisitedShareSVG(orientation, withPins, globe) {
@@ -19218,7 +19285,7 @@ async function downloadVisitedImage(orientation) {
     ctx.scale(SHARE_SCALE, SHARE_SCALE);
     ctx.drawImage(img, 0, 0, W, H);
     URL.revokeObjectURL(blobUrl);
-    if (globe) wlgShareGlobes(ctx);
+    if (globe) { wlgShareGlobes(ctx); if (SHARE_PINS) wlgSharePinsDraw(ctx); }
     // Flag emojis of EVERY country you've been to (canvas fillText renders
     // emoji where the SVG path can't), alphabetical. The size shrinks until
     // all of them fit the reserved band — no more "+62" truncation.
