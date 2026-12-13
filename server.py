@@ -162,6 +162,8 @@ def _analytics_tag():
 
 # Kept out of the import block above: the subscribe picker's currency list.
 from fxtracker import digest_variants  # noqa: E402
+# Each government's last good advisory list in storage (_adv_recall).
+from fxtracker import advmemory  # noqa: E402
 
 
 def _un_members():
@@ -1270,12 +1272,25 @@ def _adv_dnt():
 
 
 def _dnt_failed(dnt):
-    """The lists not in hand whose fetch has failed (_adv_failed) — not ones
-    still on their way after a boot: a reader can't wait those out, so the
-    guide draws no stays or tours for them at once (app.js
-    ensureBookingsKnown stops asking) rather than hold the block for a
-    minute and then drop it."""
-    return [s for s in dnt["unknown"] if s in _adv_failed]
+    """The lists not in hand that can't be waited for: their fetch failed
+    (_adv_failed), or the first one has been running ADV_PENDING_MAX
+    seconds (a feed hanging on its timeouts). Nothing is held for them: the
+    lists in hand decide (_guide_no_bookings). Germany's feed answered
+    automated clients with a bot-check page from 2026-12-13, and while a
+    failed list counted as "can't say it doesn't", every guide on the site
+    went out with no "Where to stay" and no tours, Japan's included."""
+    now = time.time()
+    return [s for s in dnt["unknown"]
+            if s in _adv_failed or now - _adv_asked.get(s, now) >= ADV_PENDING_MAX]
+
+
+def _dnt_pending(dnt):
+    """The lists not in hand still on their way (a boot's first fetch): a
+    country they could flag is not known yet, so its stays stand-in comes
+    without the globe's box and the guide goes out no-store, for at most
+    ADV_PENDING_MAX seconds after the fetch began (_dnt_failed)."""
+    failed = _dnt_failed(dnt)
+    return [s for s in dnt["unknown"] if s not in failed]
 
 
 def _guide_flagged(iso, dnt=None):
@@ -1286,11 +1301,12 @@ def _guide_flagged(iso, dnt=None):
 
 
 def _guide_no_bookings(iso, dnt=None):
-    """True when a guide shows no stays or tours: a government's own list
-    rates the country Level 4 (_guide_flagged), or a list whose fetch failed
-    can't say it doesn't (a missing list is unknown, never a no)."""
-    dnt = dnt or _adv_dnt()
-    return _guide_flagged(iso, dnt) or bool(_dnt_failed(dnt))
+    """True when a guide shows no stays or tours: a government's own list in
+    hand (a remembered copy included, _adv_recall) rates the country, or the
+    territory's parent, Level 4 (_guide_flagged). A list not in hand says
+    nothing: while it is on its way the page holds the stays (_dnt_pending),
+    and once it can't be waited for the lists in hand decide."""
+    return _guide_flagged(iso, dnt or _adv_dnt())
 
 
 def _with_dnt(data, dnt):
@@ -1298,10 +1314,12 @@ def _with_dnt(data, dnt):
     guideNoBookings reads: `dnt` on each item some government's own list rates
     Level 4 (["us", "ca"]: who says so), `dnt_unlisted` for such a country
     the list has no row for at all (a gap-fill that failed when it was
-    built), and `dnt_pending` naming the lists not in hand yet — until they
-    are, a country without a mark is not known to be clear — with
-    `dnt_failed`, those of them whose fetch failed (no use waiting). A new
-    dict: the cached payload is shared."""
+    built), `dnt_pending` naming the lists still on their way — until they
+    land, a country without a mark is not known to be clear — and
+    `dnt_failed`, the lists not in hand that can't be waited for, which say
+    nothing (_dnt_failed: the lists in hand decide). Disjoint since round 30;
+    before it dnt_pending named the failed ones too, which app.js's
+    dntSettled still reads right. A new dict: the cached payload is shared."""
     flags = dnt["flags"]
     items = data.get("items") or []
     out = dict(data, items=[dict(it, dnt=flags[it["iso"]]) if it.get("iso") in flags else it
@@ -1311,8 +1329,10 @@ def _with_dnt(data, dnt):
     if unlisted:
         out["dnt_unlisted"] = unlisted
     if dnt["unknown"]:
-        out["dnt_pending"] = list(dnt["unknown"])
         failed = _dnt_failed(dnt)
+        pending = [s for s in dnt["unknown"] if s not in failed]
+        if pending:
+            out["dnt_pending"] = pending
         if failed:
             out["dnt_failed"] = failed
     return out
@@ -1355,11 +1375,13 @@ def _warm_adv_lists():
     whole and current: the requests that fill the cache ask for one list each,
     and after a deploy Canada's and Germany's stayed unloaded until a reader
     picked them. A list in its upstream failure backoff is left alone
-    (_cached would only hand back what it has)."""
+    (_cached would only hand back what it has). A copy whose refresh is
+    failing is retried past its backoff at any age: a remembered one
+    (_adv_recall) can be younger than ADV_TTL."""
     now = time.time()
     for src in _ADV_SRCS:
         hit = _adv_cache.get(src)
-        if hit and now - hit[0] < ADV_TTL:
+        if hit and now - hit[0] < ADV_TTL and src not in _adv_refresh_failing:
             continue
         fail = _upstream_fail.get(("advisories", src))
         if fail and now < fail[0]:
@@ -1371,16 +1393,19 @@ def _guide_cache(iso):
     """The Cache-Control a guide page goes out with. Until the default
     origin's flight-value pass has run once (~9 minutes after a deploy), a
     render has no fares-strip marks; cached at the edge it would serve that
-    for 5 minutes. Likewise while a government's list isn't in hand: the
+    for 5 minutes. Likewise while a government's list is on its way: the
     stays stand-in is drawn for a country that list may yet rule out (Saudi
-    Arabia before Germany's list is in), or none at all while a fetch has
-    failed, and the next render knows — unless a list already in hand rules
-    the country out (_guide_flagged)."""
+    Arabia before Germany's list is in), and the next render knows — unless
+    a list already in hand rules the country out (_guide_flagged). Not for
+    a list that can't be waited for (_dnt_failed): the lists in hand decide
+    and the page is cached as usual. It went out no-store while Germany's
+    feed failed (2026-12-13), and every guide hit then reached Render's 0.1
+    CPU past the edge (cf-cache-status BYPASS)."""
     _warm_adv_lists()
     dnt = _adv_dnt()
     warm = ((not flights.is_configured()
              or flightvalue.has_warmed(flightvalue.DEFAULT_ORIGIN))
-            and (not dnt["unknown"] or _guide_flagged(iso, dnt)))
+            and (not _dnt_pending(dnt) or _guide_flagged(iso, dnt)))
     return "public, max-age=300" if warm else "no-store"
 
 
@@ -1620,8 +1645,9 @@ def _cheap_adv():
         payloads[src] = hit[1] if hit else None
         if hit:
             fetched[src] = hit[0]
-            if now - hit[0] >= ADV_TTL and (src in _adv_refresh_failing
-                                            or ("advisories", src) in _upstream_fail):
+            # (A copy failing is past ADV_TTL, or a remembered one: _adv_recall.)
+            if src in _adv_refresh_failing or (now - hit[0] >= ADV_TTL
+                                               and ("advisories", src) in _upstream_fail):
                 stale[src] = int(now - hit[0])
     return payloads, fetched, stale
 
@@ -2151,12 +2177,14 @@ def _guide_sizers(iso, level, no_bookings=False):
         lvl_now = int((items.get(iso) or {}).get("level") or 0)
         us4 = level == 4 or lvl_now == 4
         if not us4 and not no_bookings:
-            # The globe's box only with every list in hand. While one is on
-            # its way (the first readers after a restart; the page goes out
-            # no-store, _guide_cache) the stays may yet drop (app.js none()),
-            # and a block without the box drops no more than it did before
-            # the globe; app.js draws none over this stand-in (stayGlobeWanted).
-            out["GUIDE_STAY"] = guide_sizers.stay(iso, globe=not _adv_dnt()["unknown"])
+            # The globe's box unless a list is still on its way (the first
+            # readers after a restart; the page goes out no-store,
+            # _guide_cache): the stays may yet drop (app.js none()), and a
+            # block without the box drops no more than it did before the
+            # globe; app.js draws none over this stand-in (stayGlobeWanted).
+            # A list that can't be waited for (_dnt_failed) holds nothing:
+            # the box comes, as the stays do (app.js guideNoBookings false).
+            out["GUIDE_STAY"] = guide_sizers.stay(iso, globe=not _dnt_pending(_adv_dnt()))
         if not us4 or any(guide_sizers.level_of(iso, its) != 4 for _p, its in others.values()):
             out["GUIDE_INSURANCE"] = guide_sizers.insurance(iso)
     except Exception as e:   # a hint only: never the page
@@ -2312,10 +2340,11 @@ def _guide_lines(iso):
               "advisories": adv, "flights": fares, "fv": fv}
     # The strip's search link where app.js guideNoBookings is false: no
     # government's own list says Level 4 (nor the US list's gap-filled
-    # level), and every list is in (one still out is "not known": no link,
-    # as the browser draws it until it is).
+    # level), and no list is still on its way (one is "not known": no link,
+    # as the browser draws it until it lands; one that can't be waited for,
+    # _dnt_failed, says nothing and the lists in hand decide).
     dnt = _adv_dnt()
-    book = not dnt["unknown"] and not _guide_flagged(iso, dnt) and guide_lines.adv_level(iso, adv) != 4
+    book = not _dnt_pending(dnt) and not _guide_flagged(iso, dnt) and guide_lines.adv_level(iso, adv) != 4
     strip = guide_lines.fares(iso, curve, fv, today, render_guide.name_for_iso, book) if curve else ""
     return {"_ATTRS": ' data-gssr="%d,%d"' % (guide_lines.guide_month(today), today.month),
             "GUIDE_GRADES": guide_lines.grades(iso, inputs, today),
@@ -2560,7 +2589,8 @@ def _render_index(gc_iso=None):
 #     the advisory lists, rates, PPP, fares, flight values, FX trend, health
 #     and guide-facts documents, Canada's notes or the popularity figures; each
 #     cache replaces what it holds, never edits it), and the values it read
-#     (fares configured, warm pass done, failed lists, the UTC and local day,
+#     (fares configured, warm pass done, the lists that can't be waited for
+#     (_dnt_failed), the UTC and local day,
 #     the fares-strip block, _fare_strips) are equal: any change
 #     re-renders at once;
 #   - its Cache-Control decision is still PAGE_MEMO_CACHE: a page that would go
@@ -2630,7 +2660,7 @@ def _page_inputs(iso):
     # itself), by value: the homepage reads no
     # other origin's fares, and a curve written for one changes fv only
     # while the default origin's fares are in.
-    vals = (configured, flightvalue.has_warmed(flightvalue.DEFAULT_ORIGIN), frozenset(_adv_failed),
+    vals = (configured, flightvalue.has_warmed(flightvalue.DEFAULT_ORIGIN), tuple(_dnt_failed(_adv_dnt())),
             time.strftime("%Y-%m-%d", time.gmtime()), datetime.now().date(), _fare_strips())
     return objs, vals
 
@@ -2739,8 +2769,27 @@ _adv_failed = set()   # sources whose last fetch failed with no copy to serve (_
 # Sources whose last refresh failed while a copy was in hand, until one lands.
 # Its own record, not _upstream_fail's: any _cached failure (rates, flights)
 # prunes that table's expired entries, and a list whose backoff had run out
-# then went out unmarked until the background retry failed again.
+# then went out unmarked until the background retry failed again. A copy
+# put back in hand from storage (_adv_recall) is one too, whatever its age.
 _adv_refresh_failing = set()
+# A list not in hand stops being waited for this many seconds after its first
+# fetch began (_adv_asked), failed or not (_dnt_failed): from then on the
+# lists in hand decide. A fetch that fails fails sooner (Germany's bot-check
+# answers a 400 at once, and a 4xx isn't retried: under a second); this is
+# for a feed hanging on its timeouts (3 tries of 20 s plus 4.5 s of backoff,
+# 64.5 s, longer for a reply trickling in). Under app.js's last look for it
+# (ensureBookingsKnown asks 2, 6, 14, 30 and 62 s after the page's first
+# answer, which comes after the fetch began), and above a slow good fetch
+# (the US feed's parse is 6-13 s on Render's 0.1 CPU).
+ADV_PENDING_MAX = 45
+_adv_asked = {}            # source -> when the list was first computed with nothing in hand
+# Each government's last good list in storage (fxtracker/advmemory.py): read
+# when a fetch fails with nothing in hand (a boot during an outage), at most
+# once per ADV_MEM_RETRY seconds per source (a storage miss or error isn't
+# asked again on every FAIL_RETRY).
+ADV_MEM_RETRY = 600
+_adv_mem_next = {}         # source -> when storage may be asked again
+_adv_mem_lock = threading.Lock()
 
 # A list past ADV_TTL is refreshed off the request path. Requests used to
 # recompute it inline, each on its own: every 6 hours /api/advisories,
@@ -2762,19 +2811,39 @@ ADV_FLIGHT_WAIT = 240
 
 def _adv_compute_once(source):
     """The list for `source` through _cached (the copy while it is current,
-    else a refresh, or the stale copy inside the failure backoff), computed
-    by one caller at a time: a caller that finds a computation in flight
+    else a refresh, or the stale copy inside the failure backoff; with
+    nothing in hand and the feed failing, the last good copy from storage,
+    _adv_recall), computed by one caller at a time, a good fetch saved to
+    storage (_adv_remember): a caller that finds a computation in flight
     waits for it and gets its result, or raises its error. A wait past
     ADV_FLIGHT_WAIT (a computation stuck on the network) goes to _cached
     itself, as every caller did before."""
     def compute():
-        out = _cached("advisories", _adv_cache, source, ADV_TTL, lambda: _advisories_fresh(source))
+        before = _adv_cache.get(source)
+        if before is None:
+            _adv_asked.setdefault(source, time.time())
+        # A copy whose refresh is failing is refreshed past its backoff at
+        # any age (a remembered one can be younger than ADV_TTL).
+        ttl = 0 if source in _adv_refresh_failing else ADV_TTL
+        try:
+            out = _cached("advisories", _adv_cache, source, ttl, lambda: _advisories_fresh(source))
+        except Exception:
+            # Nothing in hand and the feed failed: the last good copy from
+            # storage, if there is one, else the error as before.
+            out = _adv_recall(source)
+            if out is None:
+                raise
         # _cached hands back the copy marked stale when the refresh failed
         # (or is inside its backoff), the new list when it landed.
         if out.get("stale") is True:
             _adv_refresh_failing.add(source)
         else:
             _adv_refresh_failing.discard(source)
+        hit = _adv_cache.get(source)
+        if hit is not None:
+            _adv_asked.pop(source, None)
+            if hit is not before and hit[1] is out:
+                _adv_remember(source, hit)     # a fetch just landed
         return out
     with _adv_flight_lock:
         flight = _adv_flights.get(source)
@@ -2809,19 +2878,58 @@ def _adv_read(source):
     """The list for `source` on a request's path: the copy in hand at any age,
     never a computation while there is one. Past ADV_TTL it goes out as it is
     and one background refresh starts, unless the last refresh failed
-    (_adv_refresh_failing): then, as before, it goes out marked stale
-    (_stale), and inside the failure backoff no refresh starts. Not in hand
-    at all: _adv_compute_once."""
+    (_adv_refresh_failing, a remembered copy included at any age): then, as
+    before, it goes out marked stale (_stale), and inside the failure backoff
+    no refresh starts. Not in hand at all: _adv_compute_once."""
     hit = _adv_cache.get(source)
     if hit is None:
         return _adv_compute_once(source)
     now = time.time()
-    if now - hit[0] < ADV_TTL:
+    if now - hit[0] < ADV_TTL and source not in _adv_refresh_failing:
         return hit[1]
     fail = _upstream_fail.get(("advisories", source))
     if not (fail and now < fail[0]):
         _adv_refresh(source)
     return _stale(hit, now) if fail or source in _adv_refresh_failing else hit[1]
+
+
+def _adv_remember(source, hit):
+    """Save a list that just landed, (fetched at, payload) as cached, to
+    storage on a thread of its own (advmemory.save: time-boxed, never
+    raises), so the request or refresh that fetched it never waits on it.
+    Only here, where a source's own list was computed: Canada's list
+    answering for Germany (/api/advisories' fallback_for) is never cached
+    under "de", and so never saved as Germany's."""
+    if not accounts.storage_configured():
+        return
+    try:
+        threading.Thread(target=advmemory.save, args=(source, hit[0], hit[1]), daemon=True).start()
+    except Exception as e:   # (RuntimeError "can't start new thread"): the next good fetch saves
+        print("[adv-memory] %s not saved: %s" % (source, e), flush=True)
+
+
+def _adv_recall(source):
+    """The remembered list for `source` (advmemory.load: storage, time-boxed
+    to advmemory.READ_BOX), put in hand at the time it was fetched and
+    handed back marked stale (_stale), as an old copy in memory is while
+    its refresh fails — or None: nothing stored, storage down or slow, or
+    storage asked less than ADV_MEM_RETRY seconds ago. The caller
+    (_adv_compute_once) marks it failing, so the feed is retried past each
+    backoff and the copy is replaced by the first good fetch."""
+    now = time.time()
+    with _adv_mem_lock:
+        if now < _adv_mem_next.get(source, 0):
+            return None
+        _adv_mem_next[source] = now + ADV_MEM_RETRY
+    got = advmemory.load(source)
+    if not got:
+        return None
+    hit = _adv_cache.setdefault(source, got)
+    if hit is not got:            # a fetch landed meanwhile: that copy, as it is
+        return hit[1]
+    print("[adv-memory] %s: the list fetched %s UTC is in hand (its feed failing)"
+          % (source, time.strftime("%Y-%m-%d %H:%M", time.gmtime(got[0]))), flush=True)
+    return _stale(hit, now)
 
 
 def _advisories_payload(source, background=False):
@@ -4607,10 +4715,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
         # The do-not-travel marks from all three lists (_with_dnt), whichever
         # was asked for. Not cached by the browser while one is still being
-        # fetched: app.js's ensureBookingsKnown asks again until it is in.
+        # fetched (app.js's ensureBookingsKnown asks again until it is in),
+        # nor while one can't be had (dnt_failed): the reader's next page
+        # asks again, so a list back from an outage, or a source answered by
+        # another government's list meanwhile (fallback_for), isn't held.
         _warm_adv_lists()
         data = _with_dnt(data, _adv_dnt())
-        self._send_json(data, extra=[("Cache-Control", "no-store")] if data.get("dnt_pending") else None)
+        self._send_json(data, extra=[("Cache-Control", "no-store")]
+                        if data.get("dnt_pending") or data.get("dnt_failed") else None)
 
     def _handle_popularity(self):
         now = time.time()

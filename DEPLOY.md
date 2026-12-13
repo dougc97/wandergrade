@@ -193,6 +193,41 @@ last good copy served) is noted by its fetch time and sent `no-store` too.
 Trailing slashes 301; anything deeper 404s. Tests, no network:
 `/usr/bin/python3 scripts/test_list_pages.py`.
 
+## Advisory feeds: when one fails (and the copy kept in Upstash)
+
+The guides draw no stays, map or tours (Hostelworld, Vrbo, Stay22,
+GetYourGuide, Viator) where any of the three governments (US, Canada,
+Germany) rates the country Level 4 in its own list (`server.py`
+`_guide_no_bookings`, app.js `guideNoBookings`). When a feed can't be read:
+
+- **On its way** (the first fetch after a boot): the stays are held without
+  the map's box and the guide goes out `no-store` (`dnt_pending` in
+  `/api/advisories`). Never for long: a fetch that fails ends it at once, and
+  one that hangs is given up on 45 s after it began (`ADV_PENDING_MAX`).
+- **Failed** (`dnt_failed`): it says nothing. The lists in hand decide, the
+  guides keep their stays, map and tours (Level 4 from a list in hand still
+  removes them), and pages are cached as usual. Before round 30 a failed list
+  blanked "Where to stay" on every guide: Germany's feed
+  (`www.auswaertiges-amt.de/opendata/travelwarning`) has answered automated
+  clients with a bot-check page since 2026-12-13, and the first restart after
+  that dropped the good copy the server held in memory.
+- **Remembered** (`fxtracker/advmemory.py`): every good fetch saves that
+  government's own list to Upstash as `advmem:us`, `advmem:ca`, `advmem:de`
+  (the payload as cached, with its fetch time; about 94, 42 and 41 KB; a
+  30-day expiry, renewed by each good fetch: one write per list per 6-hour
+  refresh and per boot). When a fetch fails with nothing in hand (a boot
+  during an outage) the server reads that key (time-boxed to 2 s, at most
+  once per 10 minutes) and serves the copy marked stale, as an old copy in
+  memory is: the guide badge's tip keeps its own "fetched" day, and the list
+  pages say "refresh failing, showing the copy from … ago" and go out
+  `no-store`. The feed is retried every 10 minutes and the first good fetch
+  replaces it. A copy older than 30 days is gone, and the other lists decide.
+  Never another government's list standing in for one (`fallback_for`).
+  Without Upstash (local runs) there is no memory; the rest holds.
+- **Logs:** `[adv-memory] de: the list fetched … UTC is in hand (its feed
+  failing)`, `[adv-memory] … not saved/not read: …`. Tests, no network:
+  `scripts/test_adv_memory.py`, `scripts/test_any_dnt.py`.
+
 ## Guide pages: the other tabs' words served out of line
 
 A `/guide/<slug>` page carries the whole app, and the four tabs it keeps

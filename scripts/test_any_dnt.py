@@ -29,17 +29,26 @@ What it holds the code to:
     while a list is missing (unless one in hand already rules the country
     out); the missing list is fetched in the background, once while in
     flight and once per failure backoff (the real _cached runs, only the
-    upstream call is stubbed), its stays stand-in held while in flight and
-    dropped (data-nostay, `dnt_failed`) once the fetch has failed;
+    upstream call is stubbed), its stays stand-in held while in flight
+    (no globe box, no-store, `dnt_pending`) for at most ADV_PENDING_MAX
+    seconds; once its fetch has failed, or ran that long (`dnt_failed`,
+    and no longer `dnt_pending`), the lists in hand decide (round 30,
+    2026-12-13: Germany's feed behind a bot-check had blanked every
+    guide's stays): Japan and Saudi Arabia (Germany's Level 4 alone) get
+    their stays stand-in with the globe box and the tours stand-in, no
+    data-nostay, cached as usual, while Burkina Faso (the US's and
+    Canada's 4) and the Faroes (the US list's Denmark 4) still get none;
   * app.js guideNoBookings (run under jsc on the server's own payloads):
     true for every flagged country under every source the reader picks,
     false for Japan, null (no bookings drawn yet) while the advisories load
     or a list is pending and nothing in hand flags the country (dntSettled:
-    worth waiting for unless the fetch failed); the stays, the tours button
-    and the Trip tab's links read it — renderTripBook, run under jsc, draws
-    Stays and Things to do only where it says false and redraws the rows
-    once a pending list lands — and the insurance line keeps the reader's
-    own level (guideAdvLevel).
+    worth waiting for unless the fetch failed), and false again, the lists
+    in hand deciding, once a list has failed — in the server's round-30
+    shape and in the older one (a failed list named in dnt_pending too);
+    the stays, the tours button and the Trip tab's links read it —
+    renderTripBook, run under jsc, draws Stays and Things to do only where
+    it says false and redraws the rows once a pending list lands — and the
+    insurance line keeps the reader's own level (guideAdvLevel).
 """
 import json
 import os
@@ -158,6 +167,8 @@ def load(P):
     server._adv_cache.clear()
     server._upstream_fail.clear()
     server._adv_failed.clear()
+    server._adv_asked.clear()
+    server._adv_refresh_failing.clear()
     for s, p in P.items():
         if p is not None:
             server._adv_cache[s] = (now, p)
@@ -317,19 +328,74 @@ for _ in range(5):
 settle()
 results.append(ok(fetched == ["de"], "a failed fetch is not retried inside its backoff (FAIL_RETRY): %s" % fetched))
 served = server._with_dnt(server._adv_cache["us"][1], server._adv_dnt())
-results.append(ok(served.get("dnt_pending") == ["de"] and served.get("dnt_failed") == ["de"],
-                  "dnt_failed names it (%s)" % {k: served.get(k) for k in ("dnt_pending", "dnt_failed")}))
+# Changed on purpose in round 30 (was: dnt_pending == dnt_failed == ["de"]): a failed list is no
+# longer "pending", so a reader's page (and an older app.js, which waits on dnt_pending) doesn't wait.
+results.append(ok("dnt_pending" not in served and served.get("dnt_failed") == ["de"],
+                  "dnt_failed names it, dnt_pending doesn't: nothing to wait for (%s)"
+                  % {k: served.get(k) for k in ("dnt_pending", "dnt_failed")}))
+# Changed on purpose in round 30 (was: data-nostay, no stays stand-in, no-store on Japan): the lists in
+# hand decide. Live from 2026-12-13 every guide had lost its stays, map and tours this way.
 h = page("JP")
+stay_jp = block(h, "guideStay") or ""
+results.append(ok("data-nostay" not in tab(h) and 'data-for="JP"' in stay_jp
+                  and '<div class="stayglobe" aria-hidden="true"></div>' in stay_jp
+                  and 'class="guidetours"' in h
+                  and server._guide_cache("JP") == "public, max-age=300",
+                  "while Germany's fails, Japan gets its stays stand-in with the globe box and the tours stand-in, "
+                  "no data-nostay, and is cached as usual (%s)" % tab(h)))
+h = page("SA")
+results.append(ok("data-nostay" not in tab(h) and 'data-for="SA"' in (block(h, "guideStay") or "")
+                  and server._guide_cache("SA") == "public, max-age=300",
+                  "Saudi Arabia, Level 4 to Germany alone: with Germany's list failed and nothing remembered, "
+                  "the US and Canada (Level 3) decide: its stays"))
+h = page("BF")
 results.append(ok('data-nostay="1"' in tab(h) and (block(h, "guideStay") or "") == ""
-                  and server._guide_cache("JP") == "no-store",
-                  "while it is failing, a guide holds no stays it can't draw (data-nostay), and goes out no-store"))
+                  and 'class="guidetours"' not in h,
+                  "Burkina Faso, Level 4 to the US and Canada: still no stays and no tours"))
+h = page("FO")
+results.append(ok('data-nostay="1"' in tab(h), "the Faroes: still none where the US list rates Denmark 4 (territory -> parent)"))
+results.append(ok(not server._guide_no_bookings("JP") and server._guide_no_bookings("BF")
+                  and server._guide_no_bookings("FO") and not server._guide_no_bookings("SA"),
+                  "_guide_no_bookings: the lists in hand only"))
 gate.update(mode="slow", event=threading.Event())
 gate["event"].set()
 server._upstream_fail.clear()          # the backoff over
 server._warm_adv_lists()
 settle()
 results.append(ok("de" not in server._adv_failed and not server._adv_dnt()["unknown"]
-                  and "data-nostay" not in tab(page("JP")), "back: the list is in and Japan's stays return"))
+                  and "data-nostay" not in tab(page("JP")) and 'data-nostay="1"' in tab(page("SA")),
+                  "back: the list is in; Japan keeps its stays, Saudi Arabia (Germany's Level 4) loses them again"))
+# A fetch that hangs (a feed timing out, 3 x 20 s): held, but only ADV_PENDING_MAX seconds after it
+# began; from then on it can't be waited for and the lists in hand decide, as for a failed one.
+gate.update(mode="slow", event=threading.Event())
+load(dict(lists(), de=None))
+fetched.clear()
+server._warm_adv_lists()
+for _ in range(100):
+    if "de" in server._adv_asked:
+        break
+    time.sleep(0.01)
+d0 = server._adv_dnt()
+held = (server._dnt_pending(d0) == ["de"] and server._dnt_failed(d0) == []
+        and server._guide_cache("JP") == "no-store"
+        and "stayglobe" not in (server._guide_sizers("PT", 1).get("GUIDE_STAY") or ""))
+server._adv_asked["de"] -= server.ADV_PENDING_MAX      # it began 45 s ago and is still running
+d1 = server._adv_dnt()
+served = server._with_dnt(server._adv_cache["us"][1], d1)
+results.append(ok(held and fetched == ["de"] and "de" in server._adv_warming and "de" not in server._adv_failed
+                  and server._dnt_failed(d1) == ["de"] and "dnt_pending" not in served and served.get("dnt_failed") == ["de"]
+                  and server._guide_cache("JP") == "public, max-age=300"
+                  and '<div class="stayglobe" aria-hidden="true"></div>' in (server._guide_sizers("PT", 1).get("GUIDE_STAY") or ""),
+                  "a fetch still running %ds after it began: no longer waited for (dnt_failed), Japan cacheable, the "
+                  "globe box back; before that it was held (%s)" % (server.ADV_PENDING_MAX, held)))
+gate["event"].set()
+settle()
+results.append(ok("de" in server._adv_cache and "de" not in server._adv_asked and not server._adv_dnt()["unknown"],
+                  "and when it lands it is in hand, its clock cleared"))
+APP0 = open(os.path.join(ROOT, "public", "app.js"), encoding="utf-8").read()
+results.append(ok(server.ADV_PENDING_MAX < 2 + 4 + 8 + 16 + 32 and "2000 * 2 ** n" in APP0 and "if (++n < 5) again()" in APP0,
+                  "the server stops waiting (%ds) before app.js's last ask (2+4+8+16+32 = 62 s after its first answer)"
+                  % server.ADV_PENDING_MAX))
 
 # --- app.js guideNoBookings under jsc --------------------------------------------------
 APP = open(os.path.join(ROOT, "public", "app.js"), encoding="utf-8").read()
@@ -354,6 +420,8 @@ load(dict(lists(), de=None))
 cases["us_pending"] = server._with_dnt(server._adv_cache["us"][1], server._adv_dnt())
 server._adv_failed.add("de")
 cases["us_failed"] = server._with_dnt(server._adv_cache["us"][1], server._adv_dnt())
+# The shape before round 30 (a failed list in dnt_pending too), as a payload cached across the deploy.
+cases["us_failed_old"] = dict(cases["us_failed"], dnt_pending=["de"], dnt_failed=["de"])
 server._adv_failed.clear()
 cases["none"] = None
 prog = "\n".join([js_const("GUIDE_PARENT"), js_const("ADV_PARENT"), "let advisories = null;",
@@ -380,9 +448,14 @@ r = js.get("us_pending") or {}
 results.append(ok(r.get("BF") is True and r.get("TD") is True and r.get("SA") is None and r.get("JP") is None
                   and r.get("settled") is False,
                   "a list pending: true where a list in hand says 4, null (nothing drawn yet) elsewhere, worth waiting for (%s)" % r))
-r = js.get("us_failed") or {}
-results.append(ok(r.get("BF") is True and r.get("SA") is None and r.get("JP") is None and r.get("settled") is True,
-                  "a list whose fetch failed: still null, but settled — nothing to wait for (%s)" % r))
+# Changed on purpose in round 30 (was: SA and JP null, "still null, but settled"): a list whose fetch
+# failed says nothing; the lists in hand decide, so Japan and Saudi Arabia (Germany's 4 alone) are false.
+for k in ("us_failed", "us_failed_old"):
+    r = js.get(k) or {}
+    results.append(ok(r.get("BF") is True and r.get("TD") is True and r.get("FO") is True and r.get("SA") is False
+                      and r.get("JP") is False and r.get("GG") is False and r.get("settled") is True,
+                      "a list whose fetch failed (%s): settled, and the lists in hand decide — false for Japan and "
+                      "Saudi Arabia, still true for BF, TD and the Faroes (%s)" % (k, r)))
 results.append(ok((js.get("us") or {}).get("settled") is True, "all three in hand: settled"))
 r = js.get("none") or {}
 results.append(ok(r and all(v is None for v in r.values()), "advisories still loading: null for every country"))
@@ -441,8 +514,10 @@ results.append(ok(tj.get("pending") == {"BF": 0, "SA": 0, "SA_held": True, "JP":
                   % (tj.get("pending"), tj.get("pending_asked"))))
 results.append(ok(tj.get("landed") == {"BF": 0, "SA": 0, "JP": 2},
                   "once they land the rows are redrawn: Japan's links, still none for BF or SA (%s)" % tj.get("landed")))
-results.append(ok(tj.get("failed") == {"BF": 0, "SA": 0, "JP": 0} and tj.get("failed_asked") == 0,
-                  "a list failed: no links, and nothing waited for (%s, asked %s)" % (tj.get("failed"), tj.get("failed_asked"))))
+# Changed on purpose in round 30 (was: no links for any row): the lists in hand decide.
+results.append(ok(tj.get("failed") == {"BF": 0, "SA": 2, "JP": 2} and tj.get("failed_asked") == 0,
+                  "a list failed: Stays and Things to do for Japan and Saudi Arabia, none for Burkina Faso, and "
+                  "nothing waited for (%s, asked %s)" % (tj.get("failed"), tj.get("failed_asked"))))
 
 print("\n%d/%d passed" % (sum(bool(r) for r in results), len(results)))
 sys.exit(0 if all(results) else 1)

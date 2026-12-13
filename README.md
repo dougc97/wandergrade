@@ -193,6 +193,11 @@ shipped. The currency→country mapping lives in `CUR_BY_ISO` in `public/app.js`
   (ARS, VES, etc.) would distort the headline. The map and table use full coverage.
 - **No key, so no uptime guarantee.** For a production/always-on deploy, consider
   a keyed provider; the swap is isolated to `rates.py`.
+- **Travel advisories when a feed is down:** the guides' "no stays or tours
+  under do not travel" rule is decided by the government lists in hand; a
+  list that can't be fetched says nothing, and its last good copy (kept in
+  Upstash as `advmem:<source>` for 30 days) stands in, marked stale. See
+  DEPLOY.md, "Advisory feeds: when one fails".
 - **Not financial advice.** Mid-market reference rates differ from what your bank
   or card charges. Confirm before booking.
 - **macOS certs:** python.org's Python sometimes lacks CA certs; `rates.py`

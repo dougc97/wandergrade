@@ -4243,17 +4243,18 @@ function renderGuideStay(iso, refocus) {
   host.innerHTML = ""; host.hidden = false;
   // The server's data-nostay (no room held for stays that never come) is
   // its own guide's; another guide's stays are held as usual, but for a
-  // country already known to get none (guideNoBookings), or that never can
-  // be while a list's fetch has failed (dntSettled with no answer), or that
-  // has no spots in stay-coords.json (the French Southern Territories,
-  // Antarctica: reached in-app from another guide, their "Where to stay"
-  // chip stayed and scrolled to the newsletter box). After the first guide
-  // the file is in hand, so the chip goes before the guide paints.
+  // country already known to get none (guideNoBookings), or that has no
+  // spots in stay-coords.json (the French Southern Territories, Antarctica:
+  // reached in-app from another guide, their "Where to stay" chip stayed and
+  // scrolled to the newsletter box). After the first guide the file is in
+  // hand, so the chip goes before the guide paints. (A list whose fetch
+  // failed no longer makes it "never known": guideNoBookings answers from
+  // the lists in hand.)
   const gtab = $("tab-guide");
   if (gtab) {
     if (_ssrNoStay === null) _ssrNoStay = gtab.hasAttribute("data-nostay");
     const nb = guideNoBookings(iso);
-    if (nb === true || (nb === null && advisories && dntSettled(advisories))
+    if (nb === true
         || (iso === window.__WGGC__ && _ssrNoStay)
         || (_stayCoords && !spotsIn(_stayCoords).length)) gtab.setAttribute("data-nostay", "1");
     else gtab.removeAttribute("data-nostay");
@@ -4900,9 +4901,13 @@ function guideAdvLevel(iso) {
 // own Level 4, a gap another government filled. true / false, or null while
 // that isn't known: the advisories still loading, or the server still
 // fetching a list it hasn't got (dnt_pending, seconds after a deploy) and
-// no mark on this country yet. A territory reads its parent, as its level
-// does. The insurance line stays on the reader's own level (guideAdvLevel):
-// insurers follow the traveller's own government.
+// no mark on this country yet. A list it can't get (dnt_failed: its fetch
+// failed, or ran 45 s, server.py _dnt_failed) holds nothing: the lists in
+// hand decide (dntSettled). It used to mean null for every unmarked country,
+// and when Germany's feed began answering with a bot-check page
+// (2026-12-13) every guide lost its stays, map and tours. A territory reads
+// its parent, as its level does. The insurance line stays on the reader's
+// own level (guideAdvLevel): insurers follow the traveller's own government.
 function guideNoBookings(iso) {
   const lvl = guideAdvLevel(iso);
   if (lvl == null) return null;
@@ -4912,16 +4917,19 @@ function guideNoBookings(iso) {
   const it = meta[iso] || (parent && meta[parent]);
   const more = advisories.dnt_unlisted || {};
   if ((it && it.dnt && it.dnt.length) || more[iso] || (parent && more[parent])) return true;
-  return advisories.dnt_pending && advisories.dnt_pending.length ? null : false;
+  return dntSettled(advisories) ? false : null;
 }
 // Resolves once guideNoBookings can answer for the reader's source, or never
 // will (it then says null, and the guide shows no bookings): a list the
 // server is still fetching (dnt_pending) is asked for again after 2, 4, 8, 16
-// and 32 seconds — one chain per source however many blocks wait on it. Not
-// a list whose fetch failed (dnt_failed): the server serves its guide with no
-// stays held already, and a minute's wait only ended in the same answer,
-// the block it had held for that minute dropping out. The levels in a fresh
-// copy are the ones already drawn; only the marks were missing.
+// and 32 seconds — one chain per source however many blocks wait on it. The
+// server stops waiting for it 45 s after its fetch began (ADV_PENDING_MAX,
+// before the last ask) and names it in dnt_failed then. Not a list whose
+// fetch failed (dnt_failed): nothing to wait for, the lists in hand decide.
+// The levels in a fresh copy are the ones already drawn; only the marks were
+// missing. Settled: no list still on its way. Since round 30 the server
+// names a failed list in dnt_failed only; before it, in dnt_pending too, and
+// this reads both shapes alike (a copy cached across the deploy).
 const _dntWait = {};
 const dntSettled = (a) => !a.dnt_pending || a.dnt_pending.every((s) => (a.dnt_failed || []).includes(s));
 function ensureBookingsKnown() {
