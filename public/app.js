@@ -18045,8 +18045,11 @@ async function postApplyShared() {
 // ===========================================================================
 const SHARE_W = 1200, SHARE_H = 630, STORY_W = 1080, STORY_H = 1920;
 const SHARE_SCALE = 4;   // render at 4x (4800px landscape) for max crispness on hi-DPI / 4K
-// Pins were once disabled for looking busy — that's fixed: they now mark ONLY
-// visited places too small for their paint to show (Singapore, Barbados...).
+// The share cards' red pushpin on every Been place: the map cards'
+// (buildVisitedShareSVG) and, since round 29, the globe story's
+// (wlgSharePinsDraw). Pins were once disabled for looking busy; they came back
+// as what makes a place too small for its paint to show (Singapore,
+// Barbados...) stand out at all.
 const SHARE_PINS = true;
 
 // Refine the app's 6 regions into true continents for the "N continents" flex.
@@ -18700,39 +18703,68 @@ function wlgShareGlobes(ctx) {
 // projected as the globe is painted (vgProjection of its view). England,
 // Scotland or Wales pin the UK, once: the globes paint the UK for them
 // (markedIn; the map card has no point for a home nation, so no pin there).
-// Each place once, on the globe whose centre is nearest it: the two faces
-// overlap (Doug's 34: Iceland 33° from one centre, 69° from the other) and a
-// pin on both reads as two places. Not past WLG_PIN_DEG from that centre:
-// the rim's ring (vgDecor's, R/26 wide on R) starts at 78.8°, and from about
-// 75° the land under the tip is squeezed to a quarter (cos 75°) against the
-// darkened limb (the 120-place check's Falklands at 76.8° and Fiji at 78°
-// stood with their tips on the ring's inner edge); nor where its head (6.9
-// round, 12 over the tip) would pass the ring's inner three quarters: a place
-// high on a globe (R 195: past 65.9° straight up). Seen at 4x, a head on the
-// ring's inner half still sits on the globe (Turkey, with Doug's 34 and New
-// Zealand: 1.0 past R) as long as the ring's outer quarter shows past it, so
-// the globe's outline is never cut. Doug's 34 are all within 57° (Japan, on
-// the Europe globe), the head 20.9 units inside R at the closest. Antarctica
-// keeps its medallion (no globe shows it, as on the map card). Each Been
-// place as {iso, g: its globe in lay (-1: none), x, y (story units), deg,
-// drop: null | "far" | "rim" | "nopoint"}, in drawing order: top to bottom,
-// a lower pin's head over a higher one's point, as pins in a board.
+// A place the globe draws as a dot (vgTinyDots, as wlgShareGlobes' layer
+// and colours give them) is pinned at the dot's own point (its unit's c; on
+// 'mid' d3's centroid of all its islands): the map card's point is the
+// largest island's, and stood up to 3.3 units off a dot of radius 4 (the
+// Bahamas 2.7 on Doug's card; Cape Verde 3.2 and Vanuatu 3.3 among 150
+// places), the tip on the dot's edge. Each place once, on the globe whose centre is nearest it: the
+// two faces overlap (Doug's 34: Iceland 33° from one centre, 69° from the
+// other) and a pin on both reads as two places. Not past WLG_PIN_DEG from
+// that centre: the rim's ring (vgDecor's, R/26 wide on R) starts at 78.8°,
+// and from about 75° the land under the tip is squeezed to a quarter (cos
+// 75°) against the darkened limb (the 120-place check's Falklands at 76.8°
+// and Fiji at 78° stood with their tips on the ring's inner edge); nor where
+// its head (6.9 round, 12 over the tip) would pass the ring's inner three
+// quarters: a place high on a globe (R 195: past 65.9° straight up). Seen at
+// 4x, a head on the ring's inner half still sits on the globe (Turkey, with
+// Doug's 34 and New Zealand: 1.0 past R) as long as the ring's outer quarter
+// shows past it, so the globe's outline is never cut. A place whose point
+// fails either is walked toward its globe's centre on the great circle, half
+// a degree a step, while the point stays on its own land as the card's layer
+// has it (vgUnitAt, as wlgHit reads a tap, through wlgFlatCode: Scotland is
+// the UK's), and pinned at the first point that passes both: a big country
+// at a rim keeps a pin on its own land (round 29 review: 150 places left
+// Canada, painted across a globe's top, with none; it now walks 4°,
+// Kazakhstan 2°; 120 places + Kiribati: France 1.5°, Mexico 6°), while a
+// place whose land ends first is still left off (the UK, Lebanon and
+// Luxembourg on the second; Uzbekistan, on the first, runs into Kazakhstan).
+// Doug's 34 are all within 57° (Japan, on the Europe globe), the head 20.9
+// units inside R at the closest: none walks. Antarctica keeps its medallion
+// (no globe shows it, as on the map card). Each Been place as {iso, g: its
+// globe in lay (-1: none), x, y (story units), deg (from g's centre), drop:
+// null | "far" | "rim" | "nopoint", dot (pinned at its dot), walk (degrees
+// walked, 0: none)}, in drawing order: top to bottom, a lower pin's head
+// over a higher one's point, as pins in a board.
 const WLG_PIN_DEG = 75;
 const SHARE_PIN_D = "M0,0 C-1.5,-3 -6.5,-7.5 -6.5,-12 A6.5,6.5 0 1 1 6.5,-12 C6.5,-7.5 1.5,-3 0,0 Z";
 const SHARE_PIN_HEAD = 12, SHARE_PIN_R = 6.5 + 0.4;   // the head's centre over the tip; its radius with half the 0.8 stroke
 function wlgSharePins(lay) {
-  const C = countryCentroids(), out = [];
-  const vs = lay.map((g) => tgVec([g.lon, g.lat])), proj = lay.map((g) =>
-    vgProjection({ lon: g.lon, lat: g.lat, r: g.R, cx: g.cx, cy: g.cy, w: STORY_W, h: STORY_H }));
+  const C = countryCentroids(), out = [], layer = vgLayerNow("mid") || vgLayerNow("lo");
+  const views = lay.map((g) => ({ lon: g.lon, lat: g.lat, r: g.R, cx: g.cx, cy: g.cy, w: STORY_W, h: STORY_H }));
+  const vs = lay.map((g) => tgVec([g.lon, g.lat])), proj = views.map(vgProjection), cols = layer && vgColorsFor(layer, wlgMarks());
+  const dots = views.map((w) => new Set(layer ? vgTinyDots(w, layer, cols).map((d) => d.code) : []));
+  const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], degOf = (d) => Math.acos(Math.max(-1, Math.min(1, d))) / G_RAD;
+  const why = (L, q, deg) => (!q || !isFinite(q[0]) || !isFinite(q[1]) ? "nopoint" : deg > WLG_PIN_DEG ? "far"
+    : Math.hypot(q[0] - L.cx, q[1] - SHARE_PIN_HEAD - L.cy) + SHARE_PIN_R > L.R + Math.max(1, L.R / 26) / 4 ? "rim" : null);
   for (const iso of wlgMarkIsos([...(visited || [])])) {
-    const v = tgVec(C[iso]);
-    let g = -1, best = -2;
-    vs.forEach((c, i) => { const d = c[0] * v[0] + c[1] * v[1] + c[2] * v[2]; if (d > best) { best = d; g = i; } });
-    const deg = Math.acos(Math.max(-1, Math.min(1, best))) / G_RAD, L = lay[g], q = g < 0 ? null : proj[g](C[iso]);
-    const p = { iso, g, x: q ? q[0] : null, y: q ? q[1] : null, deg, drop: null };
-    if (!q || !isFinite(q[0]) || !isFinite(q[1])) p.drop = "nopoint";
-    else if (deg > WLG_PIN_DEG) p.drop = "far";
-    else if (Math.hypot(q[0] - L.cx, q[1] - SHARE_PIN_HEAD - L.cy) + SHARE_PIN_R > L.R + Math.max(1, L.R / 26) / 4) p.drop = "rim";
+    let ll = C[iso], v = tgVec(ll), g = -1, best = -2;
+    vs.forEach((c, i) => { const d = dot3(c, v); if (d > best) { best = d; g = i; } });
+    const L = lay[g], dot = g >= 0 && dots[g].has(iso), u0 = dot && layer.units.get(iso);
+    if (u0) { ll = u0.c; v = tgVec(ll); best = dot3(vs[g], v); }
+    const q = g < 0 ? null : proj[g](ll), p = { iso, g, x: q ? q[0] : null, y: q ? q[1] : null, deg: degOf(best), drop: null, dot, walk: 0 };
+    p.drop = g < 0 ? "nopoint" : why(L, q, p.deg);
+    if ((p.drop === "far" || p.drop === "rim") && layer && !dot && Math.sin(p.deg * G_RAD) > 1e-6) {
+      const c = vs[g], th = p.deg * G_RAD, s = Math.sin(th);
+      for (let t = 0.5; t < p.deg; t += 0.5) {
+        const k0 = Math.sin(th - t * G_RAD) / s, k1 = Math.sin(t * G_RAD) / s;
+        const w = [k0 * v[0] + k1 * c[0], k0 * v[1] + k1 * c[1], k0 * v[2] + k1 * c[2]];
+        const at = [Math.atan2(w[1], w[0]) / G_RAD, Math.asin(Math.max(-1, Math.min(1, w[2]))) / G_RAD], u = vgUnitAt(layer, at);
+        if (!u || wlgFlatCode(u.code) !== iso) break;
+        const qt = proj[g](at);
+        if (!why(L, qt, p.deg - t)) { Object.assign(p, { x: qt[0], y: qt[1], deg: p.deg - t, drop: null, walk: t }); break; }
+      }
+    }
     out.push(p);
   }
   return out.sort((a, b) => (a.y == null) - (b.y == null) || a.y - b.y || (a.iso < b.iso ? -1 : 1));

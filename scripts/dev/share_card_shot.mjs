@@ -11,8 +11,8 @@
 //   SC_GHOST=1  (globe) also <SC_OUT less .png>-ghost.png: the card with the pins wlgSharePins left off drawn on it
 //             as the kept ones are (what a looser rule would show: the rim and far-side cases, round 29)
 // Prints one JSON line: { file, name, w, h, bytes, been, want, view, refused, pins } — pins: wlgSharePins' answer
-// when the page has it (each Been place's globe, its point and its angle from that globe's centre, or why it has
-// none). The card prints location.host at its foot, so two servers' cards differ there (the port's digits).
+// when the page has it (each Been place's globe, its point and its angle from that globe's centre, whether it is
+// its dot's or walked onto its own land, or why it has none). The card prints location.host at its foot, so two servers' cards differ there (the port's digits).
 // Only 127.0.0.1 answers; Wikipedia/Wikimedia from the disk cache; any other host refused.
 import fs from 'node:fs';
 import { enableWikiCache } from './wikicache.mjs';
@@ -63,7 +63,7 @@ export default async ({ send, on, evaluate, nav, sleep, errs }) => {
   fs.writeFileSync(out, buf);
   const dim = await evaluate(`(async function(){ const b = await createImageBitmap(window.__png), r = [b.width, b.height]; b.close(); return r; })()`);
   const pins = await evaluate(`(function(){ if (typeof wlgSharePins !== 'function' || ${JSON.stringify(made.name)}.indexOf('-globe') < 0) return null;
-    let cs = wlgShareSplit(); if (!cs.length) cs = [wlgCentre([], travelOrigin())]; return wlgSharePins(wlgShareLayout(cs), true); })()`);
+    let cs = wlgShareSplit(); if (!cs.length) cs = [wlgCentre([], travelOrigin())]; return wlgSharePins(wlgShareLayout(cs)); })()`);
   if (process.env.SC_GHOST === '1' && pins) {
     const g64 = await evaluate(`(async function(){ const bmp = await createImageBitmap(window.__png), c = document.createElement('canvas');
       c.width = bmp.width; c.height = bmp.height; const x = c.getContext('2d'); x.drawImage(bmp, 0, 0); bmp.close(); x.scale(SHARE_SCALE, SHARE_SCALE);
