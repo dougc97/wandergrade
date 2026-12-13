@@ -6272,8 +6272,9 @@ function buildBestPickers(initialIso) {
   // already the new country), as activateTab does for a tab. The first
   // render above and openGuideFor's own value set never fire change, so a
   // direct load's canonicalising replace and popstate's restore stay as
-  // they are (syncURL is a no-op while restoringHistory).
-  ctry.onchange = () => { syncURL(true); renderGuide(ctry.value); };
+  // they are (syncURL is a no-op while restoringHistory). Before the boot is
+  // done the push waits for appReady (readerMoved).
+  ctry.onchange = () => { readerMoved(); syncURL(true); renderGuide(ctry.value); };
   enhanceSelect(ctry, fillGuideCountries);
   if (ctry.value) renderGuide(ctry.value);
 }
@@ -6281,6 +6282,7 @@ function buildBestPickers(initialIso) {
 // Open the guide tab focused on a specific country (used by the map detail card).
 let _guideTarget = null;   // the country an in-flight openGuideFor is opening
 async function openGuideFor(iso, push) {
+  if (!_bootOpen) readerMoved();   // a country chosen (before appReady: bootMoved)
   const fresh = !loaded.guide;
   _guideTarget = iso;       // the first build renders it, and a push names it
   try { await activateTab("guide", push); }
@@ -6290,7 +6292,10 @@ async function openGuideFor(iso, push) {
   ctry.value = held() ? iso : "";      // no guide: none picked
   if (ctry._sync) ctry._sync();
   if (!(fresh && ccGuideIso === iso)) renderGuide(iso);   // the build just drew it
-  setGuideMeta(iso);
+  // The title and canonical are the tab's on show: a reader who went to
+  // another tab while this guide's build was on its way (the boot's own open
+  // of a /guide/ page, bootMoved) kept the guide's title over Top Picks.
+  if (currentTab() === "guide") setGuideMeta(iso);
 }
 
 // Classify each month into peak / shoulder / off by weather comfort alone,
@@ -16904,6 +16909,9 @@ function promoteShellHeadings() {
   }
 }
 async function activateTab(name, push) {
+  // A move to another tab that isn't the boot's own (bootOpen), read before
+  // the tab bar below changes: before appReady, the reader's (readerMoved).
+  if (!_bootOpen && name !== currentTab()) readerMoved();
   // A /guide/ page serves the other tabs' headings as <div data-h> and their
   // words as comments (server.py _guide_template); both are back before the
   // tab is revealed.
@@ -16962,7 +16970,13 @@ async function activateTab(name, push) {
         // with them; without them it draws plain.
         await Promise.all([ensurePPP().catch(() => {}), ensureClimate(), ensureActivities(),
                            ensureVisa().catch(() => {}), ensureAvoidMarks().catch(() => {})]);
-        buildBestPickers(_guideTarget); loaded.guide = true;
+        // Opened bare (the tab button) on a /guide/<slug> page, the guide built
+        // is the page's own, not Japan: before the boot opens it (a click on
+        // the tab on show drew Japan over Thailand's served guide until init
+        // drew Thailand again), or once a reader who left it first comes back
+        // (the boot then never opens it, bootMoved).
+        const served = window.__WGGC__ && GC_RE.test(window.__WGGC__) ? window.__WGGC__ : null;
+        buildBestPickers(_guideTarget || served); loaded.guide = true;
       });
     } else if (name === "visited" && !loaded.visited) {
       await buildTabOnce("visited", async () => {
@@ -17270,8 +17284,13 @@ async function setDataMode(mode) {
   }
   syncURL();
 }
+// A sub-view picked before the boot is done is the reader's (bootDm):
+// postApplyShared no longer puts the link's dm= back over it.
 for (const b of document.querySelectorAll("#dataMode button"))
-  b.addEventListener("click", () => setDataMode(b.dataset.dm));
+  b.addEventListener("click", () => {
+    if (!appReady && b.dataset.dm !== dataMode) bootDm = true;
+    setDataMode(b.dataset.dm);
+  });
 
 // ---- newsletter signup (Buttondown embed) ---------------------------------
 // Set this to your public Buttondown newsletter username to enable signups.
@@ -17802,6 +17821,36 @@ function syncURL(push) {
   } catch (e) {}
 }
 
+// The reader's own navigation while the boot is still on its way. The page
+// answers clicks long before init() is done (it waits for the rates, PPP,
+// climate and the map before it opens the landing's tab), and init then
+// opened its tab over wherever the reader had gone: on "/" with /api/rates
+// 8 s late, Vietnam opened from a Top Picks postcard at 1.5 s was Top Picks
+// again at 8.2 s, the address bar said /?tab=value and Back left the site
+// (syncURL is gated until appReady, so the click had no entry of its own).
+// Where the reader went wins: init and postApplyShared open nothing of their
+// own once they have gone somewhere, and the place is pushed at appReady, as
+// the same click after the boot pushes it. Their own opens go through
+// bootOpen; any other activateTab / openGuideFor before appReady is the
+// reader's (every one is a click's or a key's: the tab bar, a Top Picks
+// postcard, a map card, a table row, the trip bar, Surprise me...).
+// bootMoved: another tab, a guide, the guide's country box. bootDm: a Data
+// sub-view, on the landing's own tab, which init still shows, on the
+// reader's sub-view. A click on the tab already on show is no move: the
+// boot opens that tab anyway.
+let bootMoved = false, bootDm = false, _bootOpen = false;
+function bootOpen(open) {
+  _bootOpen = true;   // read in the opens' synchronous start, so a nested open is the boot's too
+  try { return open(); } finally { _bootOpen = false; }
+}
+function readerMoved() {
+  if (appReady) return;
+  bootMoved = true;
+  // A "Plan with AI" link's panel is the link's guide's (postApplyShared,
+  // openGuideAI), which the boot no longer opens: no guide holds its room.
+  _aiOpenFor = null;
+}
+
 // Back/forward: re-apply the tab + key state from the URL. Guarded so the
 // restore doesn't itself push or overwrite the entry we're navigating to.
 window.addEventListener("popstate", async () => {
@@ -17956,11 +18005,18 @@ async function postApplyShared() {
   const { tab, dm, gc, gcOk } = sharedTab();
   // A guide link opens its own country below (after the month is applied);
   // opening the tab bare first drew a default country for nothing.
-  if (tab && tab !== "value" && tab !== _bootTab && !(tab === "guide" && gcOk)) {
-    await activateTab(tab);
+  // What the link opens (its tab, sub-view, guide) is navigation: none of it
+  // once the reader has gone somewhere themselves (bootMoved, bootDm). The
+  // rest is state, applied wherever they are: the month and the Top Picks
+  // settings (vr, pc, sf, vb, fac, vmm) are what Top Picks, the guides and
+  // the Flights tab draw for, the shared From/currency, list and trip are
+  // already the page's (preApplyShared), and win= is the currency chart's
+  // range (drawn hidden if need be, as a currency change on another tab is).
+  if (tab && tab !== "value" && tab !== _bootTab && !(tab === "guide" && gcOk) && !bootMoved) {
+    await bootOpen(() => activateTab(tab));
   }
   // init already opened this sub-view when it opened the tab.
-  if (tab === "data" && dm && dm !== dataMode) await setDataMode(dm);
+  if (tab === "data" && dm && dm !== dataMode && !bootMoved && !bootDm) await bootOpen(() => setDataMode(dm));
   let rerender = false;
   if (sharedQ.get("vr") && [...$("valueRegion").options].some((o) => o.value === sharedQ.get("vr"))) {
     $("valueRegion").value = sharedQ.get("vr"); rerender = true;
@@ -18022,13 +18078,17 @@ async function postApplyShared() {
     syncSubCur();
   }
   if (rerender && loaded.value) renderValue();
-  if (gcOk) {
-    await openGuideFor(gc);
-    if (sharedQ.get("ai")) openGuideAI(gc);   // a "Plan with AI" deep link (ai=1)
+  if (gcOk && !bootMoved) {
+    await bootOpen(() => openGuideFor(gc));
+    // Not over a reader who left the guide while it was on its way.
+    if (sharedQ.get("ai") && !bootMoved) openGuideAI(gc);   // a "Plan with AI" deep link (ai=1)
   }
   if (sharedQ.get("win")) loadIndex(rangeFromParam(sharedQ.get("win")));
   if (sharedQ.get("v") && tab === "visited") {
-    renderVisited();
+    // The Wander List the boot never built (the reader left it first) draws
+    // the link's list when it opens (buildVisited); the note is said anyway,
+    // as it stays up over every tab.
+    if (!bootMoved || loaded.visited) renderVisited();
     status(`Viewing a shared map of ${visited.size} ${visited.size === 1 ? "country" : "countries"} — editing it will overwrite your own saved list.`, "ok", true);
   }
   if (sharedQ.get("tp") && tab === "trip") {
@@ -20462,6 +20522,13 @@ document.addEventListener("scroll", () => {
   renderSubscribe();
   renderFeedback();
   preApplyShared();
+  // The tab and Data sub-view the URL names. A Data landing's sub-view is the
+  // page's from the start, as the head script already shows it (html[data-dm]):
+  // set only as the boot opened the tab, a reader who left a
+  // ?tab=data&dm=advisory landing during the boot and came back to Data got
+  // Currency. (A /guide/ page's stray ?tab=data&dm= stays postApplyShared's.)
+  const boot = sharedTab(), guidePage = !!window.__WGGC__ || /^\/guide\//.test(location.pathname);
+  if (!guidePage && boot.tab === "data" && DATA_SUBS[boot.dm]) dataMode = boot.dm;
   // A Trip landing draws its list now, from this browser's storage (or the
   // link's tp=), not after the rates, map and climate below: until then the
   // tab was an empty card that grew 109px at 390 when the list arrived,
@@ -20495,6 +20562,13 @@ document.addEventListener("scroll", () => {
                      ensureClimate().catch(() => {})]);
   if (window.__WGGC__) worldP.then(() => { renderMapSafe(); if (ccGuideIso) renderGuideGrades(ccGuideIso); });
   else renderMapSafe();
+  // A reader who went somewhere before this data was in (bootMoved, bootDm)
+  // has a page drawn without it, which nothing draws again on a first
+  // landing of the rates (ratesSettled): a guide's 💰 line on the dated
+  // snapshot "(live rates didn't load)" and its ✈️ grade without the map's
+  // centroids, Top Picks still on its served rows. Drawn again now, as when
+  // the rates come back after a failure.
+  if ((bootMoved || bootDm) && lastRates) ratesLanded();
   // The 1-year index chart lives in the Explore-the-Data tab; it loads there
   // on first open (setDataMode) instead of costing every landing visit.
   // A /guide/<slug> page (server injects window.__WGGC__) opens that country
@@ -20514,17 +20588,20 @@ document.addEventListener("scroll", () => {
   // advisories its rows read, so /?tab=trip painted Trip, Top Picks, Trip
   // (two shifts of 0.50 and 0.37 on a 4x-slowed 390 phone). activateTab loads
   // what Trip reads itself.
-  const boot = sharedTab();
-  if (bootIso) await openGuideFor(bootIso);
+  // None of it over a reader who has gone somewhere already (bootMoved): their
+  // tab stays, and a Data sub-view they picked stays (bootDm, dataMode).
+  if (bootMoved) _bootTab = null;
+  else if (bootIso) await bootOpen(() => openGuideFor(bootIso));
   else if (boot.tab === "guide" && boot.gcOk) _bootTab = null;
   else {
     _bootTab = boot.tab || "value";
-    if (_bootTab === "data" && DATA_SUBS[boot.dm]) dataMode = boot.dm;
-    await activateTab(_bootTab);
+    await bootOpen(() => activateTab(_bootTab));
   }
   await postApplyShared().catch(() => {});
   appReady = true;          // from here on, user navigation is mirrored to the URL
-  syncURL();
+  // The reader's own place gets the entry their click would have pushed: the
+  // landing's stays under it as it came, for Back.
+  syncURL(bootMoved);
 })();
 
 // PWA: installable + offline shell. Registered ONLY on the real domain — a
