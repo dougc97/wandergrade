@@ -15,17 +15,28 @@ to, each landing with and without a reader's move before the rates land:
   * no move: every landing opens what it opened before, in the same order,
     and the address bar is replaced once at appReady (no history entry);
   * "/", a guide opened (the postcard's Full guide ->, openGuideFor(iso,
-    true)): the boot opens no Top Picks, the guide stays, its place is
-    pushed once at appReady, and what was drawn before the rates is drawn
-    again (ratesLanded); any open not made through bootOpen counts, a dev
-    script's openGuideFor(iso) (late_cls.mjs) as well;
+    true)): the boot opens no Top Picks, the guide stays, the landing's
+    entry is written as the boot without a move writes it (/?tab=value) and
+    the guide's place is pushed over it once at appReady, and what was drawn
+    before the rates is drawn again (ratesLanded); any open not made through
+    bootOpen counts, a dev script's openGuideFor(iso) (late_cls.mjs) as well;
+  * a reader back where the landing ends ("/" or /?vmf=1: Top Picks again)
+    gets no entry of their own: one replace, as with no move (pushed, Back
+    showed the same Top Picks once more);
   * /guide/<slug>, the Top Picks tab: the boot doesn't open the guide, the
     page's title stays Top Picks', /?tab=value is pushed; the Travel Guide tab
     opened bare later builds the page's own guide, not Japan;
   * the boot's own open of a /guide/ page still on its way when the reader
-    leaves: the guide's title doesn't land over the tab they went to;
+    leaves: the guide's title doesn't land over the tab they went to (the
+    real renderGuide's title step is guideMetaIfShown: checked in its source,
+    and the stand-in below calls it);
   * ?tab=guide&gc=XX&ai=1, the Top Picks tab: neither the link's guide nor
-    its AI panel opens, and no guide holds the panel's room;
+    its AI panel opens, no guide holds the panel's room, and the link's
+    entry under the push is /guide/<slug> (popstate opens no panel);
+  * ?tab=guide&gc=XX (a "Plan with AI" link, a country with no guide page
+    such as Malta), left and the Travel Guide tab opened bare: the link's
+    country, not Japan, with the AI panel; the tab on show clicked first
+    builds it too;
   * ?tab=data&dm=advisory, a Data sub-view picked: the tab is still the
     boot's to show, on the reader's sub-view, and the address bar is
     replaced (a sub-view never pushes); left and back to Data, the link's
@@ -55,7 +66,7 @@ var __calls = [], __hist = [], __ratesIn = null, __acts = [];
   var vm = document.getElementById("valueMonth"), bc = document.getElementById("bestCountry");
   for (var m = 0; m <= 12; m++) vm.options.push({ value: String(m) });
   vm.value = "0";
-  ["JP", "TH", "VN"].forEach(function (c) { bc.options.push({ value: c }); });
+  ["JP", "TH", "VN", "PE"].forEach(function (c) { bc.options.push({ value: c }); });
 })();
 (function () {
   var u = @@LANDING@@, i = u.indexOf("?");
@@ -76,13 +87,35 @@ history.replaceState = function (s, t, u) { __setLoc("replace", u); };
 // The tab bar is a stub here: html[data-tab] is what the active button says.
 currentTab = function () { return document.documentElement.getAttribute("data-tab") || "value"; };
 var __done = function () { return Promise.resolve(); };
-ensurePPP = ensureClimate = ensureWorld = ensureSlugs = ensureAdvisories = ensureVisa = ensureAvoidMarks = __done;
+ensurePPP = ensureClimate = ensureWorld = ensureAdvisories = ensureVisa = ensureAvoidMarks = __done;
+// slugs.json for the guides in the box (Malta has no guide page, so no slug).
+ensureSlugs = function () {
+  SLUG2ISO = { japan: "JP", thailand: "TH", vietnam: "VN", peru: "PE" }; ISO2SLUG = {};
+  for (var k in SLUG2ISO) ISO2SLUG[SLUG2ISO[k]] = k;
+  return Promise.resolve();
+};
 ensureActivities = function () { return @@SLOW@@ ? new Promise(function (r) { __acts.push(r); }) : Promise.resolve(); };
 loadRates = function () { return new Promise(function (r) { __ratesIn = function () { lastRates = { rows: [] }; r(); }; }); };
 buildValueTab = function () { __calls.push("buildValueTab"); };
-buildBestPickers = function (iso) { __calls.push("buildBestPickers:" + iso); };
+// As the real ones draw: the box's first country (the one asked for if the
+// box holds it, none for a code it doesn't, else Japan) is rendered, and a
+// render is the guide on show (ccGuideIso), holds the AI panel's room for the
+// link's country (_aiOpenFor), and sets the title through the real
+// guideMetaIfShown (renderGuide's own step, checked in its source below).
+buildBestPickers = function (iso) {
+  __calls.push("buildBestPickers:" + iso);
+  var bc = document.getElementById("bestCountry");
+  var has = function (c) { return bc.options.some(function (o) { return o.value === c; }); };
+  bc.value = has(iso) ? iso : iso ? "" : "JP";
+  if (bc.value) renderGuide(bc.value);
+};
 buildVisited = function () { __calls.push("buildVisited"); };
-renderGuide = function (iso) { __calls.push("renderGuide:" + iso); };
+renderGuide = function (iso) {
+  __calls.push("renderGuide:" + iso);
+  if (_aiOpenFor === iso) __calls.push("aiRoom:" + iso);
+  ccGuideIso = iso; guideMetaIfShown(iso);
+};
+renderGuideAI = function (iso) { __calls.push("renderGuideAI:" + iso + (_aiOpenFor === iso ? ":room" : ":none")); };
 setGuideMeta = function (iso) { __calls.push("guideMeta:" + iso); };
 setDocMeta = function () { __calls.push("defaultMeta"); };
 ratesLanded = function () { __calls.push("ratesLanded"); };
@@ -149,17 +182,18 @@ results.append(ok(o and o["tab"] == "value" and "tab:value:undefined" in o["afte
                   "/: no move: the boot opens Top Picks after the rates, one replace at appReady (%s)" % (o and o["hist"])))
 o = run("/", 'openGuideFor("VN", true);')
 results.append(ok(o and o["tab"] == "guide" and o["moved"] and not any(c.startswith("tab:value") for c in o["after"])
-                  and o["hist"] == [["push", "/?tab=guide&gc=VN"]] and o["ready"],
-                  "/: a guide opened before the rates stays; its place is pushed once at appReady (%s)" % (o and o["hist"])))
+                  and o["hist"] == [["replace", "/?tab=value"], ["push", "/guide/vietnam"]] and o["ready"],
+                  "/: a guide opened before the rates stays; the landing is written as without a move, the guide"
+                  " pushed over it at appReady (%s)" % (o and o["hist"])))
 results.append(ok(o and o["after"].count("ratesLanded") == 1,
                   "/: what the guide drew before the rates is drawn again once they are in (ratesLanded)"))
 o = run("/", 'openGuideFor("VN");')
-results.append(ok(o and o["tab"] == "guide" and o["moved"] and o["hist"] == [["push", "/?tab=guide&gc=VN"]],
+results.append(ok(o and o["tab"] == "guide" and o["moved"] and o["hist"] == [["replace", "/?tab=value"], ["push", "/guide/vietnam"]],
                   "/: any open that isn't the boot's (bootOpen) is the reader's: a dev script's openGuideFor(iso) too (%s)"
                   % (o and o["hist"])))
 o = run("/", 'activateTab("data", true);')
 results.append(ok(o and o["tab"] == "data" and not any(c.startswith("tab:value") for c in o["after"])
-                  and o["hist"] == [["push", "/?tab=data"]],
+                  and o["hist"] == [["replace", "/?tab=value"], ["push", "/?tab=data"]],
                   "/: the Data tab clicked before the rates stays, pushed at appReady (%s)" % (o and o["hist"])))
 o = run("/", 'activateTab("value", true);')
 results.append(ok(o and not o["moved"] and o["tab"] == "value" and "tab:value:undefined" in o["after"]
@@ -200,13 +234,55 @@ results.append(ok(o and "guide:TH:undefined" in o["after"] and "openGuideAI:TH" 
 o = run("/?tab=guide&gc=TH&ai=1", 'activateTab("value", true);')
 results.append(ok(o and o["tab"] == "value" and not any(c.startswith("guide:TH") for c in o["after"])
                   and "openGuideAI:TH" not in o["after"] and o["aiFor"] is None
-                  and o["hist"] == [["push", "/?tab=value"]],
-                  "?tab=guide&gc=TH&ai=1: Top Picks clicked first: no guide, no AI panel, no room held (%s)" % (o and o["hist"])))
+                  and o["hist"] == [["replace", "/guide/thailand"], ["push", "/?tab=value"]],
+                  "?tab=guide&gc=TH&ai=1: Top Picks clicked first: no guide, no AI panel, no room held; the link's"
+                  " entry under the push is /guide/thailand, as the boot writes it (%s)" % (o and o["hist"])))
 
 o = run("/?tab=guide&gc=TH&ai=1", slow_acts=True,
         reader="__ratesIn(); await tick(200); activateTab(\"guide\", true); __ratesIn = function () {};")
 results.append(ok(o and not o["moved"] and o["tab"] == "guide" and "openGuideAI:TH" in o["after"],
                   "?tab=guide&gc=TH&ai=1: the guide tab on show clicked while the link's guide builds: no move, its AI panel opens"))
+
+o = run("/?tab=guide&gc=TH&ai=1", 'activateTab("value", true); await tick(); activateTab("guide", true);')
+results.append(ok(o and o["moved"] and o["tab"] == "guide" and "buildBestPickers:TH" in o["reader"]
+                  and "aiRoom:TH" in o["reader"] and not any(c.startswith("guide:") for c in o["after"])
+                  and "openGuideAI:TH" in o["after"] and o["hist"] == [["replace", "/guide/thailand"]],
+                  "?tab=guide&gc=TH&ai=1: left and the Travel Guide tab opened bare: Thailand with its AI panel (room"
+                  " held), one replace as without a move (%s, %s)" % (o and o["reader"], o and o["hist"])))
+o = run("/?tab=guide&gc=TH&ai=1", 'activateTab("guide", true);')
+results.append(ok(o and not o["moved"] and "buildBestPickers:TH" in o["reader"]
+                  and not any(c.endswith(":JP") for c in o["reader"] + o["after"])
+                  and "guide:TH:undefined" in o["after"] and "openGuideAI:TH" in o["after"],
+                  "?tab=guide&gc=TH&ai=1: the tab on show clicked first is no move, and builds Thailand, not Japan (%s)"
+                  % (o and o["reader"])))
+o = run("/?tab=guide&gc=TH&ai=1", 'activateTab("guide", true); await tick(); activateTab("value", true);')
+results.append(ok(o and o["moved"] and o["tab"] == "value" and "openGuideAI:TH" not in o["after"]
+                  and "renderGuideAI:TH:none" in o["after"] and o["aiFor"] is None,
+                  "?tab=guide&gc=TH&ai=1: its guide drawn (room held), then left: no panel, the room given back (%s)"
+                  % (o and o["after"])))
+o = run("/?tab=guide&gc=MT", 'activateTab("value", true); await tick(); activateTab("guide", true);')
+results.append(ok(o and o["moved"] and o["tab"] == "guide" and "buildBestPickers:MT" in o["reader"]
+                  and "renderGuide:MT" in o["reader"] and not any(c.endswith(":JP") for c in o["reader"] + o["after"])
+                  and o["hist"] == [["replace", "/?tab=guide&gc=MT"]],
+                  "?tab=guide&gc=MT (no guide page): left and the Travel Guide tab opened bare: Malta, drawn though the"
+                  " box has no option for it; one replace (%s, %s)" % (o and o["reader"], o and o["hist"])))
+o = run("/?tab=guide&gc=MT", 'activateTab("guide", true);')
+results.append(ok(o and not o["moved"] and "renderGuide:MT" in o["reader"] and "guide:MT:undefined" in o["after"]
+                  and not any(c.endswith(":JP") for c in o["reader"] + o["after"]),
+                  "?tab=guide&gc=MT: the tab on show clicked first draws Malta, not Japan (%s)" % (o and o["reader"])))
+
+# --- back where the landing ends -----------------------------------------------
+o = run("/", 'activateTab("data", true); await tick(); activateTab("value", true);')
+results.append(ok(o and o["moved"] and o["tab"] == "value" and o["hist"] == [["replace", "/?tab=value"]],
+                  "/: Data and back to Top Picks before the rates: one replace, no entry Back would show twice (%s)"
+                  % (o and o["hist"])))
+o = run("/?vmf=1", 'activateTab("trip", true); await tick(); activateTab("value", true);')
+results.append(ok(o and o["moved"] and o["tab"] == "value" and o["hist"] == [["replace", "/?tab=value&vmf=1"]],
+                  "/?vmf=1: Trip and back to Top Picks before the rates: one replace (%s)" % (o and o["hist"])))
+o = run("/?utm_source=ig", 'openGuideFor("VN", true); await tick(); activateTab("trip", true);')
+results.append(ok(o and o["tab"] == "trip" and o["hist"] == [["replace", "/?tab=value"], ["push", "/?tab=trip"]],
+                  "/?utm_source=ig: a guide, then Trip: one entry for both, over the landing as the boot writes it"
+                  " (Back: Top Picks) (%s)" % (o and o["hist"])))
 
 # --- ?tab=data&dm= -----------------------------------------------------------
 o = run("/?tab=data&dm=advisory")
@@ -229,6 +305,14 @@ results.append(ok(o and o["dm"] == "advisory" and o["hist"] == [["replace", "/?t
 o = run("/guide/japan?vmn=7", 'activateTab("value", true);', gc="JP")
 results.append(ok(o and o["tab"] == "value" and o["travelMonth"] == "7" and o["hist"] == [["push", "/?tab=value&vmn=7"]],
                   "/guide/japan?vmn=7: Top Picks clicked first: the link's month still applies (%s)" % (o and o["hist"])))
+
+# The stand-in renderGuide above sets the title as the real one does: through
+# guideMetaIfShown, never setGuideMeta itself (which, ungated, put a guide's
+# title over Top Picks when the boot's own open landed after the reader left).
+body = APP[APP.index("\nfunction renderGuide(iso) {"):]
+body = body[:body.index("\n}\n")]
+results.append(ok("guideMetaIfShown(iso);" in body and "setGuideMeta(" not in body,
+                  "renderGuide sets the title and canonical only through guideMetaIfShown (the guide tab on show)"))
 
 print("%d/%d passed" % (sum(bool(r) for r in results), len(results)))
 sys.exit(0 if all(results) else 1)

@@ -85,7 +85,7 @@ results.append(ok(bool(m) and m.group(1) == server._GC_RE.pattern,
                   "server._GC_RE is app.js GC_RE (%s vs %s)" % (server._GC_RE.pattern, m and m.group(1))))
 # The form app.js builds before slugs.json loads, and the ai= rule's reason.
 results.append(ok('"/?tab=guide&gc=" + encodeURIComponent(iso)' in APP
-                  and 'if (sharedQ.get("ai") && !bootMoved) openGuideAI(gc);' in APP,
+                  and 'if (gcOk && sharedQ.get("ai")) {' in APP and 'ccGuideIso === gc) openGuideAI(gc);' in APP,
                   "app.js guidePath still builds /?tab=guide&gc=, and ai= still opens only from a ?gc= landing"))
 
 # --- the links that make them ---------------------------------------------------------------

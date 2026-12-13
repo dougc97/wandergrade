@@ -3223,8 +3223,9 @@ function renderGuide(iso) {
   // Title and canonical here, not only in openGuideFor: the country picker and a
   // plain return to the guide tab both re-render without going through it, which
   // left the h1 naming one country while the title still said another (or the
-  // site default). Every path that draws a guide now describes that guide.
-  setGuideMeta(iso);
+  // site default). Every path that draws a guide now describes that guide,
+  // while the guide tab is the one on show (guideMetaIfShown).
+  guideMetaIfShown(iso);
   renderGuideHero(iso);
   renderGuideVisa(iso);
   const safetyFilled = renderGuideSafety(iso);
@@ -6292,10 +6293,7 @@ async function openGuideFor(iso, push) {
   ctry.value = held() ? iso : "";      // no guide: none picked
   if (ctry._sync) ctry._sync();
   if (!(fresh && ccGuideIso === iso)) renderGuide(iso);   // the build just drew it
-  // The title and canonical are the tab's on show: a reader who went to
-  // another tab while this guide's build was on its way (the boot's own open
-  // of a /guide/ page, bootMoved) kept the guide's title over Top Picks.
-  if (currentTab() === "guide") setGuideMeta(iso);
+  guideMetaIfShown(iso);
 }
 
 // Classify each month into peak / shoulder / off by weather comfort alone,
@@ -16970,13 +16968,18 @@ async function activateTab(name, push) {
         // with them; without them it draws plain.
         await Promise.all([ensurePPP().catch(() => {}), ensureClimate(), ensureActivities(),
                            ensureVisa().catch(() => {}), ensureAvoidMarks().catch(() => {})]);
-        // Opened bare (the tab button) on a /guide/<slug> page, the guide built
-        // is the page's own, not Japan: before the boot opens it (a click on
-        // the tab on show drew Japan over Thailand's served guide until init
-        // drew Thailand again), or once a reader who left it first comes back
-        // (the boot then never opens it, bootMoved).
-        const served = window.__WGGC__ && GC_RE.test(window.__WGGC__) ? window.__WGGC__ : null;
-        buildBestPickers(_guideTarget || served); loaded.guide = true;
+        // Opened bare (the tab button), the guide built is the landing's own
+        // (landingGuide), not Japan: before the boot opens it (a click on the
+        // tab on show drew Japan over Thailand's served guide until init drew
+        // Thailand again), or once a reader who left it first comes back (the
+        // boot then never opens it, bootMoved: a "Plan with AI" link for Peru
+        // left for Top Picks and back ended on Japan, /guide/japan pushed).
+        // A country with no guide page (Malta) has no option in the box, so
+        // the build draws nothing: drawn here, as openGuideFor draws it.
+        const target = _guideTarget, own = target || landingGuide();
+        buildBestPickers(own);
+        if (!target && own && ccGuideIso !== own) renderGuide(own);
+        loaded.guide = true;
       });
     } else if (name === "visited" && !loaded.visited) {
       await buildTabOnce("visited", async () => {
@@ -17701,6 +17704,14 @@ function setGuideMeta(iso) {
     if (currentTab() === "guide" && ccGuideIso === iso) setDocMeta(guideMeta(iso), SITE_ORIGIN + guidePath(iso));
   }).catch(() => {});
 }
+// The title and canonical are the tab's on show (html[data-tab], which
+// activateTab sets first). A guide drawn after its reader went to another tab
+// (the boot's own open of a /guide/ page, still waiting on activities.json
+// and the visa list when the reader clicked Top Picks) put the guide's title,
+// canonical and og:url back over Top Picks, and nothing put them back.
+function guideMetaIfShown(iso) {
+  if (document.documentElement.getAttribute("data-tab") === "guide") setGuideMeta(iso);
+}
 
 // The travel month as a link parameter: vmn=<1-12>, or vmf=1 for Top Picks'
 // "Any time" — never vmn=0, which every reader but Top Picks took for "no
@@ -17710,10 +17721,12 @@ function monthParam() {
   return !v ? null : v === "0" ? ["vmf", "1"] : ["vmn", v];
 }
 
-function buildShareURL(forShare) {
+// at ({tab, iso}): the URL of that place instead of the one on show, from the
+// same settings (init: the landing's entry under a reader's own move).
+function buildShareURL(forShare, at) {
   if (forShare === undefined) forShare = true;
   const q = new URLSearchParams();
-  const tab = currentTab();
+  const tab = at ? at.tab : currentTab();
   q.set("tab", tab);
   // A shared From/currency on screen (sharedOriginView) stays out of the
   // address bar, so a reload drops back to the reader's own home — the
@@ -17772,7 +17785,7 @@ function buildShareURL(forShare) {
     // bare path (setDocMeta), so the query adds no duplicate for search.
     // Same-origin so history.pushState in syncURL accepts it.
   } else if (tab === "guide") {
-    const u = location.origin + guidePath(_guideTarget || $("bestCountry").value || ccGuideIso || "JP");
+    const u = location.origin + guidePath((at ? at.iso : _guideTarget || $("bestCountry").value || ccGuideIso) || "JP");
     const mp = monthParam();
     // guidePath has a query of its own for a country with no guide page
     // (/?tab=guide&gc=MT): join with "&" there, or gc reads "MT?vmf=1".
@@ -17844,11 +17857,7 @@ function bootOpen(open) {
   try { return open(); } finally { _bootOpen = false; }
 }
 function readerMoved() {
-  if (appReady) return;
-  bootMoved = true;
-  // A "Plan with AI" link's panel is the link's guide's (postApplyShared,
-  // openGuideAI), which the boot no longer opens: no guide holds its room.
-  _aiOpenFor = null;
+  if (!appReady) bootMoved = true;
 }
 
 // Back/forward: re-apply the tab + key state from the URL. Guarded so the
@@ -17998,6 +18007,15 @@ function sharedTab() {
   const gcOk = !!gc && GC_RE.test(gc);   // a code, never markup: it reaches the guide's renderers
   return { tab, dm, gc, gcOk };
 }
+// The guide a landing ends on when its reader does nothing: a ?gc= link's
+// (postApplyShared opens it last: a "Plan with AI" link, or a country with no
+// guide page such as Malta; the server 301s the rest to /guide/<slug>), else
+// a /guide/<slug> page's own (window.__WGGC__). Null: no guide of its own.
+function landingGuide() {
+  const { gc, gcOk } = sharedTab();
+  if (gcOk) return gc;
+  return window.__WGGC__ && GC_RE.test(window.__WGGC__) ? window.__WGGC__ : null;
+}
 let _bootTab = null;   // the tab init opened (postApplyShared doesn't reopen it)
 
 async function postApplyShared() {
@@ -18078,10 +18096,17 @@ async function postApplyShared() {
     syncSubCur();
   }
   if (rerender && loaded.value) renderValue();
-  if (gcOk && !bootMoved) {
-    await bootOpen(() => openGuideFor(gc));
-    // Not over a reader who left the guide while it was on its way.
-    if (sharedQ.get("ai") && !bootMoved) openGuideAI(gc);   // a "Plan with AI" deep link (ai=1)
+  if (gcOk && !bootMoved) await bootOpen(() => openGuideFor(gc));
+  // A "Plan with AI" deep link (ai=1) opens its panel over the link's guide on
+  // show: opened just now, or come back to by a reader who left it first (the
+  // tab opened bare draws the landing's guide, holding the panel's room as
+  // the boot's own open does, so the panel opens without moving the list
+  // under it). Not over another tab or country: a guide of the link's drawn
+  // meanwhile (the reader left while it was on its way) gives the room back,
+  // unseen.
+  if (gcOk && sharedQ.get("ai")) {
+    if (currentTab() === "guide" && ccGuideIso === gc) openGuideAI(gc);
+    else if (_aiOpenFor === gc) { _aiOpenFor = null; if (ccGuideIso === gc) renderGuideAI(gc); }
   }
   if (sharedQ.get("win")) loadIndex(rangeFromParam(sharedQ.get("win")));
   if (sharedQ.get("v") && tab === "visited") {
@@ -20599,9 +20624,24 @@ document.addEventListener("scroll", () => {
   }
   await postApplyShared().catch(() => {});
   appReady = true;          // from here on, user navigation is mirrored to the URL
-  // The reader's own place gets the entry their click would have pushed: the
-  // landing's stays under it as it came, for Back.
-  syncURL(bootMoved);
+  // The reader's own place gets the entry their click would have pushed, over
+  // the landing's as the boot without them writes it (buildShareURL at the
+  // place it ends on: "/" is /?tab=value, a "Plan with AI" link /guide/<slug>),
+  // so Back shows what it shows after a click once the boot is done. Back
+  // where the landing ends (Top Picks again on "/", /?vmf=1, a UTM link),
+  // nothing is pushed: pushed over the raw "/", Back showed the same Top Picks
+  // once more and only a second Back left. Several moves are one entry, under
+  // which Back goes to the landing.
+  const landing = { iso: boot.gcOk ? boot.gc : bootIso };
+  landing.tab = boot.gcOk ? "guide" : boot.tab && boot.tab !== "value" ? boot.tab : bootIso ? "guide" : "value";
+  let land = null;
+  try { const l = bootMoved ? buildShareURL(false, landing) : null; if (l && l !== buildShareURL(false)) land = l; }
+  catch (e) {}
+  if (land) {
+    try { if (land !== location.origin + location.pathname + location.search) history.replaceState(null, "", land); }
+    catch (e) {}
+    syncURL(true);
+  } else syncURL();
 })();
 
 // PWA: installable + offline shell. Registered ONLY on the real domain — a
