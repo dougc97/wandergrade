@@ -3308,13 +3308,22 @@ function guideFareRedraw(iso, fx) {
 // (fareStripKnown), a page up to 5 minutes old at the edge can be wrong, and
 // given back, the room took what is under the column up under a reader at
 // the chart (Panama listed for the US by hand, at 390: the rule and the
-// stays 200px up, CLS +0.058). Where the strip came, or nothing was held for
-// it, the column takes its own height, as before.
+// stays 200px up, CLS +0.058). Kept, it stays blank until another guide
+// opens: 200px between What's in season and the stays at 390, the right
+// column's foot from 1000 (nothing under it moves where that column is the
+// shorter). The list can be older than the edge's 5 minutes: the service
+// worker serves its stored copy of a page on a 5xx (the server shedding a
+// crawl), and an open tab reads the one it loaded with until the Flights
+// data for its origin is in. Where the strip came, or nothing was held for
+// it, the column takes its own height, as before. A strip that didn't come
+// is emptied once the column's room is measured, its data-hold with it:
+// the hold's heading (fareStripHold), never seen, was left in it.
 function settleFareCol(fc, iso, first) {
   const gtab = $("tab-guide"), strip = $("guideFares");
   const owed = !!gtab && gtab.hasAttribute("data-fm") && !!strip && strip.hidden;
   const r0 = first || owed ? fc.getBoundingClientRect() : null;
   fc.classList.remove("loading"); fc.dataset.drawn = iso;
+  if (strip && strip.hidden) { setBlockHTML(strip, ""); delete strip.dataset.hold; }
   keepRoomInView(fc, r0);
 }
 // From the element over the crawler block (the rule after the grid) to the
@@ -3536,7 +3545,9 @@ async function renderGuideFares(iso) {
     // fixed 167px (186 on a phone), a heading that wraps where the names are
     // long came in taller and took the "Your USD" line and the grid's foot
     // 20px down as it landed (the United Kingdom at 1000 from the US), and
-    // one that doesn't wrap on a phone came in 19px shorter.
+    // one that doesn't wrap on a phone came in 19px shorter. The mark
+    // (data-hold) goes when the strip is drawn, or with the heading when the
+    // column settles without it (settleFareCol).
     const fc = host.parentElement;
     if (fc && fc.classList.contains("loading")) {
       setBlockHTML(host, fareStripHold(iso));
@@ -3560,6 +3571,7 @@ async function renderGuideFares(iso) {
   // fareStripHTML minMonths): two bars would claim a season.
   if (known.length < 3) { none(); return; }
   host.hidden = false;
+  delete host.dataset.hold;
   host._wgServedKept = undefined;
   // Origin name from the strip's own payload — flightsData may be null on a
   // direct guide load (that null is what hid the first production version).

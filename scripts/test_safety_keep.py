@@ -115,6 +115,20 @@ DRIVER = r"""
   out.fc.owedInView = fcRun(false, 300, 86); out.fc.owedAbove = fcRun(false, -500, 86); out.fc.owedBelow = fcRun(false, 900, 86);
   gf.hidden = false; out.fc.owedCame = fcRun(false, 300, 86);
   gt.removeAttribute("data-fm"); gf.hidden = true; out.fc.notHeld = fcRun(false, 300, 86);
+  // A strip that didn't come is emptied once the column is measured, its data-hold with it: the hold's heading
+  // (fareStripHold) is its room while the column loads (emptied first, the column was measured without it).
+  const stripRun = (fm, hidden) => {
+    let loading = true; const fc = __mkEl();
+    fc.classList.contains = (c) => c === "loading" && loading; fc.classList.remove = (c) => { if (c === "loading") loading = false; };
+    Object.defineProperty(fc, "offsetHeight", { get: () => (loading ? (gf.innerHTML ? 272 : 86) : Math.max(parseFloat(fc.style.minHeight) || 0, 86)) });
+    fc.getBoundingClientRect = () => ({ top: 300, bottom: 300 + fc.offsetHeight, height: fc.offsetHeight });
+    if (fm) gt.setAttribute("data-fm", "1"); else gt.removeAttribute("data-fm");
+    gf.hidden = hidden; setBlockHTML(gf, hidden ? '<span class="fareshead">held</span>' : "<b>strip</b>");
+    if (hidden) gf.dataset.hold = "1"; else delete gf.dataset.hold;
+    settleFareCol(fc, "EG", false);
+    return [fc.style.minHeight || "", gf.innerHTML, "hold" in gf.dataset];
+  };
+  out.fc.strip = { owed: stripRun(true, true), came: stripRun(true, false), notHeld: stripRun(false, true) };
   print(JSON.stringify(out));
 })().catch((e) => print(JSON.stringify({ error: String(e && e.stack || e) })));
 """
@@ -152,6 +166,10 @@ if "error" not in js:
                       "strip that didn't come stays on screen and above it, and goes below the screen; where the "
                       "strip came, or no room was held, the column takes its own height (%s)"
                       % {k: F[k] for k in ("owedInView", "owedAbove", "owedBelow", "owedCame", "notHeld")}))
+    results.append(ok(F["strip"] == {"owed": ["272px", "", False], "came": ["", "<b>strip</b>", False],
+                                     "notHeld": ["", "", False]},
+                      "a strip that didn't come is emptied, its data-hold with it, after the column's room is taken "
+                      "(kept on screen at the held heading's 272px); one that came keeps its own (%s)" % F["strip"]))
 if "error" not in js:
     results.append(ok(js["wait"] == {"bare": "pending", "standin": "settled"},
                       "renderGuideSafety's promise: pending while a block without its stand-in fills, settled at once "

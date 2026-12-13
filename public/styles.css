@@ -3806,8 +3806,11 @@ html[data-tab="guide"] #guideH1[hidden] { display: block; visibility: hidden; }
    it holds the strip's own height: the fixed one above fitted a one-line
    heading (two on a phone), and a long route line ("United States →
    United Kingdom" in the half-width column at 1000) wrapped, the strip
-   coming in 20px taller under a drawn "Your USD" line. The fixed holds stay
-   for the server's hidden strip, which is empty. */
+   coming in 20px taller under a drawn "Your USD" line. The fixed holds are
+   the server's hidden strip's, which is empty, until renderGuideFares lays
+   the heading out in it as well (its first draw of the guide, unless the
+   served view is held); data-hold goes when the strip is drawn or the
+   column settles without it. */
 .farecol.loading > #guideFares[hidden][data-hold] { min-height: 0; }
 /* From 900px the fare column ends the right column, under the stays +
    insurance (index.html .guidegrid; round 26): what it holds sets the grid's
