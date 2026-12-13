@@ -228,7 +228,7 @@ results.append(ok('data-fmy=",GB,"' in tag(page["HR"]) and 'data-fm="1"' not in 
                   and "data-fmy" not in tag(page["JP"]),
                   "Croatia's page lists Britain as drawing it, Sweden's as not, Japan's lists nobody: %s / %s / %s"
                   % (tag(page["HR"])[30:], tag(page["SE"])[30:], tag(page["JP"])[30:])))
-# Every page also carries every cached origin's strips for the guides opened
+# Every page also carries the cached origins' strips (6 at most) for the guides opened
 # in-app (server.py _fare_strips, test_fare_strips.py): Britain's joins it.
 FS = re.compile(r'<script type="application/json" id="fareStrips">[^<]*</script>')
 results.append(ok(page["HR"].count(script) == 1 and (script + '<div class="farecol loading">') in page["HR"]

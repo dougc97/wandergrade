@@ -3179,17 +3179,19 @@ function renderGuide(iso) {
     // against 0.191 at 390, scrolled down).
     // Any other guide (opened in-app: Top Picks, search, the map) holds it
     // where the server's caches say the reader's origin draws it
-    // (fareStripKnown, every guide for every cached origin): held nowhere,
-    // its strip opened its room over the drawn "Your USD" line when the fares
-    // came after it, and took the line and the grid's foot 181px down (Japan
-    // at 1280, fares 4 s late, a reader at the chart: CLS 0.105 against 0.058
-    // held, the in-app open's own 0.052 in both; Colombia at 390, 0.204-0.231
-    // against 0.136). Not listed there (a curve not cached yet, an origin
-    // not in the block): nothing held, as before. The page's own guide
-    // drawn again reads it too where the server's lists don't name the
-    // origin: the mark as it stands was the last guide's (a curve not cached
-    // reads as no hold, as the server's own mark has it, so another guide's
-    // room isn't carried in; an origin not in the block keeps it, as before).
+    // (fareStripKnown: the guides that draw, for the few origins the page's
+    // block names): held nowhere, its strip opened its room over the drawn
+    // "Your USD" line when the fares came after it, and took the line and
+    // the grid's foot 181px down (Japan at 1280, fares 4 s late, a reader at
+    // the chart: CLS 0.105 against 0.058 held, the in-app open's own 0.052
+    // in both; Colombia at 390, 0.204-0.231 against 0.136). Not listed there
+    // (a curve not cached yet, an origin not in the block): nothing held, as
+    // before. The page's own guide drawn again reads it too where the page
+    // carries no list of origins that differ (data-fmy/fmn; with one, an
+    // origin it doesn't name reads the default's mark): the mark as it
+    // stands was the last guide's (a curve not cached reads as no hold, as
+    // the server's own mark has it, so another guide's room isn't carried
+    // in; an origin not in the block keeps it, as before).
     const o = originIso();
     const fvC = flightValue && flightValue.origin === o && flightValue.countries && flightValue.countries[iso];
     const fm = fvC && !fvC.pending ? (fvC.n_curve || 0) >= 3

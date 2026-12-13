@@ -327,8 +327,9 @@ _HTML_DEFAULTS = {
     # before first paint (_FM_PICK), only where another origin's strip
     # differs from the page's mark; nothing elsewhere.
     "FM_PICK": "",
-    # Every guide's strip for every cached origin, for a guide opened in-app
-    # (_fare_strips); nothing on a server with no fares cached.
+    # The guides whose fares strip draws, for the few cached origins the
+    # block names (_fare_strips, _FS_MAX), for a guide opened in-app;
+    # nothing on a server with no fares cached.
     "FARE_STRIPS": "",
 }
 _html_tpl = None
@@ -2560,7 +2561,7 @@ def _render_index(gc_iso=None):
 #     and guide-facts documents, Canada's notes or the popularity figures; each
 #     cache replaces what it holds, never edits it), and the values it read
 #     (fares configured, warm pass done, failed lists, the UTC and local day,
-#     every guide's strip for every cached origin) are equal: any change
+#     the fares-strip block, _fare_strips) are equal: any change
 #     re-renders at once;
 #   - its Cache-Control decision is still PAGE_MEMO_CACHE: a page that would go
 #     out no-store now is rendered fresh, as before;
@@ -2624,8 +2625,9 @@ def _page_inputs(iso):
         if not (pop or {}).get("arrivals"):
             _warm_popularity()         # as _home_picks does
         objs += (pop,)
-    # And every guide's strip for every cached origin (_fare_strips, memoized
-    # on those fares and curves itself), by value: the homepage reads no
+    # And the fares-strip block (_fare_strips: the guides that draw, for at
+    # most _FS_MAX cached origins, memoized on those fares and curves
+    # itself), by value: the homepage reads no
     # other origin's fares, and a curve written for one changes fv only
     # while the default origin's fares are in.
     vals = (configured, flightvalue.has_warmed(flightvalue.DEFAULT_ORIGIN), frozenset(_adv_failed),

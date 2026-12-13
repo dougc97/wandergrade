@@ -27,7 +27,7 @@ fares (scripts/parity), never a fare host:
   * it is memoized on the fares and curves it reads, and rebuilt when an
     origin's fares are replaced, a curve is written, or the day moves on;
   * the homepage and every guide carry it right before app.js (and before
-    a guide's shell strings), its bytes only [A-Z?] codes in JSON, and the
+    a guide's shell strings), its bytes only [A-Z] codes in JSON, and the
     page memo renders a page again when it changes, the homepage included
     (it reads no other origin's fares);
   * a server error building it leaves it out (the page is never lost);
