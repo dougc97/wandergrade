@@ -1918,7 +1918,7 @@ def _fm_pick():
     return _FM_PICK.replace("FROMS", "," + ",".join(sorted(flights.ORIGIN_HUBS)) + ",")
 
 
-# Every guide's fares strip for every origin whose fares are cached, as
+# Every guide's fares strip for the origins whose fares are cached, as
 # _fare_strip_known answers it, for a guide app.js opens in-app (Top Picks,
 # search, the map: no server stand-ins, no data-fm of its own): its
 # renderGuide holds the strip's room from this (fareStripKnown) until the
@@ -1927,27 +1927,45 @@ def _fm_pick():
 # room opened over it and took it and all under it down 181px (Japan at
 # 1280, fares 4 s late, a reader at the chart: CLS 0.070 on main, 0.10 in
 # round 26 with the grid's foot moving too). A JSON block before app.js:
-# {"GB":"AEAL…","US":"AEAM…?BT"}, per origin the two-letter guide codes
+# {"GB":"AEAL…","US":"AEAM…"}, per origin the two-letter guide codes
 # (England, Scotland and Wales read the UK's, as the server holds them)
-# whose strip will draw, then after "?" those not known yet (a route's
-# curve not cached); every other code won't draw. No origin cached, or no
-# fares on this server: "" (nothing held, as before). 277 bytes (192
-# gzipped) for the US and Britain on the recorded fares.
+# whose strip will draw; every other code is no hold, a route's curve not
+# cached yet included, as the page's own mark has it (_fare_strip_hint).
+# No origin cached, or no fares on this server: "" (nothing held, as
+# before). Its price is on every page, 2 bytes per guide that draws, per
+# origin: 334 bytes for the US (53 guides) and Britain (77) on the recorded
+# fares, the homepage 20295 -> 20545 bytes gzipped; a line is ~380 bytes
+# where every guide draws. An origin's fares stay cached a day
+# (STALE_MAX) from any reader's From or any /api/flights?origin= call, 59
+# of them offered: every one cached, distinct, came to 12.5 KB (4.7 KB
+# gzipped) and 42 ms a rebuild, on a request thread after each curve
+# write. So the block names _FS_MAX origins at most, the default's and the
+# most recently fetched (6 distinct at half the guides: 1.2 KB, 0.67 KB
+# gzipped; 3 ms a rebuild for 2, 11 with 59 cached), and leaves out one
+# where no guide draws (its curves still coming, or no fares: a line that
+# would hold nothing). An origin not in it is not known to app.js: its
+# reader's in-app guides hold nothing, as before.
+_FS_MAX = 6
 _fs_memo = [None]   # (origins, their fares entries, curve entries, local day, until, block), swapped whole
 
 
 def _fare_strips():
     """The page's <script type="application/json" id="fareStrips"> block,
-    memoized as _fv_build is: on each origin's cached fares (by identity),
-    every cached route curve (an equal snapshot is an unchanged cache), the
-    local day (the 12-month window) and the first moment a curve would read
-    differently with no write."""
+    memoized as _fv_build is: on the chosen origins' cached fares (by
+    identity), every cached route curve (an equal snapshot is an unchanged
+    cache), the local day (the 12-month window) and the first moment a
+    curve would read differently with no write."""
     try:
         if not flights.is_configured():
             return ""
         now = time.time()
-        origins = tuple(o for o in sorted(flights.ORIGIN_HUBS) if o in _flights_cache)
-        hits = tuple(_flights_cache.get(o) for o in origins)
+        # The default origin's first, then the most recently fetched (stable:
+        # equal times keep the codes' order).
+        cached = [(o, _flights_cache.get(o)) for o in sorted(flights.ORIGIN_HUBS)]
+        cached = sorted((p for p in cached if p[1]),
+                        key=lambda p: (p[0] != flightvalue.DEFAULT_ORIGIN, -p[1][0]))[:_FS_MAX]
+        origins = tuple(o for o, _h in cached)
+        hits = tuple(h for _o, h in cached)
         entries = flights.monthly_entries()
         day = datetime.now().date()
         memo = _fs_memo[0]
@@ -1957,11 +1975,10 @@ def _fare_strips():
         until = flights.monthly_read_until(entries, now)
         keys = sorted({iso[:2].upper() for _s, iso in render_guide.all_slugs()})
         out = {}
-        for o in origins:
-            known = {k: _fare_strip_known(o, k) for k in keys}
-            yes = "".join(k for k in keys if known[k])
-            unk = "".join(k for k in keys if known[k] is None)
-            out[o] = yes + ("?" + unk if unk else "")
+        for o in sorted(origins):
+            yes = "".join(k for k in keys if _fare_strip_known(o, k))
+            if yes:
+                out[o] = yes
         block = ('<script type="application/json" id="fareStrips">%s</script>\n  '
                  % json.dumps(out, separators=(",", ":"))) if out else ""
         _fs_memo[0] = (origins, hits, entries, day, until, block)

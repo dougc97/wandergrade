@@ -347,8 +347,9 @@ var run = function (iso, attrs, opt) {
   return gtab.hasAttribute("data-fm");
 };
 // The strips block (server.py _fare_strips): Britain draws Croatia's and
-// Japan's strip, not Sweden's or its own; Panama not known yet.
-var FS = JSON.stringify({ GB: "HRJP?PA", US: "GBJP" });
+// Japan's strip, not Sweden's, Panama's (its curve not cached yet: no hold)
+// or its own; Germany isn't in it (not known).
+var FS = JSON.stringify({ GB: "HRJP", US: "GBJP" });
 print(JSON.stringify({
   firstLate: run("GB", { "data-fm": "1", "data-fmn": ",GB," }),
   firstSaved: run("GB", { "data-fmn": ",GB," }),

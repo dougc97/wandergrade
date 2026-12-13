@@ -12,14 +12,18 @@ room opened over the line and took it, and all under it, 181px down (Japan
 at 1280, fares 4 s late, a reader at the chart: CLS 0.064-0.070 on main;
 Thailand at 1000 moved the grid's foot too). Every page now carries what
 the server's caches know: per cached origin, the guides whose strip will
-draw, and those not known yet. What it holds the code to, on the repo's
-recorded US and British fares (scripts/parity), never a fare host:
+draw. What it holds the code to, on the repo's recorded US and British
+fares (scripts/parity), never a fare host:
   * no fares on the server, or none cached: no block (the page is as it was);
   * for every guide (England, Scotland and Wales by the UK's code) and both
     origins, the block's answer, read in Python and by app.js's own
-    fareStripKnown under jsc, is _fare_strip_known's: true, false, or not
-    known (a route's curve not cached), and an origin not cached is not in
-    it (not known: nothing held, as before);
+    fareStripKnown under jsc, is whether _fare_strip_known says it draws (a
+    route's curve not cached yet is no hold, as the page's own mark has
+    it), and an origin not cached, or with no guide drawing, is not in it
+    (not known: nothing held, as before);
+  * it names 6 origins at most (_FS_MAX), the default's and the most
+    recently fetched, and builds no other: every page pays for each line,
+    and an origin's fares stay cached a day from any reader's From;
   * it is memoized on the fares and curves it reads, and rebuilt when an
     origin's fares are replaced, a curve is written, or the day moves on;
   * the homepage and every guide carry it right before app.js (and before
@@ -110,16 +114,11 @@ BLOCK = re.compile(r'<script type="application/json" id="fareStrips">([^<]*)</sc
 
 
 def decode(block):
-    """The block's JSON, read as app.js reads it: {origin: {key: True/False/None}}."""
+    """The block's JSON, read as app.js reads it: {origin: {key: True/False}}."""
     m = BLOCK.search(block)
     if not m:
         return None
-    out = {}
-    for o, s in json.loads(m.group(1)).items():
-        y, _q, u = s.partition("?")
-        ys, us = set(re.findall("[A-Z]{2}", y)), set(re.findall("[A-Z]{2}", u))
-        out[o] = {k: (None if k in us else k in ys) for k in KEYS}
-    return out
+    return {o: {k: k in set(re.findall("[A-Z]{2}", s)) for k in KEYS} for o, s in json.loads(m.group(1)).items()}
 
 
 # --- nothing to say: no block ----------------------------------------------------------------
@@ -138,8 +137,9 @@ flights.is_configured = _conf
 server._fs_memo[0] = None
 blk = server._fare_strips()
 got = decode(blk)
-want = {o: {k: server._fare_strip_known(o, k) for k in KEYS} for o in ("GB", "US")}
-results.append(ok(got == want and None not in want["US"].values(),
+known = {o: {k: server._fare_strip_known(o, k) for k in KEYS} for o in ("GB", "US")}
+want = {o: {k: v is True for k, v in kv.items()} for o, kv in known.items()}
+results.append(ok(got == want and all(None not in kv.values() for kv in known.values()),
                   "for every guide and both origins the block says what _fare_strip_known says (%d guide codes; "
                   "%d draw for the US, %d for Britain)" % (len(KEYS), sum(1 for v in want["US"].values() if v),
                                                           sum(1 for v in want["GB"].values() if v))))
@@ -147,11 +147,13 @@ results.append(ok(got["US"]["JP"] and not got["US"]["HR"] and got["GB"]["HR"] an
                   and got["US"]["GB"] and not got["GB"]["GB"],
                   "Japan draws for the US, Croatia for Britain and not the US, Sweden for neither, the UK for the "
                   "US and not from Britain itself"))
-results.append(ok(all(got[o][g[:2]] == server._fare_strip_known(o, g) for o in ("US", "GB") for g in GUIDES if "-" in g),
+results.append(ok(all(got[o][g[:2]] is server._fare_strip_known(o, g) for o in ("US", "GB") for g in GUIDES if "-" in g),
                   "England, Scotland and Wales read the UK's line, as /api/flight-months answers them"))
 raw = BLOCK.search(blk).group(1)
-results.append(ok(re.fullmatch(r'\{("[A-Z]{2}":"[A-Z?]*",?)+\}', raw) is not None and blk.endswith("</script>\n  "),
-                  "its bytes are origin codes and [A-Z?] lines in JSON, nothing that can close the script"))
+results.append(ok(re.fullmatch(r'\{"[A-Z]{2}":"(?:[A-Z]{2})+"(?:,"[A-Z]{2}":"(?:[A-Z]{2})+")*\}', raw) is not None
+                  and blk.endswith("</script>\n  "),
+                  "its bytes are origin codes and lines of two-letter codes in JSON, none empty, nothing that can "
+                  "close the script"))
 print("        block: %d bytes, %d gzipped (US and Britain on the recorded fares)"
       % (len(blk.strip()), len(gzip.compress(blk.strip().encode(), 9))))
 
@@ -162,15 +164,70 @@ for city in flights.country_cities(row):
     k = (flights.ORIGIN_HUBS["GB"][0], city, "usd")
     gone[k] = flights._monthly_cache.pop(k)
 d2 = decode(server._fare_strips())
-results.append(ok(d2["GB"]["HR"] is None and d2["US"]["HR"] is False
-                  and '"GB":"' in server._fare_strips() and "?HR" in server._fare_strips(),
-                  "a route curve not cached yet: Croatia isn't known for Britain (after the '?'), still known for the US"))
+results.append(ok(server._fare_strip_known("GB", "HR") is None and d2["GB"]["HR"] is False and d2["GB"]["JP"]
+                  and d2["US"]["HR"] is False and "?" not in server._fare_strips(),
+                  "a route curve not cached yet: Croatia isn't listed for Britain (no hold, as the page's own mark "
+                  "has it), Japan still is"))
 flights._monthly_cache.update(gone)
 # An origin not cached: not in the block at all.
 gb = server._flights_cache.pop("GB")
 d3 = decode(server._fare_strips())
 results.append(ok(set(d3) == {"US"}, "an origin whose fares aren't cached isn't in the block (its reader: nothing held)"))
+# Nor one where no guide draws: its fares in, its curves still coming (a
+# new reader's origin), or none of its countries with a row.
+hub = flights.ORIGIN_HUBS["GB"][0]
+held = {k: flights._monthly_cache.pop(k) for k in list(flights._monthly_cache) if k[0] == hub}
 server._flights_cache["GB"] = gb
+d4 = decode(server._fare_strips())
+flights._monthly_cache.update(held)
+server._flights_cache["GB"] = (gb[0], dict(gb[1], countries=[]))
+d5 = decode(server._fare_strips())
+server._flights_cache["GB"] = gb
+results.append(ok(set(d4) == {"US"} and set(d5) == {"US"} and set(decode(server._fare_strips())) == {"GB", "US"},
+                  "an origin where no guide draws isn't in the block either: none of its curves cached yet, or no "
+                  "country in its fares (a line that would hold nothing)"))
+
+# --- a few origins at most ---------------------------------------------------------------------
+# Every line is on every page, and an origin's fares stay cached a day from
+# any reader's From or /api/flights?origin= call (59 offered): the block
+# names the default origin's and the most recently fetched, 6 in all.
+EXTRA = [o for o in sorted(flights.ORIGIN_HUBS) if o not in ("US", "GB")][:8]
+t0 = time.time()
+for i, o in enumerate(EXTRA):
+    src = "US" if i % 2 else "GB"
+    sh, oh = flights.ORIGIN_HUBS[src][0], flights.ORIGIN_HUBS[o][0]
+    for k, e in [(k, e) for k, e in flights._monthly_cache.items() if k[0] == sh]:
+        flights._monthly_cache[(oh,) + k[1:]] = e
+    server._flights_cache[o] = (t0 - 60 * (i + 1), json.loads(json.dumps(server._flights_cache[src][1])))
+server._flights_cache["US"] = (t0 - 7200, server._flights_cache["US"][1])   # the default origin's, fetched longest ago
+server._flights_cache["GB"] = (t0 - 3600, server._flights_cache["GB"][1])
+calls = [0]
+_known0 = server._fare_strip_known
+
+
+def counted0(o, iso):
+    calls[0] += 1
+    return _known0(o, iso)
+
+
+server._fare_strip_known = counted0
+server._fs_memo[0] = None
+d6 = decode(server._fare_strips())
+n6 = calls[0]
+server._flights_cache["GB"] = (t0, server._flights_cache["GB"][1])   # a British reader again: refetched now
+d7 = decode(server._fare_strips())
+server._fare_strip_known = _known0
+results.append(ok(server._FS_MAX == 6 and set(d6) == {"US"} | set(EXTRA[:5]) and n6 == 6 * len(KEYS)
+                  and set(d7) == {"US", "GB"} | set(EXTRA[:4]),
+                  "with 10 origins cached the block names 6: the default origin's (fetched longest ago) and the 5 "
+                  "fetched last, and builds only those (%d calls); Britain fetched again takes the oldest one's "
+                  "place (%s, then %s)" % (n6, ",".join(sorted(d6)), ",".join(sorted(d7)))))
+for o in EXTRA:
+    server._flights_cache.pop(o, None)
+    oh = flights.ORIGIN_HUBS[o][0]
+    for k in [k for k in flights._monthly_cache if k[0] == oh]:
+        flights._monthly_cache.pop(k)
+seed()
 
 # --- memoized on what it reads -------------------------------------------------------------------
 calls = [0]
@@ -258,9 +315,9 @@ var text = TEXT, $ = function (id) { return id === "fareStrips" && text != null 
 var res = CASES.map(function (c) { return fareStripKnown(c[0], c[1]); });
 _fareStrips = undefined; text = null; var none = fareStripKnown("US", "JP");
 _fareStrips = undefined; text = "{oops"; var bad = fareStripKnown("US", "JP");
-_fareStrips = undefined; text = JSON.stringify({ US: "JPTH?PA" });
+_fareStrips = undefined; text = JSON.stringify({ US: "JPTH" });
 var odd = [fareStripKnown("US", "PA"), fareStripKnown("US", "TH"), fareStripKnown("US", "HT"), fareStripKnown("US", "PTH"),
-           fareStripKnown("US", ""), fareStripKnown("US", null), fareStripKnown("US", "GB-ENG")];
+           fareStripKnown("US", ""), fareStripKnown("US", null), fareStripKnown("US", "GB-ENG"), fareStripKnown("GB", "JP")];
 print(JSON.stringify({ res: res, none: none, bad: bad, odd: odd }));
 """
 with tempfile.TemporaryDirectory() as d:
@@ -272,15 +329,16 @@ try:
     js = json.loads(r.stdout.strip().splitlines()[-1])
 except Exception:
     js = {"error": (r.stderr or r.stdout)[-400:]}
-py = [None if o == "DE" else server._fare_strip_known(o, g) for o, g in CASES]
+py = [None if o == "DE" else server._fare_strip_known(o, g) is True for o, g in CASES]
 results.append(ok(js.get("res") == py,
                   "app.js fareStripKnown reads the server's block as the server knows it, on all %d guides for "
-                  "the US and Britain, and null for an origin not in it (Germany) %s"
+                  "the US and Britain (true where it draws), and null for an origin not in it (Germany) %s"
                   % (len(GUIDES), "" if js.get("res") == py else [(c, a, b) for c, a, b in zip(CASES, js.get("res") or [], py) if a != b][:5] or js)))
 results.append(ok(js.get("none") is None and js.get("bad") is None
-                  and js.get("odd") == [None, True, False, False, None, None, False],
-                  "no block or a malformed one is null (nothing held); a code after the '?' is null; codes are read "
-                  "two letters at a time (HT is not in 'JPTH'); a blank or missing code is null %s" % {k: js.get(k) for k in ("none", "bad", "odd")}))
+                  and js.get("odd") == [False, True, False, False, None, None, False, None],
+                  "no block or a malformed one is null (nothing held); a code not listed is false; codes are read "
+                  "two letters at a time (HT is not in 'JPTH'); a blank or missing code, or an origin not in the "
+                  "block, is null %s" % {k: js.get(k) for k in ("none", "bad", "odd")}))
 
 # --- the held room is the strip's own height (fareStripHold) ------------------------------------
 # Held at a fixed 167px (186 on a phone), a strip whose route line wraps (the

@@ -3184,10 +3184,12 @@ function renderGuide(iso) {
     // came after it, and took the line and the grid's foot 181px down (Japan
     // at 1280, fares 4 s late, a reader at the chart: CLS 0.105 against 0.058
     // held, the in-app open's own 0.052 in both; Colombia at 390, 0.204-0.231
-    // against 0.136). Not known there (an origin with no cached fares, a
-    // curve not cached yet): nothing held, as before. The page's own guide
+    // against 0.136). Not listed there (a curve not cached yet, an origin
+    // not in the block): nothing held, as before. The page's own guide
     // drawn again reads it too where the server's lists don't name the
-    // origin: the mark as it stands was the last guide's.
+    // origin: the mark as it stands was the last guide's (a curve not cached
+    // reads as no hold, as the server's own mark has it, so another guide's
+    // room isn't carried in; an origin not in the block keeps it, as before).
     const o = originIso();
     const fvC = flightValue && flightValue.origin === o && flightValue.countries && flightValue.countries[iso];
     const fm = fvC && !fvC.pending ? (fvC.n_curve || 0) >= 3
@@ -3336,11 +3338,13 @@ function servedFareMark(gtab, o) {
 }
 // Whether guide iso's fares strip will draw for a reader flying from o, as
 // the server's caches knew when the page was made (server.py _fare_strips:
-// per origin, the two-letter guide codes that draw it, then after "?" those
-// not known yet): true or false, null where it isn't known (no such origin
-// cached, a curve not cached, no block). England, Scotland and Wales read
-// the UK's, as /api/flight-months answers them. The page can be 5 minutes
-// old (the edge's copy): the Flights data, once in, decides instead.
+// per origin, the two-letter guide codes that draw it): true or false (a
+// route's curve not cached yet is false, as the page's own mark has it),
+// null for an origin not in the block (none of its fares cached, none of
+// its guides drawing yet, past the block's few origins) or no block.
+// England, Scotland and Wales read the UK's, as /api/flight-months answers
+// them. The page can be 5 minutes old (the edge's copy), or older (above,
+// settleFareCol): the Flights data, once in, decides instead.
 let _fareStrips;
 function fareStripKnown(o, iso) {
   if (_fareStrips === undefined) {
@@ -3348,9 +3352,7 @@ function fareStripKnown(o, iso) {
   }
   const s = _fareStrips && _fareStrips[o];
   if (typeof s !== "string" || !/^[A-Z]{2}/.test(iso || "")) return null;
-  const [y, u = ""] = s.split("?"), k = iso.slice(0, 2);
-  const has = (t) => (t.match(/[A-Z]{2}/g) || []).includes(k);
-  return has(u) ? null : has(y);
+  return (s.match(/[A-Z]{2}/g) || []).includes(iso.slice(0, 2));
 }
 // The crawler block's leftover room goes once the activities have settled,
 // and nothing on the reader's screen moves for it, nor does their place in
