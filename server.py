@@ -39,7 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from fxtracker import (
     accounts, advhistory, advisories, build_dataset, build_pl_history, build_ppp, flights,
-    flightshadow, flightvalue, guide_facts, guide_lines, guide_sizers, health, home_picks, llms_txt, mailer, map_picks, picks, popularity, rates,
+    flightvalue, guide_facts, guide_lines, guide_sizers, health, home_picks, llms_txt, mailer, map_picks, picks, popularity, rates,
     render_cheapest, render_guide, render_lists, render_methodology, render_privacy, store, strip_comments, triplegs,
     usecount, watchouts
 )
@@ -3054,8 +3054,7 @@ def _guide_query_redirect(raw_path):
 #         app.js, styles.css, images), /health.json and /guide-facts.json
 #         (bytes memoized per document), /ppp.json and /pl_history.json
 #         (bytes memoized per table, _json_bytes), /sitemap.xml and /llms.txt
-#         (well under a millisecond each), /api/flight-shadow (bytes
-#         memoized, fxtracker/flightshadow.py), redirects, 404s. The app fetches
+#         (well under a millisecond each), redirects, 404s. The app fetches
 #         the two tables on a visitor's first load, past Cloudflare's HTML
 #         cache, and the Top Picks tab doesn't build without the first: shed
 #         with the crawler's guides they were, and a Googlebot fetch of the
@@ -4107,15 +4106,6 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/flight-value":
             self._handle_flight_value()
             return
-        if path == "/api/flight-shadow":
-            # The fare-source comparison so far (fxtracker/flightshadow.py),
-            # for scripts/dev/flight_shadow_report.py: linked from nowhere,
-            # from memory alone (no upstream or storage call), never cached
-            # or indexed.
-            raw, gz = flightshadow.body(self._gzip_ok())
-            self._send_body(raw, "application/json; charset=utf-8", cache="no-store",
-                            extra=[("X-Robots-Tag", "noindex")], gzipped=gz)
-            return
         if path == "/api/count":
             # The globe's anonymous daily counts (fxtracker/usecount.py), for
             # scripts/dev/globe_counts_report.py: two numbers a day, public
@@ -4556,7 +4546,7 @@ class Handler(BaseHTTPRequestHandler):
                              "fit": {"a": None, "b": None, "n": 0}, "pending": []}, extra=hdrs)
             return
         out = triplegs.legs(origin, isos, month, fares_for=_fares, cached=_fares_fresh,
-                            busy=bool(_flight_shadow_busy()), stale_for=_fares_in_hand)
+                            busy=bool(_busy_reason()), stale_for=_fares_in_hand)
         self._send_json(out, extra=hdrs)
 
     def _handle_flight_value(self):
@@ -4801,12 +4791,13 @@ def _warm_flight_value(origin=flightvalue.DEFAULT_ORIGIN, delay=20):
     threading.Thread(target=run, daemon=True).start()
 
 
-def _flight_shadow_busy():
-    """Why the log-only fare comparison (fxtracker/flightshadow.py) must wait
-    right now, or None. It asks before its daily run and before every call
-    it makes: a background refresh that parses a feed, a page being rendered
-    or waiting for a slot, or pages queued deep or shed in the last 10
-    minutes (a [busy] line: a crawl)."""
+def _busy_reason():
+    """Why the server is too busy right now for fetches a reader can do
+    without, or None: a background refresh that parses a feed, a page being
+    rendered or waiting for a slot, or pages queued deep or shed in the last
+    10 minutes (a [busy] line: a crawl). /api/trip-legs asks it on every
+    request and, while it names a reason, answers from the fares in hand
+    alone (fxtracker/triplegs.py: the rest come back pending)."""
     if _adv_warming:
         return "advisory refresh"
     if _strength_warm["busy"]:
@@ -4821,13 +4812,6 @@ def _flight_shadow_busy():
     if _busy["at"] and time.time() - _busy["at"] < 600:
         return "pages queued or shed lately"
     return None
-
-
-def _cached_fares(origin):
-    """The fares payload in the cache for `origin`, or None: never a refresh
-    (the comparison must not move what readers see, not even its timing)."""
-    hit = _flights_cache.get(origin)
-    return hit[1] if hit else None
 
 
 def _fares_fresh(origin):
@@ -4979,11 +4963,6 @@ def main():
         get_rates=lambda: _rates_payload(store.load_config(), "USD"),
         get_advisories=lambda: _advisories_payload("us", background=True),
         get_ppp=lambda: _ppp_data() if _ppp_cache["at"] else None)
-    # Two weeks of a log-only, once-a-day comparison of the fare source with
-    # Travelpayouts' grouped_prices (fxtracker/flightshadow.py): Render only,
-    # off the request path, reads the caches and writes only its own Upstash
-    # keys; /api/flight-shadow shows what it has found.
-    flightshadow.start(_cached_fares, busy=_flight_shadow_busy)
     # One-off after deploy: opt-outs from before they reached Buttondown (see
     # accounts.reconcile_optouts). Background, and a no-op without the
     # Buttondown/Upstash keys or once its done-marker is set.

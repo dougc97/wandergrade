@@ -43,8 +43,10 @@ that budget — so ONE background warmer per origin, at most MAX_WARMERS at
 once, all behind one pacer at 1 call / PACE seconds (20/min), while the
 endpoint answers from the cache alone and says how far the fill has got.
 (Faster: /aviasales/v3/grouped_prices, grouped by departure month at
-600/min, could fill a country in one call; flightshadow.py compares the two
-side by side, log only, before any switch.)
+600/min, could fill a country in one call. Tried beside this source, log
+only, for 14 days (2026-11-27 to 12-10): the same band on 92% of months,
+but this month and next read cheaper. Doug kept this source (2026-12-12);
+the test's code was removed in round 28.)
 """
 
 import calendar
@@ -220,11 +222,6 @@ def serve(origin_iso, fares):
 _warm_lock = threading.Lock()
 _warming = {}     # origin -> monotonic start, while a pass runs (keys: ORIGIN_HUBS only)
 _warm_done = {}   # origin -> (monotonic end, aborted) of its last pass
-# How long passes take, for the log-only fare-source comparison
-# (fxtracker/flightshadow.py): read there, never by anything a reader sees.
-# Durations only, never a time of day (it is served on the public site).
-_pass_calls = {}  # origin -> [seconds per upstream call] of the pass running now
-_passes = {}      # origin -> {"first": record, "last": record} (pass_stats)
 _pace_cv = threading.Condition()
 _pace_next = [0.0]    # monotonic time the next warmer call may go
 _pace_first = [0]     # default-origin warmers waiting at the gate
@@ -262,31 +259,6 @@ def is_warming(origin_iso):
         return origin_iso in _warming
 
 
-def warming_any():
-    """True while any origin's pass runs."""
-    with _warm_lock:
-        return bool(_warming)
-
-
-def pass_stats(origin_iso):
-    """{"first", "last"} finished passes for an origin, or {}: each how long
-    it took, how many upstream calls it made, how long they took and whether
-    it stopped early. The first pass after a deploy is the fare warm-up the
-    guides wait for (has_warmed)."""
-    with _warm_lock:
-        return dict(_passes.get(origin_iso) or {})
-
-
-def _ms_stats(secs):
-    """{median, p95, max} in whole milliseconds of a list of seconds, or {}."""
-    vals = sorted(secs)
-    if not vals:
-        return {}
-    pick = lambda q: vals[min(len(vals) - 1, int(q * len(vals)))]
-    return {"median": round(percentile(vals, 0.5) * 1000), "p95": round(pick(0.95) * 1000),
-            "max": round(vals[-1] * 1000)}
-
-
 class _Abort(Exception):
     pass
 
@@ -304,11 +276,7 @@ def _warm_pass(origin_iso, rows):
             return flights.get_monthly(o, c, cur)       # cache hit, no call
         known_bad = flights.monthly_failed(o, c, cur)
         _pace(first)
-        t0 = time.monotonic()
         m = flights.get_monthly(o, c, cur)
-        log = _pass_calls.get(origin_iso)
-        if log is not None:
-            log.append(time.monotonic() - t0)
         if not (m.get("error") or m.get("stale")):
             fails[0] = bad_run[0] = 0
         elif known_bad:
@@ -350,18 +318,12 @@ def _warm_pass(origin_iso, rows):
 
 def _warm(origin_iso, rows):
     aborted = False
-    t0 = time.monotonic()
-    calls = _pass_calls[origin_iso] = []
     try:
         aborted = _warm_pass(origin_iso, rows)
     finally:
-        end = time.monotonic()
-        rec = {"secs": round(end - t0, 1), "calls": len(calls), "ms": _ms_stats(calls), "aborted": aborted}
         with _warm_lock:
             _warming.pop(origin_iso, None)
-            _warm_done[origin_iso] = (end, aborted)
-            _pass_calls.pop(origin_iso, None)
-            _passes.setdefault(origin_iso, {"first": rec})["last"] = rec
+            _warm_done[origin_iso] = (time.monotonic(), aborted)
 
 
 def start_warm(origin_iso, rows):

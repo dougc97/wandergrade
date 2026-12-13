@@ -20,7 +20,7 @@ The cost is capped, because a trip is up to 12 countries and an uncached
 hub payload is 1-3 Travelpayouts calls: at most MAX_FETCH uncached payloads
 per request (the rest come back in `pending`: estimated now, real on a later
 visit, once a reader's request has cached them), and none at all while the
-server says it is busy (server._flight_shadow_busy: a page rendering, a
+server says it is busy (server._busy_reason: a page rendering, a
 background refresh, a crawl in the last 10 minutes). A copy in hand past its
 hour (stale_for) is used rather than left pending. The reader's own payload
 (origin) is read for the fallback fit only when it is in hand, never

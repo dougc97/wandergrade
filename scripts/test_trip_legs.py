@@ -273,19 +273,54 @@ results.append(ok(st == 400, "junk month -> 400"))
 st, _, bd = get("/api/trip-legs?origin=US&isos=TH,GB")
 results.append(ok(st == 200 and UPSTREAM == ["GB"] and bd["pending"] == [], "an uncached hub is fetched once (%s)" % UPSTREAM))
 UPSTREAM.clear()
-keep = server._flight_shadow_busy
-server._flight_shadow_busy = lambda: "pages rendering"
+keep = server._busy_reason
+server._busy_reason = lambda: "pages rendering"
 st, _, bd = get("/api/trip-legs?origin=US&isos=TH,FR")
-server._flight_shadow_busy = keep
+server._busy_reason = keep
 results.append(ok(st == 200 and UPSTREAM == [] and bd["pending"] == ["FR"], "busy: cache only, FR pending (%s, %s)" % (UPSTREAM, bd.get("pending"))))
 results.append(ok(not server._slot_route("/api/trip-legs"), "the endpoint takes no page slot"))
 stale_at = now - server.FLIGHTS_TTL - 60
 server._flights_cache["ES"] = (stale_at, PAY["ES"])
-server._flight_shadow_busy = lambda: "pages rendering"
+server._busy_reason = lambda: "pages rendering"
 st, _, bd = get("/api/trip-legs?origin=US&isos=ES,FR")
-server._flight_shadow_busy = keep
+server._busy_reason = keep
 results.append(ok(st == 200 and UPSTREAM == [] and "FR" in bd["legs"].get("ES", {}) and bd["pending"] == ["FR"],
                   "busy with a stale ES copy: ES's legs real from it, FR pending, no fetch (%s)" % bd.get("pending")))
+# The busy gate itself (server._busy_reason; its checks moved here from the
+# fare-source test's, removed in round 28): each reason, and the route asking
+# the real gate, not only a stand-in.
+UPSTREAM.clear()
+idle = server._busy_reason()
+server._adv_warming.add("ca")
+w1 = server._busy_reason()
+st, _, bd = get("/api/trip-legs?origin=US&isos=TH,DE")
+server._adv_warming.discard("ca")
+real_gate = st == 200 and UPSTREAM == [] and bd["pending"] == ["DE"]
+keep_slots = server._page_slots
+server._page_slots = threading.BoundedSemaphore(2)
+server._page_slots.acquire()
+w2 = server._busy_reason()
+server._page_slots.release()
+server._slot_waiting[0] = 1
+w3 = server._busy_reason()
+server._slot_waiting[0] = 0
+keep_at = server._busy["at"]
+server._busy["at"] = time.time() - 30
+w4 = server._busy_reason()
+server._busy["at"] = time.time() - 700
+w5 = server._busy_reason()
+server._busy["at"] = keep_at
+server._strength_warm["busy"] = True
+w6 = server._busy_reason()
+server._strength_warm["busy"] = False
+idle_slots = server._busy_reason()
+server._page_slots = keep_slots
+results.append(ok((idle, w1, w2, w3, w4, w5, w6, idle_slots) == (None, "advisory refresh", "pages rendering", "pages rendering",
+                                                                 "pages queued or shed lately", None, "FX history fetch", None),
+                  "busy: an advisory refresh, a page holding or waiting for a slot, pages shed in the last "
+                  "10 min, the FX history fetch; idle otherwise -> %s" % [idle, w1, w2, w3, w4, w5, w6, idle_slots]))
+results.append(ok(real_gate, "the route asks the real gate: an advisory refresh running, DE pending, no fetch (%s, %s)"
+                  % (UPSTREAM, bd.get("pending"))))
 UPSTREAM.clear()
 os.environ.pop("TRAVELPAYOUTS_TOKEN")
 st, hd, bd = get("/api/trip-legs?origin=US&isos=TH,VN")
