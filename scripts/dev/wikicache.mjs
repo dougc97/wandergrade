@@ -117,6 +117,9 @@ export function served(url, e) {
 // each paused request that isn't Wikipedia/Wikimedia (it must continue or fulfil it); without it, such a request goes on.
 const WIKI = /^https?:\/\/[^/]*\.(wikipedia|wikimedia)\.org\//;
 export async function enableWikiCache(send, on, opts = {}) {
+  // The by-path index is built here, before the page loads: built at the first lookup that needs it (an
+  // unscaled original's thumb on the other host), its scan of the metas (~0.7 s for 6k entries) stalled
+  // that load's every request.
   byPath();
   on(async (d) => {
     if (d.method !== 'Fetch.requestPaused') return;
