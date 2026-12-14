@@ -195,7 +195,7 @@ side-by-side comparisons) and picked:
   the rows for the other listed isos: `{legs: {iso: {to: {fare, basis: "month"|"avg", dur,
   stops}}}, fit: {a, b, n}, pending: [isos]}`. Caps: at most 12 isos; at most 4
   **uncached** hub fetches per request (the rest come back `pending`, estimated now, real on a
-  later visit); obey the existing busy gate (`_flight_shadow_busy()` or the slot rules) — when
+  later visit); obey the existing busy gate (the slot rules) — when
   busy, answer from cache only. No new upstream endpoint, no new key, `Cache-Control: no-store`
   or short, not indexed. *(Builder picks the exact gate per server.py's refresh/slot notes.)*
 

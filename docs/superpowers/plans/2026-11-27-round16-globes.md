@@ -18,7 +18,7 @@
 - Globe look = the spin globe family: land rgb(96,212,138), ocean rgb(38,122,202), light from the upper left, halo, rim; highlighted country in the site green with a white outline; DPR capped at 2.
 - Badge: Top Picks / Hidden gems ROW postcards only (`!o.secondary`), 72×72, bottom-left 6px, static, `aria-hidden`, under the credit ⓘ.
 - Legs: one fare kind — trip-month cheapest cached round trip where known, else yearly `avg`, halved for one way; "I'm flexible" → `avg`. Real minutes = `dur`; estimated minutes = km/800×60+120; estimated fare from the server's regional fit (≤5,000 km rows; fallback `buildFareContext` when < 30 rows), halved. Estimated legs show "≈".
-- `/api/trip-legs`: ≤12 isos; ≤4 uncached hub fetches per request (rest `pending`); cache-only while `_flight_shadow_busy()` (or the slot rules) says busy; `Cache-Control: no-store`; never indexed; no new upstream endpoint or key.
+- `/api/trip-legs`: ≤12 isos; ≤4 uncached hub fetches per request (rest `pending`); cache-only while the slot rules say busy; `Cache-Control: no-store`; never indexed; no new upstream endpoint or key.
 - Modes: Best overall (default) = minimise fare/bestFare + minutes/bestMinutes; Cheapest = min fare; Quickest = min minutes; Your order after a drag. Exact search n ≤ 10, nearest-neighbour + 2-opt above. Never reorder while the reader is dragging; a dragged order is never overridden by arriving data.
 - Route = home → trip → home; home = the reader's From (always an `ORIGIN_HUBS` country).
 - Share links carry `tp` in the order shown and open as that order.
@@ -76,7 +76,7 @@
 
 **Files:**
 - Create: `fxtracker/triplegs.py`
-- Modify: `server.py` (route next to `/api/flight-months` ≈3817; reuse `_fares`, `_flight_shadow_busy`, `flights.ORIGIN_HUBS`, `fxtracker/geo.py` centroids)
+- Modify: `server.py` (route next to `/api/flight-months` ≈3817; reuse `_fares`, `flights.ORIGIN_HUBS`, `fxtracker/geo.py` centroids)
 - Test: create `scripts/test_trip_legs.py` (no network: stub the fares source)
 
 **Interfaces:**
