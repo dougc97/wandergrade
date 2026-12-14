@@ -1263,9 +1263,12 @@ _dnt_memo = [None]   # [(payloads tuple, result)], swapped whole: request thread
 # Render, and Venezuela (Canada's "Avoid all travel" alone; US 3) and Saudi
 # Arabia (Germany's Reisewarnung alone; US 3) showed stays, the map and
 # tours. Once that list is in hand it decides and the pin says nothing.
-# Review it when a country is flagged by exactly one non-US government (the
-# US list has its snapshot): add it here, or drop a pair that list no longer
-# flags. Replaced, never edited in place: _adv_dnt's memo keys on it.
+# Review it when some government rates a country Level 4 and the US doesn't
+# (the US list has its snapshot; DEPLOY.md has the query, dnt_unlisted
+# included): add it here, or drop a pair that list no longer flags. A
+# country Canada and Germany both flag needs one pin, to either: that
+# government's list flags it whenever it is in hand. Replaced, never edited
+# in place: _adv_dnt's memo keys on it.
 PINNED_DNT = {"VE": "ca", "SA": "de"}
 
 
@@ -1282,8 +1285,9 @@ def _adv_dnt():
     Canada's list for a US reader (fallback_for), drew their stays and
     tours under it. Likewise a pinned country (PINNED_DNT) is that
     government's Level 4 while its list isn't in hand. A source in `own`
-    is not a list in hand: `unknown` says which are; "us", "ca" or "de"
-    stays there while its list is still pending or failed."""
+    is not necessarily a list in hand: `unknown` names the lists that
+    aren't; "us", "ca" or "de" stays there while its list is still pending
+    or failed."""
     payloads = {}
     for src in _ADV_SRCS:
         hit = _adv_cache.get(src)

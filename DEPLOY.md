@@ -230,16 +230,25 @@ Germany) rates the country Level 4 in its own list (`server.py`
     while Germany's feed failed and Canada's hung from Render): that gap is
     closed by hand for Venezuela (`"ca"`) and Saudi Arabia (`"de"`). While
     that government's list is not in hand (on its way, or failed with
-    nothing remembered) the country counts as its Level 4: no stays, map or
-    tours, `data-nostay`, marked in every `/api/advisories` answer. Once the
-    list is in hand (fetched or remembered) it decides and the pin says
-    nothing; no wording changes anywhere. To review it, with every list in
-    hand (no `dnt_failed` or `dnt_pending` in the answer, which a pin would
-    also mark): `curl -s https://wandergrade.com/api/advisories | jq -c
-    '[.items[] | select(.dnt == ["ca"] or .dnt == ["de"]) | .iso]'` lists
-    the countries flagged by exactly one non-US government (the US list has
-    its snapshot). Add a new one; drop one no longer listed (harmless while
-    its list is in hand, but it would hold the country through an outage).
+    nothing remembered) the country counts as its Level 4 everywhere the
+    guide applies one, as with that list in hand: no stays, map, tours, fare
+    search link or month-table fares; `data-nostay`; marked in every
+    `/api/advisories` answer. Once the list is in hand (fetched or
+    remembered) it decides and the pin says nothing. No new wording, and
+    nothing names who says it. To review it, with every list in hand (no
+    `dnt_failed` or `dnt_pending` in the answer, which a pin would also
+    mark), list every country some government rates Level 4 and the US
+    doesn't (the US list has its snapshot), `dnt_unlisted` included:
+
+    ```bash
+    curl -s https://wandergrade.com/api/advisories | jq -c '[.items[] | select(.dnt and (.dnt | index("us") | not)) | .iso] + (.dnt_unlisted // {} | to_entries | map(select(.value | index("us") | not) | .key))'
+    ```
+
+    Each needs a pin. A country Canada and Germany both flag (`["ca","de"]`,
+    none on 2026-12-13) needs one, to either: that government's list flags
+    it whenever it is in hand. Add a new one; drop one no longer listed
+    (harmless while its list is in hand, but it would hold the country
+    through an outage).
   - **Every list failed, none on its way, nothing remembered:** no guide
     draws stays or tours, as before round 30 (`/api/advisories` answers 500,
     so the browser has no list to decide by; the server serves no stays
