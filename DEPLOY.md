@@ -211,17 +211,42 @@ Germany) rates the country Level 4 in its own list (`server.py`
   (`www.auswaertiges-amt.de/opendata/travelwarning`) has answered automated
   clients with a bot-check page since 2026-12-13, and the first restart after
   that dropped the good copy the server held in memory.
+  - **The US list** is the exception: while it isn't in hand, its own levels
+    in the guide-facts snapshot (recomputed daily from it and kept in
+    Upstash, `fxtracker/guide_facts.py`) stand in for its Level 4s, as they
+    already do on `/cheapest`. The guide is served at that snapshot's level
+    anyway, so Chad and Uganda (Level 4 to the US alone) keep no stays or
+    tours through a US outage.
+  - **What a failed list with nothing remembered lets through:** the
+    countries only it rates Level 4. On 2026-12-13 (every list working, 26
+    countries flagged) that is Venezuela for Canada and Saudi Arabia for
+    Germany (live now: Germany fails and production has no stored copy yet);
+    Chad and Uganda (US only) and the Palestinian Territories (US and
+    Germany) stay covered by the US snapshot. Each gap closes once that
+    feed works once after this deploy (its list is then saved), and opens
+    again only while storage is down or, at a restart, once the saved copy
+    is over 30 days old.
+  - **Every list failed, none on its way, nothing remembered:** no guide
+    draws stays or tours, as before round 30 (`/api/advisories` answers 500,
+    so the browser has no list to decide by; the server serves no stays
+    stand-in and `data-nostay` so nothing collapses under the reader).
 - **Remembered** (`fxtracker/advmemory.py`): every good fetch saves that
   government's own list to Upstash as `advmem:us`, `advmem:ca`, `advmem:de`
   (the payload as cached, with its fetch time; about 94, 42 and 41 KB; a
   30-day expiry, renewed by each good fetch: one write per list per 6-hour
   refresh and per boot). When a fetch fails with nothing in hand (a boot
-  during an outage) the server reads that key (time-boxed to 2 s, at most
-  once per 10 minutes) and serves the copy marked stale, as an old copy in
-  memory is: the guide badge's tip keeps its own "fetched" day, and the list
-  pages say "refresh failing, showing the copy from … ago" and go out
-  `no-store`. The feed is retried every 10 minutes and the first good fetch
-  replaces it. A copy older than 30 days is gone, and the other lists decide.
+  during an outage), or is still running 43 s after it began (a feed hanging
+  on its timeouts: read 2 s before `ADV_PENDING_MAX` so the copy is in by
+  then), the server reads that key (time-boxed to 2 s, at most once per 10
+  minutes) and serves the copy marked stale, as an old copy in memory is:
+  the guide badge's tip keeps its own "fetched" day, and the list pages say
+  "refresh failing, showing the copy from … ago" and go out `no-store`. The
+  feed is retried every 10 minutes and the first good fetch replaces it.
+  The 30 days apply to the stored copy (the key expires, and a copy read
+  back older than that is ignored, so after a restart the other lists
+  decide); a copy already in memory is served until a good fetch replaces
+  it or the server restarts, as an old in-memory copy always has been (no
+  age limit on the advisory cache: Top Picks reads it too).
   Never another government's list standing in for one (`fallback_for`).
   Without Upstash (local runs) there is no memory; the rest holds.
 - **Logs:** `[adv-memory] de: the list fetched … UTC is in hand (its feed

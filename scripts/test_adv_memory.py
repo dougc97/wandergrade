@@ -19,6 +19,13 @@ bot-check, and a restart wiped the server's good copy of it):
     failing; storage is read once per ADV_MEM_RETRY, not per FAIL_RETRY;
   * a remembered copy younger than ADV_TTL is still retried past each
     backoff, and the first good fetch replaces it (and is saved);
+  * a feed that hangs (not failing fast): the remembered list is in hand by
+    the time it stops being waited for (ADV_PENDING_MAX; the timer reads
+    storage READ_BOX before), not only once the fetch gives up, and stays
+    in hand when it does; a hung fetch that lands replaces it and is saved;
+    with nothing stored storage is asked once and the lists in hand decide;
+    the timer is cancelled when the fetch ends, and good fetches never read
+    storage;
   * never a fallback: /api/advisories?source=de answered with Canada's list
     (fallback_for) saves nothing under "de", and advmemory refuses a payload
     that isn't the source's own (fallback_for, another source, no items);
@@ -109,11 +116,14 @@ def lists():
 
 
 FAILING = set()
+HANG = {}            # source -> Event: its fetch waits on it (a feed hanging on its timeouts)
 fetches = []
 
 
 def fake_get(src):
     fetches.append(src)
+    if src in HANG:
+        HANG[src].wait(20)
     if src in FAILING:
         raise RuntimeError("HTTP Error 400: Bad Request (bot-check)")
     return copy.deepcopy(lists()[src])
@@ -257,6 +267,97 @@ results.append(ok(new[0] > SAVED["at"] and "stale" not in new[1] and "de" not in
                   and n_calls("SET", M.KEY + "de") == 1 and env3["at"] == new[0]
                   and server._advisories_payload("de").get("stale") is None,
                   "the feed back: the fresh list replaces the remembered one, unmarked, and is saved"))
+
+# --- 2b. a feed that hangs: the remembered copy by the time it stops being waited for -------------
+# Not only once the fetch gives up (3 x 20 s plus backoff, 64.5 s): from ADV_PENDING_MAX (45 s) on the
+# lists in hand decide, and Saudi Arabia's guide went out cacheable with its stays meanwhile while
+# storage held Germany's Level 4 (round 30 review). Here the cap is READ_BOX + 0.6 s, so the timer
+# (_adv_recall_at_cap: READ_BOX before the cap) fires 0.6 s after the fetch began.
+CAP = server.ADV_PENDING_MAX
+
+
+def hang_boot(stored_copy):
+    REDIS("DEL", M.KEY + "de")
+    if stored_copy:
+        REDIS("SET", M.KEY + "de", json.dumps(SAVED), "EX", M.KEEP)
+    boot()
+    for s in ("us", "ca"):
+        server._advisories_payload(s, background=True)
+    settle()
+    calls.clear()
+    server.ADV_PENDING_MAX = M.READ_BOX + 0.6
+    HANG["de"] = threading.Event()
+    server._warm_adv_lists()                   # Germany's fetch begins, and hangs
+    for _ in range(100):
+        if "de" in server._adv_asked:
+            break
+        time.sleep(0.01)
+    t0 = server._adv_asked.get("de", time.time())
+    early = server._dnt_pending(server._adv_dnt()) == ["de"] and server._guide_cache("JP") == "no-store"
+    for _ in range(200):                       # the timer's storage read begins ...
+        if "de" in server._adv_mem_next:
+            break
+        time.sleep(0.02)
+    time.sleep(0.3)                            # ... and ends (the mock answers in ms)
+    return t0, early
+
+
+def recall_timers():
+    return [t for t in threading.enumerate() if isinstance(t, threading.Timer) and t.is_alive()
+            and getattr(t.function, "__qualname__", "").startswith("_adv_recall_at_cap")]
+
+
+FAILING.add("de")
+t0, early = hang_boot(True)
+in_at = time.time() - t0
+got = server._advisories_payload("de")
+results.append(ok(early and "de" in server._adv_cache and server._adv_cache["de"][0] == SAVED["at"]
+                  and in_at < server.ADV_PENDING_MAX and "de" in server._adv_warming
+                  and got.get("stale") is True and "de" in server._adv_refresh_failing
+                  and server._adv_dnt()["unknown"] == [] and n_calls("GET", M.KEY + "de") == 1,
+                  "a hung fetch: held at first, then the remembered list is in hand %.2fs after the fetch began "
+                  "(before the %.1fs cap), marked stale and failing, the fetch still running" % (in_at, server.ADV_PENDING_MAX)))
+h = page("SA")
+results.append(ok('data-nostay="1"' in tab(h) and stay(h) == "" and server._guide_no_bookings("SA"),
+                  "so Saudi Arabia's guide keeps Germany's remembered Level 4 (no stays) while the feed hangs"))
+HANG["de"].set()                               # the fetch gives up
+settle()
+results.append(ok("de" not in server._adv_failed and server._adv_cache["de"][0] == SAVED["at"]
+                  and server._advisories_payload("de").get("stale") is True and "de" in server._adv_refresh_failing
+                  and n_calls("GET", M.KEY + "de") == 1 and n_calls("SET", M.KEY + "de") == 0,
+                  "and when it gives up the copy stays in hand, stale, with no second read and nothing written"))
+FAILING.discard("de")
+t0, early = hang_boot(True)
+HANG["de"].set()                               # this time the hung fetch lands
+settle()
+new = server._adv_cache.get("de") or (0, {})
+env4 = wait_stored("de", new[0])
+results.append(ok(new[0] > SAVED["at"] and "stale" not in new[1] and "de" not in server._adv_refresh_failing
+                  and (env4 or {}).get("at") == new[0] and n_calls("SET", M.KEY + "de") == 1,
+                  "a hung fetch that lands after the copy came in replaces it, unmarked, and is saved"))
+FAILING.add("de")
+t0, early = hang_boot(False)
+in_hand = "de" in server._adv_cache
+HANG["de"].set()
+settle()
+results.append(ok(not in_hand and "de" in server._adv_failed and "de" not in server._adv_cache
+                  and n_calls("GET", M.KEY + "de") == 1 and "data-nostay" not in tab(page("SA")),
+                  "nothing stored: storage asked once at the cap, and when the fetch gives up the lists in hand decide"))
+del HANG["de"]
+server.ADV_PENDING_MAX = CAP
+boot()
+calls.clear()
+for s in ("us", "ca", "de"):                   # two good fetches, Germany's failing at once
+    try:
+        server._advisories_payload(s, background=True)
+    except Exception:
+        pass
+time.sleep(0.2)
+results.append(ok(not recall_timers() and n_calls("GET", M.KEY + "de") == 1
+                  and n_calls("GET", M.KEY + "us") == 0 and n_calls("GET", M.KEY + "ca") == 0,
+                  "each first fetch's timer (due %ds after it began) is cancelled when it ends: none left "
+                  "running; a fetch that fails at once reads storage itself, the good ones never" % (CAP - M.READ_BOX)))
+FAILING.discard("de")
 
 # --- 3. never a fallback ----------------------------------------------------------------------
 httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)

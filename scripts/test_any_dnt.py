@@ -38,13 +38,21 @@ What it holds the code to:
     their stays stand-in with the globe box and the tours stand-in, no
     data-nostay, cached as usual, while Burkina Faso (the US's and
     Canada's 4) and the Faroes (the US list's Denmark 4) still get none;
+    with the US list failed, the guide-facts snapshot's own US levels stand
+    in for its marks (Chad and Uganda, Level 4 to the US alone: data-nostay,
+    no stays or tours stand-in, marked in the answer a US reader gets from
+    Canada's list), never a gap-fill in the snapshot nor with the US list
+    in hand; with every list failed and none on its way, no guide holds
+    stays (data-nostay, no stand-ins; /api/advisories answers 500), as
+    before round 30, while a list still on its way keeps them held;
   * app.js guideNoBookings (run under jsc on the server's own payloads):
     true for every flagged country under every source the reader picks,
     false for Japan, null (no bookings drawn yet) while the advisories load
     or a list is pending and nothing in hand flags the country (dntSettled:
     worth waiting for unless the fetch failed), and false again, the lists
     in hand deciding, once a list has failed — in the server's round-30
-    shape and in the older one (a failed list named in dnt_pending too);
+    shape and in the older one (a failed list named in dnt_pending too),
+    and true for Chad and Uganda on Canada's list standing in for the US's;
     the stays, the tours button and the Trip tab's links read it —
     renderTripBook, run under jsc, draws Stays and Things to do only where
     it says false and redraws the rows once a pending list lands — and the
@@ -397,6 +405,105 @@ results.append(ok(server.ADV_PENDING_MAX < 2 + 4 + 8 + 16 + 32 and "2000 * 2 ** 
                   "the server stops waiting (%ds) before app.js's last ask (2+4+8+16+32 = 62 s after its first answer)"
                   % server.ADV_PENDING_MAX))
 
+# The US list failed with nothing remembered (round 30 review): the guide is served at the US level
+# of the guide-facts snapshot (data-level), so that snapshot's own US Level 4s stand in for the US
+# list's marks (as /cheapest has them, render_cheapest.context) — Chad and Uganda are Level 4 to the
+# US alone, and the tip had served them with no data-nostay while app.js, reading Canada's list for a
+# US reader (fallback_for), drew their stays and tours. A gap-fill in the snapshot (src "de") is not
+# the US's word, and with the US list in hand the snapshot says nothing.
+GLOBE_BOX = '<div class="stayglobe" aria-hidden="true"></div>'
+REAL_GF = server.guide_facts.get_doc
+GF = json.loads(json.dumps(REAL_GF() or {}))
+GF.update(TD=dict(GF.get("TD") or {}, adv=4, src="us"), UG=dict(GF.get("UG") or {}, adv=4, src="us"),
+          JP=dict(GF.get("JP") or {}, adv=1, src="us"), SA=dict(GF.get("SA") or {}, adv=3, src="us"),
+          MO=dict(GF.get("MO") or {}, adv=4, src="de"))
+server.guide_facts.get_doc = lambda: GF
+
+
+def failed(*srcs):
+    """Those lists failed, inside their backoff (no background fetch starts)."""
+    for s in srcs:
+        server._adv_failed.add(s)
+        server._upstream_fail[("advisories", s)] = (time.time() + 600, "offline")
+
+
+gate["mode"] = "fail"
+load(dict(lists(), us=None))
+failed("us")
+d_us = server._adv_dnt()
+results.append(ok(d_us["unknown"] == ["us"] and server._dnt_failed(d_us) == ["us"]
+                  and d_us["flags"].get("TD") == ["us"] and d_us["flags"].get("UG") == ["us"]
+                  and d_us["flags"].get("BF") == ["us", "ca"] and d_us["flags"].get("SA") == ["de"]
+                  and "JP" not in d_us["flags"] and "MO" not in d_us["flags"],
+                  "the US list failed: its snapshot's own Level 4s flag Chad and Uganda (not Macau's DE gap-fill, "
+                  "not Japan), the US still unknown (%s)" % {k: d_us["flags"].get(k) for k in ("TD", "UG", "BF", "SA", "JP", "MO")}))
+us_down = server._with_dnt(dict(server._adv_cache["ca"][1], fallback_for="us"), d_us)
+US_DOWN = us_down                            # app.js reads it below (guideNoBookings under jsc)
+by_down = {it["iso"]: it.get("dnt") for it in us_down["items"]}
+results.append(ok(by_down.get("TD") == ["us"] and (us_down.get("dnt_unlisted") or {}).get("UG") == ["us"]
+                  and us_down.get("dnt_failed") == ["us"] and "dnt_pending" not in us_down,
+                  "and the US reader's answer (Canada's list, fallback_for) carries those marks: Chad on its row, "
+                  "Uganda unlisted (%s, %s)" % (by_down.get("TD"), (us_down.get("dnt_unlisted") or {}).get("UG"))))
+h = page("TD")
+results.append(ok('data-level="4"' in tab(h) and 'data-nostay="1"' in tab(h) and (block(h, "guideStay") or "") == ""
+                  and 'class="guidetours"' not in h and server._guide_no_bookings("TD"),
+                  "Chad's guide: served at the snapshot's Level 4, data-nostay, no stays or tours stand-in (%s)" % tab(h)))
+h = page("JP")
+results.append(ok("data-nostay" not in tab(h) and GLOBE_BOX in (block(h, "guideStay") or "")
+                  and server._guide_cache("JP") == "public, max-age=300",
+                  "Japan keeps its stays stand-in with the globe box, cached as usual"))
+gate.update(mode="slow", event=threading.Event())
+load(dict(lists(), us=None))
+server._warm_adv_lists()                     # the US fetch begins and hangs: on its way
+for _ in range(100):
+    if "us" in server._adv_asked:
+        break
+    time.sleep(0.01)
+d_pend = server._adv_dnt()
+results.append(ok(server._dnt_pending(d_pend) == ["us"] and server._guide_cache("TD") == "public, max-age=300"
+                  and server._guide_cache("JP") == "no-store" and "stayglobe" not in (block(page("JP"), "guideStay") or ""),
+                  "the US list on its way: Chad already ruled out by the snapshot (cacheable), Japan held (no-store, no globe box)"))
+gate["event"].set()
+settle()
+load(lists())
+GF["JP"] = dict(GF["JP"], adv=4)       # a snapshot that says what the US list in hand doesn't
+results.append(ok(not server._guide_no_bookings("JP") and "JP" not in server._adv_dnt()["flags"],
+                  "with the US list in hand its snapshot says nothing (Japan: the list's 1, not a made-up snapshot 4)"))
+server.guide_facts.get_doc = REAL_GF
+
+# Every list failed and nothing remembered (round 30 review): /api/advisories answers 500, app.js's
+# guideNoBookings stays null and draws no stays, so the server holds no room for them either (as before
+# round 30): a stays stand-in served there collapsed under the reader (Japan at 390, CLS 0.456).
+gate["mode"] = "fail"
+load({"us": None, "ca": None, "de": None})
+failed("us", "ca", "de")
+d_all = server._adv_dnt()
+h = page("JP")
+results.append(ok(server._dnt_failed(d_all) == ["us", "ca", "de"] and server._guide_no_bookings("JP")
+                  and 'data-nostay="1"' in tab(h) and (block(h, "guideStay") or "") == ""
+                  and 'class="guidetours"' not in h and server._guide_cache("JP") == "public, max-age=300",
+                  "every list failed, nothing remembered: Japan gets data-nostay and no stays or tours stand-in (%s)" % tab(h)))
+st_all = {}
+
+
+class _Rec:
+    path = "/api/advisories?source=us"
+
+    def _send_json(self, data, code=200, extra=None):
+        st_all.update(code=code, data=data)
+
+
+server.Handler._handle_advisories(_Rec())
+results.append(ok(st_all.get("code") == 500, "and /api/advisories answers 500 then (the browser has no list: null, no stays)"))
+server._adv_failed.discard("de")            # Germany's fetch still on its way: wait for it, as at a boot
+h = page("JP")
+results.append(ok(not server._guide_no_bookings("JP") and "data-nostay" not in tab(h)
+                  and 'data-for="JP"' in (block(h, "guideStay") or "") and server._guide_cache("JP") == "no-store",
+                  "two failed, one on its way: Japan's stays held (stand-in, no-store), not given up"))
+load({"us": None, "ca": None, "de": None})
+results.append(ok(not server._guide_no_bookings("JP"),
+                  "a boot (all three on their way): the stays held, as before"))
+
 # --- app.js guideNoBookings under jsc --------------------------------------------------
 APP = open(os.path.join(ROOT, "public", "app.js"), encoding="utf-8").read()
 
@@ -423,6 +530,7 @@ cases["us_failed"] = server._with_dnt(server._adv_cache["us"][1], server._adv_dn
 # The shape before round 30 (a failed list in dnt_pending too), as a payload cached across the deploy.
 cases["us_failed_old"] = dict(cases["us_failed"], dnt_pending=["de"], dnt_failed=["de"])
 server._adv_failed.clear()
+cases["us_down"] = US_DOWN
 cases["none"] = None
 prog = "\n".join([js_const("GUIDE_PARENT"), js_const("ADV_PARENT"), "let advisories = null;",
                   js_fn("advisoryMetaByIso"), js_fn("guideAdvLevel"), js_fn("guideNoBookings"),
@@ -431,7 +539,7 @@ const C = %s, out = {};
 for (const k in C) {
   advisories = C[k];
   out[k] = {};
-  for (const iso of ["BF", "SA", "VE", "TD", "PS", "JP", "FO", "GG", "GB-ENG"]) out[k][iso] = guideNoBookings(iso);
+  for (const iso of ["BF", "SA", "VE", "TD", "UG", "PS", "JP", "FO", "GG", "GB-ENG"]) out[k][iso] = guideNoBookings(iso);
   if (advisories) out[k].settled = dntSettled(advisories);
 }
 print(JSON.stringify(out));""" % json.dumps(cases)
@@ -457,6 +565,11 @@ for k in ("us_failed", "us_failed_old"):
                       "a list whose fetch failed (%s): settled, and the lists in hand decide — false for Japan and "
                       "Saudi Arabia, still true for BF, TD and the Faroes (%s)" % (k, r)))
 results.append(ok((js.get("us") or {}).get("settled") is True, "all three in hand: settled"))
+r = js.get("us_down") or {}
+results.append(ok(r.get("TD") is True and r.get("UG") is True and r.get("BF") is True and r.get("SA") is True
+                  and r.get("JP") is False and r.get("settled") is True,
+                  "the US list failed, a US reader on Canada's list (fallback_for): true for Chad and Uganda (the US "
+                  "snapshot's 4, as the server's page has them), BF and SA; false for Japan (%s)" % r))
 r = js.get("none") or {}
 results.append(ok(r and all(v is None for v in r.values()), "advisories still loading: null for every country"))
 

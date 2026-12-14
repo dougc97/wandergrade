@@ -1255,20 +1255,54 @@ _dnt_memo = [None]   # [(payloads tuple, result)], swapped whole: request thread
 
 def _adv_dnt():
     """{"flags": {ISO: [source, ...]}, "unknown": [source, ...] (lists not in
-    hand), "own": {source: {ISO: level}}} from the cache as it is."""
+    hand), "own": {source: {ISO: level}}} from the cache as it is.
+
+    While the US list isn't in hand, its own levels as the guide-facts
+    snapshot has them stand in for it here (_us_snapshot_levels, as
+    render_cheapest.context does for /cheapest): the guide is served at
+    that snapshot's level (data-level, and no stays or tours stand-in at
+    its Level 4, _guide_sizers us4), and without it Chad and Uganda (Level
+    4 to the US alone) went out with no data-nostay while app.js, reading
+    Canada's list for a US reader (fallback_for), drew their stays and
+    tours under it. "us" stays in `unknown`: its list is still pending or
+    failed."""
     payloads = {}
     for src in _ADV_SRCS:
         hit = _adv_cache.get(src)
         payloads[src] = hit[1] if hit else None
-    key = tuple(payloads[s] for s in _ADV_SRCS)
+    facts = guide_facts.get_doc() if payloads["us"] is None else None
+    key = tuple(payloads[s] for s in _ADV_SRCS) + (facts,)
     memo = _dnt_memo[0]
     if memo and all(a is b for a, b in zip(memo[0], key)):
         return memo[1]
     flags, unknown = advisories.dnt_sources(payloads, guide_sizers.ADV_PARENT)
-    val = {"flags": flags, "unknown": unknown,
-           "own": {s: advisories.own_levels(p) for s, p in payloads.items() if p is not None}}
+    own = {s: advisories.own_levels(p) for s, p in payloads.items() if p is not None}
+    us_snap = _us_snapshot_levels(facts)
+    if us_snap:
+        own["us"] = us_snap
+        flags = {}
+        for iso in set().union(*own.values()):
+            by = advisories.dnt_for(iso, own, guide_sizers.ADV_PARENT)
+            if by:
+                flags[iso] = by
+    val = {"flags": flags, "unknown": unknown, "own": own}
     _dnt_memo[0] = (key, val)
     return val
+
+
+def _us_snapshot_levels(facts):
+    """{ISO: level} the US list itself gave each guide in the guide-facts
+    snapshot (src "us": not a gap-fill another government made; a
+    territory read under its parent, advof, included), or {} without one.
+    The snapshot is recomputed daily from the US list and kept in Upstash
+    (fxtracker/guide_facts.py), so it outlives a restart during a US
+    outage; up to a day older than the list."""
+    out = {}
+    for iso, f in (facts or {}).items():
+        if isinstance(f, dict) and f.get("src") == "us" and isinstance(f.get("adv"), int) \
+                and not isinstance(f.get("adv"), bool):
+            out[iso] = f["adv"]
+    return out
 
 
 def _dnt_failed(dnt):
@@ -1294,25 +1328,36 @@ def _dnt_pending(dnt):
 
 
 def _guide_flagged(iso, dnt=None):
-    """True when a government's own list in hand rates the country (or the
-    territory's parent) Level 4."""
+    """True when a government's own list in hand (or the US list's snapshot
+    while it isn't, _adv_dnt) rates the country (or the territory's parent)
+    Level 4."""
     dnt = dnt or _adv_dnt()
     return bool(advisories.dnt_for(iso, dnt["own"], guide_sizers.ADV_PARENT))
 
 
 def _guide_no_bookings(iso, dnt=None):
     """True when a guide shows no stays or tours: a government's own list in
-    hand (a remembered copy included, _adv_recall) rates the country, or the
-    territory's parent, Level 4 (_guide_flagged). A list not in hand says
-    nothing: while it is on its way the page holds the stays (_dnt_pending),
-    and once it can't be waited for the lists in hand decide."""
-    return _guide_flagged(iso, dnt or _adv_dnt())
+    hand (a remembered copy included, _adv_recall; the US list's snapshot
+    while it isn't, _adv_dnt) rates the country, or the territory's parent,
+    Level 4 (_guide_flagged). A list not in hand says nothing: while it is
+    on its way the page holds the stays (_dnt_pending), and once it can't be
+    waited for the lists in hand decide. With none in hand at all and none
+    on its way (every feed failed, nothing remembered), none for any guide,
+    as before round 30: /api/advisories then answers 500, app.js's
+    guideNoBookings stays null and draws no stays, and a stays stand-in
+    served for them collapsed under the reader (Japan at 390: 449px, CLS
+    0.456; Thailand 0.528)."""
+    dnt = dnt or _adv_dnt()
+    if _guide_flagged(iso, dnt):
+        return True
+    return len(dnt["unknown"]) == len(_ADV_SRCS) and not _dnt_pending(dnt)
 
 
 def _with_dnt(data, dnt):
     """An /api/advisories payload with the do-not-travel marks app.js's
     guideNoBookings reads: `dnt` on each item some government's own list rates
-    Level 4 (["us", "ca"]: who says so), `dnt_unlisted` for such a country
+    Level 4 (["us", "ca"]: who says so; for the US while its list isn't in
+    hand, its guide-facts snapshot, _adv_dnt), `dnt_unlisted` for such a country
     the list has no row for at all (a gap-fill that failed when it was
     built), `dnt_pending` naming the lists still on their way — until they
     land, a country without a mark is not known to be clear — and
@@ -2342,9 +2387,10 @@ def _guide_lines(iso):
     # government's own list says Level 4 (nor the US list's gap-filled
     # level), and no list is still on its way (one is "not known": no link,
     # as the browser draws it until it lands; one that can't be waited for,
-    # _dnt_failed, says nothing and the lists in hand decide).
+    # _dnt_failed, says nothing and the lists in hand decide), and some list
+    # is in hand (_guide_no_bookings: with none, the browser has none to read).
     dnt = _adv_dnt()
-    book = not _dnt_pending(dnt) and not _guide_flagged(iso, dnt) and guide_lines.adv_level(iso, adv) != 4
+    book = not _dnt_pending(dnt) and not _guide_no_bookings(iso, dnt) and guide_lines.adv_level(iso, adv) != 4
     strip = guide_lines.fares(iso, curve, fv, today, render_guide.name_for_iso, book) if curve else ""
     return {"_ATTRS": ' data-gssr="%d,%d"' % (guide_lines.guide_month(today), today.month),
             "GUIDE_GRADES": guide_lines.grades(iso, inputs, today),
@@ -2784,9 +2830,10 @@ _adv_refresh_failing = set()
 ADV_PENDING_MAX = 45
 _adv_asked = {}            # source -> when the list was first computed with nothing in hand
 # Each government's last good list in storage (fxtracker/advmemory.py): read
-# when a fetch fails with nothing in hand (a boot during an outage), at most
-# once per ADV_MEM_RETRY seconds per source (a storage miss or error isn't
-# asked again on every FAIL_RETRY).
+# when a fetch fails with nothing in hand (a boot during an outage), or is
+# still running as ADV_PENDING_MAX nears (_adv_recall_at_cap), at most once
+# per ADV_MEM_RETRY seconds per source (a storage miss or error isn't asked
+# again on every FAIL_RETRY).
 ADV_MEM_RETRY = 600
 _adv_mem_next = {}         # source -> when storage may be asked again
 _adv_mem_lock = threading.Lock()
@@ -2812,27 +2859,38 @@ ADV_FLIGHT_WAIT = 240
 def _adv_compute_once(source):
     """The list for `source` through _cached (the copy while it is current,
     else a refresh, or the stale copy inside the failure backoff; with
-    nothing in hand and the feed failing, the last good copy from storage,
-    _adv_recall), computed by one caller at a time, a good fetch saved to
-    storage (_adv_remember): a caller that finds a computation in flight
-    waits for it and gets its result, or raises its error. A wait past
-    ADV_FLIGHT_WAIT (a computation stuck on the network) goes to _cached
-    itself, as every caller did before."""
+    nothing in hand and the feed failing, or still running as
+    ADV_PENDING_MAX nears, the last good copy from storage, _adv_recall,
+    _adv_recall_at_cap), computed by one caller at a time, a good fetch
+    saved to storage (_adv_remember): a caller that finds a computation in
+    flight waits for it and gets its result, or raises its error. A wait
+    past ADV_FLIGHT_WAIT (a computation stuck on the network) goes to
+    _cached itself, as every caller did before."""
     def compute():
         before = _adv_cache.get(source)
+        timer = None
         if before is None:
             _adv_asked.setdefault(source, time.time())
+            fail = _upstream_fail.get(("advisories", source))
+            if not (fail and time.time() < fail[0]):   # a fetch will run: not inside its backoff
+                timer = _adv_recall_at_cap(source)
         # A copy whose refresh is failing is refreshed past its backoff at
         # any age (a remembered one can be younger than ADV_TTL).
         ttl = 0 if source in _adv_refresh_failing else ADV_TTL
         try:
             out = _cached("advisories", _adv_cache, source, ttl, lambda: _advisories_fresh(source))
         except Exception:
-            # Nothing in hand and the feed failed: the last good copy from
-            # storage, if there is one, else the error as before.
-            out = _adv_recall(source)
+            # Nothing in hand and the feed failed: the copy put in hand
+            # meanwhile (remembered, _adv_recall_at_cap, while the fetch
+            # hung), else the last good copy from storage, if there is one,
+            # else the error as before.
+            hit = _adv_cache.get(source)
+            out = _stale(hit, time.time()) if hit else _adv_recall(source)
             if out is None:
                 raise
+        finally:
+            if timer is not None:
+                timer.cancel()
         # _cached hands back the copy marked stale when the refresh failed
         # (or is inside its backoff), the new list when it landed.
         if out.get("stale") is True:
@@ -2913,8 +2971,8 @@ def _adv_recall(source):
     to advmemory.READ_BOX), put in hand at the time it was fetched and
     handed back marked stale (_stale), as an old copy in memory is while
     its refresh fails — or None: nothing stored, storage down or slow, or
-    storage asked less than ADV_MEM_RETRY seconds ago. The caller
-    (_adv_compute_once) marks it failing, so the feed is retried past each
+    storage asked less than ADV_MEM_RETRY seconds ago. Marked failing as it
+    goes in (_adv_refresh_failing), so the feed is retried past each
     backoff and the copy is replaced by the first good fetch."""
     now = time.time()
     with _adv_mem_lock:
@@ -2927,9 +2985,39 @@ def _adv_recall(source):
     hit = _adv_cache.setdefault(source, got)
     if hit is not got:            # a fetch landed meanwhile: that copy, as it is
         return hit[1]
+    _adv_refresh_failing.add(source)
     print("[adv-memory] %s: the list fetched %s UTC is in hand (its feed failing)"
           % (source, time.strftime("%Y-%m-%d %H:%M", time.gmtime(got[0]))), flush=True)
     return _stale(hit, now)
+
+
+def _adv_recall_at_cap(source):
+    """For a list's first fetch (nothing in hand): a timer that puts the
+    remembered copy in hand (_adv_recall) if the fetch is still running when
+    the list stops being waited for (ADV_PENDING_MAX after it began,
+    _dnt_failed), started advmemory.READ_BOX (the read's own time box)
+    before so it is in by then. Without it a feed hanging on its timeouts (3
+    tries of 20 s plus backoff, 64.5 s; longer for a reply trickling in) was
+    recalled only once the fetch gave up: from 45 s on the lists in hand
+    decided, and Saudi Arabia's guide went out cacheable with its stays
+    while storage held Germany's Level 4. Cancelled when the fetch ends
+    (_adv_compute_once); a fetch that fails sooner reads storage itself.
+    None without storage, or when no thread will start."""
+    if not accounts.storage_configured():
+        return None
+    delay = max(0.0, _adv_asked.get(source, time.time()) + ADV_PENDING_MAX
+                - advmemory.READ_BOX - time.time())
+
+    def run():
+        if _adv_cache.get(source) is None:
+            _adv_recall(source)
+    try:
+        t = threading.Timer(delay, run)
+        t.daemon = True
+        t.start()
+        return t
+    except Exception:   # (RuntimeError "can't start new thread"): recalled when the fetch fails
+        return None
 
 
 def _advisories_payload(source, background=False):

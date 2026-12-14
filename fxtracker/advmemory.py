@@ -21,7 +21,11 @@ no memory and a failed list is left to the lists in hand:
                    source's own items, its gap-fills (via), the
                    advhistory stamps, "fetched">}
                    TTL KEEP (30 days), set again by every good fetch: a copy
-                   older than that is gone, and the lists in hand decide.
+                   older than that is gone from storage (and ignored if read
+                   back), so after a restart the lists in hand decide. A
+                   copy already in the server's memory has no such limit:
+                   it serves until a good fetch replaces it or the server
+                   restarts, as an old in-memory copy always has.
 
 Only a source's OWN list is ever saved: server.py saves what it computed for
 that source (never Canada's list answering for "de", /api/advisories'
@@ -30,7 +34,8 @@ says it is that source's. Stored sizes on 2026-12-13: US 94 KB, Canada 42
 KB, Germany 41 KB; Upstash's free plan takes 10 MB a request and 100 MB a
 record, 500K commands and 10 GB a month. At most one write per source per
 successful refresh (ADV_TTL, 6 hours, and each boot), a read only when a
-fetch failed with nothing in hand (at most once per server.ADV_MEM_RETRY).
+fetch failed with nothing in hand or is still running as
+server.ADV_PENDING_MAX nears (at most once per server.ADV_MEM_RETRY).
 
 Never raises, and never holds its caller past a short time box: storage
 down or slow is today's behaviour (the list stays missing, and the lists in
