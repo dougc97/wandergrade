@@ -1252,6 +1252,22 @@ def _adv_inputs():
 # (a refresh is a new object): ~700 items a guide render otherwise.
 _dnt_memo = [None]   # [(payloads tuple, result)], swapped whole: request threads share it
 
+# Round 31 (2026-12-14, Doug: "pin Venezuela and Saudi"): {ISO: source} for
+# the countries only one government's own list rates Level 4, held at that
+# Level 4 while that list is not in hand (pending, or failed with no
+# remembered copy, _adv_recall) — through _adv_dnt, as the US list's
+# snapshot is, so data-nostay, the stand-ins, Cache-Control, the fare link
+# and the /api/advisories marks (app.js guideNoBookings) all follow. Round
+# 30 let a failed list say nothing, which let these two through: from
+# 2026-12-13 Germany's feed answered a bot-check and Canada's hung from
+# Render, and Venezuela (Canada's "Avoid all travel" alone; US 3) and Saudi
+# Arabia (Germany's Reisewarnung alone; US 3) showed stays, the map and
+# tours. Once that list is in hand it decides and the pin says nothing.
+# Review it when a country is flagged by exactly one non-US government (the
+# US list has its snapshot): add it here, or drop a pair that list no longer
+# flags. Replaced, never edited in place: _adv_dnt's memo keys on it.
+PINNED_DNT = {"VE": "ca", "SA": "de"}
+
 
 def _adv_dnt():
     """{"flags": {ISO: [source, ...]}, "unknown": [source, ...] (lists not in
@@ -1264,14 +1280,16 @@ def _adv_dnt():
     its Level 4, _guide_sizers us4), and without it Chad and Uganda (Level
     4 to the US alone) went out with no data-nostay while app.js, reading
     Canada's list for a US reader (fallback_for), drew their stays and
-    tours under it. "us" stays in `unknown`: its list is still pending or
-    failed."""
+    tours under it. Likewise a pinned country (PINNED_DNT) is that
+    government's Level 4 while its list isn't in hand. A source in `own`
+    is not a list in hand: `unknown` says which are; "us", "ca" or "de"
+    stays there while its list is still pending or failed."""
     payloads = {}
     for src in _ADV_SRCS:
         hit = _adv_cache.get(src)
         payloads[src] = hit[1] if hit else None
     facts = guide_facts.get_doc() if payloads["us"] is None else None
-    key = tuple(payloads[s] for s in _ADV_SRCS) + (facts,)
+    key = tuple(payloads[s] for s in _ADV_SRCS) + (facts, PINNED_DNT)
     memo = _dnt_memo[0]
     if memo and all(a is b for a, b in zip(memo[0], key)):
         return memo[1]
@@ -1280,6 +1298,10 @@ def _adv_dnt():
     us_snap = _us_snapshot_levels(facts)
     if us_snap:
         own["us"] = us_snap
+    pinned = [(iso, src) for iso, src in PINNED_DNT.items() if payloads.get(src) is None]
+    for iso, src in pinned:
+        own[src] = dict(own.get(src) or {}, **{iso: 4})
+    if us_snap or pinned:
         flags = {}
         for iso in set().union(*own.values()):
             by = advisories.dnt_for(iso, own, guide_sizers.ADV_PARENT)
@@ -1329,7 +1351,8 @@ def _dnt_pending(dnt):
 
 def _guide_flagged(iso, dnt=None):
     """True when a government's own list in hand (or the US list's snapshot
-    while it isn't, _adv_dnt) rates the country (or the territory's parent)
+    while it isn't, or a pin while the pinning government's isn't,
+    PINNED_DNT; _adv_dnt) rates the country (or the territory's parent)
     Level 4."""
     dnt = dnt or _adv_dnt()
     return bool(advisories.dnt_for(iso, dnt["own"], guide_sizers.ADV_PARENT))
@@ -1338,12 +1361,13 @@ def _guide_flagged(iso, dnt=None):
 def _guide_no_bookings(iso, dnt=None):
     """True when a guide shows no stays or tours: a government's own list in
     hand (a remembered copy included, _adv_recall; the US list's snapshot
-    while it isn't, _adv_dnt) rates the country, or the territory's parent,
-    Level 4 (_guide_flagged). A list not in hand says nothing: while it is
-    on its way the page holds the stays (_dnt_pending), and once it can't be
-    waited for the lists in hand decide. With none in hand at all and none
-    on its way (every feed failed, nothing remembered), none for any guide,
-    as before round 30: /api/advisories then answers 500, app.js's
+    while it isn't, and Venezuela and Saudi Arabia while Canada's or
+    Germany's isn't, PINNED_DNT; _adv_dnt) rates the country, or the
+    territory's parent, Level 4 (_guide_flagged). A list not in hand says
+    nothing: while it is on its way the page holds the stays
+    (_dnt_pending), and once it can't be waited for the lists in hand
+    decide. With none in hand at all and none on its way (every feed
+    failed, nothing remembered), none for any guide, as before round 30: /api/advisories then answers 500, app.js's
     guideNoBookings stays null and draws no stays, and a stays stand-in
     served for them collapsed under the reader (Japan at 390: 449px, CLS
     0.456; Thailand 0.528)."""
@@ -1357,7 +1381,9 @@ def _with_dnt(data, dnt):
     """An /api/advisories payload with the do-not-travel marks app.js's
     guideNoBookings reads: `dnt` on each item some government's own list rates
     Level 4 (["us", "ca"]: who says so; for the US while its list isn't in
-    hand, its guide-facts snapshot, _adv_dnt), `dnt_unlisted` for such a country
+    hand, its guide-facts snapshot, and Canada or Germany for a country they
+    pin while theirs isn't, PINNED_DNT; _adv_dnt; app.js reads only that a
+    mark is there, never shows who), `dnt_unlisted` for such a country
     the list has no row for at all (a gap-fill that failed when it was
     built), `dnt_pending` naming the lists still on their way — until they
     land, a country without a mark is not known to be clear — and
@@ -1439,13 +1465,14 @@ def _guide_cache(iso):
     origin's flight-value pass has run once (~9 minutes after a deploy), a
     render has no fares-strip marks; cached at the edge it would serve that
     for 5 minutes. Likewise while a government's list is on its way: the
-    stays stand-in is drawn for a country that list may yet rule out (Saudi
-    Arabia before Germany's list is in), and the next render knows — unless
-    a list already in hand rules the country out (_guide_flagged). Not for
-    a list that can't be waited for (_dnt_failed): the lists in hand decide
-    and the page is cached as usual. It went out no-store while Germany's
-    feed failed (2026-12-13), and every guide hit then reached Render's 0.1
-    CPU past the edge (cf-cache-status BYPASS)."""
+    stays stand-in is drawn for a country that list may yet rule out (one
+    it alone rates Level 4 that PINNED_DNT doesn't hold meanwhile), and the
+    next render knows — unless a list already in hand, or a pin, rules the
+    country out (_guide_flagged). Not for a list that can't be waited for
+    (_dnt_failed): the lists in hand decide and the page is cached as
+    usual. It went out no-store while Germany's feed failed (2026-12-13),
+    and every guide hit then reached Render's 0.1 CPU past the edge
+    (cf-cache-status BYPASS)."""
     _warm_adv_lists()
     dnt = _adv_dnt()
     warm = ((not flights.is_configured()

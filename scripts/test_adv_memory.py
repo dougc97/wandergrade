@@ -156,6 +156,16 @@ def page(iso):
     return server._render_index(iso).decode("utf-8")
 
 
+def unpinned(iso):
+    """page(iso) with round 31's pin off (server.PINNED_DNT: Saudi Arabia held at Germany's Level 4
+    while Germany's list is not in hand): the lists in hand alone, as round 30 has them."""
+    pin, server.PINNED_DNT = server.PINNED_DNT, {}
+    try:
+        return page(iso)
+    finally:
+        server.PINNED_DNT = pin
+
+
 def tab(html_):
     m = re.search(r'<section class="tab" id="tab-guide"[^>]*>', html_)
     return m.group(0) if m else ""
@@ -341,8 +351,10 @@ in_hand = "de" in server._adv_cache
 HANG["de"].set()
 settle()
 results.append(ok(not in_hand and "de" in server._adv_failed and "de" not in server._adv_cache
-                  and n_calls("GET", M.KEY + "de") == 1 and "data-nostay" not in tab(page("SA")),
-                  "nothing stored: storage asked once at the cap, and when the fetch gives up the lists in hand decide"))
+                  and n_calls("GET", M.KEY + "de") == 1 and "data-nostay" not in tab(unpinned("SA"))
+                  and 'data-nostay="1"' in tab(page("SA")),
+                  "nothing stored: storage asked once at the cap, and when the fetch gives up the lists in hand decide "
+                  "(Saudi Arabia's stays, but for round 31's pin, which holds them)"))
 del HANG["de"]
 server.ADV_PENDING_MAX = CAP
 boot()
@@ -420,9 +432,11 @@ try:
 except Exception:
     raised = True
 results.append(ok(raised and "de" in server._adv_failed and "de" not in server._adv_cache
-                  and "data-nostay" not in tab(page("SA")) and 'data-nostay="1"' in tab(page("BF")),
+                  and "data-nostay" not in tab(unpinned("SA")) and 'data-nostay="1"' in tab(page("SA"))
+                  and 'data-nostay="1"' in tab(page("BF")),
                   "a copy older than 30 days isn't believed: Germany's list stays missing and the US's and "
-                  "Canada's decide (Saudi Arabia's stays; still none for Burkina Faso)"))
+                  "Canada's decide (Saudi Arabia's stays, but for round 31's pin, which holds them; still none for "
+                  "Burkina Faso)"))
 
 # --- 5. storage down, storage slow ---------------------------------------------------------------
 sock = socket.socket()

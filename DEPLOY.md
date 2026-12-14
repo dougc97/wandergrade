@@ -226,6 +226,20 @@ Germany) rates the country Level 4 in its own list (`server.py`
     feed works once after this deploy (its list is then saved), and opens
     again only while storage is down or, at a restart, once the saved copy
     is over 30 days old.
+  - **Pinned since round 31** (`server.py` `PINNED_DNT`, Doug 2026-12-14,
+    while Germany's feed failed and Canada's hung from Render): that gap is
+    closed by hand for Venezuela (`"ca"`) and Saudi Arabia (`"de"`). While
+    that government's list is not in hand (on its way, or failed with
+    nothing remembered) the country counts as its Level 4: no stays, map or
+    tours, `data-nostay`, marked in every `/api/advisories` answer. Once the
+    list is in hand (fetched or remembered) it decides and the pin says
+    nothing; no wording changes anywhere. To review it, with every list in
+    hand (no `dnt_failed` or `dnt_pending` in the answer, which a pin would
+    also mark): `curl -s https://wandergrade.com/api/advisories | jq -c
+    '[.items[] | select(.dnt == ["ca"] or .dnt == ["de"]) | .iso]'` lists
+    the countries flagged by exactly one non-US government (the US list has
+    its snapshot). Add a new one; drop one no longer listed (harmless while
+    its list is in hand, but it would hold the country through an outage).
   - **Every list failed, none on its way, nothing remembered:** no guide
     draws stays or tours, as before round 30 (`/api/advisories` answers 500,
     so the browser has no list to decide by; the server serves no stays

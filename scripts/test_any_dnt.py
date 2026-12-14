@@ -56,7 +56,18 @@ What it holds the code to:
     the stays, the tours button and the Trip tab's links read it —
     renderTripBook, run under jsc, draws Stays and Things to do only where
     it says false and redraws the rows once a pending list lands — and the
-    insurance line keeps the reader's own level (guideAdvLevel).
+    insurance line keeps the reader's own level (guideAdvLevel);
+  * round 31 (2026-12-14, server.PINNED_DNT): Venezuela (Canada's Level 4
+    alone) and Saudi Arabia (Germany's alone) are held at that government's
+    Level 4 while its list is not in hand, failed or pending — data-nostay,
+    no stays or tours stand-in, cacheable, marked in every /api/advisories
+    answer and true in app.js guideNoBookings and the Trip tab — and the pin
+    says nothing once the list is in hand, a remembered copy included
+    (a Canada that no longer flags Venezuela: its stays back); Japan and
+    every other guide byte-identical with the pin on and off, and with every
+    list in hand nothing changes. Round 30's rule for a failed list's sole
+    Level 4 (above, Saudi Arabia standing in for such a country) runs with
+    the pin off.
 """
 import json
 import os
@@ -293,6 +304,12 @@ results.append(ok(bool(pre) and (pj.get("bf_de") or {}).get("data-gsrc") == "de"
                   and pj["sa_de"].get("data-level") == "4" and "data-level" not in pj["xx_de"]
                   and "data-gsrc" not in pj["nolist_de"] and pj["nolist_de"].get("data-level") == "4",
                   "index.html's first script: the reader's source and its level before the first paint (%s)" % pj))
+
+# Round 30's rule for a country one list alone rates Level 4, from here to round 31's section below:
+# run with the pin off (PINNED_DNT, round 31), Saudi Arabia standing in for any such country no pin
+# holds. Replaced, not edited: _adv_dnt's memo keys on the object.
+PIN = server.PINNED_DNT
+server.PINNED_DNT = {}
 
 # Cache-Control while a list is missing, and the background fetch.
 load(lists())
@@ -587,9 +604,10 @@ results.append(ok("const nb = guideNoBookings(iso);" in act and "guideAdvLevel" 
 # The Trip tab's rows under jsc (renderTripBook with its page around it
 # stubbed): Stays and Things to do only where guideNoBookings says false, so
 # none while a list is pending, and the rows redrawn once the marks land.
-trip_prog = "\n".join([js_const("GUIDE_PARENT"), js_const("ADV_PARENT"), "let advisories = null;",
+TRIP_HEAD = "\n".join([js_const("GUIDE_PARENT"), js_const("ADV_PARENT"), "let advisories = null;",
                        js_fn("advisoryMetaByIso"), js_fn("guideAdvLevel"), js_fn("guideNoBookings"),
-                       js_const("dntSettled"), js_fn("renderTripBook")]) + """
+                       js_const("dntSettled"), js_fn("renderTripBook")])
+TRIP_TAIL = """
 const C = %s, out = {};
 const host = { innerHTML: "", isConnected: true, querySelectorAll: () => [], querySelector: () => null };
 const $ = (id) => (id === "tripBook" ? host : null), esc = (x) => String(x);
@@ -615,7 +633,8 @@ advisories = C.us; renderTripBook(trip); out.all = links();
 advisories = C.us_failed; asked = 0; renderTripBook(trip); out.failed = links(); out.failed_asked = asked;
 advisories = C.us_pending; asked = 0; renderTripBook(trip); out.pending = links(); out.pending_asked = asked;
 Promise.resolve().then(() => 0).then(() => { out.landed = links(); print(JSON.stringify(out)); });
-""" % json.dumps({k: cases[k] for k in ("us", "us_pending", "us_failed")})
+"""
+trip_prog = TRIP_HEAD + TRIP_TAIL % json.dumps({k: cases[k] for k in ("us", "us_pending", "us_failed")})
 try:
     tj = json.loads(subprocess.run([JSC, "-e", trip_prog], capture_output=True, text=True, timeout=30).stdout)
 except Exception as e:
@@ -631,6 +650,224 @@ results.append(ok(tj.get("landed") == {"BF": 0, "SA": 0, "JP": 2},
 results.append(ok(tj.get("failed") == {"BF": 0, "SA": 2, "JP": 2} and tj.get("failed_asked") == 0,
                   "a list failed: Stays and Things to do for Japan and Saudi Arabia, none for Burkina Faso, and "
                   "nothing waited for (%s, asked %s)" % (tj.get("failed"), tj.get("failed_asked"))))
+
+# --- round 31: Venezuela and Saudi Arabia pinned (server.PINNED_DNT) ----------------------------
+# From 2026-12-13 Germany's feed answered a bot-check and Canada's hung from Render, and round 30's rule
+# (a list not in hand says nothing) let through the two countries only one of them rates Level 4:
+# Venezuela (Canada's "Avoid all travel"; US 3, Germany 2) and Saudi Arabia (Germany's Reisewarnung; US
+# and Canada 3). Doug: "pin Venezuela and Saudi". While that government's list is not in hand (pending,
+# or failed with nothing remembered) the country is its Level 4, through _adv_dnt as the US snapshot
+# is; once the list is in hand (fetched, or a remembered copy) it decides.
+server.PINNED_DNT = PIN
+results.append(ok(PIN == {"VE": "ca", "SA": "de"}, "the pin: Venezuela <- Canada, Saudi Arabia <- Germany (%s)" % PIN))
+OTHERS = ("JP", "BF", "TD", "PS", "AF", "GB", "FO")
+
+
+def no_stays(h):
+    return 'data-nostay="1"' in tab(h) and (block(h, "guideStay") or "") == "" and 'class="guidetours"' not in h
+
+
+def stays(h, iso, globe=True):
+    st = block(h, "guideStay") or ""
+    return ("data-nostay" not in tab(h) and 'data-for="%s"' % iso in st and 'class="guidetours"' in h
+            and (GLOBE_BOX in st) == globe)
+
+
+def unpinned(fn):
+    """fn() with the pin off (and back on after)."""
+    server.PINNED_DNT = {}
+    try:
+        return fn()
+    finally:
+        server.PINNED_DNT = PIN
+
+
+def answer(src):
+    """/api/advisories?source=src through the real handler: (code, payload, extra headers)."""
+    got = {}
+
+    class Rec:
+        path = "/api/advisories?source=" + src
+
+        def _send_json(self, data, code=200, extra=None):
+            got.update(code=code, data=data, extra=extra)
+
+    server.Handler._handle_advisories(Rec())
+    return got.get("code"), got.get("data") or {}, got.get("extra")
+
+
+def marks(data):
+    return {it["iso"]: it.get("dnt") for it in data.get("items") or [] if it.get("iso")}
+
+
+r31 = {}
+# Canada's and Germany's lists failed, nothing remembered: the live state from 2026-12-14 01:16 UTC.
+gate["mode"] = "fail"
+load(dict(lists(), ca=None, de=None))
+failed("ca", "de")
+d = server._adv_dnt()
+results.append(ok(d["unknown"] == ["ca", "de"] and server._dnt_failed(d) == ["ca", "de"]
+                  and d["flags"].get("VE") == ["ca"] and d["flags"].get("SA") == ["de"]
+                  and d["flags"].get("BF") == ["us"] and "JP" not in d["flags"]
+                  and d["own"].get("ca") == {"VE": 4} and d["own"].get("de") == {"SA": 4},
+                  "Canada's and Germany's lists failed: Venezuela held at Canada's Level 4 and Saudi Arabia at "
+                  "Germany's, both lists still unknown and failed; Japan not flagged (%s)"
+                  % {k: d["flags"].get(k) for k in ("VE", "SA", "BF", "JP")}))
+for iso in ("VE", "SA"):
+    h = page(iso)
+    results.append(ok(no_stays(h) and server._guide_no_bookings(iso) and server._guide_cache(iso) == "public, max-age=300",
+                      "%s, its government's list failed: data-nostay, no stays or tours stand-in, cached as usual (%s)"
+                      % (iso, tab(h))))
+h = page("JP")
+results.append(ok(stays(h, "JP") and server._guide_cache("JP") == "public, max-age=300",
+                  "Japan keeps its stays stand-in with the globe box and its tours stand-in, cached as usual"))
+same = [iso for iso in OTHERS if page(iso) == unpinned(lambda: page(iso))]
+results.append(ok(same == list(OTHERS), "every other guide byte-identical with the pin on and off (%s)" % same))
+results.append(ok(stays(unpinned(lambda: page("VE")), "VE") and stays(unpinned(lambda: page("SA")), "SA"),
+                  "(with the pin off, round 30 alone: Venezuela and Saudi Arabia get stays: the gap it closes)"))
+for src in ("us", "ca", "de"):
+    code, data, extra = answer(src)
+    m = marks(data)
+    r31["failed_" + src] = data
+    results.append(ok(code == 200 and m.get("VE") == ["ca"] and m.get("SA") == ["de"] and m.get("JP") is None
+                      and m.get("BF") == ["us"] and data.get("dnt_failed") == ["ca", "de"] and "dnt_pending" not in data
+                      and extra == [("Cache-Control", "no-store")]
+                      and (src == "us" or data.get("fallback_for") == src),
+                      "/api/advisories?source=%s (Canada and Germany failed): VE marked [ca], SA [de], not JP; "
+                      "dnt_failed both, no-store (%s)" % (src, {k: m.get(k) for k in ("VE", "SA", "BF", "JP")})))
+# Both lists on their way (a boot's first fetch): already held, the pin rules them out.
+gate.update(mode="slow", event=threading.Event())
+load(dict(lists(), ca=None, de=None))
+server._warm_adv_lists()
+for _ in range(200):
+    if "ca" in server._adv_asked and "de" in server._adv_asked:
+        break
+    time.sleep(0.01)
+d = server._adv_dnt()
+results.append(ok(server._dnt_pending(d) == ["ca", "de"] and d["flags"].get("VE") == ["ca"] and d["flags"].get("SA") == ["de"],
+                  "Canada's and Germany's lists on their way: Venezuela and Saudi Arabia pinned (%s)"
+                  % {k: d["flags"].get(k) for k in ("VE", "SA")}))
+for iso in ("VE", "SA"):
+    h = page(iso)
+    results.append(ok(no_stays(h) and server._guide_no_bookings(iso) and server._guide_cache(iso) == "public, max-age=300",
+                      "%s, its list on its way: data-nostay, no stand-ins, cacheable (ruled out by the pin) (%s)" % (iso, tab(h))))
+h = page("JP")
+results.append(ok(stays(h, "JP", globe=False) and server._guide_cache("JP") == "no-store",
+                  "Japan held as before: its stays stand-in without the globe box, no-store"))
+same = [iso for iso in OTHERS if page(iso) == unpinned(lambda: page(iso))]
+results.append(ok(same == list(OTHERS), "and every other guide byte-identical with the pin on and off (%s)" % same))
+code, data, extra = answer("us")
+m = marks(data)
+r31["pending_us"] = data
+results.append(ok(code == 200 and m.get("VE") == ["ca"] and m.get("SA") == ["de"] and m.get("JP") is None
+                  and data.get("dnt_pending") == ["ca", "de"] and "dnt_failed" not in data,
+                  "/api/advisories?source=us: VE and SA marked, dnt_pending both (%s)" % {k: m.get(k) for k in ("VE", "SA", "JP")}))
+gate["event"].set()
+settle()
+d = server._adv_dnt()
+results.append(ok(not d["unknown"] and d["flags"].get("VE") == ["ca"] and d["flags"].get("SA") == ["de"]
+                  and len(d["own"]["ca"]) > 1 and no_stays(page("VE")) and no_stays(page("SA")),
+                  "and once they land their own lists say it (Canada's 4 for Venezuela, Germany's for Saudi Arabia)"))
+# The list in hand decides: a Canada that no longer rates Venezuela 4, a Germany that lifted its
+# Reisewarnung for Saudi Arabia — fetched, or a remembered copy (_adv_recall) whose refresh fails.
+gate["mode"] = "fail"
+
+
+def lifted():
+    L = lists()
+    for it in L["ca"]["items"]:
+        if it["iso"] == "VE":
+            it["level"] = 3
+    for it in L["de"]["items"]:
+        if it["iso"] == "SA":
+            it["level"] = 2
+    return L
+
+
+for how in ("fetched", "remembered"):
+    load(lifted())
+    if how == "remembered":
+        for s in ("ca", "de"):
+            server._adv_cache[s] = (time.time() - 20 * 86400, server._adv_cache[s][1])
+            server._adv_refresh_failing.add(s)
+            server._upstream_fail[("advisories", s)] = (time.time() + 600, "offline")
+    d = server._adv_dnt()
+    hv, hs = page("VE"), page("SA")
+    results.append(ok(not d["unknown"] and "VE" not in d["flags"] and "SA" not in d["flags"]
+                      and stays(hv, "VE") and stays(hs, "SA") and not server._guide_no_bookings("VE")
+                      and server._guide_cache("VE") == "public, max-age=300"
+                      and hv == unpinned(lambda: page("VE")) and hs == unpinned(lambda: page("SA")),
+                      "Canada's and Germany's lists in hand (%s) and not rating them 4: the pin says nothing, "
+                      "Venezuela and Saudi Arabia get their stays, as with no pin (%s / %s)" % (how, tab(hv), tab(hs))))
+    if how == "fetched":
+        code, data, extra = answer("us")
+        r31["lifted_us"] = data
+        results.append(ok(marks(data).get("VE") is None and marks(data).get("SA") is None and "VE" in marks(data),
+                          "and /api/advisories marks neither (%s)" % {k: marks(data).get(k) for k in ("VE", "SA")}))
+# Every list in hand (the fixtures as live on 2026-10-19): nothing changes.
+load(lists())
+d_on = server._adv_dnt()
+d_off = unpinned(server._adv_dnt)
+results.append(ok(d_off is not d_on and d_off == d_on and server._adv_dnt() == d_on,
+                  "every list in hand: the same flags and levels with the pin on and off (memo keyed on the pin)"))
+same = [iso for iso in ("VE", "SA") + OTHERS if page(iso) == unpinned(lambda: page(iso))]
+results.append(ok(same == ["VE", "SA"] + list(OTHERS), "and every guide byte-identical (%s)" % same))
+code, data, extra = answer("us")
+r31["all_us"] = data
+results.append(ok(data == unpinned(lambda: answer("us"))[1], "and /api/advisories the same answer"))
+# Germany's list alone failed: Saudi Arabia pinned, Venezuela by Canada's own list in hand.
+load(dict(lists(), de=None))
+failed("de")
+d = server._adv_dnt()
+results.append(ok(d["flags"].get("SA") == ["de"] and d["flags"].get("VE") == ["ca"] and d["own"]["ca"].get("VE") == 4
+                  and no_stays(page("SA")) and no_stays(page("VE")) and stays(page("JP"), "JP"),
+                  "Germany's list alone failed: Saudi Arabia pinned, Venezuela by Canada's list in hand, Japan its stays"))
+
+# app.js guideNoBookings under jsc, on the server's own answers.
+prog = "\n".join([js_const("GUIDE_PARENT"), js_const("ADV_PARENT"), "let advisories = null;",
+                  js_fn("advisoryMetaByIso"), js_fn("guideAdvLevel"), js_fn("guideNoBookings"),
+                  js_const("dntSettled")]) + """
+const C = %s, out = {};
+for (const k in C) {
+  advisories = C[k];
+  out[k] = {};
+  for (const iso of ["VE", "SA", "JP", "BF"]) out[k][iso] = guideNoBookings(iso);
+  out[k].settled = dntSettled(advisories);
+}
+print(JSON.stringify(out));""" % json.dumps(r31)
+try:
+    js = json.loads(subprocess.run([JSC, "-e", prog], capture_output=True, text=True, timeout=30).stdout)
+except Exception as e:
+    js = {"error": str(e)}
+for k in ("failed_us", "failed_ca", "failed_de"):
+    r = js.get(k) or {}
+    results.append(ok(r.get("VE") is True and r.get("SA") is True and r.get("JP") is False and r.get("BF") is True
+                      and r.get("settled") is True,
+                      "guideNoBookings, a %s reader with Canada and Germany failed: true for VE and SA (as the server's "
+                      "page has them), false for Japan (%s)" % (k[7:], r)))
+r = js.get("pending_us") or {}
+results.append(ok(r.get("VE") is True and r.get("SA") is True and r.get("JP") is None and r.get("settled") is False,
+                  "and with them on their way: true for VE and SA at once, Japan not known yet (%s)" % r))
+r = js.get("lifted_us") or {}
+results.append(ok(r.get("VE") is False and r.get("SA") is False and r.get("JP") is False and r.get("settled") is True,
+                  "lists in hand that don't rate them 4: false for VE and SA (%s)" % r))
+r = js.get("all_us") or {}
+results.append(ok(r.get("VE") is True and r.get("SA") is True and r.get("JP") is False,
+                  "every list in hand (Canada's 4, Germany's 4): true for VE and SA, as before (%s)" % r))
+# The Trip tab: no Stays or Things to do for Venezuela or Saudi Arabia while the lists fail or load.
+trip_prog = TRIP_HEAD + (TRIP_TAIL % json.dumps({"us": r31["all_us"], "us_pending": r31["pending_us"],
+                                                 "us_failed": r31["failed_us"]})
+                         ).replace('const trip = ["BF", "SA", "JP"]', 'const trip = ["BF", "SA", "VE", "JP"]')
+try:
+    tj = json.loads(subprocess.run([JSC, "-e", trip_prog], capture_output=True, text=True, timeout=30).stdout)
+except Exception as e:
+    tj = {"error": str(e)}
+results.append(ok(tj.get("failed") == {"BF": 0, "SA": 0, "VE": 0, "JP": 2} and tj.get("failed_asked") == 0
+                  and tj.get("pending") == {"BF": 0, "SA": 0, "VE": 0, "JP": 0, "JP_held": True}
+                  and tj.get("landed") == {"BF": 0, "SA": 0, "VE": 0, "JP": 2},
+                  "renderTripBook: no Stays or Things to do for VE or SA with Canada and Germany failed or on their "
+                  "way (not even held), Japan's as before (failed %s, pending %s, landed %s)"
+                  % (tj.get("failed"), tj.get("pending"), tj.get("landed"))))
 
 print("\n%d/%d passed" % (sum(bool(r) for r in results), len(results)))
 sys.exit(0 if all(results) else 1)
