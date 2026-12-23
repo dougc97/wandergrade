@@ -5005,8 +5005,10 @@ function renderGuideSafety(iso) {
   let filled = () => {};
   const settled = bare ? new Promise((r) => { filled = r; }) : Promise.resolve();
   // One timer: another guide's block, or this one drawn again, clears it.
+  // The health line's file is asked for then, so that line lands with the
+  // late notes, in one move under a reader at What's in season, not two.
   clearTimeout(_seasonT);
-  if (host.dataset.grow) _seasonT = setTimeout(() => { delete host.dataset.grow; }, SEASON_WAIT);
+  if (host.dataset.grow) _seasonT = setTimeout(() => { delete host.dataset.grow; ensureHealth(); }, SEASON_WAIT);
   const done = () => {
     filled();
     if (ccGuideIso !== iso) return;

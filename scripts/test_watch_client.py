@@ -11,7 +11,8 @@ some countries only. What it holds the code to:
     the stylesheet's hold (styles.css, data-grow), waits SEASON_WAIT (4 s) at
     most, whichever of the notes, the health line and the advisories is late;
     the block keeps its held height (.filling) until they land, and then
-    settles as before. In time, nothing changes and no timer is left;
+    settles as before, the health line's file fetched meanwhile so that line
+    lands with them. In time, nothing changes and no timer is left;
   * another guide opened meanwhile clears the first one's timer and waits its
     own 4 s, and the first one's late answer doesn't end that wait;
   * when the late notes do land the block takes the height it takes in time:
@@ -49,7 +50,7 @@ NOTES = {   # as /api/watchouts answers (watchouts.from_feed)
                   "brief": "5 km from Y", "text": "Avoid all travel to within 5 km of the border with Y."}]}
 
 # A clock the test moves (tick), /api/watchouts answered when it says, and the advisory block as an element that
-# measures itself: `held` px while .filling, `drawn` px after, never under its min-height.
+# measures itself: 323px while .filling (its hold), 200px drawn, never under its min-height.
 PRELUDE = r"""
 var __now = 0, __tid = 0, __timers = {};
 var setTimeout = function (f, ms) { __timers[++__tid] = { at: __now + (ms || 0), f: f }; return __tid; };
@@ -89,8 +90,8 @@ const block = (iso, o) => {
   o = o || {};
   const h = __mkEl("guideSafety"); __els.guideSafety = h; __els.guideWatchouts = __mkEl("guideWatchouts");
   Object.defineProperty(h, "offsetHeight", { get: () => Math.max(parseFloat(h.style.minHeight) || 0,
-    h.classList.contains("filling") ? 323 : (o.drawn || 200)) });
-  h.getBoundingClientRect = () => { const x = h.offsetHeight, t = o.top == null ? 300 : o.top; return { top: t, bottom: t + x, height: x }; };
+    h.classList.contains("filling") ? 323 : 200) });
+  h.getBoundingClientRect = () => { const x = h.offsetHeight; return { top: 300, bottom: 300 + x, height: x }; };
   h.firstChild = {}; window.__WGGC__ = o.served ? iso : "XX";
   return h;
 };
@@ -101,14 +102,15 @@ const text = (s) => String(s).replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim(
   // --- the cap -------------------------------------------------------------
   const watch = async (o) => {
     fresh(); block("JO", o); ccGuideIso = "JO"; answer = o.answer; const t0 = __now;
-    renderGuideHealth = o.health || realHealth; ensureHealth = () => Promise.resolve(health);
+    let asks = 0; const health_ = [];
+    renderGuideHealth = o.health || realHealth; ensureHealth = () => { asks++; return Promise.resolve(health); };
     if (o.adv) ensureAdvisories = o.adv;
     const p = renderGuideSafety("JO"); let settled = false; if (p) p.then(() => { settled = true; });
     const seen = []; await __flush();
-    for (const at of o.at) { await tick(t0 + at - __now); seen.push(at + " " + st()); }
+    for (const at of o.at) { await tick(t0 + at - __now); seen.push(at + " " + st()); health_.push(asks); }
     ensureAdvisories = () => Promise.resolve(advisories); renderGuideHealth = realHealth;
     return { seen, min: __els.guideSafety.style.minHeight || "", html: __els.guideWatchouts.innerHTML ? "notes" : "",
-      timers: Object.keys(__timers).length, settled };
+      timers: Object.keys(__timers).length, settled, health: health_ };
   };
   out.watch = {
     inTime: await watch({ answer: () => later(notes(), 2000), at: [0, 1999, 2000, 4000, 9000] }),
@@ -207,11 +209,12 @@ except Exception:
 results.append(ok(wait is None or wait * 1000 < (js["cap"] or 0),
                   "the server answers with the copy it kept before that (watchouts.WAIT %s s)" % wait))
 results.append(ok(W["inTime"] == {"seen": ["0 hidden held", "1999 hidden held", "2000 shown settled", "4000 shown settled", "9000 shown settled"],
-                                  "min": "", "html": "notes", "timers": 0, "settled": True},
+                                  "min": "", "html": "notes", "timers": 0, "settled": True, "health": [0, 0, 1, 1, 1]},
                   "notes in time: unseen until the block has filled, as before, and no timer left (%s)" % W["inTime"]))
 results.append(ok(W["late"]["seen"] == ["0 hidden held", "3999 hidden held", "4000 shown held", "7999 shown held", "8000 shown settled"]
-                  and W["late"]["html"] == "notes" and W["late"]["timers"] == 0,
-                  "notes at 8 s: on show at 4 s with the block still held, and the block settles when they land (%s)" % W["late"]))
+                  and W["late"]["html"] == "notes" and W["late"]["timers"] == 0 and W["late"]["health"] == [0, 0, 1, 1, 2],
+                  "notes at 8 s: on show at 4 s with the block still held, the health line's file asked for then (it lands "
+                  "with the notes), and the block settles when they land (%s)" % W["late"]))
 results.append(ok(W["never"]["seen"] == ["0 hidden held", "3999 hidden held", "4000 shown held", "70000 shown held"],
                   "notes that never land: on show at 4 s, the block's room held (%s)" % W["never"]["seen"]))
 for k, what in (("failed", "a failed answer at 8 s"),):

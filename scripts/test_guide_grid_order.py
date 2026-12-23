@@ -256,7 +256,7 @@ results.append(ok(".guidegrid:has(#guideSafety[data-grow].filling) > #guideSeaso
                   and CSS.count("data-grow") == 2
                   and "  holdSizer(host, iso);\n  if (host.style.minHeight) delete host.dataset.grow; else host.dataset.grow = \"1\";\n" in sgs
                   and 'host.classList.remove("filling"); host.style.minHeight = ""; host.dataset.drawn = iso; delete host.dataset.grow;' in sgs
-                  and "if (host.dataset.grow) _seasonT = setTimeout(() => { delete host.dataset.grow; }, SEASON_WAIT);" in sgs
+                  and "if (host.dataset.grow) _seasonT = setTimeout(() => { delete host.dataset.grow; ensureHealth(); }, SEASON_WAIT);" in sgs
                   and APP.count("dataset.grow") == 5,
                   "from 900px What's in season under an advisory filling on the stylesheet's hold waits unseen "
                   "(renderGuideSafety marks it data-grow after holdSizer and clears it as the block settles, or after "
