@@ -18,6 +18,10 @@
 //                        layout shift and, without as_of, the same words
 //   late or never        it shows 4 s after the block started to fill (900px up; under 900px it never waits); the shift
 //                        when the notes land is no more than base's, and nothing on screen above the block moves then
+// Shifts are held to 0.0005 where both servers' blocks land in one frame. The first guide of a visit asks for
+// health.json only once the notes are in, so its health line can land a frame or more after them, in either server,
+// and the two steps add up otherwise: 0.004 there (Pakistan at 1000: 0.0304 in one step; in two, 0.0272 on main,
+// What's in season uncounted while unseen, and 0.0297 with it on show).
 // One line a run, FAIL lines, and "RESULT passed/total". Local servers only; Wikimedia goes through wikicache.mjs.
 import { enableWikiCache } from './wikicache.mjs';
 const E = process.env, BASE = E.WS_BASE, TIP = E.WS_TIP, MODE = E.WS_MODE || 'inapp', SCROLL = E.WS_SCROLL || 'top';
@@ -129,6 +133,7 @@ export default async ({ send, on, evaluate, nav, sleep, errs, shot }) => {
       console.log(`${tag} ${slug} @${W} ${MODE} ${SCROLL} notes ${c.name}: ` + (r.err ? 'ERR ' + r.err : `season ${r.hid ? 'waited, shown at ' + r.shown : 'never hidden'}; notes land ${r.land === null ? 'never' : r.land + ' (block ' + (r.b ? r.b.h : '?') + ' -> ' + r.a.h + ' px at y ' + r.a.top + ', season ' + (r.b ? r.b.seas : '?') + ' -> ' + r.a.seas + ')'}; shift ${r.cls} (landing ${r.landCls}${r.near.length ? ': ' + r.near.join(' | ') : ''}); asked ${r.asked}; errors ${r.errs.length}${r.box.note ? '; "' + r.box.note + '"' : ''}`));
     }
   }
+  const tol = (a, b) => (a.near.length > 1 || b.near.length > 1 ? 0.004 : 0.0005);
   const near = (a, b, t) => a !== null && b !== null && Math.abs(a - b) <= t;
   for (const c of CASES) for (const [slug] of GUIDES) {
     const b = got['base' + slug + c.name], t = got['tip' + slug + c.name], n = `${slug} @${W} ${MODE} ${SCROLL} notes ${c.name}: `;
@@ -143,12 +148,12 @@ export default async ({ send, on, evaluate, nav, sleep, errs, shot }) => {
       if (!c.asof) {
         ok(JSON.stringify(t.box.o) === JSON.stringify(b.box.o), n + 'boxes differ at the end ' + JSON.stringify(t.box.o) + ' ' + JSON.stringify(b.box.o));
         ok(t.box.html === b.box.html, n + 'the block\'s HTML differs');
-        ok(near(t.landCls, b.landCls, 0.0005), n + `landing shift ${t.landCls} against ${b.landCls}`);
+        ok(near(t.landCls, b.landCls, tol(t, b)), n + `landing shift ${t.landCls} against ${b.landCls}`);
       }
     } else {
       ok(!t.hid || (t.shown >= CAP - 60 && t.shown <= CAP + 350), n + `shown at ${t.shown}`);
       ok(!b.hid || b.shown === null || b.shown >= Math.min(c.delay, 1e9) - 60, n + `base shown at ${b.shown}`);
-      ok(t.landCls <= b.landCls + 0.0005, n + `landing shift ${t.landCls} against base's ${b.landCls}`);
+      ok(t.landCls <= b.landCls + tol(t, b), n + `landing shift ${t.landCls} against base's ${b.landCls}`);
       ok(t.above <= 0.5, n + `what is above the block moved ${t.above}px as the notes landed`);
     }
     if (c.asof) ok(t.box.note.includes(', as of ' + dayShort(ASOF)), n + 'no date in "' + t.box.note + '"');
