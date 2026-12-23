@@ -312,11 +312,17 @@ no notes for hours. Now (`fxtracker/watchouts.py`, `fxtracker/watchmem.py`):
   (or `nothing to serve`). `URLError … timed out` never got a connection;
   `TimeoutError` got one and then no reply. `[watch-memory] …` lines are
   storage or the seed.
+- **A limit seen from a Mac** on 2026-12-23: after 13 requests in 20 seconds,
+  and again after 10 in 16, Canada's host took no more connections from it
+  (for over 13 minutes the first time), while 236 requests 5 seconds apart all went
+  through. Whether Render met the same limit that day isn't known; a run of
+  `URLError … timed out` lines soon after a restart would say so.
 - **Rebuild the seed** before a deploy when it is over two weeks old, from a
   machine Canada answers (about 20 minutes, one request every 5 seconds: faster
   and Canada's host stops answering that machine for a while; a partial run
-  leaves the file as it was), and commit it. Also after a change to what `watchouts.from_feed`
-  returns, with `watchmem.VERSION` raised so stored copies are dropped too:
+  leaves the file as it was), and commit it. Also after a change to what
+  `watchouts.from_feed` returns, with `watchmem.VERSION` raised so stored
+  copies are dropped too:
 
   ```bash
   /usr/bin/python3 -c "import json,time; t=[e['at'] for e in json.load(open('fxtracker/watchouts_seed.json'))['items'].values()]; print('oldest copy: %.0f days' % ((time.time()-min(t))/86400))"
