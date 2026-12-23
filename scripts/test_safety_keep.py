@@ -134,8 +134,7 @@ DRIVER = r"""
 """
 with tempfile.TemporaryDirectory() as d:
     sp = os.path.join(d, "run.js")
-    # setTimeout(f, 0) only: nothing here waits out renderGuideSafety's SEASON_WAIT (scripts/test_watch_client.py does).
-    open(sp, "w", encoding="utf-8").write(HARNESS + "\nvar setTimeout = function (f, ms) { if (!ms) Promise.resolve().then(f); return 0; };\n"
+    open(sp, "w", encoding="utf-8").write(HARNESS + "\nvar setTimeout = function (f) { Promise.resolve().then(f); return 0; };\n"
                                          + APP + "\n" + DRIVER)
     r = subprocess.run([JSC, sp], capture_output=True, text=True, timeout=120)
 try:

@@ -5005,16 +5005,13 @@ function renderGuideSafety(iso) {
   let filled = () => {};
   const settled = bare ? new Promise((r) => { filled = r; }) : Promise.resolve();
   // One timer: another guide's block, or this one drawn again, clears it.
-  let late = false;
   clearTimeout(_seasonT);
-  if (host.dataset.grow) _seasonT = setTimeout(() => { late = true; delete host.dataset.grow; }, SEASON_WAIT);
+  if (host.dataset.grow) _seasonT = setTimeout(() => { delete host.dataset.grow; }, SEASON_WAIT);
   const done = () => {
     filled();
     if (ccGuideIso !== iso) return;
     clearTimeout(_seasonT);
-    // What's in season on show already (late): in the app too, a block that
-    // comes in shorter keeps its room, or it would ride up with the chart.
-    const r0 = (bare || late) && !host.hidden ? host.getBoundingClientRect() : null;
+    const r0 = bare && !host.hidden ? host.getBoundingClientRect() : null;
     host.classList.remove("filling"); host.style.minHeight = ""; host.dataset.drawn = iso; delete host.dataset.grow;
     keepRoomInView(host, r0);
   };

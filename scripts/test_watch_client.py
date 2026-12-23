@@ -14,9 +14,8 @@ some countries only. What it holds the code to:
     settles as before. In time, nothing changes and no timer is left;
   * another guide opened meanwhile clears the first one's timer and waits its
     own 4 s, and the first one's late answer doesn't end that wait;
-  * notes that land after the cap in a block shorter than its hold keep the
-    hold's room on screen or above it (keepRoomInView): What's in season is on
-    show by then, and rode up with the chart; in time, they don't;
+  * when the late notes do land the block takes the height it takes in time:
+    its own in the app, its hold's on the page's own guide (keepRoomInView);
   * a copy the server kept ("as_of") says so with its day after Canada's name,
     in the guide (both forms), the Safety table's notes row and both AI
     prompts, and is read like a fresh one otherwise (marks, areas); an answer
@@ -120,12 +119,9 @@ const text = (s) => String(s).replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim(
     health: await watch({ answer: () => notes(), health: () => NEVER, at: [3999, 4000, 70000] }),
     served: await watch({ answer: () => later(notes(), 8000), served: 1, at: [3999, 4000, 7999, 8000] }),
   };
-  // What lands after the cap in less room than was held for it: 200px drawn in 323.
-  const room = async (o) => (await watch(Object.assign({ at: [o.ms] }, o, { answer: () => later(notes(), o.ms) }))).min;
-  out.room = {
-    late: await room({ ms: 8000 }), lateAbove: await room({ ms: 8000, top: -200 }), lateBelow: await room({ ms: 8000, top: 1500 }),
-    lateTaller: await room({ ms: 8000, drawn: 500 }), inTime: await room({ ms: 2000 }), servedInTime: await room({ ms: 2000, served: 1 }),
-  };
+  // The block landing in less room than was held for it: 200px drawn in 323.
+  const room = async (ms, served) => (await watch({ at: [ms], served, answer: () => later(notes(), ms) })).min;
+  out.room = { inTime: await room(2000), late: await room(8000), servedInTime: await room(2000, 1), servedLate: await room(8000, 1) };
   // --- another guide opened meanwhile -----------------------------------------
   {
     fresh(); const seen = [];
@@ -227,11 +223,8 @@ results.append(ok(W["served"]["seen"] == ["3999 hidden held", "4000 shown held",
                   "the page's own guide served without its stand-in: the same, and the crawler block's room still waits "
                   "for the block (renderGuideSafety's promise) (%s)" % W["served"]))
 R = js["room"]
-results.append(ok(R["late"] == "323px" and R["lateAbove"] == "323px" and R["lateBelow"] == "" and R["lateTaller"] == "",
-                  "notes landing after that in less room than was held keep it on screen and above it, not below or "
-                  "when taller (%s)" % R))
-results.append(ok(R["inTime"] == "" and R["servedInTime"] == "323px",
-                  "in time a guide opened in the app takes its own height, and the page's own keeps its room, as before (%s)" % R))
+results.append(ok(R == {"inTime": "", "late": "", "servedInTime": "323px", "servedLate": "323px"},
+                  "late as in time, a guide opened in the app then takes its own height, and the page's own keeps its room (%s)" % R))
 results.append(ok(js["nav"]["seen"] == ["2000 hidden held 2", "2001 hidden held 2", "4000 hidden held 2", "5000 hidden held 1",
                                         "5999 hidden held 1", "6000 shown held 0"] and not js["nav"]["painted"],
                   "another guide opened at 2 s: the first one's timer is cleared, its late notes neither show nor end the "
