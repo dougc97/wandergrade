@@ -99,10 +99,11 @@ def _chip(name, kind=""):
     return '<span class="rkchip"><span class="rkname">%s</span></span>' % _e(name)
 
 
-def _watchouts(wo, lvl):
+def _watchouts(wo, lvl, today=None):
     """renderWatchouts: at Level 1-2 the regional lines and a closed fold
     (its summary line only); at 3-4 the heading, the chips, the regional
-    lines and the Safety-tab link."""
+    lines and the Safety-tab link. Notes that are a kept copy (as_of) are
+    dated after Canada's name, as app.js woAsOf dates them."""
     if not wo or not (wo.get("watchouts") or wo.get("regional")):
         return ""
     chips = '<span class="wochips">' + "".join(
@@ -124,8 +125,9 @@ def _watchouts(wo, lvl):
         starred = any(str(x).endswith("*") for x in regions)
         reg += ('<span class="woreg">📍 <b>%s</b>%s%s</span>'
                 % (_e(head), _e(lst), ' <span class="muted">(* parts excepted — see details)</span>' if starred else ""))
+    as_of = ", as of " + _day_short(wo["as_of"], today or datetime.date.today()) if wo.get("as_of") else ""
     src = ('<span class="muted">(per %s%s)</span>'
-           % (_e(wo.get("source")), " — <a>details ↗</a>" if wo.get("link") else ""))
+           % (_e((wo.get("source") or "") + as_of), " — <a>details ↗</a>" if wo.get("link") else ""))
     if 0 < lvl <= 2:
         return (('<span class="wohead">Regional advice %s</span>' % src + reg if reg else "")
                 + '<details class="wofold"><summary>🧭 Safety notes (%d)%s</summary></details>'
@@ -232,7 +234,7 @@ def safety(iso, items, source_name, wo, hdoc, today=None, source="us"):
              '<span class="advlinks"><a>full advisory ↗</a> · <button type="button" class="linkbtn" tabindex="-1">'
              'switch source (US · CA · DE) → Safety tab</button></span> <span>%s</span></span>'
              % (cls, _e(badge.rstrip(" ·")), moved, _e(src), why,
-                _watchouts(wo, int((items.get(iso) or {}).get("level") or 0))))
+                _watchouts(wo, int((items.get(iso) or {}).get("level") or 0), today)))
     return _wrap(iso, inner + _health(hdoc, iso, GUIDE_PARENT.get(iso)), None if source == "us" else source)
 
 

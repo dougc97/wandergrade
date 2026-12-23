@@ -1449,8 +1449,9 @@ th[data-sortdir="desc"]::after { content: " ▼"; font-size: 9px; vertical-align
      takes what is under it in the left column down with the chart (the fare
      column there in round 25: Egypt at 1000, scrolled to the chart, the notes
      1.8 s late, CLS 0.108; 0.059 with nothing under the fold): What's in
-     season waits unseen until it has filled (the grid's foot still moves
-     where the left column is the taller). */
+     season waits unseen until it has filled, 4 s at most (app.js
+     SEASON_WAIT; the block keeps its held height). The grid's foot still
+     moves where the left column is the taller. */
   .guidegrid:has(#guideSafety[data-grow].filling) > #guideSeason { visibility: hidden; }
   /* Placed, not in reading order: the stays + insurance come after the
      fares in the HTML (the DOM order is the phone's order and a screen

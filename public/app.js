@@ -4964,6 +4964,12 @@ function holdSizer(host, iso) {
   host.style.minHeight = mine && host.offsetHeight ? host.offsetHeight + "px" : "";
   host.dataset.for = iso;
 }
+// How long What's in season waits for the advisory above it to fill
+// (data-grow, below): past the server's own wait for Canada (watchouts.WAIT,
+// 3 s, then the copy it kept), short of the 65 s it was unseen when Canada's
+// file hung (2026-12-23).
+const SEASON_WAIT = 4000;
+let _seasonT = 0;
 function renderGuideSafety(iso) {
   const host = $("guideSafety");
   if (!host) return;
@@ -4984,7 +4990,8 @@ function renderGuideSafety(iso) {
   // 78px, CLS 0.029, where main's shared row with the stays moved nothing).
   // Held so (no inline height: data-grow) it can also come in taller, so
   // from 900px What's in season, under the chart and the month fold in that
-  // column, waits unseen until it has filled (styles.css).
+  // column, waits unseen until it has filled (styles.css), SEASON_WAIT at
+  // most: whatever is late then lands in the room still held (.filling).
   const bare = iso === window.__WGGC__ && !host.dataset.drawn && !host.querySelector(".gsizer");
   holdSizer(host, iso);
   if (host.style.minHeight) delete host.dataset.grow; else host.dataset.grow = "1";
@@ -4997,10 +5004,17 @@ function renderGuideSafety(iso) {
   // 0.102 against main's 0.003). With its stand-in it is its own height.
   let filled = () => {};
   const settled = bare ? new Promise((r) => { filled = r; }) : Promise.resolve();
+  // One timer: another guide's block, or this one drawn again, clears it.
+  let late = false;
+  clearTimeout(_seasonT);
+  if (host.dataset.grow) _seasonT = setTimeout(() => { late = true; delete host.dataset.grow; }, SEASON_WAIT);
   const done = () => {
     filled();
     if (ccGuideIso !== iso) return;
-    const r0 = bare && !host.hidden ? host.getBoundingClientRect() : null;
+    clearTimeout(_seasonT);
+    // What's in season on show already (late): in the app too, a block that
+    // comes in shorter keeps its room, or it would ride up with the chart.
+    const r0 = (bare || late) && !host.hidden ? host.getBoundingClientRect() : null;
     host.classList.remove("filling"); host.style.minHeight = ""; host.dataset.drawn = iso; delete host.dataset.grow;
     keepRoomInView(host, r0);
   };
@@ -5125,6 +5139,10 @@ function renderGuideHealth(iso) {
 // LEVEL above still follows the traveler's own government, and both are named
 // so nobody mistakes whose words are whose. Nothing here is paraphrased.
 const _watchoutCache = {};
+// ", as of 23 Dec" after Canada's name where its notes are the last copy the
+// server kept (as_of: Canada's page is late or failing, fxtracker/
+// watchouts.py lookup); "" for an answer of today's.
+const woAsOf = (w) => (w && w.as_of ? ", as of " + fmtDayShort(w.as_of) : "");
 // One builder for the full watchouts block (chips + regional lines) so the
 // guide and the safety table can't drift apart in how they render the same data.
 function watchoutsBlockHTML(w) {
@@ -5196,7 +5214,7 @@ function renderWatchouts(iso) {
     // Yala..." — the named places a flat Level number hides. A star on a name
     // means the source lists exceptions for it; they live on the linked page.
     const reg = built.reg;
-    const srcNote = '<span class="muted">(per ' + esc(w.source)
+    const srcNote = '<span class="muted">(per ' + esc(w.source + woAsOf(w))
       + (w.link ? ' — <a href="' + esc(w.link) + '" target="_blank" rel="noopener">details ↗</a>' : "") + ")</span>";
     // A button, not <a href="#">: it performs a tab switch (button semantics),
     // and a dead-hash link scrolls to top if the handler ever fails to bind.
@@ -5222,9 +5240,7 @@ function renderWatchouts(iso) {
     };
   };
   if (_watchoutCache[iso]) { paint(_watchoutCache[iso]); return; }
-  return getJSON("/api/watchouts?iso=" + encodeURIComponent(iso))   // settles when painted (renderGuideSafety waits)
-    .then((w) => { _watchoutCache[iso] = w; paint(w); })
-    .catch(() => {});
+  return watchoutsFor(iso).then(paint).catch(() => {});   // settles when painted (renderGuideSafety waits)
 }
 
 // A full-width photo carousel at the top of the guide: one scenic shot at a
@@ -7185,16 +7201,16 @@ function wireWatchoutRows() {
     det.innerHTML = '<td colspan="5">' + head + '<span class="muted">Loading safety notes…</span></td>';
     tr.insertAdjacentElement("afterend", det);
     try {
-      const w = _watchoutCache[iso]
-        || (_watchoutCache[iso] = await getJSON("/api/watchouts?iso=" + encodeURIComponent(iso)));
+      const w = await watchoutsFor(iso);
       if (!det.isConnected) return;
+      if (w.failed) throw new Error("Canada's notes didn't load");   // the line below, not "none published"
       if (!w.watchouts.length && !w.regional.length) {
         det.innerHTML = '<td colspan="5">' + head + '<span class="muted">No structured watchouts published for this country.</span></td>';
         return;
       }
       const built = watchoutsBlockHTML(w);
       det.innerHTML = '<td colspan="5">' + head + built.reg + built.chips
-        + '<span class="advsrcnote">Per ' + esc(w.source || "Global Affairs Canada")
+        + '<span class="advsrcnote">Per ' + esc((w.source || "Global Affairs Canada") + woAsOf(w))
         + (w.link ? ' — <a class="farelink" href="' + esc(w.link) + '" target="_blank" rel="noopener">details&nbsp;<span class="ext">↗</span></a>' : "") + "</span></td>";
     } catch (err) {
       if (det.isConnected) det.innerHTML = '<td colspan="5">' + head + '<span class="muted">Could not load watchouts.</span></td>';
@@ -10563,9 +10579,12 @@ function aiEntryAsk(isos) {
 // avoid-travel areas — is gathered first (aiGather), each answer kept as it
 // lands, so a capped wait still writes whatever has come.
 const _aiFares = {};   // "origin:iso" -> the /api/flight-months reply (null: none)
+// Canada's notes for one country, kept for the visit — but not the empty
+// stand-in the server sends when it couldn't get them (failed): the next
+// reader of them asks again.
 function watchoutsFor(iso) {
   if (_watchoutCache[iso]) return Promise.resolve(_watchoutCache[iso]);
-  return getJSON("/api/watchouts?iso=" + encodeURIComponent(iso)).then((w) => (_watchoutCache[iso] = w));
+  return getJSON("/api/watchouts?iso=" + encodeURIComponent(iso)).then((w) => (w.failed ? w : (_watchoutCache[iso] = w)));
 }
 // n at a time: an eight-country trip would otherwise ask for sixteen things
 // at once. A job that fails is just missing.
@@ -10876,7 +10895,7 @@ function buildTripAIPrompt() {
   const span = win ? monthKeyText(winKeys[0]) + "-" + monthKeyText(winKeys[winKeys.length - 1]) : "";
   const inWin = (ms) => !win || (ms || []).some((m) => win.includes(m));
   const names = t.map(countryNameInText);   // "the Philippines, the Netherlands"
-  const avoid = [], flights = [];
+  const avoid = [], avoidOf = [], flights = [];   // avoidOf: [the copy's day or "", country] per country with areas
   const ctx = tripRouteCtx();
   const route = aiTripRoute(t.map(countryName), tripSortMode(), !!_tripM && _tripM.sig === ctx.sig, !!_tripM && _tripM.m && !_tripM.m.fareOk);
 
@@ -10964,6 +10983,7 @@ function buildTripAIPrompt() {
       + " (per " + (adv.it.via ? advViaShort(adv.it) : advSrcName(true)) + ")");
     const by = {};
     for (const x of avoidAreas(_watchoutCache[iso], 10, true)) (by[x.call] = by[x.call] || []).push(x.text);
+    if (Object.keys(by).length) avoidOf.push([(_watchoutCache[iso] || {}).as_of || "", countryName(iso)]);
     for (const call in by) avoid.push("- " + countryName(iso) + ", " + call.toLowerCase() + ": " + by[call].join(" | "));
     lines.push("- " + countryName(iso) + ": " + bits.join("; "));
   });
@@ -10979,7 +10999,12 @@ function buildTripAIPrompt() {
     + (avg ? " ('avg': the average of a route's cached fares, none by month)" : "")
     + ", not live quotes; for a route across several, price open-jaw or one-way legs instead.");
   if (avoid.length) {
-    lines.push("AVOID-TRAVEL AREAS (Global Affairs Canada" + (avoid.some((x) => x.includes("*")) ? "; * = parts excepted" : "") + "):");
+    // A copy the site kept is dated (woAsOf): once where every country's is
+    // of that day, else beside the countries it is for.
+    const days = [...new Set(avoidOf.map((x) => x[0]))];
+    const asOf = days.length < 2 ? woAsOf({ as_of: days[0] }) : days.filter(Boolean).map((d) => "; as of " + fmtDayShort(d)
+      + " for " + avoidOf.filter((x) => x[0] === d).map((x) => x[1]).join(", ")).join("");
+    lines.push("AVOID-TRAVEL AREAS (Global Affairs Canada" + asOf + (avoid.some((x) => x.includes("*")) ? "; * = parts excepted" : "") + "):");
     avoid.forEach((x) => lines.push(x));
   }
   const beenOwn = ownVisited();   // not a shared map that happens to be open
@@ -11266,7 +11291,7 @@ function buildCountryAIPrompt(iso) {
   // with "; ", so two areas on one line ran together.
   const w = _watchoutCache[iso];
   const areas = avoidAreas(w, 0);
-  if (areas.length) lines.push("AVOID-TRAVEL AREAS (" + (w.source || "Global Affairs Canada")
+  if (areas.length) lines.push("AVOID-TRAVEL AREAS (" + (w.source || "Global Affairs Canada") + woAsOf(w)
     + (areas.some((x) => x.text.includes("*")) ? "; * = parts excepted" : "") + "):");
   areas.forEach((x) => lines.push("- " + x.call + ": " + x.text));
   const hl2 = aiHealth(iso);
