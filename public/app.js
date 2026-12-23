@@ -6371,6 +6371,34 @@ function tempColor(c) {
   return "rgb(" + rgb.join(",") + ")";
 }
 
+// The best-weather months as { named, under, brings }: the ones to name, those
+// under one of the guide's own warnings, and what that warning brings (its
+// "brings" in activities.json). Only heat takes a month off the list: the
+// averages are of day and night, so Jordan's July scores among its best over a
+// line that says it is too hot to hike Petra. Smog, dust, smoke and midges are
+// a caveat. Curated months are never touched. Mirrors guide_sizers.best_split.
+function bestSplit(c, hazards) {
+  const best = (c.best || []).filter((m) => m >= 1 && m <= 12);
+  for (const h of c.curated ? [] : hazards || []) {
+    const under = h.brings ? best.filter((m) => (h.months || []).includes(m)) : [];
+    if (!under.length) continue;
+    const cool = h.heat ? best.filter((m) => !under.includes(m)) : [];
+    return { named: cool.length ? cool : best, under, brings: h.brings };
+  }
+  return { named: best, under: [], brings: "" };
+}
+// guide_sizers.best_weather, word for word. `name` is escaped already.
+function bestWeatherLine(name, c, hazards) {
+  const { named, under, brings } = bestSplit(c, hazards);
+  const months = (ms) => joinAnd(ms.map((m) => MONTHS[m - 1]));
+  const line = `The best weather in ${name} is in <strong>${months(named)}</strong>`;
+  if (!under.length) return line + ".";
+  const s = under.length === 1 ? "s" : "";
+  if (!named.includes(under[0])) return `${line}. ${months(under)} score${s} well too, but bring${s} ${esc(brings)}.`;
+  const who = under.length < named.length ? months(under) : s ? "that month" : "those months";
+  return `${line}, though ${who} also bring${s} ${esc(brings)}.`;
+}
+
 function renderCountryClimate(iso) {
   const c = climate[iso];
   $("bestDetail").classList.remove("loading");   // the first-paint height it held (styles.css)
@@ -6400,7 +6428,7 @@ function renderCountryClimate(iso) {
     ? (c.curated ? "📅 Curated best months:" : "📅 Best weather:")
     : c.curated
       ? `📅 The best months to visit ${esc(cname)} are <strong>${bestFull}</strong> — judged on weather and seasonality.`
-      : `📅 The best weather in ${esc(cname)} is in <strong>${bestFull}</strong>.`;
+      : "📅 " + bestWeatherLine(esc(cname), c, hazards);
   const temps = c.temps || [];
   const bars = c.scores.map((s, i) => {
     const h = s == null ? 0 : Math.round(s);

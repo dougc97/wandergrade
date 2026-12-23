@@ -344,8 +344,11 @@ def _desc(iso, f, asof):
     nt = name_in_text(iso)                  # inside a sentence: "Best weather in the Bahamas"
     c = d["clim"].get(iso) or {}
     curated = bool(c.get("curated"))
-    best = [m for m in (c.get("best") or []) if 1 <= m <= 12]
-    summary = " ".join(((d["acts"].get(iso) or {}).get("summary") or "").split())
+    acts = d["acts"].get(iso) or {}
+    # The months the page names: without the one its own warning calls too hot
+    # ("Best weather: June and September" for Jordan).
+    best = guide_sizers.best_split(c, acts.get("hazards"))[0]
+    summary = " ".join((acts.get("summary") or "").split())
     lvl = f.get("adv")
     src = f.get("src")
     has_p = f.get("pct") is not None
@@ -796,10 +799,9 @@ def render(iso, fv=None, fares_at=None, no_bookings=False, notes=None):
         # visit" claim only where months are hand-curated; a weather statement
         # everywhere else. SSR asserting more than the live page is a lie
         # Google eventually reads side by side.
-        p.append(("<p>The best months to visit %s are <strong>%s</strong>, "
-                  "judged on weather and seasonality.</p>" if curated else
-                  "<p>The best weather in %s is in <strong>%s</strong>.</p>")
-                 % (html.escape(name), html.escape(best_txt)))
+        p.append("<p>The best months to visit %s are <strong>%s</strong>, judged on weather and seasonality.</p>"
+                 % (html.escape(name), html.escape(best_txt)) if curated else
+                 "<p>%s</p>" % guide_sizers.best_weather(html.escape(name), c, a.get("hazards")))
     # The hydrated outline (renderActivity): one h2, two h3s — h3, not h4, so
     # the outline skips no level. 1em: the size the h4s had.
     if acts or seasonal:

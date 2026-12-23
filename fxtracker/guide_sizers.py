@@ -473,6 +473,46 @@ def month_span(ms):
     return ", ".join(MON_ABBR[m - 1] for m in s)
 
 
+def best_split(c, hazards):
+    """The best-weather months as (the ones to name, those under one of the
+    guide's own warnings, what that warning brings) — app.js bestSplit. The
+    phrase is the hazard's "brings" (activities.json;
+    scripts/test_activity_hazards.py wants one wherever they meet). Only heat
+    ("heat") takes a month off the list: the scores are of day-and-night
+    averages, and put Jordan's July among its best over a line that says it is
+    too hot to hike Petra. Smog, dust, smoke and midges leave the weather good:
+    a caveat, or Ghana would be left with August alone, the north's rains.
+    Curated months were picked knowing the season, and their warnings are for
+    one part of a big country: never touched. The chart's outlines, the ★s and
+    the grades keep all of climate.json's best months."""
+    best = [m for m in (c or {}).get("best") or [] if 1 <= m <= 12]
+    if not (c or {}).get("curated"):
+        for h in hazards or []:
+            under = [m for m in best if isinstance(h, dict) and h.get("brings") and m in (h.get("months") or [])]
+            if under:
+                cool = [m for m in best if m not in under] if h.get("heat") else []
+                return cool or best, under, h["brings"]
+    return best, [], ""
+
+
+def best_weather(name, c, hazards):
+    """"The best weather in Jordan is in <strong>June and September</strong>.
+    July scores well too, but brings peak desert heat.", or "… in
+    <strong>December, January and February</strong>, though February also
+    brings smoke to the north." — app.js bestWeatherLine, and the served copy's
+    sentence (render_guide.render). `name` is escaped already."""
+    named, under, brings = best_split(c, hazards)
+    months = lambda ms: _e(_join_and(MONTHS[m - 1] for m in ms))
+    line = "The best weather in %s is in <strong>%s</strong>" % (name, months(named))
+    if not under:
+        return line + "."
+    s = "s" if len(under) == 1 else ""
+    if under[0] not in named:
+        return "%s. %s score%s well too, but bring%s %s." % (line, months(under), s, s, _e(brings))
+    who = months(under) if len(under) < len(named) else "that month" if s else "those months"
+    return "%s, though %s also bring%s %s." % (line, who, s, _e(brings))
+
+
 def chart(iso, name_in_text, hazards):
     """The weather chart's frame as renderCountryClimate draws it — heading
     and °C/°F toggle, the best-months sentence, a line per month hazard and
@@ -489,7 +529,7 @@ def chart(iso, name_in_text, hazards):
         line = ("📅 The best months to visit %s are <strong>%s</strong> — judged on weather and seasonality."
                 % (name, _e(best)))
     else:
-        line = "📅 The best weather in %s is in <strong>%s</strong>." % (name, _e(best))
+        line = "📅 " + best_weather(name, c, hazards)
     temps = any(t is not None for t in c.get("temps") or [])
     rg = REGIONS.get(ISO_REGION.get(iso))
     head = ('<div class="besthead"><div class="gh2"><span>🌤️</span> Best time to visit %s%s%s</div>%s</div>'
