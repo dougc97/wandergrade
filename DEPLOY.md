@@ -283,6 +283,48 @@ Germany) rates the country Level 4 in its own list (`server.py`
   failing)`, `[adv-memory] … not saved/not read: …`. Tests, no network:
   `scripts/test_adv_memory.py`, `scripts/test_any_dnt.py`.
 
+## Canada's safety notes: the copy kept for a restart or an outage
+
+The notes on the guides and the Safety table ("Avoid all travel" areas, the
+crime and health chips) come from Canada's per-country file
+(`data.international.gc.ca/travel-voyage/cta-cap-<iso>.json`), fetched when a
+reader or a render needs them and held in memory for 6 hours. On 2026-12-23 a
+deploy emptied that memory while the feed hung from Render, and six guides had
+no notes for hours. Now (`fxtracker/watchouts.py`, `fxtracker/watchmem.py`):
+
+- **What is kept, and where:** each country's last good notes, in Upstash as
+  `wo:<ISO>` (written after a good fetch, only when the notes changed or the
+  last write is a day old) and in the committed `fxtracker/watchouts_seed.json`.
+  The newer of the two is used. Failed, 404 and empty answers are never kept.
+- **For how long:** 30 days; an older copy is ignored. One already in the
+  server's memory serves until Canada answers or the server restarts.
+- **When it is served:** Canada is asked first, always. A reader waits 3
+  seconds; then, or as soon as the fetch fails, `/api/watchouts` answers with
+  the copy plus `"as_of": "YYYY-MM-DD"`, the UTC day it was fetched, and goes
+  out `no-store`. An answer without `as_of` is Canada's current one. With no
+  copy either: `"failed": true` and no notes, after 10 seconds at most.
+- **Fetches:** four at once at most, two of them for page renders, and a
+  failed country is left alone for 10 minutes. A late answer still replaces
+  the copy.
+- **Logs:** one line per failure, none on success, which is where to look for
+  the cause next time:
+  `[watchouts] JO: URLError after 64.5s (<urlopen error timed out>); serving the copy of 2026-12-23 23:05 UTC`
+  (or `nothing to serve`). `URLError … timed out` never got a connection;
+  `TimeoutError` got one and then no reply. `[watch-memory] …` lines are
+  storage or the seed.
+- **Rebuild the seed** before a deploy when it is over two weeks old, from a
+  machine Canada answers (about 20 minutes, one request every 5 seconds: faster
+  and Canada's host stops answering that machine for a while; a partial run
+  leaves the file as it was), and commit it. Also after a change to what `watchouts.from_feed`
+  returns, with `watchmem.VERSION` raised so stored copies are dropped too:
+
+  ```bash
+  /usr/bin/python3 -c "import json,time; t=[e['at'] for e in json.load(open('fxtracker/watchouts_seed.json'))['items'].values()]; print('oldest copy: %.0f days' % ((time.time()-min(t))/86400))"
+  /usr/bin/python3 scripts/build_watchouts_seed.py
+  ```
+
+Tests, no network: `scripts/test_watch_memory.py`.
+
 ## Guide pages: the other tabs' words served out of line
 
 A `/guide/<slug>` page carries the whole app, and the four tabs it keeps

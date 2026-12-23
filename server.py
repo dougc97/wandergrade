@@ -41,7 +41,7 @@ from fxtracker import (
     accounts, advhistory, advisories, build_dataset, build_pl_history, build_ppp, flights,
     flightvalue, guide_facts, guide_lines, guide_sizers, health, home_picks, llms_txt, mailer, map_picks, picks, popularity, rates,
     render_cheapest, render_guide, render_lists, render_methodology, render_privacy, store, strip_comments, triplegs,
-    usecount, watchouts
+    usecount, watchmem, watchouts
 )
 
 # Optional HTTP Basic Auth — enforced only when BOTH env vars are set, so local
@@ -2213,9 +2213,11 @@ def _guide_sizers(iso, level, no_bookings=False):
         # Only with Canada's notes in hand: without them the copy came out
         # short (745px total error on 10 guides vs 1,150 for the per-level
         # heights in styles.css), and the first render after every deploy is
-        # the one the edge then serves for 5 minutes. A miss fetches the
-        # notes in the background so the next render is exact.
+        # the one the edge then serves for 5 minutes. After a restart they are
+        # the committed copy's (fxtracker/watchmem.py), and Canada's own are
+        # fetched in the background so the next render is exact.
         notes = watchouts.cached(iso)
+        _warm_watchouts(iso)
         # Canada's and Germany's lists as the cache holds them: a reader who
         # follows one gets its advisory, its level (the safety notes fold at
         # 1-2) and its insurance line, and the US stand-in was the wrong
@@ -2242,8 +2244,6 @@ def _guide_sizers(iso, level, no_bookings=False):
             for src, (p, its) in others.items():
                 out["GUIDE_SAFETY"] += guide_sizers.safety(
                     iso, its, p.get("source_name"), notes, health.get_doc(), source=src)
-        else:
-            _warm_watchouts(iso)
         # No stays under "do not travel" — where any government says it
         # (no_bookings: Venezuela and Saudi Arabia are US Level 3), as app.js's
         # guideNoBookings has it for every reader, or the server's level and
@@ -2710,9 +2710,9 @@ def _page_inputs(iso):
     """(objects, values) a guide (iso) or the homepage (None) is rendered
     from: objects compared by identity, values by equality. Read through the
     accessors the render itself uses, side effects included (_fx_inputs'
-    PPP refresh check, the background fetch of Canada's notes or of the
-    popularity figures when missing), so a memo hit starts what a render
-    would have."""
+    PPP refresh check, the background fetch of Canada's notes when not
+    fresh or of the popularity figures when missing), so a memo hit starts
+    what a render would have."""
     configured = flights.is_configured()
     fh = _flights_cache.get(flightvalue.DEFAULT_ORIGIN)
     fv = _fv_build(fh[1]) if configured and fh and fh[1] else None
@@ -2721,8 +2721,7 @@ def _page_inputs(iso):
         rp, ppp, fh, fv, rates._trend_cache.get("USD"), health.get_doc(), guide_facts.get_doc())
     if iso:
         notes = watchouts.cache_entry(iso)
-        if notes is None or notes[1].get("_failed"):
-            _warm_watchouts(iso)       # as _guide_sizers does with no notes in hand
+        _warm_watchouts(iso)           # as _guide_sizers does
         # The other origins' fares too (_fare_strip_others); their curves
         # are in fv's (_fv_build reads every cached curve).
         objs += (notes,) + tuple(_flights_cache.get(o) for o in sorted(flights.ORIGIN_HUBS)
@@ -4378,9 +4377,10 @@ class Handler(BaseHTTPRequestHandler):
             from urllib.parse import parse_qs, urlparse
             qs = parse_qs(urlparse(self.path).query)
             iso = (qs.get("iso", [""])[0] or "")[:2]
-            # A feed failure answers the same empty body, but no-store.
-            notes, failed = watchouts.lookup(iso)
-            self._send_json(notes, extra=[("Cache-Control", "no-store")] if failed else None)
+            # An older copy ("as_of") or a failure ("failed") is no-store: no
+            # cache may hold it past Canada's next answer.
+            notes, old = watchouts.lookup(iso)
+            self._send_json(notes, extra=[("Cache-Control", "no-store")] if old else None)
             return
         if path == "/api/flights":
             self._handle_flights()
@@ -4930,54 +4930,13 @@ def _redact_email(email_cfg):
     return out
 
 
-_watchouts_warming = set()   # ISOs queued or being fetched
-_watchouts_queue = []        # ISOs waiting for a worker, oldest first
-_watchouts_workers = [0]     # worker threads running
-_watchouts_lock = threading.Lock()
-WATCHOUTS_WORKERS = 2        # Canada-notes fetches at once
-
-
 def _warm_watchouts(iso):
-    """Fetch one country's Canada notes in the background (once at a time),
-    so the guide's advisory block can be sized on its next render. At most
-    WATCHOUTS_WORKERS fetch at once and the rest wait their turn: a crawler
-    after a cold start renders guide after guide, and each used to start a
-    thread of its own. A country queued or in flight is not queued again."""
-    key = (iso or "").upper()
-    with _watchouts_lock:
-        if not key or key in _watchouts_warming:
-            return
-        _watchouts_warming.add(key)
-        _watchouts_queue.append(key)
-        if _watchouts_workers[0] >= WATCHOUTS_WORKERS:
-            return
-        _watchouts_workers[0] += 1
-    try:
-        threading.Thread(target=_watchouts_work, daemon=True).start()
-    except Exception:
-        with _watchouts_lock:
-            _watchouts_workers[0] -= 1
-            # Nobody will take what this worker would have: let a later
-            # render queue those countries again.
-            if not _watchouts_workers[0]:
-                _watchouts_warming.difference_update(_watchouts_queue)
-                del _watchouts_queue[:]
-
-
-def _watchouts_work():
-    while True:
-        with _watchouts_lock:
-            if not _watchouts_queue:
-                _watchouts_workers[0] -= 1
-                return
-            key = _watchouts_queue.pop(0)
-        try:
-            watchouts.get_watchouts(key)
-        except Exception:
-            pass
-        finally:
-            with _watchouts_lock:
-                _watchouts_warming.discard(key)
+    """A render's ask for one country's Canada notes, in the background: a
+    no-op while they are fresh, on their way or just failed. Through the one
+    pool readers' own requests use (fxtracker/watchouts.py), after them: a
+    crawler after a cold start renders guide after guide, and each used to
+    start a thread of its own."""
+    watchouts.warm(iso)
 
 
 def _keep_warm():
@@ -5165,6 +5124,10 @@ def main():
         _og_cards()   # and the share cards' facts (one small file), for the same reason
     except Exception as e:
         sys.stderr.write("[boot] guide data not loaded: %r\n" % (e,))
+    # Canada's safety notes as last remembered (the committed seed, read here,
+    # and storage), served with their date while Canada is slow or failing.
+    # Off outside the server, so no test or tool sees them.
+    watchmem.turn_on()
     _warm_flight_value()
     _warm_rates()
     _warm_fx_history()

@@ -794,10 +794,11 @@ finally:
     server.watchouts._cache.pop("eh", None)
 results.append(ok(st1 == st2 == st3 == 200 and b1 == b2
                   and json.loads(b1) == {"iso": "ZW", "source": "Global Affairs Canada", "link": "", "watchouts": [],
-                                         "regional": []}
+                                         "regional": [], "failed": True}
+                  and "failed" not in json.loads(b3)
                   and hd1.get("Cache-Control") == hd2.get("Cache-Control") == "no-store"
                   and hd3.get("Cache-Control") == "public, max-age=300",
-                  "/api/watchouts: a feed failure is the same empty body, no-store; a country the feed lacks stays cacheable"))
+                  "/api/watchouts: a feed failure says so (failed) and is no-store; a country the feed lacks stays cacheable"))
 _build, _saved = server.build_dataset.build, dict(server._dataset_cache)
 try:
     server._dataset_cache.update(at=0, payload=None, csv=None)

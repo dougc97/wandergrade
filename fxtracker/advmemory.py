@@ -57,7 +57,7 @@ SOURCES = ("us", "ca", "de")
 VERSION = 1
 
 
-def _boxed(fn, timeout):
+def _boxed(fn, timeout, what="storage"):
     """fn() on a daemon thread, waited for at most `timeout` seconds: its
     result, or its error, or TimeoutError. urllib's timeout is per socket
     read, so a reply trickling in could hold a caller far longer."""
@@ -72,7 +72,7 @@ def _boxed(fn, timeout):
     t.start()
     t.join(timeout)
     if t.is_alive():
-        raise TimeoutError("storage took over %.1fs" % timeout)
+        raise TimeoutError("%s took over %.1fs" % (what, timeout))
     if "e" in box:
         raise box["e"]
     return box.get("v")

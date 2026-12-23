@@ -1393,18 +1393,21 @@ try:
     W._cache["ke"] = (time.time() - W.TTL - 1, W._cache["ke"][1])
     W.rates.fetch_json = stub([TimeoutError("slow")])
     c = W.get_watchouts("ke")
-    results.append(ok(c == a and len(calls) == 2, "a failed refresh keeps the last good copy"))
+    results.append(ok({k: v for k, v in c.items() if k != "as_of"} == a and c["as_of"] and len(calls) == 2,
+                      "a failed refresh keeps the last good copy, with its day"))
     W._cache.clear()
     W.rates.fetch_json = stub([HTTPErr(429)])
     d = W.get_watchouts("ug")
-    results.append(ok(d["regional"] == [] and W._cache["ug"][1].get("_failed") and W.cached("ug") is None,
+    results.append(ok(d["regional"] == [] and d["failed"] and W.cached("ug") is None
+                      and 0 < W._retry_at["ug"] - time.time() <= W.FAIL_TTL and W.get_watchouts("ug") == d,
                       "a failure with nothing cached is an empty answer remembered only FAIL_TTL (a 429 included)"))
     W.rates.fetch_json = stub([HTTPErr(404)])
     e = W.get_watchouts("eh")
-    results.append(ok(e["regional"] == [] and not W._cache["eh"][1].get("_failed"), "a country the feed lacks (404) is an empty answer for the full TTL"))
+    results.append(ok(e["regional"] == [] and "failed" not in e and "eh" in W._cache, "a country the feed lacks (404) is an empty answer for the full TTL"))
 finally:
     W.rates.fetch_json = real
     W._cache.clear()
+    W._retry_at.clear()
 
 print("\n%d/%d passed" % (sum(bool(r) for r in results), len(results)))
 sys.exit(0 if all(results) else 1)

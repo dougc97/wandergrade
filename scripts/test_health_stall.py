@@ -56,9 +56,11 @@ What it holds the code to:
     list page leading a cold list's computation releases its followers when
     the list (or its error) lands, before it queues for its slot again.
   * server.py _warm_watchouts: ten guides' Canada notes are all fetched, never
-    more than two at once, with no thread per guide; a country already queued
-    or in flight is not queued again; a fetch that raises doesn't stop the
-    queue.
+    more than WARM_FETCHERS (two) at once, with no thread per guide; a
+    country already queued or in flight is not queued again; a fetch that
+    raises doesn't stop the queue. The pool is fxtracker/watchouts.py's,
+    shared with the readers' own requests, whose countries go first
+    (scripts/test_watch_memory.py).
   * scripts/dev/stall_check.py: a burst page times out only when the run
     ends (--page-timeout to set it), so a slow cold page reports its time;
     --rate R sends request i at i/R s (open loop), --gzip asks for gzip, the
@@ -1285,7 +1287,8 @@ wo = {"running": 0, "peak": 0, "done": [], "gate": threading.Event()}
 wo_lock = threading.Lock()
 
 
-def fake_watchouts(iso):
+def fake_notes(url):
+    iso = re.search(r"cta-cap-([a-z]{2})", url).group(1).upper()
     with wo_lock:
         wo["running"] += 1
         wo["peak"] = max(wo["peak"], wo["running"])
@@ -1294,14 +1297,15 @@ def fake_watchouts(iso):
         time.sleep(0.05)
         if iso == "XB":
             raise RuntimeError("notes down")
-        return {"iso": iso}
+        return {"data": {"eng": {"name": iso}}}
     finally:
         with wo_lock:
             wo["running"] -= 1
             wo["done"].append(iso)
 
 
-server.watchouts.get_watchouts = fake_watchouts
+WO = server.watchouts
+wo_fetch, WO.rates.fetch_json = WO.rates.fetch_json, fake_notes
 ISOS = ["JP", "TH", "VN", "MA", "XB", "CL", "EG", "PE", "MX", "IN"]
 threads0 = threading.active_count()
 for iso in ISOS:
@@ -1309,11 +1313,13 @@ for iso in ISOS:
 for iso in ISOS + ["jp", "th", "", None]:
     server._warm_watchouts(iso)
 grown = threading.active_count() - threads0
-queued = len(server._watchouts_warming)
+with WO._cond:
+    queued = len(WO._warming) + len(WO._fetching)
+    grown -= len(WO._fetching)       # each fetch also has its time box's own thread (advmemory._boxed)
 wo["gate"].set()
 for _ in range(300):
-    with server._watchouts_lock:
-        idle = not server._watchouts_warming and not server._watchouts_workers[0]
+    with WO._cond:
+        idle = not WO._warming and not WO._fetching and not WO._workers[0]
     if idle:
         break
     time.sleep(0.02)
@@ -1323,13 +1329,18 @@ results.append(ok(grown <= 2 and queued == 10,
 results.append(ok(sorted(wo["done"]) == sorted(ISOS) and wo["peak"] <= 2 and wo["peak"] == 2,
                   "all 10 fetched once, a failing one included, never more than 2 at once (peak %d, %d fetches)"
                   % (wo["peak"], len(wo["done"]))))
-results.append(ok(idle and not server._watchouts_queue, "the queue drains and the workers exit"))
-server._warm_watchouts("JP")
+results.append(ok(idle and not WO._readers, "the queue drains and the workers exit"))
+for iso in ("JP", "XB"):             # one fresh, one failed under FAIL_TTL ago: neither is asked for again ...
+    server._warm_watchouts(iso)
+results.append(ok(not WO._warming and not WO._fetching and len(wo["done"]) == 10, "fresh or just failed, a country isn't fetched again"))
+WO._cache["jp"] = (time.time() - WO.TTL - 1, WO._cache["jp"][1])
+server._warm_watchouts("JP")         # ... past TTL it is
 for _ in range(100):
     if wo["done"].count("JP") == 2:
         break
     time.sleep(0.02)
-results.append(ok(wo["done"].count("JP") == 2, "once done, a country can be fetched again (the next miss)"))
+results.append(ok(wo["done"].count("JP") == 2, "once its notes are past TTL, a country is fetched again"))
+WO.rates.fetch_json = wo_fetch
 
 # --- fxtracker: the country centroids, once per process ------------------------------
 # A guide's grades and the homepage's picks estimate every country's fare by
