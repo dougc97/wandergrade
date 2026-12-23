@@ -42,7 +42,7 @@ import datetime, json, os, re, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from fxtracker import guide_lines as G, render_guide  # noqa: E402
+from fxtracker import guide_lines as G, guide_sizers, render_guide  # noqa: E402
 
 ok = lambda c, m: print(("  PASS  " if c else "  FAIL  ") + m) or c
 results = []
@@ -121,6 +121,16 @@ tip_bad, ftip_bad = [], []
 TIP = re.compile(r'<a class="muted ggmon tiplink" href="/how-grades-work" data-tip="([^"]*)" title="">(\w+) '
                  r'<span aria-hidden="true">ⓘ</span>')
 FTIP = re.compile(r'<span class="legendinfo" data-tip="([^"]*)" title="">ⓘ</span>')
+DNT = {it["iso"]: it.get("dnt") for it in FIX["advisories"]["items"] if it.get("iso")}
+DNT_MORE = FIX["advisories"].get("dnt_unlisted") or {}
+
+
+def marked(iso):
+    """guideNoBookings' other half: a do-not-travel mark on the country's row, or its parent's without one."""
+    parent = None if iso in DNT else guide_sizers.ADV_PARENT.get(iso)
+    return bool(DNT.get(iso) or DNT.get(parent) or DNT_MORE.get(iso) or DNT_MORE.get(parent))
+
+
 for iso in GUIDES:
     g = G.grades(iso, inputs, TODAY)
     if bare(g) != bare(js[iso]["grades"]):
@@ -128,10 +138,12 @@ for iso in GUIDES:
     # The one tooltip the served line keeps: the ⓘ's, after the month.
     if TIP.findall(g) != TIP.findall(js[iso]["grades"]):
         tip_bad.append((iso, TIP.findall(g), TIP.findall(js[iso]["grades"])))
-    # The search link where app.js guideNoBookings is false: with this
-    # fixture (no do-not-travel marks, every list in) anywhere but Level 4.
+    # The search link where app.js guideNoBookings is false: with this fixture
+    # (every list in) anywhere but Level 4 and a country one of the other
+    # governments marks do-not-travel (Saudi Arabia, Germany's), as
+    # server._guide_no_bookings has it.
     f = G.fares(iso, CURVES.get(iso), FIX["fv"], TODAY, render_guide.name_for_iso,
-                G.adv_level(iso, FIX["advisories"]) != 4)
+                G.adv_level(iso, FIX["advisories"]) != 4 and not marked(iso))
     if bare(f) != bare(js[iso]["fares"]):
         bad_f.append((iso, bare(f), bare(js[iso]["fares"])))
     # The strip's one tooltip kept: its ⓘ's, which names the search link's commission.
@@ -203,11 +215,11 @@ results.append(ok(all('data-gg="ov"' in js[i]["grades"] for i in BORROW)
                   "never by scoring itself: %s"
                   % (gb and gb["afford"], gb and gb["safe"], sct_wx,
                      [re.sub(r"<[^>]+>", " ", js[i]["grades"]).split()[:2] for i in BORROW])))
-# The search link: under every strip but a Level 4 country's, which keeps its
-# line empty (one height for every strip), sponsored, for the travel month or
-# else the cheapest, from the hub to that month's city.
+# The search link: under every strip but a Level 4 country's or a marked one's
+# (no bookings on their guides), which keeps its line empty (one height for
+# every strip), sponsored, for the travel month or else the cheapest, from the hub to that month's city.
 links = {iso: re.search(r'<div class="faresearch">(.*?)</div>', js[iso]["fares"]) for iso in GUIDES if js[iso]["fares"]}
-lvl4 = {iso for iso in links if G.adv_level(iso, FIX["advisories"]) == 4}
+lvl4 = {iso for iso in links if G.adv_level(iso, FIX["advisories"]) == 4 or marked(iso)}
 bad_l = [iso for iso, m in links.items() if not m or (iso in lvl4) != (m.group(1) == "")]
 m_th = links.get("TH") and links["TH"].group(1)
 sel = G.guide_month(TODAY)
@@ -217,7 +229,7 @@ results.append(ok(not bad_l and len(links) >= 50 and m_th
                   and 'rel="sponsored nofollow noopener"' in m_th and 'target="_blank"' in m_th
                   and "https://www.aviasales.com/search/NYC" in m_th and "marker=738472" in m_th
                   and (th_month is None or ("Search %s flights from NYC" % G.MON_ABBR[th_month - 1]) in m_th),
-                  "every strip ends in its search link line, empty only for Level 4 (%d strips, %d Level 4) %s %s"
+                  "every strip ends in its search link line, empty only where no bookings are shown (%d strips, %d without) %s %s"
                   % (len(links), len(lvl4), bad_l[:6] or "", (m_th or "")[:120])))
 d0 = datetime.date(2026, 11, 23)
 results.append(ok(G.search_url("NYC", "BKK", "2026-12", d0) == "https://www.aviasales.com/search/NYC1512BKK25121?marker=738472"

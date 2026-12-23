@@ -170,11 +170,18 @@ days old (and notes it from day 46). Rebuild it then, or if the logs show
 
 ```bash
 /usr/bin/python3 scripts/parity/parity.py --refresh   # GET-only: production /api fixtures
+git checkout scripts/parity/fixture_fl*.json          # keep the two fare fixtures: tests pin fares from them
+curl -sf https://wandergrade.com/guide-facts.json -o public/guide-facts.json   # production's own last-changed dates
 /usr/bin/python3 scripts/build_guide_facts.py         # same compute as the server, on the fixtures
 /usr/bin/python3 scripts/test_guide_meta.py           # lengths, lockstep, attribution, fallback age
 ```
 
-Commit `public/guide-facts.json` and `scripts/parity/fixture_*.json`, deploy.
+The curl line is what keeps each guide's real last-changed date (the sitemap's
+`<lastmod>`): built over a months-old file, every guide is stamped with
+today's. The build prints how many changed; "188 changed" means that line was
+missed or failed. Commit `public/guide-facts.json` with
+`scripts/parity/fixture_rates.json` and `fixture_advisories.json`, the two
+inputs it is computed from, after the whole suite. Then deploy.
 
 ## The list pages: `/safe-and-cheap` and `/do-not-travel`
 

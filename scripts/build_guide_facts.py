@@ -38,11 +38,8 @@ scripts/test_guide_meta.py says the committed copy is getting old (it fails
 once it is within 15 days of render_guide.STALE_DAYS = 90, the age at which a
 server that can't recompute would drop every figure), or when the
 production logs show the daily recompute isn't landing ("[guide-facts] …
-keeping the copy"):
-    /usr/bin/python3 scripts/parity/parity.py --refresh     # GET-only production fixtures
-    /usr/bin/python3 scripts/build_guide_facts.py
-    /usr/bin/python3 scripts/test_guide_meta.py
-then commit public/guide-facts.json + the fixtures and deploy.
+keeping the copy"): the five commands in DEPLOY.md, "Fallback (rare)", which
+build over production's own copy, or every guide's lastmod becomes today.
 
 Run:  /usr/bin/python3 scripts/build_guide_facts.py [--rates F] [--advisories F]
 """

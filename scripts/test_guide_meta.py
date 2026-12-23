@@ -487,7 +487,7 @@ FALLBACK_MAX = rg.STALE_DAYS - 15
 results.append(ok(age <= FALLBACK_MAX,
                   "the committed guide-facts.json (the fallback a deploy serves until its first daily "
                   "recompute) is %d days old, at most %d (figures drop out at day %d; to rebuild: "
-                  "parity.py --refresh, then build_guide_facts.py)" % (age, FALLBACK_MAX, rg.STALE_DAYS)))
+                  "DEPLOY.md, \"Fallback (rare)\")" % (age, FALLBACK_MAX, rg.STALE_DAYS)))
 if 45 < age <= FALLBACK_MAX:
     print("  NOTE  the committed fallback is %d days old: rebuild it with the next deploy "
           "(fails from day %d)" % (age, FALLBACK_MAX + 1))

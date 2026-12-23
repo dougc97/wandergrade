@@ -44,8 +44,14 @@ shutil.copy(GF.OUT, STATIC)
 real_out = GF.OUT
 GF.OUT = STATIC                 # never the committed file
 guides = GF.all_guides()
-# "Today" for the checks: after every committed m (2026-10-04), so a re-dated guide shows.
-D = datetime.date(2026, 10, 6)
+# Every date below counts from the committed copy's own as-of, so a rebuilt copy
+# (DEPLOY.md, the fallback) needs no edit here.
+ASOF = GF._date(COMMITTED)
+day = lambda n: (ASOF + datetime.timedelta(days=n)).isoformat()
+# "Today" for the checks: after every committed m, so a re-dated guide shows.
+D = max([ASOF] + [datetime.date.fromisoformat(COMMITTED[i]["m"]) for i in guides]) + datetime.timedelta(days=8)
+# A day either side in the as-of's own month: a new month rewrites every "As of".
+NEAR = day(1) if day(1)[:7] == day(0)[:7] else day(-1)
 
 
 def quiet(fn, *a, **k):
@@ -111,9 +117,9 @@ doc, changed, _ = GF.build(RATES, adv_with(level={"MX": 3}), PPP, COMMITTED, gui
 results.append(ok(changed == ["MX"] and doc["MX"]["t"].startswith("Is Mexico Safe")
                   and doc["MX"]["m"] == D.isoformat(),
                   "Mexico to Level 3: only Mexico re-dated, its title now asks \"Safe\""))
-doc, changed, _ = GF.build(rates_with(as_of="2026-09-29"), ADV, PPP, COMMITTED, guides, today=D)
+doc, changed, _ = GF.build(rates_with(as_of=NEAR), ADV, PPP, COMMITTED, guides, today=D)
 same = [i for i in guides if all(doc[i].get(k) == COMMITTED[i].get(k) for k in GF.CHANGE_KEYS)]
-results.append(ok(doc["_asof"] == "2026-09-29" and set(changed) == set(guides) - set(same)
+results.append(ok(doc["_asof"] == NEAR and set(changed) == set(guides) - set(same)
                   and len(same) > 150 and all(doc[i]["m"] == COMMITTED[i]["m"] for i in same),
                   "the rates' date moving a day re-dates nothing by itself (%d of %d unchanged keep m; "
                   "%d whose inflation carry moved a figure are re-dated)" % (len(same), len(guides), len(changed))))
@@ -182,24 +188,24 @@ def mark(doc, marker, **kw):
 
 print("Freshest wins:")
 reset()
-results.append(ok(GF.get_doc()["_asof"] == "2026-09-28" and "_built" not in GF.get_doc(),
+results.append(ok(GF.get_doc()["_asof"] == day(0) and "_built" not in GF.get_doc(),
                   "nothing computed yet: the committed file"))
-GF._mem.update(doc=mark(COMMITTED, "mem", _asof="2026-10-02", _built="2026-10-02"), code=GF.CODE)
+GF._mem.update(doc=mark(COMMITTED, "mem", _asof=day(4), _built=day(4)), code=GF.CODE)
 results.append(ok(GF.get_doc()["_marker"] == "mem", "a newer computed copy in memory wins over the file"))
-stored(mark(COMMITTED, "kv", _asof="2026-10-03", _built="2026-10-03"), GF.CODE)
+stored(mark(COMMITTED, "kv", _asof=day(5), _built=day(5)), GF.CODE)
 quiet(GF._load_stored)
 results.append(ok(GF.get_doc()["_marker"] == "kv", "a newer stored copy (another process) wins over memory"))
-GF._mem.update(doc=mark(COMMITTED, "mem", _asof="2026-10-03", _built="2026-10-04"))
+GF._mem.update(doc=mark(COMMITTED, "mem", _asof=day(5), _built=day(6)))
 results.append(ok(GF.get_doc()["_marker"] == "mem",
                   "same rates date: the later _built wins (a changed advisory on an unchanged rate date)"))
-GF._mem.update(doc=mark(COMMITTED, "mem", _asof="2026-10-03", _built="2026-10-03"))
+GF._mem.update(doc=mark(COMMITTED, "mem", _asof=day(5), _built=day(5)))
 results.append(ok(GF.get_doc()["_marker"] == "mem", "an exact tie: memory over Upstash"))
 GF._mem.update(doc=None)
 reset()
-stored(mark(COMMITTED, "kv", _built="2026-10-01"), GF.CODE)
+stored(mark(COMMITTED, "kv", _built=day(3)), GF.CODE)
 quiet(GF._load_stored)
 results.append(ok(GF.get_doc()["_marker"] == "kv", "same _asof as the file: the computed copy (the file has no _built)"))
-GF._mem.update(doc=mark(COMMITTED, "mem", _asof="2026-09-20", _built="2026-09-20"), code=GF.CODE)
+GF._mem.update(doc=mark(COMMITTED, "mem", _asof=day(-8), _built=day(-8)), code=GF.CODE)
 results.append(ok(GF.get_doc()["_marker"] == "kv", "an older copy in memory never outranks a newer one"))
 
 print("Code tag:")
@@ -207,7 +213,7 @@ reset()
 future = mark(COMMITTED, "future", _asof="2099-01-01", _built="2099-01-01")
 stored(future, None)
 _, out = quiet(GF._load_stored)
-results.append(ok(GF._kv["doc"] is None and GF.get_doc()["_asof"] == "2026-09-28" and "untagged" in out,
+results.append(ok(GF._kv["doc"] is None and GF.get_doc()["_asof"] == day(0) and "untagged" in out,
                   "a bare stored document (no code tag) is ignored, however new, and the log says why"))
 stored(future, "0123456789")
 _, out = quiet(GF._load_stored)
@@ -259,18 +265,20 @@ results.append(ok(c0 == GF.CODE and len({c0, c_rules, c_clim}) == 3 and GF._code
 
 print("Refresh, stored envelope, served copy:")
 reset()
-r_oct = rates_with(as_of="2026-10-03", scale={"THB": 1.10})
+# Always a later month than the committed copy's: its "As of" is not the file's.
+NEXT = ASOF + datetime.timedelta(days=31)
+r_oct = rates_with(as_of=NEXT.isoformat(), scale={"THB": 1.10})
 r, out = quiet(GF.refresh, *getters(r=r_oct), today=D)
 env = json.loads(accounts._kv_get(GF.KEY))
 doc = GF.get_doc()
-results.append(ok(r == "built" and doc is GF._mem["doc"] and doc["_asof"] == "2026-10-03"
+results.append(ok(r == "built" and doc is GF._mem["doc"] and doc["_asof"] == NEXT.isoformat()
                   and doc["_built"] == D.isoformat() and env == {"code": GF.CODE, "doc": doc},
                   "a check with good inputs computes, serves and stores {code, doc} under %s" % GF.KEY))
 served = json.loads(GF.get_json_bytes())
 results.append(ok(served == doc and "code" not in served
                   and set(served) == {"_asof", "_built"} | set(guides),
                   "/guide-facts.json serves that document: _asof, _built and one entry per guide (no code key)"))
-results.append(ok("recomputed" in out and "as of 2026-10-03" in out, "...and the log says so: " + out.strip()[:110]))
+results.append(ok("recomputed" in out and "as of " + NEXT.isoformat() in out, "...and the log says so: " + out.strip()[:110]))
 r, _ = quiet(GF.refresh, *getters(r=RuntimeError("touched")), today=D)
 results.append(ok(r == "fresh", "a second check the same day computes nothing (never touches the inputs)"))
 GF._mem.update(doc=None, code=None)
@@ -284,9 +292,10 @@ print("render_guide, the sitemap and /guide-facts.json follow the served copy:")
 th = rg.render("TH")
 pct = doc["TH"]["pct"]
 results.append(ok(th["title"] == doc["TH"]["t"] and th["desc"] == doc["TH"]["d"]
-                  and ("≈ %d%%" % pct) in th["desc"] and "As of Oct 2026" in th["desc"]
-                  and ("%s: local prices ≈ %d%% of the US (Oct 2026)" % (doc["TH"]["band"].capitalize(), pct)) in th["body"],
-                  "Thailand's title, description and SSR cost line say %d%% as of Oct 2026" % pct))
+                  and ("≈ %d%%" % pct) in th["desc"] and "As of " + rg._mon_year(NEXT) in th["desc"]
+                  and ("%s: local prices ≈ %d%% of the US (%s)" % (doc["TH"]["band"].capitalize(), pct,
+                                                               rg._mon_year(NEXT))) in th["body"],
+                  "Thailand's title, description and SSR cost line say %d%% as of %s" % (pct, rg._mon_year(NEXT))))
 page = server._render_index("TH").decode("utf-8")
 results.append(ok("<title>%s</title>" % html.escape(th["title"]) in page
                   and 'content="%s"' % html.escape(th["desc"], quote=True) in page,
@@ -305,48 +314,48 @@ print("Failed or stale inputs keep the previous copy:")
 
 def kept_case(label, **g):
     reset()
-    base = mark(COMMITTED, "prev", _asof="2026-10-01", _built="2026-10-01")
+    base = mark(COMMITTED, "prev", _asof=day(3), _built=day(3))
     stored(base, GF.CODE)
     quiet(GF._load_stored)
     raw = accounts._kv_get(GF.KEY)
     r, out = quiet(GF.refresh, *getters(**g), today=D)
     results.append(ok(r == "kept" and GF.get_doc()["_marker"] == "prev" and accounts._kv_get(GF.KEY) == raw
-                      and "keeping the copy as of 2026-10-01" in out,
+                      and "keeping the copy as of " + day(3) in out,
                       "%s: kept, served and stored copy untouched (%s)" % (label, out.strip()[14:90])))
 
 
 kept_case("rates provider 429 with nothing cached", r=RuntimeError("HTTP Error 429: Too Many Requests"))
-kept_case("rates are the cache's stale copy", r=rates_with(as_of="2026-10-03", stale=True, stale_age=4000))
-kept_case("rates older than the served copy", r=rates_with(as_of="2026-09-30"))
+kept_case("rates are the cache's stale copy", r=rates_with(as_of=day(5), stale=True, stale_age=4000))
+kept_case("rates older than the served copy", r=rates_with(as_of=day(2)))
 kept_case("no rate rows", r=dict(RATES, rows=[]))
 kept_case("rates without a date", r=dict(RATES, as_of=None))
-kept_case("advisory feed down with nothing cached", r=rates_with(as_of="2026-10-03"), a=RuntimeError("feed down"))
-kept_case("advisories are the cache's stale copy", r=rates_with(as_of="2026-10-03"), a=adv_with(stale=True))
-kept_case("no PPP table", r=rates_with(as_of="2026-10-03"), p={})
-kept_case("a truncated advisory feed", r=rates_with(as_of="2026-10-03"), a=adv_with(keep=60))
+kept_case("advisory feed down with nothing cached", r=rates_with(as_of=day(5)), a=RuntimeError("feed down"))
+kept_case("advisories are the cache's stale copy", r=rates_with(as_of=day(5)), a=adv_with(stale=True))
+kept_case("no PPP table", r=rates_with(as_of=day(5)), p={})
+kept_case("a truncated advisory feed", r=rates_with(as_of=day(5)), a=adv_with(keep=60))
 
 reset()
 r, out = quiet(GF.refresh, *getters(r=RuntimeError("HTTP Error 429")), today=D)
-r2, _ = quiet(GF.refresh, *getters(r=rates_with(as_of="2026-10-03")), today=D)
-results.append(ok(r == "kept" and r2 == "built" and GF.get_doc()["_asof"] == "2026-10-03",
+r2, _ = quiet(GF.refresh, *getters(r=rates_with(as_of=day(5))), today=D)
+results.append(ok(r == "kept" and r2 == "built" and GF.get_doc()["_asof"] == day(5),
                   "after a kept check, the next one with good inputs computes"))
 reset()
 os.environ["UPSTASH_REDIS_REST_URL"] = "http://127.0.0.1:9"
-r, out = quiet(GF.refresh, *getters(r=rates_with(as_of="2026-10-03")), today=D)
+r, out = quiet(GF.refresh, *getters(r=rates_with(as_of=day(5))), today=D)
 os.environ["UPSTASH_REDIS_REST_URL"] = "http://127.0.0.1:%d" % port
-results.append(ok(r == "built" and GF.get_doc()["_asof"] == "2026-10-03" and "memory only" in out,
+results.append(ok(r == "built" and GF.get_doc()["_asof"] == day(5) and "memory only" in out,
                   "storage down at store time: served from memory, and the log says so"))
 
 print("Partial inputs:")
 reset()
-base = dict(GF.build(rates_with(as_of="2026-10-01"), ADV, PPP, COMMITTED, guides, today=D)[0],
-            _built="2026-10-01")
+base = dict(GF.build(rates_with(as_of=day(3)), ADV, PPP, COMMITTED, guides, today=D)[0],
+            _built=day(3))
 stored(base, GF.CODE)
 quiet(GF._load_stored)
-r, out = quiet(GF.refresh, *getters(r=rates_with(as_of="2026-10-03", drop=("XOF",))), today=D)
-results.append(ok(r == "kept" and GF.get_doc()["_asof"] == "2026-10-01" and "partial inputs: 8 guides" in out,
+r, out = quiet(GF.refresh, *getters(r=rates_with(as_of=day(5), drop=("XOF",))), today=D)
+results.append(ok(r == "kept" and GF.get_doc()["_asof"] == day(3) and "partial inputs: 8 guides" in out,
                   "the XOF row missing (8 West African guides would lose their figure): kept"))
-r, out = quiet(GF.refresh, *getters(r=rates_with(as_of="2026-10-03", drop=("MNT",))), today=D)
+r, out = quiet(GF.refresh, *getters(r=rates_with(as_of=day(5), drop=("MNT",))), today=D)
 doc = GF.get_doc()
 results.append(ok(r == "built" and "pct" not in doc["MN"] and doc["MN"]["m"] == D.isoformat()
                   and "Cheap" not in doc["MN"]["t"] and "lost a figure: MN" in out,
@@ -354,30 +363,30 @@ results.append(ok(r == "built" and "pct" not in doc["MN"] and doc["MN"]["m"] == 
 reset()
 OLD_STATIC = os.path.join(TMP, "old-guide-facts.json")   # the only copy, 23 days old
 with open(OLD_STATIC, "w", encoding="utf-8") as f:
-    f.write(GF.dump(dict(base, _asof="2026-09-10")))
+    f.write(GF.dump(dict(base, _asof=day(-18))))
 GF.OUT = OLD_STATIC
-r, out = quiet(GF.refresh, *getters(r=rates_with(as_of="2026-10-03", drop=("XOF",))), today=D)
+r, out = quiet(GF.refresh, *getters(r=rates_with(as_of=day(5), drop=("XOF",))), today=D)
 GF.OUT = STATIC
 results.append(ok(r == "built" and "pct" not in GF.get_doc()["SN"],
                   "the same loss with the served copy %d days older (past PARTIAL_GRACE_DAYS=%d): accepted"
-                  % ((datetime.date(2026, 10, 3) - datetime.date(2026, 9, 10)).days, GF.PARTIAL_GRACE_DAYS)))
+                  % (5 + 18, GF.PARTIAL_GRACE_DAYS)))
 reset()
-r, out = quiet(GF.refresh, *getters(r=rates_with(as_of="2026-10-03"), a=adv_with(keep=150)), today=D)
+r, out = quiet(GF.refresh, *getters(r=rates_with(as_of=day(5)), a=adv_with(keep=150)), today=D)
 results.append(ok(r == "kept" and "inputs look broken" in out,
                   "an advisory feed of 150 items (under 90% of guides rated): kept"))
 
 print("Dating across a deploy that changes the code:")
 reset()
-r_930 = rates_with(as_of="2026-09-30", scale={"THB": 1.10})
-other = dict(GF.build(r_930, ADV, PPP, COMMITTED, guides, today=datetime.date(2026, 9, 30))[0],
-             _built="2026-09-30")
+r_930 = rates_with(as_of=day(2), scale={"THB": 1.10})
+other = dict(GF.build(r_930, ADV, PPP, COMMITTED, guides, today=ASOF + datetime.timedelta(days=2))[0],
+             _built=day(2))
 stored(other, "0123456789")
 quiet(GF._load_stored)
 r, out = quiet(GF.refresh, *getters(r=r_930), today=D)
 doc = GF.get_doc()
-results.append(ok(r == "built" and doc["TH"]["m"] == "2026-09-30" and "0 changed" in out,
+results.append(ok(r == "built" and doc["TH"]["m"] == day(2) and "0 changed" in out,
                   "the stored copy from the old code is not served but dates the new one: Thailand keeps "
-                  "2026-09-30 (vs the file it would be re-dated %s)" % D))
+                  "%s (vs the file it would be re-dated %s)" % (day(2), D)))
 
 print("Refresher env:")
 reset()
