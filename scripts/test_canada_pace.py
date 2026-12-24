@@ -6,13 +6,15 @@ test moves.
 
   * one page at a time, CANADA_GAP after the last answer, whether it came,
     was a 404 or failed; a page is asked for twice at most;
-  * a page read is kept: a second run asks only for what is missing, and an
-    old, future-dated or broken kept page is asked for again;
-  * a 404 is "no page" and a 200 that is no country's page is a failure, so
+  * a page read is kept, a day at most: a second run asks only for what is
+    missing, and an old, future-dated or broken kept page is asked for again;
+  * a second run at the same time waits for the first one;
+  * a 404 is "no page"; a refusal (403) or a 200 that is no country's page,
+    or has no advisories, is a failure, so
     neither a hiccup nor a cut-off reads as "no zones" or "zone gone";
-  * after CANADA_GIVE_UP countries in a row it asks for no more, says the
-    check is not complete and which countries it left, and a later run ends
-    with the same review as a run that was never cut off;
+  * after CANADA_GIVE_UP countries in a row it asks for no more; whenever a
+    country wasn't checked it says the check is not complete and which ones,
+    and a later run ends with the same review as one that was never cut off;
   * --dir reads the folder and asks for nothing.
 """
 import contextlib
@@ -23,6 +25,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -60,13 +63,19 @@ class NotFound(Exception):
     code = 404
 
 
+class Refused(Exception):
+    code = 403
+
+
 CLOCK, ASKED, ANSWERS = Clock(), [], {}
 g.time = CLOCK
 BLOCK = "<h3>Border with Y - Avoid all travel</h3><p>Avoid all travel to within 5 km of the border with Y.</p>"
 
+CALM = "<h3>X - Take normal security precautions</h3><p>Take normal security precautions in X.</p>"
+
 
 def page(zone=False):
-    return {"data": {"advisory-state": 1, "eng": {"name": "X", "url-slug": "x", "advisories": BLOCK if zone else "",
+    return {"data": {"advisory-state": 1, "eng": {"name": "X", "url-slug": "x", "advisories": BLOCK if zone else CALM,
                                                   "security": "<h3>Crime</h3><p>Petty crime occurs.</p>"}}}
 
 
@@ -124,6 +133,7 @@ with tempfile.TemporaryDirectory() as d:
                       "a run soon after reads the kept pages, asks for nothing and says the same"))
 
     fresh(d1)
+    results.append(ok(g.CANADA_KEEP <= 86400, "a kept page counts for a day at most, so a month's check never reads the last one's"))
     old, ahead, broken = [os.path.join(d1, i + ".json") for i in ("aa", "ab", "ac")]
     os.utime(old, (CLOCK.t - g.CANADA_KEEP - 1,) * 2)
     os.utime(ahead, (CLOCK.t + 3600,) * 2)
@@ -134,14 +144,23 @@ with tempfile.TemporaryDirectory() as d:
                       "a kept page that is old, from the future or broken is asked for again (%s)" % [a[0] for a in ASKED]))
 
     fresh(os.path.join(d, "blip"))
-    ANSWERS.update({"AE": [TimeoutError("slow"), page(True)], "AF": [{"data": {}}, {"data": {}}]})
+    bare = page()
+    del bare["data"]["eng"]["advisories"]
+    ANSWERS.update({"AE": [TimeoutError("slow"), page(True)], "AF": [{"data": {}}, {"data": {}}], "AG": Refused("403"),
+                    "AH": Refused("403"), "AJ": bare, "AK": TimeoutError("slow"), "AL": TimeoutError("slow")})
     lines, _ = run()
     results.append(ok([a[0] for a in ASKED].count("AE") == 2 and set(gaps()) == {g.CANADA_GAP}
                       and any(x.startswith("AE ") and "Border with Y" in x for x in lines),
                       "one failure is asked again at the same pace, and its zone is reviewed"))
-    results.append(ok([a[0] for a in ASKED].count("AF") == 2 and any(x.startswith("AF ") and "unreadable" in x for x in lines)
-                      and not os.path.exists(os.path.join(d, "blip", "af.json")),
-                      "a 200 that is no country's page is unreadable, not \"no zones\", and isn't kept"))
+    bad = ["AF", "AG", "AH", "AJ", "AK", "AL"]
+    results.append(ok(all([a[0] for a in ASKED].count(i) == 2 for i in bad)
+                      and all(any(x.startswith(i + " ") and "unreadable" in x for x in lines) for i in bad)
+                      and not any(os.path.exists(os.path.join(d, "blip", i.lower() + ".json")) for i in bad)
+                      and lines[-1].startswith("NOT COMPLETE: 6 ") and lines[-1].endswith("(%s)" % " ".join(bad)),
+                      "a refusal, a timeout, a 200 that is no country's page or has no advisories is unreadable, never"
+                      " \"no zones\", and isn't kept; even at the end of the list the check says it isn't complete"))
+    results.append(ok({"AI", "AL"} <= {a[0] for a in ASKED},
+                      "an answer in between (AI's) starts the count of failures in a row again"))
     ANSWERS.clear()
 
     ANSWERS.update({"AC": page(True), "AD": NotFound("404")})
@@ -154,7 +173,7 @@ with tempfile.TemporaryDirectory() as d:
     results.append(ok(asked == ISOS[:4] + [i for i in ISOS[4:8] for _ in (0, 1)],
                       "cut off, it stops after %d countries in a row (%d requests, not %d)" % (g.CANADA_GIVE_UP, len(asked), 4 + 2 * 8)))
     last = lines[-1]
-    results.append(ok(last.startswith("NOT COMPLETE") and all(i in last for i in ISOS[8:]) and not any(i in last for i in ISOS[:8])
+    results.append(ok(last.startswith("NOT COMPLETE: 8 ") and last.endswith("(%s)" % " ".join(ISOS[4:]))
                       and sum("unreadable" in x for x in lines) == 4 and len(lines) == 6,
                       "it says so, once, with the countries left out (%s)" % last))
     for i in cut:
@@ -169,6 +188,53 @@ with tempfile.TemporaryDirectory() as d:
     lines, said = run(d2)
     results.append(ok(ASKED == [] and lines == whole and said == "" and not os.path.exists(os.path.join(d, "none")),
                       "--dir reads the folder, a country kept as having no page too, and asks for nothing"))
+
+    # Two at once: the second, in a process of its own, waits for the lock and then reads the kept pages.
+    d3 = os.path.join(d, "two")
+    ANSWERS.clear()
+    fresh(d3)
+    os.makedirs(d3)
+    with open(os.path.join(d3, ".lock"), "w") as lock:
+        g.fcntl.flock(lock, g.fcntl.LOCK_EX)
+        said, done = [], []
+
+        def second():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                g.canada_review(DATA)
+            said.append(out.getvalue())
+            done.append(time.monotonic())
+        th = threading.Thread(target=second, daemon=True)
+        th.start()
+        th.join(0.5)
+        waited = th.is_alive() and ASKED == []
+        g.fcntl.flock(lock, g.fcntl.LOCK_UN)
+    th.join(20)
+    results.append(ok(waited and done and "another run" in said[0] and len(ASKED) == len(ISOS),
+                      "a second run at the same time asks for nothing until the first is through"))
+
+    # avoid_lines_dump.py: the same pace, and it gives up too, writing nothing.
+    spec = importlib.util.spec_from_file_location("avoid_lines_dump", os.path.join(ROOT, "scripts", "dev", "avoid_lines_dump.py"))
+    al = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(al)
+    asked, al.time = [], Clock()
+
+    def dead(iso):
+        asked.append((iso, al.time.t))
+        raise TimeoutError("timed out")
+    al.fetch = dead
+    dump, argv, err = os.path.join(d, "dump.json"), sys.argv, io.StringIO()
+    sys.argv = ["avoid_lines_dump.py", "--out", dump]
+    try:
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(err):
+            al.main()
+        code = 0
+    except SystemExit as e:
+        code = e.code
+    sys.argv = argv
+    results.append(ok(code and len(asked) == al.GIVE_UP and not os.path.exists(dump) and al.PACE >= 5
+                      and all(b[1] - a[1] >= al.PACE for a, b in zip(asked, asked[1:])),
+                      "avoid_lines_dump.py asks as slowly, stops after %d failures in a row and writes nothing" % al.GIVE_UP))
 
 print("\n%d/%d passed" % (sum(results), len(results)))
 sys.exit(0 if all(results) else 1)

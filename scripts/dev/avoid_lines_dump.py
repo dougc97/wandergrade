@@ -23,6 +23,7 @@ from fxtracker import watchouts  # noqa: E402
 
 UA = "wandergrade-avoid-lines-dump/1.0 (+https://wandergrade.com)"
 PACE = 5.0      # seconds; at 1.1 Canada's host took no more connections after 10 to 13 pages (2026-12-23)
+GIVE_UP = 4     # countries in a row that failed: Canada isn't answering, so ask for no more and write nothing
 
 
 def fetch(iso):
@@ -49,7 +50,7 @@ def main():
     a = ap.parse_args()
     with open(os.path.join(ROOT, "public", "slugs.json"), encoding="utf-8") as f:
         slugs = json.load(f)
-    by_iso, out, last = {}, [], 0.0
+    by_iso, out, last, row = {}, [], 0.0, 0
     for slug, code in sorted(slugs.items(), key=lambda kv: kv[1]):
         iso = code[:2].lower()        # England, Scotland and Wales read the UK's
         if iso not in by_iso:
@@ -63,8 +64,13 @@ def main():
                 time.sleep(max(0.0, PACE - (time.time() - last)))
                 try:
                     raw = fetch(iso)
+                    row = 0
                 except Exception as e:
                     print("%s: %s" % (iso.upper(), e), file=sys.stderr, flush=True)
+                    row += 1
+                    if row >= GIVE_UP:
+                        sys.exit("%d countries in a row failed: Canada isn't answering, nothing written. Try again in"
+                                 " half an hour" % row)
                 last = time.time()
             by_iso[iso] = watchouts.from_feed(iso, raw) if raw else None
             print(iso.upper(), len((by_iso[iso] or {}).get("regional") or []), flush=True)

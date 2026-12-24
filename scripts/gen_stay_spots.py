@@ -66,6 +66,7 @@ scripts/test_geo_data.py fails until the map files are rebuilt.
 """
 
 import contextlib
+import fcntl
 import html
 import io
 import json
@@ -930,7 +931,9 @@ def canada_page(iso):
         time.sleep(max(0.0, _canada["next"] - time.time()))
         try:
             raw = rates.fetch_json(watchouts.API.format(iso=iso.lower()), retries=1)
-            watchouts.read_feed(iso, raw)       # a 200 that is no country's page isn't "no zones"
+            watchouts.read_feed(iso, raw)       # a 200 that is no country's page isn't "no zones",
+            if not raw["data"]["eng"].get("advisories"):        # nor is one without its advisories: every page has some
+                raise ValueError("a 200 without advisories")
             break
         except Exception as e:
             if getattr(e, "code", None) in (404, 410):
@@ -942,11 +945,13 @@ def canada_page(iso):
         finally:
             _canada["next"] = time.time() + CANADA_GAP
     _canada["row"] = 0
-    os.makedirs(CANADA_DIR, exist_ok=True)
     p = os.path.join(CANADA_DIR, iso.lower() + ".json")
-    with open(p + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(raw, f, ensure_ascii=False)
-    os.replace(p + ".tmp", p)
+    try:
+        with open(p + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(raw, f, ensure_ascii=False)
+        os.replace(p + ".tmp", p)
+    except OSError as e:                        # read all the same; the next run asks for it again
+        print("Canada: %s not kept (%s)" % (iso, e), flush=True)
     return raw
 
 
@@ -975,32 +980,46 @@ def canada_blocks(iso, mirror=None):
 
 def canada_review(data, mirror=None):
     """review_problems for every country with spots or marks, from Canada's
-    live feed or a local copy of it (<mirror>/<iso>.json, as fetched)."""
+    live feed or a local copy of it (<mirror>/<iso>.json, as fetched). One
+    live run at a time on this machine: two would ask twice as fast."""
+    if mirror:
+        return _canada_review(data, mirror)
+    os.makedirs(CANADA_DIR, exist_ok=True)
+    with open(os.path.join(CANADA_DIR, ".lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("Canada: another run of this check is reading its pages; waiting for it, then using them", flush=True)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        return _canada_review(data)
+
+
+def _canada_review(data, mirror=None):
+    unread = []
+
     def one(iso):
         blocks = canada_blocks(iso, mirror)
         if isinstance(blocks, str):
-            return ["%s Canada's page unreadable (%s): nothing checked" % (iso, blocks)]
+            unread.append(iso)
+            return [] if blocks == NOT_ASKED else ["%s Canada's page unreadable (%s): nothing checked" % (iso, blocks)]
         return review_problems(iso, blocks)
 
     marked = ((SKIP.get("marks") or {}).get("countries") or {})
     isos = sorted(set(k for k in data if re.fullmatch(r"[A-Z]{2}", k)) | set(marked))
     if not mirror:
         ask = [i for i in isos if not canada_kept(i)[0]]
-        print("Canada: %d of %d pages to read, one every %d s or so: about %d min. If it is cut short, run it again:"
-              " it goes on from there (%s)" % (len(ask), len(isos), CANADA_GAP, round(len(ask) * (CANADA_GAP + 0.7) / 60) + 1,
-                                               CANADA_DIR), flush=True)
-    out, unasked = [], []
+        print("Canada: %d of %d pages to read, one every %d s or so: about %d min. The rest were read in the last %d h"
+              " and are kept in %s; if this run is cut short, run it again and it goes on from there"
+              % (len(ask), len(isos), CANADA_GAP, round(len(ask) * (CANADA_GAP + 0.7) / 60) + 1, CANADA_KEEP // 3600,
+                 CANADA_DIR), flush=True)
+    out = []
     for n, iso in enumerate(isos, 1):
-        lines = one(iso)
-        if canada_blocks(iso, mirror) == NOT_ASKED:
-            unasked.append(iso)
-            continue
-        out += lines
+        out += one(iso)
         if not mirror and n % 20 == 0:
             print("Canada: %d of %d" % (n, len(isos)), flush=True)
-    if unasked:
-        out.append("NOT COMPLETE: Canada stopped answering, %d countries not checked. Run this again in half an hour;"
-                   " it goes on from there (%s)" % (len(unasked), " ".join(unasked)))
+    if unread:
+        out.append("NOT COMPLETE: %d countries not checked, Canada's pages couldn't be read. Run this again in half an"
+                   " hour; it goes on from there (%s)" % (len(unread), " ".join(unread)))
     return out
 
 
