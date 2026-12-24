@@ -10,6 +10,14 @@ rebuilds the document page by page, keeps it in memory, and stores it in
 Upstash so a restart or redeploy starts from it rather than from the
 committed file.
 
+A rebuild is slow on purpose: 20 to 40 minutes, longer while the guides ask
+Canada for their notes or Canada is down. Its host cuts off an address that
+asks fast, readers' safety notes with it, so every page takes its turn on the
+renders' line (watchouts.fetch_background: one request per 5 s in all, the
+renders first, one try, 10 minutes' quiet after a refusal), and four failures
+in a row end it. Whatever ends it, the copy in hand is served on, and the
+next check starts over: nothing is kept of a rebuild cut short by a restart.
+
 Three copies, the freshest by "built" wins:
   memory   — what this process built;
   Upstash  — what any process built (key "health:doc"), read once at start
@@ -26,7 +34,7 @@ shape is unchanged; the tag is on the stored envelope {code, doc}.
 Env:
   RENDER                — set by Render: the refresher runs there only;
   HEALTH_REFRESH=1      — run it anyway (local testing);
-  HEALTH_REFRESH_DELAY  — seconds after boot before the first check (90);
+  HEALTH_REFRESH_DELAY  — seconds after boot before the first check (900);
   HEALTH_REFRESH_ISOS   — testing only: "MX,TH" makes the first check a short
                           run of just those pages on top of the current
                           document. It keeps that document's "built" and
@@ -42,7 +50,7 @@ import os
 import threading
 import time
 
-from . import accounts, build_health
+from . import accounts, build_health, watchouts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -63,15 +71,33 @@ def _code():
 CODE = _code()
 KEY = "health:doc"
 MAX_AGE_DAYS = 7
-BOOT_DELAY = 90
+BOOT_DELAY = 900     # a restart empties the notes in memory, and readers' own fetches of them,
+                     # which wait for no turn, come thickest just after it: they have Canada to
+                     # themselves first (so does the old server while a deploy overlaps)
 CHECK_EVERY = 6 * 3600
-PAUSE = 0.5          # between pages: an open-data API, never hurried
 
 _mem = {"doc": None, "code": None}
 _kv = {"doc": None, "ignored": None}
 _static = {"doc": None, "mtime": None}
 _body = {"doc": None, "bytes": b""}
-_running = threading.Lock()
+_running = threading.Lock()   # held for the whole of a rebuild ...
+_waiting = [False]            # ... most of which is waiting for Canada's next page
+
+
+def busy():
+    """True while a rebuild has work in hand: a page to parse, West Nile, the
+    document to write. Not while it waits for its next page, nearly all of
+    its half hour (server._busy_reason holds fares back while this is so)."""
+    return _running.locked() and not _waiting[0]
+
+
+def _page(url):
+    """build()'s fetch: Canada's JSON at `url`, in its turn."""
+    _waiting[0] = True
+    try:
+        return watchouts.fetch_background(url)
+    finally:
+        _waiting[0] = False
 
 
 def _usable(doc):
@@ -146,10 +172,11 @@ def _age_days(doc):
         return 10 ** 6
 
 
-def refresh(force=False, only=None, pause=PAUSE):
+def refresh(force=False, only=None):
     """Rebuild once the freshest copy is MAX_AGE_DAYS old (or when forced);
-    True when a new document was built. A run where more than a handful of
-    pages fail is an outage (build_health.Outage): the old document stays.
+    True when a new document was built. A run where four pages in a row or
+    more than a handful in all fail is an outage (build_health.Outage): the
+    old document stays.
     With `only` (HEALTH_REFRESH_ISOS), just those pages: the document keeps
     its date and West Nile, and isn't stored — see the module docstring."""
     if not _running.acquire(blocking=False):
@@ -159,12 +186,13 @@ def refresh(force=False, only=None, pause=PAUSE):
         if not force and _age_days(cur) < MAX_AGE_DAYS:
             return False
         t0 = time.time()
+        print("[health] refresh started, at most one page every %d s; serving the copy built %s meanwhile"
+              % (watchouts.WARM_GAP, cur.get("built")), flush=True)
         try:
-            doc, failed = build_health.build(cur.get("c", {}), only=only, pause=pause,
-                                             prev_built=cur.get("built"))
-        except Exception as e:     # Outage, or the index itself didn't load
-            print("[health] refresh failed (%s); keeping the copy built %s"
-                  % (e, cur.get("built")), flush=True)
+            doc, failed = build_health.build(cur.get("c", {}), only=only, prev_built=cur.get("built"), fetch=_page)
+        except Exception as e:
+            print("[health] refresh failed after %ds (%s); keeping the copy built %s"
+                  % (time.time() - t0, e, cur.get("built")), flush=True)
             return False
         if only:
             if cur.get("w"):
@@ -209,7 +237,7 @@ def start_refresher():
 
     def loop():
         _load_stored()             # a redeploy picks up the last refresh at once
-        time.sleep(delay)          # after the first health checks and warm-ups
+        time.sleep(delay)          # BOOT_DELAY says why
         short = bool(only)         # the test run is the first check only
         while True:
             try:

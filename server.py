@@ -5003,7 +5003,7 @@ def _busy_reason():
         return "advisory refresh"
     if _strength_warm["busy"]:
         return "FX history fetch"
-    if health._running.locked():
+    if health.busy():
         return "health rebuild"
     if guide_facts._running.locked():
         return "guide facts rebuild"

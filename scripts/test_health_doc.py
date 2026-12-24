@@ -1,7 +1,7 @@
 """Exercise the /health.json document rules — fxtracker/health.py (which copy
 is served, the code tag on stored copies, the partial test run, the refresher's
 env) and fxtracker/build_health.py (Palestine's shared copy, the early outage,
-the West Nile merge) — on synthetic Canada pages and a fake West Nile module,
+the West Nile merge; how slowly it asks Canada: scripts/test_health_pace.py) — on synthetic Canada pages and a fake West Nile module,
 against scripts/mock_upstash.py, so nothing leaves this machine.
 
     python3 scripts/test_health_doc.py
@@ -105,10 +105,10 @@ real_load = B._load
 
 
 def failing(isos):
-    def load(iso, local_dir):
+    def load(iso, local_dir, fetch):
         if iso in isos:
             raise OSError("page down")
-        return real_load(iso, local_dir)
+        return real_load(iso, local_dir, fetch)
     return load
 
 
@@ -122,30 +122,36 @@ doc, _ = B.build(prev=shared_c, only={"PS"}, local_dir=MIR_PS)
 results.append(ok(doc["c"]["PS"].get("s") == "palestine" and "v" not in doc["c"]["PS"],
                   "only=PS with its own page: the page's row"))
 
-# --- S4: the outage is declared at the 6th failure -------------------------------------
+# --- S4: the outage is declared at the 4th failure in a row, or the 6th in all ----------
 print("Outage (S4):")
 calls = []
 
 
-def all_down(iso, local_dir):
-    calls.append(iso)
-    raise OSError("timed out")
+def down(every):
+    """Every `every`th page fails, from the first."""
+    calls.clear()
+
+    def load(iso, local_dir, fetch):
+        calls.append(iso)
+        if (len(calls) - 1) % every == 0:
+            raise OSError("timed out")
+        return real_load(iso, local_dir, fetch)
+    return load
 
 
-B._load = all_down
-try:
-    B.build(prev=own_c, local_dir=MIR, pause=0)
-    results.append(ok(False, "an all-pages outage raised nothing"))
-except B.Outage as e:
-    results.append(ok(len(calls) == B.MAX_FAILED + 1,
-                      "Outage raised after %d pages, not %d (%s)" % (len(calls), len(base), e)))
-B._load = real_load
-calls.clear()
-B._load = failing(set(FILLER[:5]))
+for every, want, why in ((1, B.GIVE_UP, "every page down: 4 in a row"), (2, 2 * B.MAX_FAILED + 1, "every other page down: the 6th")):
+    B._load = down(every)
+    try:
+        B.build(prev=own_c, local_dir=MIR)
+        results.append(ok(False, "%s raised nothing" % why))
+    except B.Outage as e:
+        results.append(ok(len(calls) == want, "Outage raised after %d pages, not %d (%s: %s)" % (len(calls), len(base), why, e)))
+SOME = FILLER[:3] + FILLER[4:6]
+B._load = failing(set(SOME))
 doc, failed = B.build(prev=own_c, local_dir=MIR)
 B._load = real_load
-results.append(ok(len(failed) == 5 and all(doc["c"][i] == own_c[i] for i in FILLER[:5]),
-                  "5 failures: built, and those pages keep their last rows"))
+results.append(ok(len(failed) == 5 and all(doc["c"][i] == own_c[i] for i in SOME),
+                  "5 failures, 3 in a row: built, and those pages keep their last rows"))
 
 # --- S8: a partial run keeps the document's date ------------------------------------------
 print("Partial runs (S8):")
@@ -406,7 +412,7 @@ print("Refresh, stored envelope, served shape:")
 reset()
 fake.calls, fake.result = 0, arch
 with westnile(fake):
-    r, out = quiet(HL.refresh, force=True, pause=0)
+    r, out = quiet(HL.refresh, force=True)
 env = json.loads(accounts._kv_get(HL.KEY))
 results.append(ok(r and env.get("code") == HL.CODE and env["doc"]["built"] == "2026-10-02",
                   "a full refresh stores {code, doc} under health:doc"))
@@ -422,7 +428,7 @@ reset()
 stored(dict(static_doc, built="2026-10-01", w=old), HL.CODE)
 quiet(HL._load_stored)
 with westnile(fake):
-    r, out = quiet(HL.refresh, force=True, pause=0)
+    r, out = quiet(HL.refresh, force=True)
 w = HL.get_doc()["w"]
 results.append(ok(r and w["c"]["IT"] == old["c"]["IT"] and w["c"]["US"]["t"].startswith("CDC: 987"),
                   "refresh: ECDC from the archive (10 Sep) doesn't replace the served 24 Sep; CDC updates"))
@@ -436,7 +442,7 @@ quiet(HL._load_stored)
 raw_before = accounts._kv_get(HL.KEY)
 fake.calls = 0
 with westnile(fake):
-    r, out = quiet(HL.refresh, force=True, only={"MX"}, pause=0)
+    r, out = quiet(HL.refresh, force=True, only={"MX"})
 doc = HL.get_doc()
 results.append(ok(r and doc is HL._mem["doc"] and doc["built"] == "2026-10-01",
                   "a HEALTH_REFRESH_ISOS run is served yet keeps its base copy's date (2026-10-01)"))
@@ -450,7 +456,7 @@ seen = []
 gate = threading.Event()
 
 
-def recorder(force=False, only=None, pause=None):
+def recorder(force=False, only=None):
     seen.append((force, sorted(only) if only else None))
     if len(seen) >= 3:
         gate.wait()             # parks this daemon thread for the rest of the run

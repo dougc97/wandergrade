@@ -2142,8 +2142,9 @@ GIVE_UP = 10.0       # ... and in all, with no copy to get
 FETCHERS = 4         # fetches at once, in all
 WARM_FETCHERS = 2    # ... of which for renders (warm): a crawl of the guides while
                      # Canada hangs must not hold all four for a minute each
-WARM_GAP = 5.0       # seconds between the starts of two renders' fetches, whichever
-                     # worker takes them: a crawl asks for every guide past TTL, and on
+WARM_GAP = 5.0       # seconds between the starts of two fetches no reader waits for: the
+                     # renders', whichever worker takes them, and the weekly health refresh's
+                     # (fetch_background). A crawl asks for every guide past TTL, and on
                      # 2026-12-23 Canada's host took no more connections from a Mac after
                      # a dozen requests in 20 s, while 236 at this pace all went through
                      # (DEPLOY.md). A reader's own fetch never waits for it
@@ -2155,7 +2156,7 @@ _cond = threading.Condition()   # guards everything below, and _cache's writes
 _waiting = {}        # country -> readers waiting for it right now
 _readers = []        # those of them not being fetched yet, oldest first ...
 _warming = []        # ... and the countries renders asked for, taken after them
-_warm_at = [0.0]     # when the next of these may start (time.monotonic)
+_warm_at = [0.0]     # when the next of these, or of fetch_background's, may start (time.monotonic)
 _pacing = [False]    # a worker is waiting for that moment
 _fetching = {}       # country being fetched -> True when for a render
 _workers = [0]       # worker threads running
@@ -2294,6 +2295,37 @@ def _work():
                 print("[watchouts] %s: %s in the worker: %s" % (key.upper(), type(e).__name__, str(e)[:120]), flush=True)
 
 
+def _refused(err):
+    """No answer from Canada, or one that says to slow down: what makes the
+    line to it wait WARM_HOLD. Any other status is an answer."""
+    code = getattr(err, "code", None)
+    return code == 429 or (code is None and isinstance(err, OSError))
+
+
+def fetch_background(url):
+    """Canada's JSON at `url`, for work no reader waits for (the weekly
+    health refresh, health.py). It shares the renders' line: it starts
+    WARM_GAP after the last fetch there and only once no render is waiting
+    (their notes come first), and waits out WARM_HOLD like them, so it can
+    hold its caller for as long as Canada is down. One try, on the caller's
+    thread; no answer holds the line for the renders too. Raises what the
+    try raised."""
+    with _cond:
+        while True:
+            wait = _warm_at[0] - time.monotonic()
+            if wait <= 0 and not _warming:
+                break
+            _cond.wait(wait if wait > 0 else 1.0)    # 1 s: a render is about to go, or two are hanging
+        _warm_at[0] = time.monotonic() + WARM_GAP
+    try:
+        return _boxed(lambda: rates.fetch_json(url, retries=1), FETCH_BOX, "Canada")
+    except BaseException as e:  # noqa: BLE001 - handed on
+        if _refused(e):
+            with _cond:
+                _warm_at[0] = time.monotonic() + WARM_HOLD
+        raise
+
+
 def _fetch(key):
     """One country's fetch, on a worker: the answer in hand and saved, or the
     failure remembered for FAIL_TTL with one log line."""
@@ -2328,7 +2360,7 @@ def _fetch(key):
             _retry_at.pop(key, None)
         else:
             _retry_at[key] = now + FAIL_TTL
-            if code == 429 or (code is None and isinstance(err, OSError)):   # no answer, or told to slow down
+            if _refused(err):
                 _warm_at[0] = time.monotonic() + WARM_HOLD
             said = ("serving the copy of %s UTC" % time.strftime("%Y-%m-%d %H:%M", time.gmtime(_dated(key)[0]))
                     if hit else "nothing to serve")

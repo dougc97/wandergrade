@@ -35,12 +35,15 @@ The same pages carry Canada's reason for its advisory level (r, rq — see
 reasons() below), so they ride along in the same document.
 
 Run (re-run to refresh):   python3 -m fxtracker.build_health
+                           (about 20 minutes: a page every 5 s, see GAP)
 Only some countries:       python3 -m fxtracker.build_health MX TH
                            (the file keeps its date and its West Nile)
 From a local mirror:       python3 -m fxtracker.build_health --dir /path/to/cta-files
 It writes the static file the website ships with. The server keeps it fresh
 on its own (fxtracker/health.py runs build() once the copy it serves is a
-week old), so a visitor's request never waits on Canada's API.
+week old), so a visitor's request never waits on Canada's API. A change here,
+in advisories.py or in westnile.py makes the server drop the copy it stored
+(health.CODE) and serve this file: rebuild it before such a deploy.
 """
 
 import datetime
@@ -277,30 +280,48 @@ class Outage(RuntimeError):
     """Too many pages failed for the run to be an answer."""
 
 
-def _load(iso, local_dir):
+# Canada's host stops taking connections from an address that asks fast (a Mac,
+# 2026-12-23: after 10 to 13 requests in 20 s, then for many minutes, while 236
+# at this pace all went through; DEPLOY.md, "Canada's safety notes").
+GAP = 5.0            # seconds from an answer to the next request, for a run by hand
+GIVE_UP = 4          # failures in a row: Canada has stopped answering, ask for no more
+MAX_FAILED = 5       # failures in all, for a run that is still an answer
+_next = [0.0]        # when by_hand may ask again (time.monotonic)
+
+
+def by_hand(url):
+    """Canada's JSON at `url` for the CLI: GAP after the last answer, one try
+    (a second is one more knock on what may be a closed door)."""
+    time.sleep(max(0.0, _next[0] - time.monotonic()))
+    try:
+        return rates.fetch_json(url, retries=1)
+    finally:
+        _next[0] = time.monotonic() + GAP
+
+
+def _load(iso, local_dir, fetch):
     if local_dir:
         with open(os.path.join(local_dir, "cta-%s.json" % iso.lower()), encoding="utf-8") as f:
             return json.load(f)
-    return rates.fetch_json(PAGE.format(iso=iso.lower()))
+    return fetch(PAGE.format(iso=iso.lower()))
 
 
-MAX_FAILED = 5
-
-
-def build(prev=None, only=None, local_dir=None, pause=0.3, prev_built=None):
+def build(prev=None, only=None, local_dir=None, prev_built=None, fetch=by_hand):
     """(doc, failed) — the document the site serves as /health.json:
     {built, source, url, c: {ISO: row}} — and the pages that failed.
 
-    One page at a time (`pause` seconds apart: an open-data API, no need to
-    hurry it). `prev` is the last good document's "c": a page that fails keeps
-    its previous entry, rather than vanishing and reading as "not covered" on
-    the site. `only` refreshes just those ISOs on top of `prev`, and the
-    document keeps `prev_built` (prev's date): a few pages refreshed are not
-    the document refreshed, and dating it today would hold off the full
-    refresh for a week. Raises Outage as soon as more than MAX_FAILED pages
-    fail — that is an outage, not an answer, and whoever called keeps the
-    document they have. Used by the CLI below and by health.py's refresher on
-    the server."""
+    One page at a time, through `fetch` (url -> JSON), which sets the pace:
+    by_hand for the CLI below, watchouts.fetch_background for health.py's
+    refresher on the server. A full run takes about 20 minutes, more when it
+    waits its turn there, and is dated by the day it read the index. `prev`
+    is the last good document's "c": a page that fails keeps its previous
+    entry, rather than vanishing and reading as "not covered" on the site.
+    `only` refreshes just those ISOs on top of `prev`, and the document keeps
+    `prev_built` (prev's date): a few pages refreshed are not the document
+    refreshed, and dating it today would hold off the full refresh for a
+    week. Raises Outage when the index doesn't load, and as soon as GIVE_UP
+    pages in a row, or more than MAX_FAILED in all, have failed: that is an
+    outage, not an answer, and whoever called keeps the document they have."""
     prev = prev or {}
     if local_dir and os.path.exists(os.path.join(local_dir, "index.json")):
         with open(os.path.join(local_dir, "index.json"), encoding="utf-8") as f:
@@ -310,7 +331,10 @@ def build(prev=None, only=None, local_dir=None, pause=0.3, prev_built=None):
         built = time.strftime("%Y-%m-%d", time.localtime(
             os.path.getmtime(os.path.join(local_dir, "index.json"))))
     else:
-        isos = sorted((rates.fetch_json(INDEX).get("data") or {}).keys())
+        try:
+            isos = sorted((fetch(INDEX).get("data") or {}).keys())
+        except Exception as e:
+            raise Outage("Canada's index didn't load: %s" % e)
         built = time.strftime("%Y-%m-%d")
     if only and prev_built:
         built = prev_built
@@ -318,12 +342,12 @@ def build(prev=None, only=None, local_dir=None, pause=0.3, prev_built=None):
     hosts = {spec[0] for spec in SHARED.values()}
     engs = {}        # the hosts' pages, for the places they advise on
     own = set()      # ISOs whose own page was read this run
-    failed = []
+    failed, in_row = [], 0   # in_row: the failures since Canada last answered
     for iso in isos:
         if only and iso not in only:
             continue
         try:
-            eng = ((_load(iso, local_dir) or {}).get("data") or {}).get("eng") or {}
+            eng = ((_load(iso, local_dir, fetch) or {}).get("data") or {}).get("eng") or {}
             row = parse(eng)
             if row is not None:
                 row.update(reasons(eng))
@@ -331,18 +355,18 @@ def build(prev=None, only=None, local_dir=None, pause=0.3, prev_built=None):
                 own.add(iso)
             if iso in hosts:
                 engs[iso] = eng
+            in_row = 0
         except Exception as e:     # one bad page must not sink the build
             failed.append("%s (%s)" % (iso, e))
             if iso in prev:
                 out[iso] = prev[iso]
-            # Declared at once rather than after the last page: when the API
-            # hangs, each page costs ~65s (20s timeout x 3 tries, plus
-            # backoff), and 230 of them took ~4 hours to call an outage.
-            if len(failed) > MAX_FAILED:
-                raise Outage("%d pages failed, stopping at %s (the first: %s)"
-                             % (len(failed), iso, failed[0]))
-        if pause and not local_dir:
-            time.sleep(pause)
+            # A 404 or 410 is an answer (no such page), not Canada refusing us.
+            in_row = 0 if getattr(e, "code", None) in (404, 410) else in_row + 1
+            # Declared at once rather than after the last page: asking on is
+            # what keeps an address cut off.
+            if in_row >= GIVE_UP or len(failed) > MAX_FAILED:
+                raise Outage("%d pages failed%s, stopping at %s (the first: %s)"
+                             % (len(failed), ", %d in a row" % in_row if in_row >= GIVE_UP else "", iso, failed[0]))
     # Places Canada advises on inside another country's page: Palestine is
     # on its "Israel and Palestine" page (the row said "not covered"). The
     # health advice is the page's; the reasons are the place's own block
@@ -557,6 +581,9 @@ def main(argv):
     if os.path.exists(OUT):
         with open(OUT, encoding="utf-8") as f:
             prev_doc = json.load(f)
+    if not local_dir:
+        print("asking Canada for %s, one page every %d s" % (
+            "%d pages" % len(only) if only else "every country's page (20 minutes or so)", GAP), flush=True)
     try:
         doc, failed = build(prev_doc.get("c", {}), only, local_dir,
                             prev_built=prev_doc.get("built"))
