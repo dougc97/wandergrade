@@ -31,7 +31,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from fxtracker import canada, rates, watchouts  # noqa: E402
+from fxtracker import advisories, canada, rates, watchouts  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("gen_stay_spots", os.path.join(ROOT, "scripts", "gen_stay_spots.py"))
 g = importlib.util.module_from_spec(spec)
@@ -215,25 +215,41 @@ with tempfile.TemporaryDirectory() as d:
 
     # --check's last line: how old Canada's data file is, by its list.
     asked, real = [], rates.fetch_json
-    made = {"metadata": {"generated": {"date": time.strftime("%Y-%m-%d", time.gmtime(time.time() - 15 * 86400)) + " 12:40:17"}}, "data": {}}
+    ago = lambda n: time.strftime("%Y-%m-%d", time.gmtime(time.time() - n * 86400)) + " 12:40:17"
+    made = {"metadata": {"generated": {"date": ago(15)}}, "data": {}}
+    codes = [a + b for a in "ABCDEFGH" for b in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
+    site = {"metadata": {"date-created": ago(0)}, "data": {c: {"country-iso": c, "advisory-state": 0, "date-published": {"date": ago(3 if n < 44 else 40)}}
+                                                           for n, c in enumerate(codes)}}
 
     def the_list(url, retries=3):
         asked.append((url, CLOCK.t, retries))
-        return made
+        if url == advisories.CA_FEED and site is None:
+            raise TimeoutError("timed out")
+        return site if url == advisories.CA_FEED else made
     rates.fetch_json = the_list
     g._canada.update(next=CLOCK.t + g.CANADA_GAP, row=0)
     due = g._canada["next"]
     line = g.canada_data_age()
-    results.append(ok(line == "Canada's data file was last generated %s (Ottawa time), 15 days ago" % made["metadata"]["generated"]["date"][:16]
-                      and asked == [(canada.LIST, due, 1)], "--check ends with Canada's data file's age, one more request in its turn (%s)" % line))
+    said = "Canada's data file was last generated %s (Ottawa time), 15 days ago" % made["metadata"]["generated"]["date"][:16]
+    results.append(ok(line == said + "; its website has changed 44 of 208 countries since" and asked == [(canada.LIST, due, 1), (advisories.CA_FEED, due, 1)],
+                      "--check ends with Canada's data file's age, one more request in its turn, and what its website has changed since (%s)" % line))
+    whole, site = site, None
+    g._canada.update(next=CLOCK.t, row=0)
+    line = g.canada_data_age()
+    results.append(ok(line.startswith(said + "; how many countries its website has changed since isn't known (TimeoutError"), "... the age alone when the new list doesn't answer"))
+    site = whole
+    asked.clear()
     g._canada["row"] = g.CANADA_GIVE_UP
     line = g.canada_data_age()
-    results.append(ok(len(asked) == 1 and "isn't known" in line and g.NOT_ASKED in line, "... not asked once Canada has stopped answering"))
+    results.append(ok(asked == [] and "isn't known" in line and g.NOT_ASKED in line, "... not asked once Canada has stopped answering"))
     folder = os.path.join(d, "mirror-list")
     os.makedirs(folder)
     none = g.canada_data_age(folder)
     json.dump(made, open(os.path.join(folder, "index.json"), "w"))
-    results.append(ok("isn't known" in none and "15 days ago" in g.canada_data_age(folder) and len(asked) == 1, "... and --dir reads its index.json, asking for nothing"))
+    age = g.canada_data_age(folder)
+    json.dump(site, open(os.path.join(folder, "countries.json"), "w"))
+    results.append(ok("isn't known" in none and age.startswith(said + "; how many") and g.canada_data_age(folder) == said + "; its website has changed 44 of 208 countries since"
+                      and asked == [], "... and --dir reads its index.json and countries.json, asking for nothing"))
     rates.fetch_json = real
     with open(os.path.join(ROOT, "scripts", "gen_stay_spots.py"), encoding="utf-8") as fh:
         src = fh.read()

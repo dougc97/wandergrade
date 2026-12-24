@@ -956,11 +956,13 @@ def canada_page(iso):
 
 
 def canada_data_age(mirror=None):
-    """--check's last line: when Canada last wrote its data files, by its list
-    (one more request in its turn, or <mirror>/index.json), and how long ago.
-    They stood still from 2026-12-09 while its website went on: with a date
-    weeks old, "0 blocks to review" says little."""
-    from fxtracker import canada, rates
+    """--check's last line: when Canada last wrote its data files, by the list
+    written with them (one more request in its turn, or <mirror>/index.json),
+    and how long ago. They stood still from 2026-12-09 while its website went
+    on: with a date weeks old, "0 blocks to review" says little. And how many
+    countries it has changed on its website since, by its new list, on another
+    host (advisories.CA_FEED, or <mirror>/countries.json)."""
+    from fxtracker import advisories, canada, rates
     try:
         if mirror:
             with open(os.path.join(mirror, "index.json"), encoding="utf-8") as f:
@@ -971,9 +973,20 @@ def canada_data_age(mirror=None):
             time.sleep(max(0.0, _canada["next"] - time.time()))
             raw = rates.fetch_json(canada.LIST, retries=1)
         at = raw["metadata"]["generated"]["date"][:16]
-        return "Canada's data file was last generated %s (Ottawa time), %d days ago" % (at, canada.age_days(at))
+        line = "Canada's data file was last generated %s (Ottawa time), %d days ago" % (at, canada.age_days(at))
     except Exception as e:
         return "Canada's data file: when it was last generated isn't known (%s: %s)" % (type(e).__name__, str(e)[:120])
+    try:
+        if mirror:
+            with open(os.path.join(mirror, "countries.json"), encoding="utf-8") as f:
+                raw = json.load(f)
+        else:
+            raw = rates.fetch_json(advisories.CA_FEED, retries=1)
+        rows = canada.rows(raw)
+        since = sum(v["date-published"]["date"][:16] > at for _iso, v in rows)
+        return line + "; its website has changed %d of %d countries since" % (since, len(rows))
+    except Exception as e:
+        return line + "; how many countries its website has changed since isn't known (%s: %s)" % (type(e).__name__, str(e)[:120])
 
 
 def canada_blocks(iso, mirror=None):
