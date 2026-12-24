@@ -13,6 +13,7 @@ import copy
 import threading
 
 from . import canada, rates  # canada: what a whole list of Canada's is; rates: fetch_json's verifying SSL + retries
+from .advmemory import _boxed
 
 FEED = "https://travel.state.gov/_res/rss/TAsTWs.xml"
 US_URL = "https://travel.state.gov/content/travel/en/traveladvisories/traveladvisories.html"
@@ -29,6 +30,10 @@ AA_URL = "https://www.auswaertiges-amt.de/de/ReiseUndSicherheit/reise-und-sicher
 # with the page files, and only they go by it (fxtracker/canada.py).
 CA_FEED = "https://www.international.gc.ca/opendata/data/v2/countries"
 CA_URL = "https://travel.gc.ca/travelling/advisories"
+# Seconds for all of a fetch of it, one hang (rates.TIMEOUT, 20) and a bit: a
+# reply trickling in never ends by itself, and three hangs are 65 s, which the
+# US and German lists wait out too when no copy of Canada's is in hand.
+CA_BOX = 25.0
 
 SOURCES = {
     "us": "U.S. State Department",
@@ -157,7 +162,7 @@ def _canadian_advisories():
     2026-12-24, 196 rows had the same minute of Dec 18. The list says nowhere
     how old it is ("date-created" is the moment it was asked for)."""
     items = []
-    for iso, v in canada.rows(rates.fetch_json(CA_FEED)):
+    for iso, v in canada.rows(_boxed(lambda: rates.fetch_json(CA_FEED), CA_BOX, "Canada's list")):
         level = int(v["advisory-state"]) + 1
         eng = v.get("eng") or {}
         slug = eng.get("url-slug")

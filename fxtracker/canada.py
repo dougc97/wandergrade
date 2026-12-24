@@ -114,13 +114,15 @@ def fetch_list():
     """What LIST says: {"generated": "2026-12-09 12:40", when Canada wrote it,
     "published": {ISO: "2026-12-01 06:46"}, when each page changed, the highest
     levels first (the order they are read in)}. A row without a date has "".
-    Raises what went wrong, one without any date in it included."""
+    Raises what went wrong. A list that doesn't say when it was written is
+    one: Canada's new list doesn't, and should LIST's address answer with it
+    one day, its dates would send us for every page there is, every day."""
     raw = ask(LIST)
     found = sorted(rows(raw), key=lambda r: (-int(r[1]["advisory-state"]), r[0]))
     dates = {iso: stamp((v.get("eng") or {}).get("friendly-date")) or _minute(v.get("date-published")) for iso, v in found}
-    generated = written(raw) or max(dates.values())
+    generated = written(raw)
     if not generated:
-        raise ValueError("Canada's list has no date in it")
+        raise ValueError("Canada's list doesn't say when it was written")
     return {"generated": generated, "published": dates}
 
 

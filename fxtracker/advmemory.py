@@ -35,7 +35,8 @@ KB, Germany 41 KB; Upstash's free plan takes 10 MB a request and 100 MB a
 record, 500K commands and 10 GB a month. At most one write per source per
 successful refresh (ADV_TTL, 6 hours, and each boot), a read only when a
 fetch failed with nothing in hand or is still running as
-server.ADV_PENDING_MAX nears (at most once per server.ADV_MEM_RETRY).
+server.ADV_PENDING_MAX nears (at most once per server.ADV_MEM_RETRY), and
+Canada's at every boot, before any fetch (server._recall_canada).
 
 Never raises, and never holds its caller past a short time box: storage
 down or slow is today's behaviour (the list stays missing, and the lists in

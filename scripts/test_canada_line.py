@@ -9,7 +9,10 @@ Canada's two lists (since 2026-12-09):
     page files to read, whether a copy is current and what day it speaks for
     from the old one, which only canada.py reads. The new list dates every
     country later than the old one does, and no page is ever read for that;
-  * either can fail, or refuse for hours, without the other noticing;
+  * either can fail, or refuse for hours, without the other noticing; the new
+    one answering at the old one's address is no list of the page files;
+  * a reply that never ends is written off, and with no copy of the levels at
+    all nobody waits for them twice;
   * the first boot after the move has only the levels as main 70e6584 stored
     them; when the old files start moving again, everything resumes by itself;
   * the change record sees no change when the source moves (the real files).
@@ -94,7 +97,7 @@ _wait = threading.Event.wait
 
 
 # ---- storage, and Canada ---------------------------------------------------------
-KV, STORE = {}, {"down": False, "log": []}
+KV, STORE = {}, {"down": False, "log": [], "ttl": {}}
 
 
 def redis(*cmd):
@@ -102,7 +105,7 @@ def redis(*cmd):
     if STORE["down"]:
         raise OSError("storage is down")
     if cmd[0] == "SET":
-        KV[cmd[1]] = cmd[2]
+        KV[cmd[1]], STORE["ttl"][cmd[1]] = cmd[2], cmd[3:]
         return "OK"
     return [KV.get(k) for k in cmd[1:]] if cmd[0] == "MGET" else KV.get(cmd[1])
 
@@ -190,9 +193,11 @@ class Site:
     def fetch(self, retries):
         self.asked.append((CLOCK.t, retries))
         if self.down[0] <= CLOCK.t < self.down[1]:
-            CLOCK.t += 64.5
+            CLOCK.t += advisories.CA_BOX
             raise Refused("timed out")
         CLOCK.t += 0.5
+        if isinstance(self.special, threading.Event):
+            self.special.wait(30)               # a reply trickling in
         if isinstance(self.special, Exception):
             raise self.special
         return self.list() if self.special is None else None if self.special == "null" else self.special
@@ -619,10 +624,16 @@ try:
     ok(canada.written(SITE.list()) == "" and canada.written(Host().list()) == "2026-12-09 12:40",
        "the new list says when it was asked for, which is no date of its data")
     fresh()
+    run(MIN)
+    hit = canada.in_hand()
     HOST.special["list"] = SITE.list()
-    land()
-    ok(canada.listed()["generated"] == "2026-12-18 16:21" and len(canada.listed()["published"]) == 229,
-       "should the pages move under the new list one day (canada.LIST), it is dated by its newest page")
+    run(DAY)
+    n = HOST.count(kind="list")
+    ok(canada.in_hand() is hit and json.loads(KV["ca:pages"])["generated"] == "2026-12-09 12:40" and "list: ValueError (Canada's list doesn't say when it was written)" in OUT.getvalue(),
+       "the old address answering with the new one, which says nothing of when it was written: the page files' list in hand and in storage stays")
+    ok({w for _a, w, _r in HOST.asked} - net_due() == {"list"} and not note("JO")[1] and note("JO")[0]["as_of"] == "2026-12-09" and n <= 145,
+       "... no page is read for its dates, the notes are as they were, and it is tried again every 10 minutes at most (%d in a day)" % n)
+    said()
     fresh()
     run(DAY)
     lv = server._adv_cache["ca"][1]
@@ -682,6 +693,47 @@ try:
     ok(server._adv_cache["ca"] is not hit and "stale" not in server._adv_read("ca"), "... until it answers")
     said()
 
+    ok(rates.TIMEOUT < advisories.CA_BOX < server.ADV_PENDING_MAX - advmemory.READ_BOX, "a whole fetch of it has one hang's time")
+    fresh()
+    run(MIN)
+    hit, SITE.special, advisories.CA_BOX, keep = server._adv_cache["ca"], threading.Event(), 0.3, advisories.CA_BOX
+    CLOCK.t += 6 * HOUR
+    t0 = real_time.monotonic()
+    with contextlib.redirect_stdout(OUT):
+        server._adv_read("ca")
+        after = server._adv_read("ca")
+    ok(real_time.monotonic() - t0 < 5 and after.get("stale") and server._adv_cache["ca"] is hit and not server._adv_warming and "Canada's list took over 0.3s" in OUT.getvalue(),
+       "a reply that never ends is written off: the levels in hand marked, a line in the log")
+    SITE.special.set()
+    SITE.special, advisories.CA_BOX = None, keep
+    CLOCK.t += 11 * MIN
+    with contextlib.redirect_stdout(OUT):
+        server._adv_read("ca")
+    ok(server._adv_cache["ca"] is not hit and "stale" not in server._adv_read("ca"), "... and they are asked for again")
+    said()
+
+    fresh()
+    HOST.down = SITE.down = (0, CLOCK.t + 100 * DAY)
+    waits = []
+    with contextlib.redirect_stdout(OUT):
+        for _ in range(8):
+            Inline.later, t0 = [], CLOCK.t      # what a reader starts in the background, it doesn't wait for
+            got = server._adv_inputs()[0]
+            waits.append(CLOCK.t - t0)
+            jobs, Inline.later = Inline.later, None
+            for job in jobs:
+                job()
+            CLOCK.t += MIN
+    ok(got["ca"] is None and got["us"] and got["de"] and 0 < waits[0] <= 3 * advisories.CA_BOX and not any(waits[1:]) and len(SITE.asked) > 8,
+       "no copy of the levels anywhere and their host hanging: a list page waits once, later ones not at all, and it is still tried (%s s)" % waits)
+    SITE.down = (0, 0)
+    CLOCK.t += MIN
+    with contextlib.redirect_stdout(OUT):
+        server._adv_inputs()
+        got = server._adv_inputs()[0]
+    ok(got["ca"] and "ca" not in server._adv_failed, "... until it answers")
+    said()
+
     fresh()
     run(MIN)
     HOST.down = (CLOCK.t, CLOCK.t + 100 * DAY)
@@ -712,6 +764,9 @@ try:
         before = CLOCK.t
         lists, marks = server._adv_inputs()[0], server._adv_dnt()
         a, old = note("JO")
+        none = {i: watchouts.lookup(i) for i in ("CA", "PS", "EH", "FO", "GG", "IM", "TF")}
+        ok(none == {i: (watchouts._empty(i.lower()), False) for i in none} == {i: (watchouts.cached(i), False) for i in none} and not HOST.asked,
+           "the seven guides Canada has no page for are drawn for no notes, say nothing and ask for nothing, with no list of its files yet")
         ok(CLOCK.t - before < 1 and all(lists.values()) and {i["iso"]: i["updated"] for i in lists["ca"]["items"]} == {i["iso"]: i["updated"] for i in OLD}
            and "ca" in marks["flags"]["HT"] and not marks["unknown"] and old and a["as_of"] == "2026-12-09" and a["regional"] and not HOST.asked,
            "the page files' host %s, the new list %s: the first reader waits for nothing: the stored levels, the notes of Dec 9" % (
@@ -890,8 +945,11 @@ try:
     print("Restarts and storage:")
     fresh()
     run(10 * MIN)
+    del STORE["log"][:]
     boot()
-    ok(STORE["log"] and server._adv_cache.get("ca") and canada.in_hand() and not note("JO")[1], "both lists and the notes are in hand before the first request")
+    ok(STORE["log"][:3] == ["GET advmem:ca", "GET ca:pages", "MGET wo:AD"] and server._adv_cache.get("ca") and canada.in_hand() and not note("JO")[1],
+       "both lists and the notes are in hand before the first request, the levels first")
+    ok(STORE["ttl"]["ca:pages"] == ("EX", canada.KEEP) and canada.KEEP == 30 * DAY, "the page files' list is stored for 30 days")
     n = len(HOST.asked)
     run(MIN)
     ok([w for _a, w, _r in HOST.asked[n:]][:1] == ["list"], "the list is asked for again after a boot, whatever its age")
@@ -1015,7 +1073,7 @@ try:
         ok(seen["waited"] == 0 and not seen["failed"], "... no reader waited or went without (%d answers, %d of an outdated copy, dated)"
            % (seen["n"] * 12, seen["old"]))
         ok(levels[0] <= len(SITE.asked) <= levels[1] and (seen["n"] and server._adv_cache["ca"][1]["items"]),
-           "... the levels: %d requests to their own host" % len(SITE.asked))
+           "... the levels: %d tries at their own host, of up to three requests each" % len(SITE.asked))
         return seen
 
     said()

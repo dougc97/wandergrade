@@ -19,7 +19,7 @@ travel" areas for hours):
   * the render path (cached, cache_entry) does no I/O and never waits, and the
     page memo's input is one object while a copy is in hand;
   * /api/watchouts: a current answer is cacheable, a dated or failed one isn't,
-    and a made-up code is answered empty without asking Canada;
+    and a code Canada can't have a page for is answered empty without asking;
   * the seed and storage are off unless server.main() turns them on, so no
     other test sees remembered notes;
   * the committed seed is what today's parser writes, and the build script
@@ -266,7 +266,7 @@ results.append(ok(W.lookup("")[0] == {"iso": "", "watchouts": [], "regional": []
 
 # --- 3. the render path -------------------------------------------------------------------------------
 at = now - 3 * DAY
-f = restart({"JO": (at, notes("JO"))}, storage=True)
+f = restart({"JO": (at, notes("JO")), "KE": (now - 31 * DAY, notes("KE"))}, storage=True)     # KE: past KEEP
 M.seed("JO")                                      # server.main() loads the file before it serves
 
 
@@ -277,12 +277,14 @@ def refuse(*a, **k):
 accounts._redis = rates.fetch_json = refuse
 real_open, builtins.open = builtins.open, refuse
 try:
-    (a, took), entry, none = timed(W.cached, "JO"), W.cache_entry("JO"), (W.cached("GH"), W.cache_entry("GH"))
+    (a, took), entry, none = timed(W.cached, "JO"), W.cache_entry("JO"), (W.cached("KE"), W.cache_entry("KE"), W.cached("PS"))
 finally:
     builtins.open = real_open
-results.append(ok(a == dict(notes("JO"), as_of=day(at)) and took < 0.02 and entry[0] == at and none == (None, None),
-                  "cached() puts the seed's copy in hand without I/O, dated as the page's own answer will be"))
-results.append(ok(W.cache_entry("JO") is entry and W.cached("GB-ENG") is None, "the same entry until something changes"))
+results.append(ok(a == dict(notes("JO"), as_of=day(at)) and took < 0.02 and entry[0] == at
+                  and none == (None, None, {k: v for k, v in dict(EMPTY, iso="PS").items() if k != "failed"}),
+                  "cached() puts the seed's copy in hand without I/O, dated as the page's own answer will be; the empty answer for a "
+                  "country the seed has no page of, and none for one whose copy is too old"))
+results.append(ok(W.cache_entry("JO") is entry, "the same entry until something changes"))
 
 # --- 4. the server: the page memo's input, the headers ----------------------------------------------------
 import server  # noqa: E402
@@ -324,23 +326,25 @@ def get(path):
 f = restart({"JO": (now - 3600, notes("JO"))})
 cc, body = get("/api/watchouts?iso=JO")
 results.append(ok(cc == "public, max-age=300" and body == json.dumps(notes("JO")).encode("utf-8"), "/api/watchouts: a current answer's bytes and headers as before"))
-f = restart({"JO": (at, notes("JO"))})
+f = restart({"JO": (at, notes("JO")), "GH": (now - 31 * DAY, notes("GH"))})     # GH: past KEEP, so no copy, but a page
 f.plan["*"] = ERR(503)
 with logged():
     cc, body = get("/api/watchouts?iso=JO")
     cc2, body2 = get("/api/watchouts?iso=GH")
 results.append(ok(cc == cc2 == "no-store" and json.loads(body)["as_of"] == day(at) and "failed" not in json.loads(body)
                   and json.loads(body2) == EMPTY, "/api/watchouts: a dated copy and a failed answer go out no-store"))
-# A made-up code costs Canada nothing: it isn't a guide's, the seed's or on the list of its page files. That its levels
-# have it (a list of another host's, ZZ here) says nothing about a page.
+# A code Canada can't have a page for costs it nothing: a made-up one, or a guide's it has none for (PS), isn't the
+# seed's or on the list of its page files. That its levels have it (a list of another host's, ZZ here) says nothing about a page.
 f = restart({"AI": (now - 3600, notes("AI"))})
+unlisted = get("/api/watchouts?iso=PS")                    # the first boot: no list yet
 ROWS["ca"]["items"].append({"iso": "ZZ", "country": "Nowhere", "level": 1})
 canada._list = (now, {"generated": "2026-12-09 12:40", "published": dict.fromkeys(("AI", "BM", "KE", "GB"), PUB)})
 made_up, real_ones = [get("/api/watchouts?iso=" + c) for c in ("QQ", "zz", "aa")], [get("/api/watchouts?iso=" + c) for c in ("AI", "BM", "KE", "GB-ENG")]
 canada._list = None
 results.append(ok([(c, json.loads(b)) for c, b in made_up] == [("public, max-age=300", {k: v for k, v in dict(EMPTY, iso=i).items() if k != "failed"}) for i in ("QQ", "ZZ", "AA")]
+                  and unlisted == (made_up[0][0], made_up[0][1].replace(b"QQ", b"PS"))
                   and f.calls == ["BM", "KE", "GB"] and all(json.loads(b)["watchouts"] for _c, b in real_ones),
-                  "/api/watchouts: a made-up code is the empty answer, unasked; a guide's and a listed one are asked for (%s)" % f.calls))
+                  "/api/watchouts: a made-up code is the empty answer, unasked, and so is a guide's Canada has no page for; the listed ones are asked for (%s)" % f.calls))
 f = restart()
 listed = server._adv_cache.pop("ca")
 get("/api/watchouts?iso=QQ")

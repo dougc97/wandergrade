@@ -2210,13 +2210,23 @@ def recall():
     _recalled[0] = True
 
 
+def _no_page(iso):
+    """True when Canada has no page for `iso`: by its page files' list, or by
+    the committed copy of them until one is in hand. Seven guides are such
+    (Palestine, the Faroes, Canada itself, ...), and every made-up code:
+    /api/watchouts?iso=aa, ab, ... each cost Canada's host a request, ahead of
+    real countries' readers. With neither in hand nothing says so."""
+    pages = canada.countries() or watchmem.codes()
+    return bool(pages) and iso not in pages
+
+
 def cached(iso):
     """The notes in hand for this country, as lookup would serve them (the
-    empty answer for one the page files' list doesn't have), or None. Memory alone,
-    never an upstream call or a wait: the guide page sizes its advisory block
-    from it while the browser fetches the answer."""
+    empty answer for one Canada has no page for), or None. Memory alone, never
+    an upstream call or a wait: the guide page sizes its advisory block from
+    it while the browser fetches the answer."""
     key, hit = _key(iso), cache_entry(iso)
-    if key and not hit and canada.unlisted(key.upper()):
+    if key and not hit and _no_page(key.upper()):
         return _empty(key)
     return _served(hit) if hit else None
 
@@ -2233,20 +2243,19 @@ def get_watchouts(iso):
     return lookup(iso)[0]
 
 
-def lookup(iso, known=True):
+def lookup(iso):
     """(answer, old): the country's notes, and whether they are not Canada's
     current answer, which the server sends no-store so no cache keeps them
     past the next good reading: a copy whose page has changed since, dated
     ("as_of"), or, with no copy, the empty stand-in ("failed"), GIVE_UP at the
-    latest and at once while Canada is refusing. A country the page files' list
-    doesn't have is answered empty, unasked; so is one no country has (known
-    False)."""
+    latest and at once while Canada is refusing. A country Canada has no page
+    for is answered empty, unasked (_no_page)."""
     key = _key(iso)
     if not key:
         return {"iso": (iso or "").strip().upper()[:2], "watchouts": [], "regional": []}, False
     iso = key.upper()
     hit = _in_hand(key)
-    if hit is None and (not known or canada.unlisted(iso)):
+    if hit is None and _no_page(iso):
         return _empty(key), False
     hit = hit or _first(key)
     if hit and canada.current(iso, hit[0], hit[2]):

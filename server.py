@@ -1258,14 +1258,16 @@ _dnt_memo = [None]   # [(payloads tuple, result)], swapped whole: request thread
 # Round 31 (2026-12-14, Doug: "pin Venezuela and Saudi"): {ISO: source} for
 # the countries only one government's own list rates Level 4, held at that
 # Level 4 while that list is not in hand (pending, or failed with no
-# remembered copy, _adv_recall) — through _adv_dnt, as the US list's
+# remembered copy, _adv_recall), or has no row for them (Canada's counts as a
+# list from canada.MIN countries) — through _adv_dnt, as the US list's
 # snapshot is, so data-nostay, the stand-ins, Cache-Control, the fare link
 # and the /api/advisories marks (app.js guideNoBookings) all follow. Round
 # 30 let a failed list say nothing, which let these two through: from
 # 2026-12-13 Germany's feed answered a bot-check and Canada's hung from
 # Render, and Venezuela (Canada's "Avoid all travel" alone; US 3) and Saudi
 # Arabia (Germany's Reisewarnung alone; US 3) showed stays, the map and
-# tours. Once that list is in hand it decides and the pin says nothing.
+# tours. Once that list is in hand and rates it, it decides and the pin says
+# nothing.
 # Review it when some government rates a country Level 4 and the US doesn't
 # (the US list has its snapshot; DEPLOY.md has the query, dnt_unlisted
 # included): add it here, or drop a pair that list no longer flags. A
@@ -1287,10 +1289,10 @@ def _adv_dnt():
     4 to the US alone) went out with no data-nostay while app.js, reading
     Canada's list for a US reader (fallback_for), drew their stays and
     tours under it. Likewise a pinned country (PINNED_DNT) is that
-    government's Level 4 while its list isn't in hand. A source in `own`
-    is not necessarily a list in hand: `unknown` names the lists that
-    aren't; "us", "ca" or "de" stays there while its list is still pending
-    or failed."""
+    government's Level 4 while its list isn't in hand or doesn't rate it. A
+    source in `own` is not necessarily a list in hand: `unknown` names the
+    lists that aren't; "us", "ca" or "de" stays there while its list is still
+    pending or failed."""
     payloads = {}
     for src in _ADV_SRCS:
         hit = _adv_cache.get(src)
@@ -1305,7 +1307,7 @@ def _adv_dnt():
     us_snap = _us_snapshot_levels(facts)
     if us_snap:
         own["us"] = us_snap
-    pinned = [(iso, src) for iso, src in PINNED_DNT.items() if payloads.get(src) is None]
+    pinned = [(iso, src) for iso, src in PINNED_DNT.items() if iso not in own.get(src, ())]
     for iso, src in pinned:
         own[src] = dict(own.get(src) or {}, **{iso: 4})
     if us_snap or pinned:
@@ -2860,7 +2862,7 @@ def _cached(name, cache, key, ttl, compute, stale_max=None):
     return data
 
 
-_adv_failed = set()   # sources whose last fetch failed with no copy to serve (_dnt_failed)
+_adv_failed = set()   # sources whose last fetch failed with no copy to serve (_dnt_failed, _adv_read)
 # Sources whose last refresh failed while a copy was in hand, until one lands.
 # Its own record, not _upstream_fail's: any _cached failure (rates, flights)
 # prunes that table's expired entries, and a list whose backoff had run out
@@ -2988,16 +2990,21 @@ def _adv_read(source):
     and one background refresh starts, unless the last refresh failed
     (_adv_refresh_failing, a remembered copy included at any age): then, as
     before, it goes out marked stale (_stale), and inside the failure backoff
-    no refresh starts. Not in hand at all: _adv_compute_once."""
+    no refresh starts. Not in hand at all: _adv_compute_once, which is waited
+    for until it has failed once; from then on the list is missing at once and
+    tried again in the background, or a host that hangs held /safe-and-cheap
+    at every look."""
     hit = _adv_cache.get(source)
-    if hit is None:
+    if hit is None and source not in _adv_failed:
         return _adv_compute_once(source)
     now = time.time()
-    if now - hit[0] < ADV_TTL and source not in _adv_refresh_failing:
+    if hit and now - hit[0] < ADV_TTL and source not in _adv_refresh_failing:
         return hit[1]
     fail = _upstream_fail.get(("advisories", source))
     if not (fail and now < fail[0]):
         _adv_refresh(source)
+    if hit is None:
+        raise RuntimeError(fail[1] if fail else "its last fetch failed")
     return _stale(hit, now) if fail or source in _adv_refresh_failing else hit[1]
 
 
@@ -4399,7 +4406,7 @@ class Handler(BaseHTTPRequestHandler):
             iso = (qs.get("iso", [""])[0] or "")[:2]
             # An older copy ("as_of") or a failure ("failed") is no-store: no
             # cache may hold it past Canada's next answer.
-            notes, old = watchouts.lookup(iso, _watch_code(iso))
+            notes, old = watchouts.lookup(iso)
             self._send_json(notes, extra=[("Cache-Control", "no-store")] if old else None)
             return
         if path == "/api/flights":
@@ -4948,17 +4955,6 @@ def _redact_email(email_cfg):
     if out.get("password"):
         out["password"] = REDACTED
     return out
-
-
-def _watch_code(iso):
-    """Whether Canada's feed can have a page for this code: a guide's, one in
-    the committed copy of the feed, or one in the page files' list. The
-    rest are made up, and /api/watchouts?iso=aa, ab, ... each cost Canada's
-    host a request, ahead of real countries' readers. With neither the copy
-    nor the list in hand nothing says so, and Canada is asked."""
-    code, copy_, listed = (iso or "").strip().upper()[:2], watchmem.codes(), canada.countries()
-    return (not (copy_ or listed) or code in copy_ or code in listed
-            or any(code == c[:2] for _s, c in render_guide.all_slugs()))
 
 
 def _keep_warm():

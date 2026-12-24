@@ -62,8 +62,9 @@ What it holds the code to:
     Level 4 while its list is not in hand, failed or pending — data-nostay,
     no stays or tours stand-in, cacheable, marked in every /api/advisories
     answer and true in app.js guideNoBookings and the Trip tab — and the pin
-    says nothing once the list is in hand, a remembered copy included
-    (a Canada that no longer flags Venezuela: its stays back); Japan and
+    says nothing once the list is in hand and rates the country, a remembered
+    copy included (a Canada that no longer flags Venezuela: its stays back; one
+    that leaves Venezuela out: still held); Japan and
     every other guide byte-identical with the pin on and off, and with every
     list in hand nothing changes. Round 30's rule for a failed list's sole
     Level 4 (above, Saudi Arabia standing in for such a country) runs with
@@ -803,6 +804,14 @@ for how in ("fetched", "remembered"):
         r31["lifted_us"] = data
         results.append(ok(marks(data).get("VE") is None and marks(data).get("SA") is None and "VE" in marks(data),
                           "and /api/advisories marks neither (%s)" % {k: marks(data).get(k) for k in ("VE", "SA")}))
+# In hand but without a row for the country (Canada's list counts from 150 of its 229): it says nothing of it.
+L = lists()
+L["ca"]["items"] = [it for it in L["ca"]["items"] if it["iso"] != "VE"] + [item("VE", 3, via="us", via_name="us")]
+load(L)
+d = server._adv_dnt()
+results.append(ok(not d["unknown"] and d["flags"].get("VE") == ["ca"] and no_stays(page("VE")) and stays(page("JP"), "JP")
+                  and marks(answer("us")[1]).get("VE") == ["ca"],
+                  "Canada's list in hand without Venezuela (a US 3 filled in): still held (%s)" % d["flags"].get("VE")))
 # Every list in hand (the fixtures as live on 2026-10-19): nothing changes.
 load(lists())
 d_on = server._adv_dnt()
