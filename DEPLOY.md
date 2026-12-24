@@ -210,7 +210,9 @@ Germany) rates the country Level 4 in its own list (`server.py`
 - **On its way** (the first fetch after a boot): the stays are held without
   the map's box and the guide goes out `no-store` (`dnt_pending` in
   `/api/advisories`). Never for long: a fetch that fails ends it at once, and
-  one that hangs is given up on 45 s after it began (`ADV_PENDING_MAX`).
+  one that hangs is given up on 45 s after it began (`ADV_PENDING_MAX`). Only
+  that first fetch is waited for: once it has failed with nothing to serve, the
+  later tries run in the background.
 - **Failed** (`dnt_failed`): it says nothing. The lists in hand decide, the
   guides keep their stays, map and tours (Level 4 from a list in hand still
   removes them), and pages are cached as usual. Before round 30 a failed list
@@ -237,12 +239,13 @@ Germany) rates the country Level 4 in its own list (`server.py`
     while Germany's feed failed and Canada's hung from Render): that gap is
     closed by hand for Venezuela (`"ca"`) and Saudi Arabia (`"de"`). While
     that government's list is not in hand (on its way, or failed with
-    nothing remembered) the country counts as its Level 4 everywhere the
-    guide applies one, as with that list in hand: no stays, map, tours, fare
-    search link or month-table fares; `data-nostay`; marked in every
-    `/api/advisories` answer. Once the list is in hand (fetched or
-    remembered) it decides and the pin says nothing. No new wording, and
-    nothing names who says it. To review it, with every list in hand (no
+    nothing remembered), or leaves the country out, it counts as that
+    government's Level 4 everywhere the guide applies one, as with the list in
+    hand: no stays, map, tours, fare search link or month-table fares;
+    `data-nostay`; marked in every `/api/advisories` answer. Once the list is
+    in hand (fetched or remembered) and rates the country, it decides and the
+    pin says nothing. No new wording, and nothing names who says it. To review
+    it, with every list in hand (no
     `dnt_failed` or `dnt_pending` in the answer, which a pin would also
     mark), list every country some government rates Level 4 and the US
     doesn't (the US list has its snapshot), `dnt_unlisted` included:
@@ -293,7 +296,7 @@ use. There are two lists now, on two hosts, and neither stands in for the other:
 
 | | what it decides | where |
 |---|---|---|
-| **new list** | Canada's levels, and the date beside them, everywhere on the site and in the newsletter | `www.international.gc.ca/opendata/data/v2/countries` (`advisories.CA_FEED`) |
+| **new list** | Canada's levels, and the date beside them, everywhere on the site; in the newsletter the levels, where the US list has a gap | `www.international.gc.ca/opendata/data/v2/countries` (`advisories.CA_FEED`) |
 | **old list** | which page files to read, whether our copy is current, "as of 9 Dec", `built` in `/health.json` | `data.international.gc.ca/travel-voyage/index-alpha-eng.json` (`canada.LIST`), beside the page files (`canada.PAGE`) |
 
 The page files hold the full text: the safety notes on the guides and the Safety
@@ -304,13 +307,20 @@ dates decided what to read, all our copies would count as out of date for good,
 and the server would ask a host that cuts us off for 230 files that never change.
 
 - **The new list is an ordinary feed**, like the US's and Germany's (section
-  above): every 6 hours and after each boot, three tries, the copy in hand while
-  it fails. It says nowhere how old it is: its `date-created` is the moment it was
-  asked for. Its dates are of the last edit to a page, not of a change of level.
+  above): every 6 hours and after each boot, three tries in 25 seconds, the copy
+  in hand while it fails. It says nowhere how old it is: its `date-created` is the
+  moment it was asked for. Its dates are of the last edit to a page, not of a
+  change of level.
+- **Rolling back past it** (to 70e6584 or older) puts the old list's levels back,
+  those of 9 Dec. For a country whose level Canada has moved since, that and
+  coming forward again are each recorded as a change, and `/do-not-travel` shows
+  the wrong day: check those countries in `advchg:ca` and `advlvl:ca` (Upstash).
 - **If Canada says where the full text is now:** put the pages' address in
   `canada.PAGE` and the list that dates them in `canada.LIST`. If that is the new
-  list (`advisories.CA_FEED`), the two are one again: check that a page carries
-  the same `friendly-date` as its row, and that `watchouts.from_feed` and
+  list (`advisories.CA_FEED`), the two are one again: `canada.fetch_list` refuses
+  it as it is (it doesn't say when it was written, and by its dates every page
+  would be read every day), so it needs another day to go by; check that a page
+  carries the same `friendly-date` as its row, and that `watchouts.from_feed` and
   `build_health.add_page` can read it, then rebuild the committed copies (below).
 
 The rest of this section is about the page files. Everything the server asks their
@@ -366,9 +376,17 @@ host for goes through `fxtracker/canada.py`.
   them. It stays put while the list is frozen or a changed page is unread. The
   West Nile notes in it (ECDC, CDC) have their own date, and are read weekly.
 
-**If Canada stops answering:** nothing to do. Don't restart the server: that
-costs one more request and helps nothing. The guides, the lists and the Health
-column go on from the copies. To see what it is doing, in Render's log:
+**If Canada stops answering:** nothing to do for 30 days. Don't restart the
+server: that costs one more request and helps nothing. The guides, the lists and
+the Health column go on from the copies. But the notes have a deadline: 30 days
+after the date in the log's last `page files' list of` line. A server started
+later than that, by a deploy too, starts without that list, and drops every note
+read over 30 days ago, "Avoid all travel" lines included, on every guide. (With
+no such line at all since the deploy, it is 30 days after the committed copies
+were read, 2027-01-22, restart or not.) Before then, point `canada.LIST` and
+`canada.PAGE` at the new files, or rebuild the committed notes from a machine
+Canada answers (below), which gives them 30 days more. To see what the server is
+doing, in Render's log:
 
 ```
 [canada] levels: 229 countries, the newest page dated 2026-12-23
