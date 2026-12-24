@@ -132,7 +132,7 @@ def _read_list():
         try:
             _boxed(lambda: accounts._redis("SET", KEY, json.dumps(dict(got[1], at=got[0]), separators=(",", ":")), "EX", KEEP), WRITE_BOX)
         except Exception as e:      # the next one is stored again
-            print("[canada] list not stored: %s: %s" % (type(e).__name__, e), flush=True)
+            print("[canada] page files' list not stored: %s: %s" % (type(e).__name__, e), flush=True)
 
 
 def recall():
@@ -149,7 +149,7 @@ def recall():
             if time.time() - KEEP < at <= time.time() + 300 and env["generated"] and len(env["published"]) >= MIN and not _list:
                 _list = (at, {k: env[k] for k in ("generated", "published")})
         except Exception as e:
-            print("[canada] stored list not read: %s: %s" % (type(e).__name__, e), flush=True)
+            print("[canada] page files' list not read from storage: %s: %s" % (type(e).__name__, e), flush=True)
     for t in takers:
         t.recall()
 
