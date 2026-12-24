@@ -15,8 +15,9 @@ Canada for their notes or Canada is down. Its host cuts off an address that
 asks fast, readers' safety notes with it, so every page takes its turn on the
 renders' line (watchouts.fetch_background: one request per 5 s in all, the
 renders first, one try, 10 minutes' quiet after a refusal), and four failures
-in a row end it. Whatever ends it, the copy in hand is served on, and the
-next check starts over: nothing is kept of a rebuild cut short by a restart.
+in a row, or two hours without a turn, end it. Whatever ends it, the copy in
+hand is served on, and the next check starts over: nothing is kept of a
+rebuild cut short by a restart.
 
 Three copies, the freshest by "built" wins:
   memory   — what this process built;
@@ -92,10 +93,13 @@ def busy():
 
 
 def _page(url):
-    """build()'s fetch: Canada's JSON at `url`, in its turn."""
+    """build()'s fetch: Canada's JSON at `url`, in its turn. No turn to be had
+    ends the run, not this page: the next page would wait as long again."""
     _waiting[0] = True
     try:
         return watchouts.fetch_background(url)
+    except watchouts.NoTurn as e:
+        raise build_health.Outage(str(e))
     finally:
         _waiting[0] = False
 

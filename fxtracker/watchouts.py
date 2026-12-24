@@ -2150,6 +2150,9 @@ WARM_GAP = 5.0       # seconds between the starts of two fetches no reader waits
                      # (DEPLOY.md). A reader's own fetch never waits for it
 WARM_HOLD = 600.0    # ... and before the next once Canada gave no answer to any fetch: had
                      # its host cut the server off, a line that kept asking would keep it so
+TURN_MAX = 7200.0    # seconds fetch_background waits for its turn. Every failed fetch renews
+                     # WARM_HOLD, so readers opening two pages that hang can hold the line
+                     # for good, and a refresh that waited on would say nothing
 FETCH_BOX = 120.0    # seconds until a fetch is written off (fetch_json gives up at
                      # 65; a reply trickling in never would, and would keep its worker)
 _cond = threading.Condition()   # guards everything below, and _cache's writes
@@ -2157,6 +2160,7 @@ _waiting = {}        # country -> readers waiting for it right now
 _readers = []        # those of them not being fetched yet, oldest first ...
 _warming = []        # ... and the countries renders asked for, taken after them
 _warm_at = [0.0]     # when the next of these, or of fetch_background's, may start (time.monotonic)
+_reader_at = [float("-inf")]   # when a reader's last fetch started (time.monotonic)
 _pacing = [False]    # a worker is waiting for that moment
 _fetching = {}       # country being fetched -> True when for a render
 _workers = [0]       # worker threads running
@@ -2261,6 +2265,7 @@ def _next():
     while True:
         if _readers:
             key, warm_ = _readers.pop(0), False
+            _reader_at[0] = time.monotonic()
             break
         if not _warming or _pacing[0] or sum(_fetching.values()) >= WARM_FETCHERS:
             return None
@@ -2302,20 +2307,30 @@ def _refused(err):
     return code == 429 or (code is None and isinstance(err, OSError))
 
 
+class NoTurn(RuntimeError):
+    """fetch_background had no turn in TURN_MAX: Canada wasn't asked."""
+
+
 def fetch_background(url):
     """Canada's JSON at `url`, for work no reader waits for (the weekly
     health refresh, health.py). It shares the renders' line: it starts
-    WARM_GAP after the last fetch there and only once no render is waiting
-    (their notes come first), and waits out WARM_HOLD like them, so it can
-    hold its caller for as long as Canada is down. One try, on the caller's
-    thread; no answer holds the line for the renders too. Raises what the
-    try raised."""
+    WARM_GAP after the last fetch there, or a reader's (Canada's limit counts
+    those too), and only once no render is waiting (their notes come first),
+    and waits out WARM_HOLD like them, so it can hold its caller for as long
+    as Canada is down: up to TURN_MAX, then it raises NoTurn. One try, on the
+    caller's thread; no answer holds the line for the renders too. Raises
+    what the try raised."""
     with _cond:
+        end = time.monotonic() + TURN_MAX
         while True:
-            wait = _warm_at[0] - time.monotonic()
+            now = time.monotonic()
+            wait = max(_warm_at[0], _reader_at[0] + WARM_GAP) - now
             if wait <= 0 and not _warming:
                 break
-            _cond.wait(wait if wait > 0 else 1.0)    # 1 s: a render is about to go, or two are hanging
+            if now >= end:
+                raise NoTurn("no turn to ask Canada in %.0f h" % (TURN_MAX / 3600))
+            # 1 s: a render is about to go, or two are hanging
+            _cond.wait(min(wait if wait > 0 else 1.0, end - now))
         _warm_at[0] = time.monotonic() + WARM_GAP
     try:
         return _boxed(lambda: rates.fetch_json(url, retries=1), FETCH_BOX, "Canada")

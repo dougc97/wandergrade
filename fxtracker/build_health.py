@@ -321,7 +321,8 @@ def build(prev=None, only=None, local_dir=None, prev_built=None, fetch=by_hand):
     refreshed, and dating it today would hold off the full refresh for a
     week. Raises Outage when the index doesn't load, and as soon as GIVE_UP
     pages in a row, or more than MAX_FAILED in all, have failed: that is an
-    outage, not an answer, and whoever called keeps the document they have."""
+    outage, not an answer, and whoever called keeps the document they have.
+    An Outage from `fetch` itself ends the run too."""
     prev = prev or {}
     if local_dir and os.path.exists(os.path.join(local_dir, "index.json")):
         with open(os.path.join(local_dir, "index.json"), encoding="utf-8") as f:
@@ -347,7 +348,11 @@ def build(prev=None, only=None, local_dir=None, prev_built=None, fetch=by_hand):
         if only and iso not in only:
             continue
         try:
-            eng = ((_load(iso, local_dir, fetch) or {}).get("data") or {}).get("eng") or {}
+            eng = ((_load(iso, local_dir, fetch) or {}).get("data") or {}).get("eng")
+            # Not a country's page (as in watchouts.read_feed): taken for one
+            # without health advice, it dropped the country from the document.
+            if not eng:
+                raise ValueError("a 200 without data.eng")
             row = parse(eng)
             if row is not None:
                 row.update(reasons(eng))
@@ -356,6 +361,8 @@ def build(prev=None, only=None, local_dir=None, prev_built=None, fetch=by_hand):
             if iso in hosts:
                 engs[iso] = eng
             in_row = 0
+        except Outage:
+            raise
         except Exception as e:     # one bad page must not sink the build
             failed.append("%s (%s)" % (iso, e))
             if iso in prev:

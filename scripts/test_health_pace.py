@@ -14,11 +14,13 @@ three tries a page):
     one try each, and builds what the same pages build from a folder;
   * the renders' notes and the refresh share one line: never two of their
     requests less than the gap apart, the renders' first; a reader's own
-    fetch waits for neither;
+    fetch waits for neither, not even while the refresh's page hangs, and the
+    refresh leaves the gap after it too;
   * no answer, or a 429, on either side stops both for 10 minutes;
   * four failures in a row end the refresh, more than five in all do too; a
-    404 is an answer, not one of the four; the old document stays, the same
-    object, and the next check, 6 hours on, starts over;
+    404 is an answer, not one of the four, a page without data.eng isn't one;
+    so does a line it gets no turn on for 2 hours; the old document stays, the
+    same object, and the next check, 6 hours on, starts over;
   * a refresh waiting for its page holds nothing else back (busy);
   * the CLI: 5 s from an answer to the next request, one try, and it gives
     up the same way with the file as it was.
@@ -140,6 +142,7 @@ def start(plan=None, fake=True, took=0.4):
     W._cache.clear()
     W._retry_at.clear()
     W._warm_at[0] = B._next[0] = 0.0
+    W._reader_at[0] = float("-inf")
     for m in (W, B, HL):
         m.time = FAKE if fake else REAL["time"]
     W._cond = FakeCond() if fake else REAL["cond"]
@@ -220,11 +223,49 @@ results.append(ok(r and set(f.gaps()) == {GAP}, "five 404s in a row are answers:
 f = start({i: HTTP(404) for i in ISOS[:9]})
 r, out = quiet(HL.refresh)
 results.append(ok(r is False and len(f.asked) == 1 + 6, "... six are too many failures for one document"))
+for what, reply in (("a 404", HTTP(404)), ("a 410", HTTP(410)), ("a page without a Health tab", {"data": {"eng": {"name": "Land AD"}}})):
+    f = start(dict({i: DOWN() for i in ISOS[:3] + ISOS[4:5]}, **{ISOS[3]: reply}))
+    r, _ = quiet(HL.refresh)
+    results.append(ok(r and len(f.asked) == len(ISOS) + 1, "3 failures, %s, 1 more: Canada answered in between, so it goes on" % what))
+
+for hollow in ({}, {"data": {}}, {"data": {"eng": {}}}):
+    f = start({ISOS[5]: hollow})
+    r, out = quiet(HL.refresh)
+    results.append(ok(r and HL.get_doc()["c"].get(ISOS[5]) == OLD["c"][ISOS[5]] and "failed: %s" % ISOS[5] in out,
+                      "a 200 holding %s: a failure, logged, and the country keeps its old row" % json.dumps(hollow)))
+f = start({i: {} for i in ISOS[20:60]})
+r, _ = quiet(HL.refresh)
+results.append(ok(r is False and len(f.asked) == 1 + 20 + 4 and HL.get_doc() == OLD, "... and forty of them end it at the 4th, the old document whole"))
+
 for err, held in ((HTTP(429), True), (HTTP(503), False), (ValueError("not JSON"), False), (TimeoutError("slow"), True), (ConnectionResetError("reset"), True)):
     f = start({ISOS[0]: err})
     r, _ = quiet(HL.refresh)
     results.append(ok(r and (f.gaps()[1] >= HOLD) == held, "%s %s on one page: %s" % (
         type(err).__name__, getattr(err, "code", ""), "the next waits 10 minutes" if held else "the next goes at the usual pace")))
+
+
+class Knocked(FakeCond):
+    """The line while readers keep opening pages that hang: whoever waits for
+    its turn finds the hold renewed."""
+    def wait(self, timeout=None):
+        CLOCK.sleep(timeout)
+        assert CLOCK.t - f.asked[-1][1] < 86400, "a day in line"
+        W._warm_at[0] = max(W._warm_at[0], CLOCK.t + HOLD / 2)
+
+
+f = start(lambda iso, n, t: setattr(W, "_cond", KNOCKED) if n == 11 else None)
+KNOCKED, before = Knocked(), HL.get_doc()
+r, out = quiet(HL.refresh)
+last = f.asked[-1][1]
+results.append(ok(r is False and len(f.asked) == 11 and W.TURN_MAX == 7200 and 0 <= CLOCK.t - last - W.TURN_MAX <= 1,
+                  "others' failures renewing the hold for good: it gives up its place after 2 hours (%.0f min)" % ((CLOCK.t - last) / 60)))
+results.append(ok("refresh failed after" in out and "no turn" in out and "2 h" in out and HL.get_doc() is before and not HL._running.locked() and not HL.busy(),
+                  "... says so, and leaves the document and the lock: %s" % out.strip().splitlines()[-1]))
+W._cond = FakeCond()
+CLOCK.sleep(HL.CHECK_EVERY)
+f.plan = {}
+r, _ = quiet(HL.refresh)
+results.append(ok(r and f.isos()[11:] == ["index"] + ISOS, "... so the next check can rebuild it"))
 
 # --- the thread: first check, then every 6 hours, whatever a refresh does ------------------------------
 print("The checks:")
@@ -240,12 +281,23 @@ def nap(s):
     CLOCK.sleep(s)
 
 
-HL.time = types.SimpleNamespace(**dict(vars(FAKE), sleep=nap))
+checks, refresh = [], HL.refresh
+
+
+def second_breaks(*a, **k):
+    checks.append(1)
+    if len(checks) == 2:
+        raise RuntimeError("not one of build()'s")
+    return refresh(*a, **k)
+
+
+HL.time, HL.refresh = types.SimpleNamespace(**dict(vars(FAKE), sleep=nap)), second_breaks
 os.environ["HEALTH_REFRESH"] = "1"
 _, out = quiet(lambda: (HL.start_refresher(), done.wait(10)))
 os.environ.pop("HEALTH_REFRESH")
-results.append(ok(slept == [900] + [6 * 3600] * 3 and f.isos() == ["index"] * 4,
-                  "first 15 minutes after boot, then every 6 hours, one request each while Canada is down (%s)" % slept))
+HL.refresh = refresh
+results.append(ok(slept == [900] + [6 * 3600] * 3 and len(checks) == 4 and f.isos() == ["index"] * 3 and "check failed: not one" in out,
+                  "first 15 minutes after boot, then every 6 hours, one request each while Canada is down, one check breaking or not (%s)" % slept))
 
 # --- the renders and the refresh at once, on the real clock ----------------------------------------------
 print("The guides' renders and the refresh at once:")
@@ -321,6 +373,32 @@ W.FETCH_BOX = box
 gate.set()
 results.append(ok(not th.is_alive() and f.isos() == ["index"] + ISOS[:2] and f.asked[2][1] - f.asked[1][1] >= 0.29 and "failed: AA (Canada took over" in log.getvalue(),
                   "a reply that never ends is written off, and is no answer"))
+
+gate = threading.Event()
+with contextlib.redirect_stdout(io.StringIO()):
+    f, th = both(lambda iso, n, t: gate.wait(3) and None if iso == ISOS[0] else None, gap=0.01, only=set(ISOS[:1]))
+    th.start()
+    until(lambda: len(f.asked) == 2)
+    t0 = time.monotonic()
+    a, old = W.lookup("PE")
+    took = time.monotonic() - t0
+    hung = th.is_alive()
+    gate.set()
+    until(lambda: not GONE())
+results.append(ok(hung and a["watchouts"] and not old and took < 1, "the refresh's page hanging: a reader's notes come at once (%.2f s)" % took))
+
+with contextlib.redirect_stdout(io.StringIO()):
+    f, th = both(gap=0.5, only=set(ISOS[:3]))
+    th.start()
+    until(lambda: len(f.asked) == 2)
+    for iso in ("PE", "CL", "AR", "UY", "BO", "EC", "CO", "BR"):        # a guide every 100 ms, past the refresh's next turn
+        W.lookup(iso)
+        time.sleep(0.1)
+    until(lambda: not GONE())
+at = {i: t for i, t, _ in f.asked}
+readers = [t for i, t, tries in f.asked if tries != 1]
+after = [min([t - r for r in readers if r <= t] or [9]) for t in (at[ISOS[1]], at[ISOS[2]])]
+results.append(ok(len(readers) == 8 and len(f.asked) == 12 and min(after) >= 0.4, "readers opening one guide after another: the refresh's next page waits the gap after the last (%.2f s)" % after[0]))
 
 for what, err, held in (("no answer", DOWN(), True), ("a 503", HTTP(503), False)):
     with contextlib.redirect_stdout(io.StringIO()):
