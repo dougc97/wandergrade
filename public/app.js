@@ -4965,9 +4965,10 @@ function holdSizer(host, iso) {
   host.dataset.for = iso;
 }
 // How long What's in season waits for the advisory above it to fill
-// (data-grow, below): past the server's own wait for Canada (watchouts.WAIT,
-// 2.5 s, then the copy it kept), short of the 65 s it was unseen when
-// Canada's file hung (2026-12-23).
+// (data-grow, below): the server answers at once from the copy of Canada's
+// notes it keeps, and takes longer (watchouts.GIVE_UP, 10 s) only for a
+// country it has none of. It was unseen for 65 s when Canada's file hung
+// (2026-12-23).
 const SEASON_WAIT = 4000;
 let _seasonT = 0;
 function renderGuideSafety(iso) {
@@ -10636,10 +10637,9 @@ function runLimited(jobs, n) {
 // dollar's and hasn't come. health: the guide's prompt, which quotes
 // Canada's health advice and the guide's own exchange-rate figure
 // (fxTrendFor, shared with its 💱 line); the trip's quotes neither.
-// Canada's notes have a line of their own, eight wide: while its page hangs
-// each takes the server 2.5 s (watchouts.WAIT), and in turn with the fares a
-// trip's third country's came after the panel was drawn, with no AVOID-TRAVEL
-// AREAS and nothing saying so.
+// Canada's notes have a line of their own, eight wide: in turn with the
+// fares, a trip's third country's came after the panel was drawn when each
+// took a few seconds, with no AVOID-TRAVEL AREAS and nothing saying so.
 function aiGather(isos, health) {
   const jobs = [];
   for (const iso of isos) {

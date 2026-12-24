@@ -320,7 +320,8 @@ for goes through `fxtracker/canada.py`.
   changed since goes out dated (`"as_of"`, "as of 23 Dec" on the guide) and
   `no-store` until the line has read the new one. Only a country with no copy
   anywhere waits, 10 seconds at most, four of those a minute, and gets
-  `"failed": true` at once while Canada refuses.
+  `"failed": true` at once while Canada refuses. The guide and the Safety table
+  then say Canada's notes couldn't be loaded, with a link to its own advisories.
 - **A frozen list:** when Canada hasn't rewritten its list for over 7 days,
   every note says "as of" the day it did, since our copy matches a file that
   may be behind its website. It goes away with the next list. To drop this,
