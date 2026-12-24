@@ -382,7 +382,7 @@ column go on from the copies. To see what it is doing, in Render's log:
 The first is the new list landing, the second the old one, which also comes at
 boot for the one storage remembered; a new date in it after a freeze is where to
 look for how many pages the line has to read. No such line for a day means that
-list isn't landing (for the new one, `[advisories] refresh failed` says why). The
+list isn't landing (for the new one, `[refresh] advisories ca failed` says why). The
 last two for many countries mean Canada has moved or changed its page files, and
 the parser needs a look; nothing on the site is lost meanwhile.
 

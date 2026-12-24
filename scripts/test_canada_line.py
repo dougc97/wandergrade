@@ -37,6 +37,7 @@ The page files:
 """
 import contextlib
 import copy
+import inspect
 import io
 import json
 import os
@@ -900,7 +901,29 @@ try:
     STORE["down"] = False
     with contextlib.redirect_stdout(OUT):
         canada.step()
-    ok(watchouts._recalled[0] and health._now["recalled"], "... and the line asks storage again")
+    ok(watchouts._recalled[0] and health._now["recalled"] and canada._recalled[0], "... and the line asks storage again")
+    fresh()
+    run(MIN)
+    STORE["down"] = True
+    boot()
+    HOST.published["JO"], HOST.generated = "2026-12-24 05:00", "2026-12-24 05:20"
+    land()
+    STORE["down"] = False
+    n = len([x for x in STORE["log"] if x == "GET ca:pages"])
+    with contextlib.redirect_stdout(OUT):
+        canada.recall(), canada.recall()
+    ok(canada.listed()["generated"] == "2026-12-24 05:20" and len([x for x in STORE["log"] if x == "GET ca:pages"]) == n + 1,
+       "... once, and its older list doesn't replace one read meanwhile")
+    for name, kv, want in (("29 days old", dict(json.loads(KV["ca:pages"]), at=CLOCK.t - 29 * DAY), True), ("31 days old", dict(json.loads(KV["ca:pages"]), at=CLOCK.t - 31 * DAY), False),
+                           ("dated ahead", dict(json.loads(KV["ca:pages"]), at=CLOCK.t + HOUR), False), ("cut short", dict(json.loads(KV["ca:pages"]), published={"JO": ""}), False),
+                           ("not ours", ["x"], False)):
+        KV["ca:pages"], keep = json.dumps(kv), KV["ca:pages"]
+        boot()
+        ok(bool(canada.in_hand()) == want and watchouts.cached("JO")["regional"], "a stored list %s is %s" % (name, "taken" if want else "not, and nothing breaks"))
+        KV["ca:pages"] = keep
+    src = inspect.getsource(server.main)
+    ok(src.index("canada.start(") < src.index("ca_in_hand = lambda: _adv_cached(\"ca\")") < src.index("    _recall_canada()") < src.index("httpd = _Server(")
+       and 'threading.Timer(10, lambda: (_adv_refresh("ca", force=True), _warm_adv_lists()))' in src, "main() does these steps before it serves, and asks for the levels 10 s later")
     joined, threads = [], server.threading
     server.threading = types.SimpleNamespace(Thread=lambda **k: types.SimpleNamespace(start=lambda: None, join=lambda t=None: joined.append(t)))
     try:

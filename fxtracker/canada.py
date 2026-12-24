@@ -405,7 +405,7 @@ def step():
             _read_list()
             _line["owe"] = False
         except Exception as e:
-            print("[canada] list: %s (%s); the one in hand stays" % (type(e).__name__, str(e)[:120]), flush=True)
+            print("[canada] page files' list: %s (%s); a copy in hand stays" % (type(e).__name__, str(e)[:120]), flush=True)
         return 1.0
     if mono - _sent[-1] < GAP:
         return GAP - (mono - _sent[-1])
