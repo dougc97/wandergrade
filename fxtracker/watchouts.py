@@ -2119,9 +2119,10 @@ def read_feed(iso, raw):
 
 
 # ---- the notes in hand ---------------------------------------------------------
-# _cache[key] = (fetched_at, payload, published): the newest copy this process
-# has of a country's notes (just read, storage's, or the seed's: watchmem.py)
-# and when Canada published that page. fxtracker/canada.py says whether that is
+# _cache[key] = (fetched_at, payload, published, wrote): the newest copy this
+# process has of a country's notes (just read, storage's, or the seed's:
+# watchmem.py), when Canada published that page, and the day it had written the
+# list it was read under. fxtracker/canada.py says whether that is
 # Canada's page of now, and asks for it when it isn't. Entries are replaced,
 # never edited (cache_entry).
 #
@@ -2148,20 +2149,26 @@ def _empty(key):
     return {"iso": key.upper(), "source": "Global Affairs Canada", "link": "", "watchouts": [], "regional": []}
 
 
-def _in_hand(key):
-    """The country's copy, or None. Memory only: the render path reads it. One
-    Canada's list doesn't confirm is believed for watchmem.KEEP; one it does
-    is Canada's page of now, however long ago it was read."""
+def _newest(key):
+    """The newest copy of the country's notes, however old, or None."""
     hit = _cache.get(key)
     if hit is None:
         got = watchmem.seed(key.upper())
         hit = _cache.setdefault(key, got) if got else None
+    return hit
+
+
+def _in_hand(key):
+    """The country's copy, or None. Memory only: the render path reads it. One
+    Canada's list doesn't confirm is believed for watchmem.KEEP; one it does
+    is Canada's page of now, however long ago it was read."""
+    hit = _newest(key)
     return hit if hit and (time.time() - hit[0] < watchmem.KEEP or canada.current(key.upper(), hit[0], hit[2])) else None
 
 
 def _served(hit):
     """The answer a reader gets of a copy: dated ("as_of") unless it is today's."""
-    day = canada.as_of(hit[1]["iso"], hit[0], hit[2]) if _has_notes(hit[1]) else None
+    day = canada.as_of(hit[1]["iso"], hit[0], *hit[2:]) if _has_notes(hit[1]) else None
     return dict(hit[1], as_of=day) if day else dict(hit[1])
 
 
@@ -2175,18 +2182,18 @@ def take(iso, raw, at, pub):
     """Keep the notes of a page canada.py has just read (None: Canada has no
     page for the country, which has no notes then). All 229 pages of the feed
     had some on 2026-12-23, so files moved or emptied must not wipe a guide's
-    "Avoid all travel": such an answer is an error while a copy under KEEP old
-    has notes."""
-    key = iso.lower()
-    out, hit = _empty(key) if raw is None else read_feed(iso, raw), _in_hand(key)
-    if not _has_notes(out) and hit and _has_notes(hit[1]) and at - hit[0] < watchmem.KEEP:
-        raise ValueError("a page without notes")
-    _cache[key] = (at, out, pub)
+    "Avoid all travel": such an answer never replaces a copy with notes. One
+    past KEEP that nothing confirms then reads as "failed", not as no notes."""
+    key, wrote = iso.lower(), (canada.listed() or {"generated": ""})["generated"][:10]
+    out, had = _empty(key) if raw is None else read_feed(iso, raw), _newest(key)
+    if not _has_notes(out) and had and _has_notes(had[1]):
+        raise ValueError("no page" if raw is None else "a page without notes")
+    _cache[key] = (at, out, pub, wrote)
     done = _reading.get(key)
     if done:
         done.set()                      # its readers don't wait for storage
     if _has_notes(out):
-        watchmem.save(iso, at, pub, out)
+        watchmem.save(iso, at, pub, wrote, out)
 
 
 def recall():
@@ -2198,7 +2205,7 @@ def recall():
     if got is None:
         return
     for iso, copy in got.items():
-        hit = _in_hand(iso.lower())
+        hit = _newest(iso.lower())
         if hit is None or copy[0] > hit[0]:
             _cache[iso.lower()] = copy
     _recalled[0] = True

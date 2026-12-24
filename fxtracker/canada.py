@@ -52,9 +52,11 @@ SHUT, SHUT_MAX = 1800.0, 6 * 3600.0     # seconds the gate stays shut: the first
 BAD = 4                  # other failures in a row (a 5xx, a page that isn't JSON) that shut it too
 SOONER = 600.0           # seconds between two tries of the list while there is no copy of it at all, shut or not
 LIST_TTL = 6 * 3600      # server.ADV_TTL
-RETRY = 6 * 3600         # seconds until the line asks again for a page that failed ...
-LAG = 3600               # ... or was older than the list says: Canada writes its files every 20 minutes, a
-                         # changed page mostly within 21 of its date (one in 170 took over 40)
+LAG = 3600               # seconds until the line asks again for a page that failed or was older than the list says
+                         # (Canada writes its files every 20 minutes, a changed page mostly within 21 of its date,
+                         # one in 170 over 40) ...
+LAG_MAX = 86400          # ... twice as long each time up to this: 60 files that stay behind took every minute there is
+DAY = 86400
 NET_DAYS = 21
 FROZEN_DAYS = 7          # a list Canada hasn't rewritten for longer dates everything read under it (frozen);
                          # None: never say so
@@ -66,9 +68,11 @@ _lock = threading.Condition()   # guards what follows; notified when there may b
 _gate = {"until": None, "hold": SHUT, "at": float("-inf"), "bad": 0}    # until: when it may reopen (None: open)
 _sent = collections.deque([float("-inf")], maxlen=READERS)      # when the last requests were made
 _wanted = {}             # countries readers opened whose copy isn't current, in order
-_later = {}              # country whose page failed or lagged -> when the line may ask for it again
-_line = {"on": False, "sweep": False, "owe": True, "list": float("-inf"), "said": None}     # owe: the list is to be
-                         # asked for whatever its age (a boot, a try that failed); list: its last try; said: _landed's last
+_later = {}              # country whose page failed or lagged -> (the date the list had for it, when the line may ask
+                         # for it again, how long that wait is): _put_off
+_line = {"on": False, "sweep": False, "owe": True, "list": float("-inf"), "said": None, "look": False}     # owe: the
+                         # list is to be asked for whatever its age (a boot, a try that failed); list: its last try;
+                         # said: _landed's last; look: a reader wanted a page since the line last looked
 takers = ()              # what keeps something of a page: modules with have, take and recall (server.py names them)
 _refresh = None          # () fetches the list into the server's cache
 _in_hand = None          # () -> (when it was fetched, server.py's copy of the list) or None
@@ -97,6 +101,15 @@ def page_date(raw):
     d = raw.get("data") if isinstance(raw, dict) else None
     eng = d.get("eng") if isinstance(d, dict) else None
     return stamp(eng.get("friendly-date")) if isinstance(eng, dict) else ""
+
+
+def written(raw):
+    """When Canada wrote the file it sent, a page or the list ("2026-12-09 12:40",
+    Ottawa's time as in stamp), or ""."""
+    meta = raw.get("metadata") if isinstance(raw, dict) else None
+    at = meta.get("generated") if isinstance(meta, dict) else None
+    at = at.get("date") if isinstance(at, dict) else None
+    return at[:16] if isinstance(at, str) and re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d", at) else ""
 
 
 def listed():
@@ -137,19 +150,32 @@ def current(iso, at, pub):
     """True when a copy of `iso`'s page, read at `at` and published `pub`, is
     Canada's page of now as far as anyone can tell. By the page's own date,
     not by when it was read: the file stood still from 2026-12-09, so a copy
-    read on the 23rd is older than a page the list later dates the 15th."""
+    read on the 23rd is older than a page the list later dates the 15th. A
+    copy dated later than the list has it is ahead of the list only when the
+    list was written before; else Canada went back to an earlier page."""
     p = _published(iso)
-    return p is not None and (pub >= p if p else time.time() - at < LIST_TTL)
+    if not p:
+        return p is not None and time.time() - at < LIST_TTL
+    return pub[:len(p)] == p or pub > p and pub > listed()["generated"]     # a list from before `published` has days only
 
 
-def as_of(iso, at, pub):
-    """The day a copy speaks for ("2026-12-23"), or None when that is today: the
-    day it was read (UTC), or the day its page changed when that came first,
-    for one that isn't current; and none is later than a frozen list."""
-    days = []
+def as_of(iso, at, pub, wrote=""):
+    """The day a copy speaks for ("2026-12-09"), or None when that is today.
+    One that isn't current: the first of the day it was read (UTC), the day
+    Canada had written the list it was read under (`wrote`: its files can have
+    stood still since) and the day its page changed. One that is: the day it
+    was last known to be, read or listed, once that is over a day ago
+    (Canada isn't answering). Neither is later than a frozen list, nor
+    earlier than the page's own date."""
+    def day(t):
+        return time.strftime("%Y-%m-%d", time.gmtime(t))
     if not current(iso, at, pub):
-        days = [time.strftime("%Y-%m-%d", time.gmtime(at)), (_published(iso) or "")[:10]]
-    return min((d for d in days + [frozen()] if d), default=None)
+        days = [day(at), wrote, (_published(iso) or "")[:10]]
+    else:
+        seen = max(at, (in_hand() or (0,))[0])
+        days = [day(seen)] if time.time() - seen > DAY else []
+    first = min((d for d in days + [frozen()] if d), default=None)
+    return first and max(first, pub[:10])
 
 
 def age_days(day):
@@ -222,8 +248,15 @@ def want(iso):
     """A reader opened a country whose copy isn't current: its page goes first."""
     with _lock:
         if iso not in _wanted:
-            _wanted[iso] = True
+            _wanted[iso] = _line["look"] = True
             _lock.notify_all()
+
+
+def _put_off(iso):
+    """(when the line may ask for the page again, how long that wait is) for one
+    that failed or lagged under the date the list has for it now, else (0, 0)."""
+    p, when, wait = _later.get(iso, ("", 0, 0))
+    return (when, wait) if p == _published(iso) else (0, 0)
 
 
 def _slot(iso, now):
@@ -234,21 +267,21 @@ def _slot(iso, now):
 
 
 def _due(iso, now):
-    """2 when some keeper's copy of the page is out of date (or, with no date
-    for it, LIST_TTL old), 1 when only its turn in the net has come, else 0."""
-    p, have = _published(iso), [t.have(iso) for t in takers]
-    if p is None or now < _later.get(iso, 0):
+    """2 when some keeper's copy of the page isn't current, 1 when only its turn
+    in the net has come, else 0."""
+    if unlisted(iso) or now < _put_off(iso)[0]:
         return 0
-    read_at = min(at for at, _pub in have)
-    if any(pub < p for _at, pub in have) or (not p and now - read_at >= LIST_TTL):
+    have = [t.have(iso) for t in takers]
+    if not all(current(iso, at, pub) for at, pub in have):
         return 2
-    return 1 if read_at < _slot(iso, now) else 0
+    return 1 if min(at for at, _pub in have) < _slot(iso, now) else 0
 
 
 def _next_page(now):
     """The country to read next, or None: one a reader opened, else (with
     sweep on, and a list) one whose page has changed, the highest levels
-    first, else one whose turn in the net has come."""
+    first, those that failed or lagged after the rest, else one whose turn in
+    the net has come."""
     with _lock:
         wanted = list(_wanted)
     for iso in wanted:
@@ -256,24 +289,31 @@ def _next_page(now):
             return iso
         _wanted.pop(iso, None)
     ranked = {iso: _due(iso, now) for iso in listed()["published"]} if _line["sweep"] and listed() else {}
-    return max(ranked, key=ranked.get) if any(ranked.values()) else None      # the first of the highest
+    return max(ranked, key=lambda i: (ranked[i], -_put_off(i)[1])) if any(ranked.values()) else None      # the first of the highest
 
 
 def read(iso):
     """Canada's page for `iso`, to everything that keeps something of it.
     Raises what went wrong; Shut when it wasn't asked for."""
-    now, before = time.time(), _later.get(iso, 0)
-    _later[iso] = now + RETRY               # a page that hangs every time must not come first again
+    now, before, p = time.time(), _later.get(iso), _published(iso) or ""
+    wait = min(2 * _put_off(iso)[1], LAG_MAX) or LAG
+    _later[iso] = (_published(iso), now + wait, wait)       # a page that hangs every time must not come first again
     try:
         raw = ask(PAGE.format(iso=iso.lower()))
     except Shut:
-        _later[iso] = before
+        _later[iso] = before or ("", 0, 0)
         raise
     except Exception as e:
         if getattr(e, "code", None) not in (404, 410):
             raise
         raw = None                          # Canada has no page for it
-    pub, errors = page_date(raw) or _published(iso) or "", []
+    pub, errors = p if raw is None else page_date(raw), []
+    if raw is not None and not pub:
+        # Its file's date then: written since the list's date for the page, it
+        # is that page; before it, an old one the list's date must not vouch for.
+        w = written(raw)
+        pub = p if p and w >= p else w
+        print("[canada] %s: a page without a date; its file was written %s" % (iso, w or "no one says when"), flush=True)
     for t in takers:
         try:
             t.take(iso, raw, now, pub)
@@ -281,7 +321,8 @@ def read(iso):
             errors.append(e)
     if errors:
         raise errors[0]
-    _later[iso] = 0 if current(iso, now, pub) else now + LAG
+    if current(iso, now, pub):
+        _later.pop(iso, None)
 
 
 def step():
@@ -319,7 +360,7 @@ def _landed(hit):
     lst = listed()
     if not lst:
         return
-    old = [i for i, p in lst["published"].items() if any(t.have(i)[1] < p for t in takers)]
+    old = [i for i, p in lst["published"].items() if p and not all(current(i, *t.have(i)) for t in takers)]
     print("[canada] list of %s UTC: Canada generated it %s (Ottawa), %d days ago; %d of %d countries have changed since our copies%s" % (
         time.strftime("%Y-%m-%d %H:%M", time.gmtime(hit[0])), lst["generated"], age_days(lst["generated"]), len(old),
         len(lst["published"]), " (%s%s)" % (" ".join(old[:20]), " …" if len(old) > 20 else "") if old else ""), flush=True)
@@ -337,11 +378,13 @@ def start(hand, refresh, sweep, delay=10.0):
     def loop():
         time.sleep(delay)
         while True:
+            _line["look"] = False
             try:
                 pause = step()
             except Exception as e:          # the line must outlive any one bad step
                 print("[canada] %s: %s" % (type(e).__name__, e), flush=True)
                 pause = GAP
             with _lock:
-                _lock.wait(max(1.0, pause))
+                if not _line["look"]:       # one wanted while it looked: look again
+                    _lock.wait(max(1.0, pause))
     threading.Thread(target=loop, daemon=True, name="canada").start()

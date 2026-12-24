@@ -26,6 +26,7 @@ AA_URL = "https://www.auswaertiges-amt.de/de/ReiseUndSicherheit/reise-und-sicher
 # native four-level scale that lands 1:1 on ours. The best-shaped feed of the
 # three, which is why it fills gaps before the others do.
 CA_FEED = canada.LIST
+CA_MIN = 150             # countries in a whole list (229 on 2026-12-24)
 CA_URL = "https://travel.gc.ca/travelling/advisories"
 
 SOURCES = {
@@ -154,7 +155,8 @@ def _canadian_advisories():
     `published` ({ISO: that day and time, as the country's page dates itself})
     and `generated` (when Canada wrote the list) are for fxtracker/canada.py,
     which asks again only for the pages that changed; /api/advisories leaves
-    them out. A list with no country in it is an error, not an answer."""
+    them out. A list of fewer than CA_MIN countries is an error, not an answer:
+    what it leaves out would read as not rated and not on the list."""
     raw = canada.ask(CA_FEED)
     data = (raw or {}).get("data") or {}
     items, times = [], {}
@@ -179,17 +181,15 @@ def _canadian_advisories():
             item["updated"] = day
         items.append(item)
         times[iso] = canada.stamp(eng.get("friendly-date")) or day
-    if not items:
-        raise ValueError("Canada's list has no country in it")
+    if len(items) < CA_MIN:
+        raise ValueError("Canada's list has %d countries in it" % len(items))
     items.sort(key=lambda r: (-r["level"], r["country"]))
     published = {i["iso"]: times[i["iso"]] for i in items}
-    generated = ((raw.get("metadata") or {}).get("generated") or {}).get("date")
-    if not re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d", generated if isinstance(generated, str) else ""):
-        generated = max(published.values(), default="")
+    generated = canada.written(raw) or max(published.values(), default="")
     return {"items": items, "count": len(items),
             "matched": sum(1 for i in items if i["iso"]),
             "source": "ca", "source_name": SOURCES["ca"], "source_url": CA_URL,
-            "generated": generated[:16], "published": published}
+            "generated": generated, "published": published}
 
 
 def _ca_date(published):

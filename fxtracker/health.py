@@ -126,12 +126,17 @@ def have(iso):
 
 
 def take(iso, raw, at, pub):
-    """The rows a page canada.py has just read makes (None: Canada has no page
-    for the country, whose row stays)."""
+    """The rows a page canada.py has just read makes. All 229 pages had health
+    advice on 2026-12-23, so no page (None), or one without any, is an error
+    while the country has a row: files moved or renamed would otherwise empty
+    the document a row a minute, and date what is left as current."""
     with _lock:
-        rows = dict((get_doc() or {"c": {}})["c"])
+        had = (get_doc() or {"c": {}})["c"]
+        rows = dict(had)
         if raw is not None:
             build_health.add_page(rows, iso, raw)
+        if iso in had and (raw is None or iso not in rows):
+            raise ValueError("no page" if raw is None else "a page without health advice")
         _now["read"][iso], _now["pub"][iso] = at, pub
         if rows != _now["doc"]["c"]:
             _put(c=dict(sorted(rows.items())))
@@ -185,7 +190,7 @@ def _settle():
     if not doc or not lst:
         return
     day = lst["generated"][:10]
-    if any(_now["pub"].get(i, "") < p for i, p in lst["published"].items()):
+    if any(p and not canada.current(i, *have(i)) for i, p in lst["published"].items()):
         day = min(day, str(doc.get("built") or day))
     if day != doc.get("built"):
         _put(built=day)

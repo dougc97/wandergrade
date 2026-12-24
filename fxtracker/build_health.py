@@ -363,8 +363,7 @@ def build(prev=None, only=None, local_dir=None):
             raise Outage("Canada's index didn't load: %s" % e)
         read = time.strftime("%Y-%m-%d")
     isos = sorted((index.get("data") or {}).keys())
-    wrote = str(((index.get("metadata") or {}).get("generated") or {}).get("date") or "")[:10]
-    built = wrote if re.fullmatch(r"\d{4}-\d\d-\d\d", wrote) else read
+    built = canada.written(index)[:10] or read
     if only and prev.get("built"):
         built, read = prev["built"], was.get("read") or prev["built"]
     out, pub = dict(rows) if only else {}, dict(was.get("pub") or {}) if only else {}

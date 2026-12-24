@@ -310,27 +310,33 @@ for goes through `fxtracker/canada.py`.
   boot, then every 6 hours), then pages a reader opened, then changed pages, the
   highest levels first (93 of them on 2026-12-01: an hour and a half), then the
   safety net: every page once in 21 days even if its date never moved. That is
-  about 28 lists and 80 pages in a week when nothing changes. A minute is a
-  guess with a wide margin, not a known limit.
+  about 28 lists and 80 pages in a week when nothing changes. A page that fails,
+  or is still older than the list says, is asked for again after an hour, then 2,
+  4, up to a day, behind the pages not yet tried. A minute is a guess with a wide
+  margin, not a known limit.
 - **When Canada refuses** (no connection, a timeout, a 429, or four other errors
   in a row) nothing is asked for 30 minutes, then an hour, doubling to 6, until
   the list, which goes first, gets an answer. With no copy of the list at all it
   is tried every 10 minutes.
 - **What readers get:** always the copy in hand, at once. A page Canada has
-  changed since goes out dated (`"as_of"`, "as of 23 Dec" on the guide) and
-  `no-store` until the line has read the new one. Only a country with no copy
+  changed since goes out dated (`"as_of"`, "as of 9 Dec" on the guide: the day
+  Canada had written its files when we read it) and `no-store` until the line has
+  read the new one. After a day without a word from Canada every note is dated,
+  by the day the last list came. Only a country with no copy
   anywhere waits, 10 seconds at most, four of those a minute, and gets
   `"failed": true` at once while Canada refuses. The guide and the Safety table
   then say Canada's notes couldn't be loaded, with a link to its own advisories.
 - **A frozen list:** when Canada hasn't rewritten its list for over 7 days,
   every note says "as of" the day it did, since our copy matches a file that
-  may be behind its website. It goes away with the next list. To drop this,
-  `canada.FROZEN_DAYS = None`.
+  may be behind its website. It goes away with the next list. To drop this date,
+  and only this one, `canada.FROZEN_DAYS = None`.
 - **Copies:** each country's notes in Upstash (`wo:<ISO>`, 120 days) and in the
   committed `fxtracker/watchouts_seed.json`; the health rows in `health:doc` and
   `public/health.json`; the list in `advmem:ca`. All read once at boot, before the
-  first request. A copy the list doesn't confirm is dropped at 30 days. A 404 or
-  a page without notes never replaces a copy that has some.
+  first request. A 404 or a page without notes never replaces a copy that has
+  some, nor one without health advice a country's row in `/health.json`; a list of
+  under 150 countries is no list. A copy the list doesn't confirm is no longer
+  shown at 30 days: the guide then says the notes couldn't be loaded.
 - **`built` in `/health.json`** ("Health notes: …, as of" on /safe-and-cheap) is
   the day Canada wrote the list its rows are current under, not the day we read
   them. It stays put while the list is frozen or a changed page is unread. The
@@ -345,11 +351,14 @@ column go on from the copies. To see what it is doing, in Render's log:
 [canada] no answer for cta-cap-jo.json after 20s (URLError: …timed out…); asking for nothing for 30 min
 [canada] Canada answers again
 [canada] JO: ValueError (a page without notes); the copy kept stays
+[canada] JO: a page without a date; its file was written 2026-12-24 07:00
 ```
 
 The first comes with every list, and at boot for the one storage remembered; a
 new `generated` date after a freeze is where to look for how many pages the line
-has to read. No `[canada] list` line for a day means the list isn't landing.
+has to read. No `[canada] list` line for a day means the list isn't landing. The
+last two for many countries mean Canada has moved or changed its page files, and
+the parser needs a look; nothing on the site is lost meanwhile.
 
 **The committed copies** matter only with nothing stored. Changing
 `build_health.py`, `advisories.py` or `westnile.py` drops the stored health rows

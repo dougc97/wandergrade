@@ -10,11 +10,12 @@ Two copies, and the newer one is served (watchouts.recall):
   - storage, in Upstash when it is configured (the accounts client,
     accounts._redis):
       wo:<ISO>  {"v": 2, "iso": "JO", "at": <epoch it was fetched>, "pub":
-                 <when Canada published that page, canada.stamp>, "payload":
+                 <when Canada published that page, canada.stamp>, "wrote": <the
+                 day it had written the list then in hand, or "">, "payload":
                  <watchouts.from_feed's answer>}, TTL STORE
     Written after every good reading: some 15 a day, 90 when Canada
     republishes many. Read once, whole (about 1 MB), when the server starts;
-  - the seed, fxtracker/watchouts_seed.json, committed: the same three for
+  - the seed, fxtracker/watchouts_seed.json, committed: the same four for
     each country, fetched by scripts/build_watchouts_seed.py from a machine
     Canada answers. It covers a restart with nothing in storage.
 A copy Canada's list confirms is served at any age; any other only for KEEP
@@ -46,7 +47,7 @@ SEED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "watchouts_seed.
 
 ON = False
 _lock = threading.Lock()
-_seed = None                 # {ISO: {"at", "pub", "payload"}} once read
+_seed = None                 # {ISO: {"at", "pub", "wrote", "payload"}} once read
 
 
 def turn_on():
@@ -58,12 +59,13 @@ def turn_on():
 
 
 def _usable(iso, env):
-    """(at, payload, pub) when `env` holds `iso`'s own notes (and isn't dated
-    ahead of now, a clock gone wrong), else None."""
-    at, p, pub = (env.get("at"), env.get("payload"), env.get("pub")) if isinstance(env, dict) else (None, None, None)
-    if isinstance(at, bool) or not isinstance(at, (int, float)) or at > time.time() + 300 or not isinstance(pub, str):
+    """(at, payload, pub, wrote) when `env` holds `iso`'s own notes (and isn't
+    dated ahead of now, a clock gone wrong), else None."""
+    at, p, pub, wrote = (env.get(k) for k in ("at", "payload", "pub", "wrote")) if isinstance(env, dict) else (None,) * 4
+    if (isinstance(at, bool) or not isinstance(at, (int, float)) or at > time.time() + 300
+            or not isinstance(pub, str) or not isinstance(wrote, str)):
         return None
-    return (at, p, pub) if _own(iso, p) else None
+    return (at, p, pub, wrote) if _own(iso, p) else None
 
 
 def _own(iso, p):
@@ -92,7 +94,7 @@ def _seed_items():
 
 
 def seed(iso):
-    """(at, payload, pub) from the committed seed, or None. Memory only once
+    """(at, payload, pub, wrote) from the committed seed, or None. Memory only once
     the file is read (turn_on)."""
     return _usable(iso, _seed_items().get(iso)) if ON else None
 
@@ -104,7 +106,7 @@ def codes():
 
 # ---- storage ----
 def stored(isos):
-    """{ISO: (at, payload, pub)}: every copy of `isos` storage has. Empty when
+    """{ISO: (at, payload, pub, wrote)}: every copy of `isos` storage has. Empty when
     off or not configured, None when storage didn't answer."""
     out, isos = {}, sorted(isos)
     if not ON or not accounts.storage_configured():
@@ -125,13 +127,13 @@ def stored(isos):
     return out
 
 
-def save(iso, at, pub, payload):
+def save(iso, at, pub, wrote, payload):
     """Store good notes read at `at`. True when stored. Holds its caller up to
     BOX: canada.py's line, or the thread that read a country there was no copy of."""
     if not ON or not re.fullmatch(r"[A-Z]{2}", iso) or not accounts.storage_configured() or not _own(iso, payload):
         return False
     try:
-        raw = json.dumps({"v": VERSION, "iso": iso, "at": at, "pub": pub, "payload": payload},
+        raw = json.dumps({"v": VERSION, "iso": iso, "at": at, "pub": pub, "wrote": wrote, "payload": payload},
                          ensure_ascii=False, separators=(",", ":"))
         if len(raw.encode("utf-8")) > MAX_BYTES:       # raises on half an emoji ("\ud83d"), which json.loads lets in
             raise ValueError("%d characters" % len(raw))

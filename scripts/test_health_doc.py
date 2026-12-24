@@ -363,6 +363,9 @@ results.append(ok(HL.get_doc() == dict(SERVED, built="2026-10-01", c=newer) and 
                   and HL.have("IL")[0] == HL._epoch("2026-09-20"), "one stored by this code: the rows read later than the file's, and its date"))
 restart(dict(env, read={"MX": 5.0}))
 results.append(ok(HL.get_doc()["c"] == SERVED["c"], "a row read before the file's stays the file's"))
+ps = dict(newer["PS"], h=["Zika"])
+restart(dict(env, doc=dict(env["doc"], c=dict(newer, PS=ps)), read={"IL": NOW - 5}, pub={"IL": "2026-09-30 09:00"}))
+results.append(ok(HL.get_doc()["c"]["PS"] == ps, "Palestine's row comes with Israel's, whose page it is on"))
 stored_w = dict(SERVED["w"], built="2026-09-27", c={})
 restart(dict(env, doc=dict(env["doc"], w=stored_w)))
 results.append(ok(HL.get_doc()["w"] == stored_w, "the later West Nile of the two"))
@@ -410,18 +413,19 @@ results.append(ok(set(served) == {"built", "source", "url", "c", "w"}, "the serv
 restart(keep=True)
 results.append(ok(HL.get_doc() == served, "a restart has it back"))
 same = HL.get_doc()
-HL.take("MX", None, NOW + 1, "2026-10-03 10:00")
 bare = page("Mexico", "mexico")
 bare["data"]["eng"]["health"] = ""
-for bad in ({}, {"data": {}}, {"data": {"eng": {}}}):
+for bad in (None, bare, {}, {"data": {}}, {"data": {"eng": {}}}):
     try:
         HL.take("MX", bad, NOW + 2, "2026-10-03 10:00")
         results.append(ok(False, "a reply that is no page raised nothing"))
     except ValueError:
         pass
-results.append(ok(HL.get_doc()["c"] == same["c"] and HL.have("MX")[0] == NOW + 1, "no page (404), or a reply that isn't one: the row stays"))
-HL.take("MX", bare, NOW + 3, "2026-10-03 10:00")
-results.append(ok("MX" not in HL.get_doc()["c"], "a page without health advice has no row"))
+results.append(ok(HL.get_doc() is same and HL.have("MX") == (NOW, "2026-09-20 10:00"),
+                  "no page (404), one without health advice, or a reply that isn't one: the row stays, of the day it was"))
+HL.take("QQ", bare, NOW + 3, "2026-10-03 10:00")
+HL.take("QX", None, NOW + 3, "2026-10-03 10:00")
+results.append(ok(HL.get_doc() is same and HL.have("QQ")[0] == HL.have("QX")[0] == NOW + 3, "... a country without a row has none to lose"))
 
 print("West Nile, weekly:")
 restart()

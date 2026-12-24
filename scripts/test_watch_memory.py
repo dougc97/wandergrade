@@ -61,7 +61,7 @@ results = []
 DAY = 24 * 3600
 TMP = tempfile.mkdtemp(prefix="watchmem-")
 REAL = {"fetch": rates.fetch_json, "redis": accounts._redis, "give_up": W.GIVE_UP, "box": M.BOX}
-PUB = "2026-12-01 06:46"
+PUB, WROTE = "2026-12-01 06:46", "2026-12-09"
 canada.takers = (W,)
 
 # --- the stand-ins ------------------------------------------------------------------------------
@@ -119,7 +119,7 @@ def restart(seed=None, storage=False, keep=False, give_up=0.6, box=0.3):
     M.ON, M._seed = True, None
     M.SEED = os.path.join(TMP, "seed.json")
     with open(M.SEED, "w", encoding="utf-8") as f:
-        json.dump({"v": M.VERSION, "items": {i: {"at": a, "pub": PUB, "payload": p} for i, (a, p) in (seed or {}).items()}}, f)
+        json.dump({"v": M.VERSION, "items": {i: {"at": a, "pub": PUB, "wrote": "", "payload": p} for i, (a, p) in (seed or {}).items()}}, f)
     W.GIVE_UP, M.BOX = give_up, box
     accounts._redis = REAL["redis"]
     rates.fetch_json = feed = Feed()
@@ -169,12 +169,12 @@ f = restart(storage=True)
 a, old = W.lookup("jo")
 until(lambda: stored("JO"))
 env, ttl = stored("JO"), REAL["redis"]("TTL", M.KEY + "JO")
-results.append(ok(a == notes("JO") and not old and env == {"v": 2, "iso": "JO", "at": W._cache["jo"][0], "pub": PUB, "payload": notes("JO")}
+results.append(ok(a == notes("JO") and not old and env == {"v": 2, "iso": "JO", "at": W._cache["jo"][0], "pub": PUB, "wrote": "", "payload": notes("JO")}
                   and M.STORE - 60 <= ttl <= M.STORE, "a page read is stored whole, with its own date (TTL %s days)" % (ttl // DAY)))
 ISOS = ["%s%s" % (x, y) for x in "JKLMN" for y in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"]         # 130: three reads
 f = restart({i: (now - 5 * DAY, notes(i, "Seed")) for i in ISOS}, storage=True)
 for i in ISOS[:125]:
-    M.save(i, now - (DAY if i != "KE" else 9 * DAY), PUB, notes(i, "Stored"))
+    M.save(i, now - (DAY if i != "KE" else 9 * DAY), PUB, WROTE, notes(i, "Stored"))
 cmds = []
 accounts._redis = lambda *c: cmds.append(c[0]) or REAL["redis"](*c)
 W.recall()
@@ -185,8 +185,8 @@ results.append(ok(cmds == ["MGET"] * 3 and words["KE"] == "Seed" and {words[i] f
                   "after a restart storage is read once, in 3 commands, and the newer of its copy and the seed's is in hand"))
 f = restart({"JO": (now - 5 * DAY, notes("JO", "Seed"))}, storage=True)
 bad = []
-good = {"v": 2, "iso": "JO", "at": now - DAY, "pub": PUB, "payload": notes("JO", "Stored")}
-for env in ("{", "[]", "null", dict(good, v=1), dict(good, at=now + DAY), dict(good, at="1"), dict(good, pub=None),
+good = {"v": 2, "iso": "JO", "at": now - DAY, "pub": PUB, "wrote": WROTE, "payload": notes("JO", "Stored")}
+for env in ("{", "[]", "null", dict(good, v=1), dict(good, at=now + DAY), dict(good, at="1"), dict(good, pub=None), dict(good, wrote=None),
             dict(good, payload=notes("KE")), dict(good, payload=dict(EMPTY, iso="JO")), dict(good, payload=dict(notes("JO"), as_of="2026-12-01"))):
     put("JO", env)
     W._cache.clear()
@@ -201,7 +201,7 @@ for name, redis in (("down", lambda *c: (_ for _ in ()).throw(OSError("down"))),
     accounts._redis = redis
     with logged() as log:
         _r, took = timed(W.recall)
-        saved = M.save("JO", now, PUB, notes("JO"))
+        saved = M.save("JO", now, PUB, WROTE, notes("JO"))
     results.append(ok(not W._recalled[0] and took < 0.5 and W.cached("JO")["watchouts"][0]["t"] == "Seed" and not saved
                       and log.getvalue().count("[watch-memory]") == 2, "storage %s: the seed's copy, a line in the log, and it is asked again" % name))
 accounts._redis = REAL["redis"]
@@ -211,7 +211,7 @@ results.append(ok(W._recalled[0] and W.cached("JO")["watchouts"][0]["t"] == "Sto
 half = notes("JO")
 half["watchouts"][0]["t"] = "\ud83d"
 with logged() as log:
-    kept = [M.save("JO", now, PUB, p) for p in (dict(EMPTY, iso="JO"), dict(notes("JO"), as_of="2026-12-01"), notes("KE"), half)]
+    kept = [M.save("JO", now, PUB, WROTE, p) for p in (dict(EMPTY, iso="JO"), dict(notes("JO"), as_of="2026-12-01"), notes("KE"), half)]
 results.append(ok(kept == [False] * 4 and stored("JO") == json.loads(json.dumps(good)) and "UnicodeEncodeError" in log.getvalue(),
                   "a failed, dated or foreign answer, or one with half an emoji, is not saved"))
 
@@ -343,7 +343,7 @@ httpd.shutdown()
 import inspect  # noqa: E402
 import subprocess  # noqa: E402
 off = subprocess.run([sys.executable, "-c", "from fxtracker import watchmem as M, watchouts as W\n"
-                      "print(M.ON, M.seed('JO'), W.cached('JO'), M.stored(['JO']), M.save('JO', 1.0, '', {}), M._seed)"],
+                      "print(M.ON, M.seed('JO'), W.cached('JO'), M.stored(['JO']), M.save('JO', 1.0, '', '', {}), M._seed)"],
                      cwd=ROOT, env=dict(os.environ, **STORE), capture_output=True, text=True).stdout.strip()
 results.append(ok(off == "False None None {} False None" and re.search(r"watchmem\.turn_on\(\)", inspect.getsource(server.main)),
                   "off (no seed, no storage) unless server.main() turns it on (%s)" % off))
@@ -371,6 +371,7 @@ items = doc["items"]
 shape = ["iso", "source", "link", "watchouts", "regional"]
 wrong = [i for i, e in items.items() if list(e["payload"]) != shape or e["payload"]["iso"] != i or not M._usable(i, e)
          or not re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d", e["pub"])
+         or not e["pub"][:10] <= e["wrote"] <= day(e["at"])
          or any(b.get("fp") != W.fingerprint(b["text"]) for b in e["payload"]["regional"])]
 with open(os.path.join(ROOT, "public", "slugs.json"), encoding="utf-8") as fh:
     guides = {c[:2] for c in json.load(fh).values()}
@@ -401,7 +402,7 @@ def build(answer, isos=ISOS):
     B.fetch, real_fetch = fetch, B.fetch
     try:
         with logged() as log:
-            code = B.build(isos, OUT, pace=0)
+            code = B.build(isos, WROTE, OUT, pace=0)
     finally:
         B.fetch = real_fetch
     return code, asked, log.getvalue()
@@ -412,7 +413,7 @@ code, asked, _l = build(lambda i: None if i == "AA" else raw(i))          # None
 one = read()
 results.append(ok(code == 0 and len(asked) == 50 and list(one["items"]) == sorted(set(ISOS) - {"AA"}) and one["v"] == M.VERSION
                   and one["items"]["AB"]["payload"] == notes("AB") and time.time() - one["items"]["AB"]["at"] < 60
-                  and M._usable("AB", one["items"]["AB"]) and one["items"]["AB"]["pub"] == PUB,
+                  and M._usable("AB", one["items"]["AB"]) and one["items"]["AB"]["pub"] == PUB and one["items"]["AB"]["wrote"] == WROTE,
                   "the build: one request a country, a 404 left out, the payload from_feed's, dated"))
 before = open(OUT, "rb").read()
 code, _a, log = build(lambda i: TimeoutError("slow") if i in ISOS[:3] else raw(i))

@@ -43,10 +43,11 @@ MIN_KEPT = 0.95
 
 
 def countries():
+    """(the ISO codes to ask for, the day Canada wrote its list)."""
     with open(os.path.join(ROOT, "public", "slugs.json"), encoding="utf-8") as f:
         guides = {c[:2] for c in json.load(f).values()}     # England, Scotland and Wales read the UK's
-    listed = {i["iso"] for i in advisories._canadian_advisories()["items"]}
-    return sorted(c for c in guides | listed if c.isalpha())
+    lst = advisories._canadian_advisories()
+    return sorted(c for c in guides | {i["iso"] for i in lst["items"]} if c.isalpha()), lst["generated"][:10]
 
 
 def in_place(out):
@@ -58,7 +59,7 @@ def in_place(out):
         return {}
 
 
-def build(isos, out, mirror=None, pace=PACE):
+def build(isos, wrote, out, mirror=None, pace=PACE):
     """0 when `out` was written, 1 when the run was refused (`out` untouched)."""
     items, failed, absent, empty, last = {}, [], [], [], 0.0
     todo, again, row = list(isos), set(), 0
@@ -90,7 +91,7 @@ def build(isos, out, mirror=None, pace=PACE):
             absent.append(iso)
             continue
         if payload["watchouts"] or payload["regional"]:
-            items[iso] = {"at": int(last), "pub": canada.page_date(raw), "payload": payload}
+            items[iso] = {"at": int(last), "pub": canada.page_date(raw), "wrote": wrote, "payload": payload}
         else:
             empty.append(iso)
         print("%s %d notes, %d regional" % (iso, len(payload["watchouts"]), len(payload["regional"])), flush=True)
@@ -126,11 +127,11 @@ def main():
     if a.mirror:
         os.makedirs(a.mirror, exist_ok=True)
     try:
-        isos = countries()
-    except OSError as e:
+        isos, wrote = countries()
+    except (OSError, ValueError) as e:
         print("refused: Canada's list of countries can't be read (%s); %s is as it was" % (e, a.out))
         return 1
-    return build(isos, a.out, a.mirror, a.pace)
+    return build(isos, wrote, a.out, a.mirror, a.pace)
 
 
 if __name__ == "__main__":
