@@ -5,9 +5,9 @@ blocks, {iso, slug, link, blocks: [{t, line, brief, text}]}.
 
     /usr/bin/python3 scripts/dev/avoid_lines_dump.py [--out FILE] [--dir MIRROR]
 
-One request per country, a second or more apart (GAC's feed is a public
-service, not ours): the 190 guides take about ten minutes, so run it in the
-background. --dir reads <iso>.json files saved from the same feed instead.
+One request per country, PACE apart (GAC's feed is a public service, not
+ours, and it cuts off an address that asks fast): the 190 guides take about
+20 minutes, so run it in the background. --dir reads <iso>.json files saved from the same feed instead.
 """
 import argparse
 import json
@@ -22,7 +22,7 @@ sys.path.insert(0, ROOT)
 from fxtracker import watchouts  # noqa: E402
 
 UA = "wandergrade-avoid-lines-dump/1.0 (+https://wandergrade.com)"
-PACE = 1.1
+PACE = 5.0      # seconds; at 1.1 Canada's host took no more connections after 10 to 13 pages (2026-12-23)
 
 
 def fetch(iso):

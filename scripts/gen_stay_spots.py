@@ -51,7 +51,9 @@ galleries change:
   /usr/bin/python3 scripts/gen_stay_spots.py --prune    # drop skip-listed spots, fetch nothing
   /usr/bin/python3 scripts/gen_stay_spots.py --check    # validate the file (its neighbourhood chips against
                                                         # a rebuild) + Canada's and the US's live words,
-                                                        # and the guide's avoid-zone marks (stay-skip.json "marks")
+                                                        # and the guide's avoid-zone marks (stay-skip.json "marks");
+                                                        # about 20 minutes: one page of Canada's at a time, CANADA_GAP
+                                                        # apart. Cut short, run it again: it goes on from there
   /usr/bin/python3 scripts/gen_stay_spots.py --check --dir <feed copy> --us <rss copy>   # from local copies
 A run that writes the file (not --check) then rebuilds public/hw-cities.json
 from it, offline (scripts/build_hw_cities.py: each spot's Hostelworld city page).
@@ -71,6 +73,7 @@ import math
 import os
 import re
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.parse
@@ -888,13 +891,71 @@ def rebuild_hw_cities():
 
 _BLOCKS = {}    # (iso, mirror) -> Canada's regional blocks, or the line saying why there are none
 
+# Canada's host takes no more connections from an address that asks fast: on
+# 2026-12-23 this feed answered a Mac 10 to 13 pages in under 20 s, then nothing for
+# minutes, while 236 pages at 5 s went through. So one page at a time, each
+# kept on disk as it lands: a run cut short, by Canada or by a command's time
+# limit, goes on from there when it is run again.
+CANADA_GAP = 5.0              # seconds from one answer to the next request
+CANADA_KEEP = 12 * 3600       # a page read this recently isn't asked for again
+CANADA_GIVE_UP = 4            # countries in a row that failed: Canada isn't answering, ask for no more
+CANADA_DIR = os.path.join(tempfile.gettempdir(), "wandergrade-canada-pages")   # <iso>.json as fetched, null: no page
+NOT_ASKED = "not asked, Canada had stopped answering"
+_canada = {"next": 0.0, "row": 0}     # when it may be asked again, and how many countries in a row failed
+
+
+def canada_kept(iso):
+    """(True, the page) for a page read in the last CANADA_KEEP, else (False, None)."""
+    p = os.path.join(CANADA_DIR, iso.lower() + ".json")
+    try:
+        if 0 <= time.time() - os.path.getmtime(p) < CANADA_KEEP:
+            with open(p, encoding="utf-8") as f:
+                return True, json.load(f)
+    except (OSError, ValueError):
+        pass
+    return False, None
+
+
+def canada_page(iso):
+    """Canada's page for `iso` as its feed sends it, None where it has none:
+    the kept copy, or asked for at CANADA_GAP, twice at most. Raises when
+    Canada doesn't answer, and NOT_ASKED once it has stopped answering."""
+    from fxtracker import rates, watchouts
+    kept, raw = canada_kept(iso)
+    if kept:
+        return raw
+    if _canada["row"] >= CANADA_GIVE_UP:
+        raise RuntimeError(NOT_ASKED)
+    for attempt in range(2):
+        time.sleep(max(0.0, _canada["next"] - time.time()))
+        try:
+            raw = rates.fetch_json(watchouts.API.format(iso=iso.lower()), retries=1)
+            watchouts.read_feed(iso, raw)       # a 200 that is no country's page isn't "no zones"
+            break
+        except Exception as e:
+            if getattr(e, "code", None) in (404, 410):
+                raw = None
+                break
+            if attempt:
+                _canada["row"] += 1
+                raise
+        finally:
+            _canada["next"] = time.time() + CANADA_GAP
+    _canada["row"] = 0
+    os.makedirs(CANADA_DIR, exist_ok=True)
+    p = os.path.join(CANADA_DIR, iso.lower() + ".json")
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(raw, f, ensure_ascii=False)
+    os.replace(p + ".tmp", p)
+    return raw
+
 
 def canada_blocks(iso, mirror=None):
     """watchouts.from_feed's regional blocks for `iso` from Canada's live feed
     or a local copy of it (<mirror>/<iso>.json, as fetched): [] where Canada
     has no page, a str saying why where it couldn't be read. Fetched once a
     run (canada_review, then marks_review)."""
-    from fxtracker import rates, watchouts
+    from fxtracker import watchouts
     key = (iso, mirror)
     if key not in _BLOCKS:
         if mirror:
@@ -906,9 +967,9 @@ def canada_blocks(iso, mirror=None):
                     _BLOCKS[key] = watchouts.from_feed(iso, json.load(f))["regional"]
         else:
             try:
-                _BLOCKS[key] = watchouts.from_feed(iso, rates.fetch_json(watchouts.API.format(iso=iso.lower())))["regional"]
+                _BLOCKS[key] = watchouts.from_feed(iso, canada_page(iso))["regional"]
             except Exception as e:
-                _BLOCKS[key] = [] if getattr(e, "code", None) in (404, 410) else "%s" % e   # 404: no Canada page
+                _BLOCKS[key] = str(e) or type(e).__name__
     return _BLOCKS[key]
 
 
@@ -923,8 +984,24 @@ def canada_review(data, mirror=None):
 
     marked = ((SKIP.get("marks") or {}).get("countries") or {})
     isos = sorted(set(k for k in data if re.fullmatch(r"[A-Z]{2}", k)) | set(marked))
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        return [line for lines in ex.map(one, isos) for line in lines]
+    if not mirror:
+        ask = [i for i in isos if not canada_kept(i)[0]]
+        print("Canada: %d of %d pages to read, one every %d s or so: about %d min. If it is cut short, run it again:"
+              " it goes on from there (%s)" % (len(ask), len(isos), CANADA_GAP, round(len(ask) * (CANADA_GAP + 0.7) / 60) + 1,
+                                               CANADA_DIR), flush=True)
+    out, unasked = [], []
+    for n, iso in enumerate(isos, 1):
+        lines = one(iso)
+        if canada_blocks(iso, mirror) == NOT_ASKED:
+            unasked.append(iso)
+            continue
+        out += lines
+        if not mirror and n % 20 == 0:
+            print("Canada: %d of %d" % (n, len(isos)), flush=True)
+    if unasked:
+        out.append("NOT COMPLETE: Canada stopped answering, %d countries not checked. Run this again in half an hour;"
+                   " it goes on from there (%s)" % (len(unasked), " ".join(unasked)))
+    return out
 
 
 def quoted(words, text):

@@ -412,6 +412,10 @@ from that file (10 min browser cache, like the other data JSONs).
   is new, gone or reworded on Canada's live page, or whose words left it.
   Meanwhile the page drops that quote wherever Canada's live block is in hand
   (the server's cached notes; `/api/watchouts`, whose blocks carry `fp`).
+  It takes about 20 minutes, one of Canada's pages at a time 5 s apart
+  (Canada's host cuts off an address that asks faster), so run it in the
+  background. Pages are kept for 12 h as they land: a run cut short, or one
+  that says Canada stopped answering, goes on from there when run again.
 - **Re-check a row:** read the block on travel.gc.ca, update the `words`
   (Canada's, verbatim: ` … ` only where words are left out, neighbouring
   lines joined by a line break), `fp` and `checked` of every row quoting
