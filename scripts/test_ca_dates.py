@@ -37,15 +37,20 @@ the server's own parsers. What it holds the code to:
     Canada gap-fill; "Fetched 26 Nov 2026" still where no date came; the
     Safety tab's "what each government says" card gives Canada's "Updated";
   * the newsletter never reads `updated` (its code doesn't name it), so a
-    dated Canada row can't move an email.
+    dated Canada row can't move an email;
+  * Canada's new list (its levels come from it since 2026-12-24; recorded that
+    day, scripts/advisories_sample.ca-v2-2026-12-24.json) reads the same,
+    row for row; the date in its head, the moment it was asked for, is no
+    date of anything; and the move from the old list is no wave of changes:
+    196 pages edited in one minute on Dec 18 mark, date and announce nothing.
 """
-import copy, json, os, re, subprocess, sys, tempfile
+import contextlib, copy, io, json, os, re, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 for k in ("UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN"):
     os.environ.pop(k, None)     # advhistory in memory, never the real store
-from fxtracker import (advisories as A, advhistory as H, guide_sizers as GS, home_picks as HP,  # noqa: E402
+from fxtracker import (advisories as A, advhistory as H, canada, guide_sizers as GS, home_picks as HP,  # noqa: E402
                        map_picks as MP, picks, render_lists as RL)
 
 ok = lambda c, m: print(("  PASS  " if c else "  FAIL  ") + m) or c
@@ -228,6 +233,53 @@ moved = dict(BY["MX"], changed="2026-11-20", change="up")
 results.append(ok("advmv chup" in HP.adv_moved(moved, T) and "20 Nov" in MP.adv_items({"source": "ca", "items": [moved]}, lambda i: None, T)[0]
                   and "▲ raised 20 Nov" in GS.safety("MX", {"MX": moved}, A.SOURCES["ca"], None, None, T, "ca"),
                   "with a recorded change: marked and dated by the change, as for the US and Germany"))
+
+# ---- Canada's new list ------------------------------------------------------------------
+V2 = json.load(open(P("scripts", "advisories_sample.ca-v2-2026-12-24.json"), encoding="utf-8"))
+feed["ca"], out = V2, io.StringIO()
+with contextlib.redirect_stdout(out):
+    NEW = A._canadian_advisories()
+NBY = {it["iso"]: it for it in NEW["items"]}
+results.append(ok(A.CA_FEED.startswith("https://www.international.gc.ca/") and A.CA_FEED != canada.LIST,
+                  "the levels' list and the page files' are two addresses"))
+same = lambda it: {k: v for k, v in it.items() if k != "updated"}
+results.append(ok(len(NEW["items"]) == 229 and set(NBY) == set(BY) and {i for i in BY if same(BY[i]) != same(NBY[i])} == {"OM", "CN", "NP"}
+                  and [i for i in BY if BY[i]["level"] != NBY[i]["level"]] == ["OM"],
+                  "229 countries, the same fields, names, links and words as in the old list of Nov 26, but for three Canada changed since, Oman's level among them"))
+results.append(ok(all(NBY[v["country-iso"]]["updated"] == v["date-published"]["date"][:10] for v in V2["data"].values() if len(v["country-iso"]) == 2)
+                  and all(NBY[i]["updated"] > BY[i]["updated"] for i in BY) and set(NEW) == {"items", "count", "matched", "source", "source_name", "source_url"},
+                  "each dated by its own page, every one later than the old list has it, and no date for the list"))
+results.append(ok(out.getvalue() == "[canada] levels: 229 countries, the newest page dated 2026-12-23\n", "one line in the log (%r)" % out.getvalue()))
+later = copy.deepcopy(V2)
+later["metadata"]["date-created"] = "2031-01-01T00:00:00.0-05:00"
+feed["ca"] = later
+with contextlib.redirect_stdout(out):
+    got = A._canadian_advisories()
+results.append(ok(got == NEW and canada.written(V2) == canada.written(later) == "", "the moment it was asked for is read as no date"))
+for what, body in (("cut short", dict(V2, data=dict(list(V2["data"].items())[:149]))), ("an error in a 200", {"metadata": {"error-message": "x"}, "data": None}), ("not an object", [])):
+    feed["ca"] = body
+    try:
+        A._canadian_advisories()
+        got = None
+    except ValueError as e:
+        got = str(e)
+    results.append(ok(got and "countries in it" in got, "%s: an error, not a list (%s)" % (what, got)))
+feed["ca"] = V2
+H._mem.clear()
+H.record_and_annotate("ca", copy.deepcopy(CA), "2026-11-26")
+H._mem["advchg:ca"] = "[]"
+moved = [i["iso"] for i in H.record_and_annotate("ca", copy.deepcopy(NEW), "2026-12-24")["items"] if i.get("changed")]
+results.append(ok(moved == ["OM"] and [c["iso"] for c in json.loads(H._mem["advchg:ca"])] == ["OM"],
+                  "the record of the old list's levels, then the new list: Oman alone is a change"))
+H._mem.clear()
+H.record_and_annotate("ca", dict(CA, items=[dict(i, level=NBY[i["iso"]]["level"]) for i in CA["items"]]), "2026-12-23")
+again = H.record_and_annotate("ca", copy.deepcopy(NEW), "2026-12-24")
+T24 = __import__("datetime").date(2026, 12, 24)
+results.append(ok("advchg:ca" not in H._mem and not any("changed" in i or "change" in i for i in again["items"]), "... and with equal levels, as on 2026-12-24, nothing is"))
+results.append(ok(RL.newest_change({"us": None, "ca": again, "de": None}) == "" and RL.recent_changes({"ca": RL.own_by_iso(again)}) == []
+                  and MP.advisory_row(again, lambda i: None, T24) == "" and not any(HP.adv_moved(i, T24) for i in again["items"]),
+                  "... so the bulk edit of Dec 18 is no news on /do-not-travel, its sitemap date, the map's \"Recently changed\" or Top Picks"))
+feed["ca"] = CA_RAW
 
 # ---- app.js: the guide's badge tip and the government card -----------------------------
 DRIVER = r"""

@@ -1402,8 +1402,6 @@ def _with_dnt(data, dnt):
     items = data.get("items") or []
     out = dict(data, items=[dict(it, dnt=flags[it["iso"]]) if it.get("iso") in flags else it
                             for it in items])
-    for own in ("published", "generated"):     # the server's own use (canada.py)
-        out.pop(own, None)
     listed = {it.get("iso") for it in items}
     unlisted = {iso: by for iso, by in flags.items() if iso not in listed}
     if unlisted:
@@ -1422,13 +1420,11 @@ _adv_warming = set()
 _adv_warm_lock = threading.Lock()
 
 
-def _adv_refresh(src):
+def _adv_refresh(src, force=False):
     """Fetch one government's list on a background thread, unless one is
-    already fetching it. Never raises: a request reading the copy in hand
-    calls this, and a thread that won't start must not fail that request.
-    Canada's, with a copy in hand, is its line's to fetch (canada.step)."""
-    if src == "ca" and canada.in_hand():
-        return
+    already fetching it; force: whatever the age of the copy in hand. Never
+    raises: a request reading that copy calls this, and a thread that won't
+    start must not fail that request."""
     with _adv_warm_lock:
         if src in _adv_warming:
             return
@@ -1436,7 +1432,7 @@ def _adv_refresh(src):
 
     def run():
         try:
-            _advisories_payload(src, background=True)
+            _advisories_payload(src, background=True, force=force)
         except Exception:
             pass
         finally:
@@ -1452,29 +1448,18 @@ def _adv_refresh(src):
             _adv_warming.discard(src)
 
 
-def _canada_list():
-    """Canada's list fetched for its line (canada.step), whatever the age of
-    the copy in hand and however lately a try failed: the line has its own
-    pace. A failure is _cached's to log."""
-    _upstream_fail.pop(("advisories", "ca"), None)
-    try:
-        _advisories_payload("ca", background=True, force=True)
-    except Exception:
-        pass
-
-
 def _recall_canada():
     """What storage has of Canada's, in hand before the first request: its
-    list (else the first readers after a restart waited for its host, and on
-    2026-12-24 that refused: /safe-and-cheap hung over 30 s), the notes and
-    the health rows. A slow storage holds the boot 6 s at most; canada.py's
-    line and _adv_recall ask it again."""
+    levels, which the US and German lists fill their gaps from too (else the
+    first readers after a restart waited for a host of Canada's, and on
+    2026-12-24 that refused: /safe-and-cheap hung over 30 s), then its page
+    files' list, the notes and the health rows. A slow storage holds the boot
+    6 s at most; _adv_recall and canada.py's line ask it again."""
     def run():
         got = advmemory.load("ca")
         if got:
             _adv_cache.setdefault("ca", got)
-        for keeper in canada.takers:
-            keeper.recall()
+        canada.recall()
     t = threading.Thread(target=run, daemon=True)
     t.start()
     t.join(6.0)
@@ -2699,8 +2684,9 @@ def _render_index(gc_iso=None):
 # public, max-age=300 (PAGE_MEMO_CACHE), and handed out again only while
 #   - every input it was rendered from is the very object it was (_page_inputs:
 #     the advisory lists, rates, PPP, fares, flight values, FX trend, health
-#     and guide-facts documents, Canada's notes or the popularity figures; each
-#     cache replaces what it holds, never edits it), and the values it read
+#     and guide-facts documents, Canada's notes and the page files' list that
+#     dates them, or the popularity figures; each cache replaces what it
+#     holds, never edits it), and the values it read
 #     (fares configured, warm pass done, the lists that can't be waited for
 #     (_dnt_failed), the UTC and local day,
 #     the fares-strip block, _fare_strips) are equal: any change
@@ -2757,7 +2743,7 @@ def _page_inputs(iso):
         notes = watchouts.cache_entry(iso)
         # The other origins' fares too (_fare_strip_others); their curves
         # are in fv's (_fv_build reads every cached curve).
-        objs += (notes,) + tuple(_flights_cache.get(o) for o in sorted(flights.ORIGIN_HUBS)
+        objs += (notes, canada.in_hand()) + tuple(_flights_cache.get(o) for o in sorted(flights.ORIGIN_HUBS)
                                  if o != flightvalue.DEFAULT_ORIGIN)
     else:
         pop = _pop_cache.get("data")
@@ -2939,7 +2925,7 @@ def _adv_compute_once(source, force=False):
                 timer = _adv_recall_at_cap(source)
         # A copy whose refresh is failing is refreshed past its backoff at
         # any age (a remembered one can be younger than ADV_TTL), and so is
-        # Canada's when its line asks (_canada_list).
+        # Canada's after a boot (main).
         ttl = 0 if force or source in _adv_refresh_failing else ADV_TTL
         try:
             out = _cached("advisories", _adv_cache, source, ttl, lambda: _advisories_fresh(source))
@@ -4966,13 +4952,13 @@ def _redact_email(email_cfg):
 
 def _watch_code(iso):
     """Whether Canada's feed can have a page for this code: a guide's, one in
-    the committed copy of the feed, or one in Canada's advisory list. The
+    the committed copy of the feed, or one in the page files' list. The
     rest are made up, and /api/watchouts?iso=aa, ab, ... each cost Canada's
     host a request, ahead of real countries' readers. With neither the copy
     nor the list in hand nothing says so, and Canada is asked."""
-    code, copy_, listed = (iso or "").strip().upper()[:2], watchmem.codes(), (_adv_cached("ca") or {}).get("items") or ()
-    return (not (copy_ or listed) or code in copy_ or any(code == c[:2] for _s, c in render_guide.all_slugs())
-            or any(code == i.get("iso") for i in listed))
+    code, copy_, listed = (iso or "").strip().upper()[:2], watchmem.codes(), canada.countries()
+    return (not (copy_ or listed) or code in copy_ or code in listed
+            or any(code == c[:2] for _s, c in render_guide.all_slugs()))
 
 
 def _keep_warm():
@@ -5163,11 +5149,12 @@ def main():
     # Canada's safety notes as last remembered (the committed seed, read here,
     # and storage). Off outside the server, so no test or tool sees them.
     watchmem.turn_on()
-    # Canada's list, and its pages as it changes them, for the notes and
-    # /health.json (fxtracker/canada.py); West Nile once a week
-    # (fxtracker/health.py). All of Canada's pages, and West Nile, on Render
-    # only, unless HEALTH_REFRESH=1 — never from a laptop by accident.
-    canada.start(lambda: _adv_cache.get("ca"), _canada_list, sweep=health.start_refresher())
+    # Canada's page files as it changes them, for the notes and /health.json
+    # (fxtracker/canada.py); West Nile once a week (fxtracker/health.py). All
+    # of Canada's pages, and West Nile, on Render only, unless
+    # HEALTH_REFRESH=1 — never from a laptop by accident.
+    canada.start(sweep=health.start_refresher())
+    advisories.ca_in_hand = lambda: _adv_cached("ca")
     _recall_canada()
     _warm_flight_value()
     _warm_rates()
@@ -5175,8 +5162,10 @@ def main():
     # The three governments' lists, for the guides' "do not travel" marks
     # (_adv_dnt): nothing asked for them until a reader's /api/advisories, so
     # the first guide after a deploy went out not knowing Germany's Level 4
-    # for Saudi Arabia (no-store, its stays held and then hidden).
-    t = threading.Timer(10, _warm_adv_lists)
+    # for Saudi Arabia (no-store, its stays held and then hidden). Canada's
+    # is in hand from storage by then (_recall_canada), and is asked for all
+    # the same, as the other two are after a boot.
+    t = threading.Timer(10, lambda: (_adv_refresh("ca", force=True), _warm_adv_lists()))
     t.daemon = True
     t.start()
     # The guide pages' titles, descriptions and lastmods quote a dated price

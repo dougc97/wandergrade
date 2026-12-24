@@ -11,14 +11,14 @@ Two copies, and the newer one is served (watchouts.recall):
     accounts._redis):
       wo:<ISO>  {"v": 2, "iso": "JO", "at": <epoch it was fetched>, "pub":
                  <when Canada published that page, canada.stamp>, "wrote": <the
-                 day it had written the list then in hand, or "">, "payload":
+                 day it had written its files' list then in hand, or "">, "payload":
                  <watchouts.from_feed's answer>}, TTL STORE
     Written after every good reading: some 15 a day, 90 when Canada
     republishes many. Read once, whole (about 1 MB), when the server starts;
   - the seed, fxtracker/watchouts_seed.json, committed: the same four for
     each country, fetched by scripts/build_watchouts_seed.py from a machine
     Canada answers. It covers a restart with nothing in storage.
-A copy Canada's list confirms is served at any age; any other only for KEEP
+A copy that list (canada.LIST) confirms is served at any age; any other only for KEEP
 (30 days): watchouts._in_hand.
 
 Off (ON False) until server.main() calls turn_on(): the tests, the tools and

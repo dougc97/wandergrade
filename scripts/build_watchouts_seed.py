@@ -10,8 +10,9 @@ Run it from a machine Canada answers (curl -m 20 https://data.international.gc.c
 now and then: the server re-reads every page changed since, one a minute, and
 serves the older copy of those, dated, meanwhile. Then commit the file.
 
-The countries are the guides' (public/slugs.json) and every one in Canada's own
-advisory list; one the feed has no file for (404/410) is left out. One request
+The countries are the guides' (public/slugs.json) and every one in the list
+Canada writes with the page files (canada.LIST, not the newer one its levels
+come from, whose dates are not theirs); one the feed has no file for (404/410) is left out. One request
 at a time, PACE apart, with the User-Agent and retries of
 scripts/dev/avoid_lines_dump.py. PACE is 5 s: on 2026-12-23, at 1.1 s,
 13 requests in 20 s were answered and the next ones never got a
@@ -33,7 +34,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "scripts", "dev"))
-from fxtracker import advisories, canada, watchmem, watchouts  # noqa: E402
+from fxtracker import canada, watchmem, watchouts  # noqa: E402
 from avoid_lines_dump import fetch  # noqa: E402
 
 PACE = 5.0
@@ -46,8 +47,8 @@ def countries():
     """(the ISO codes to ask for, the day Canada wrote its list)."""
     with open(os.path.join(ROOT, "public", "slugs.json"), encoding="utf-8") as f:
         guides = {c[:2] for c in json.load(f).values()}     # England, Scotland and Wales read the UK's
-    lst = advisories._canadian_advisories()
-    return sorted(c for c in guides | {i["iso"] for i in lst["items"]} if c.isalpha()), lst["generated"][:10]
+    lst = canada.fetch_list()
+    return sorted(c for c in guides | set(lst["published"]) if c.isalpha()), lst["generated"][:10]
 
 
 def in_place(out):
@@ -129,7 +130,7 @@ def main():
     try:
         isos, wrote = countries()
     except (OSError, ValueError) as e:
-        print("refused: Canada's list of countries can't be read (%s); %s is as it was" % (e, a.out))
+        print("refused: Canada's list of its page files can't be read (%s); %s is as it was" % (e, a.out))
         return 1
     return build(isos, wrote, a.out, a.mirror, a.pace)
 

@@ -1,32 +1,40 @@
-"""Everything the server asks Canada for: one list, one page per country, and
-the one gate both go through.
+"""Canada's page files, which the safety notes and /health.json are read from:
+one file per country, the list written with them, and the one gate every
+request to their host goes through.
 
-The list (LIST: every country's level, 190 KB) says when each country's page
-was last published. The page (PAGE) carries that same date, so a copy of it
-is Canada's current one for as long as the list names no later date
-(current), and only a page the list says has changed is asked for again.
+Canada has two lists since 2026-12-09, and this module has only the old one.
+LIST, on the page files' host, says when each file (PAGE) was last published.
+The file carries that same date, so a copy of it is Canada's current one for
+as long as LIST names no later date (current), and only a file LIST says has
+changed is asked for again. The other, on another host, is where Canada's
+levels come from now: an ordinary feed like the US's (advisories.CA_FEED,
+server.py). It dates Canada's website, which moved on when these files stood
+still: by its dates every copy would read as out of date for good, and the
+host that cuts us off would be asked for 230 files that never change. So
+nothing here reads it, and its failures and this gate don't touch each other.
 
-Why (Render's log of 2026-12-17 to 24): Canada's host stops taking an
+Why the gate (Render's log of 2026-12-17 to 24): Canada's host stops taking an
 address's connections when it asks too much. The weekly health refresh, half
 a second a page, was cut off four times a day; on Dec 23 so was a queue of
 pages 5 s apart, at about the 13th. It then answers nothing for anything
 from minutes to many hours, whether asked meanwhile or not. So:
 
   * the line (step, on a thread of its own: start) makes at most one request
-    a GAP: the list every LIST_TTL, and first thing after a boot or a
-    refusal; else one page: a country a reader opened (want), then the pages
-    the list says have changed, the highest levels first, then the safety
-    net, every page re-read once in NET_DAYS even so, in case one ever
-    changes without its date;
+    a GAP: LIST every LIST_TTL, and first thing after a boot or a refusal;
+    else one page: a country a reader opened (want), then the pages LIST says
+    have changed, the highest levels first, then the safety net, every page
+    re-read once in NET_DAYS even so, in case one ever changes without its
+    date;
   * no answer, or a 429, shuts the gate to every request for SHUT, twice as
-    long each time up to SHUT_MAX (_heard); the list then goes first;
+    long each time up to SHUT_MAX (_heard); LIST then goes first;
   * a page read goes to everything that keeps something of it (takers): the
     notes (watchouts.take) and its row of /health.json (health.take).
 
-No reader waits for the line. The only requests out of turn are for what
-there is no copy of at all: a country's page (watchouts.lookup), READERS a
-minute at most, and the list (server.py _adv_compute_once), SOONER apart
-while the gate is shut.
+No reader waits for the line. The only requests out of turn are for a country
+there is no copy of at all (watchouts.lookup), READERS a minute at most.
+
+What LIST said last is kept in storage (KEY), so a restart knows which copies
+are current before Canada answers, or while it refuses.
 
 Off until server.main() calls start(): the tools, the tests and the
 newsletter build ask as they always did, and have no list in hand.
@@ -35,30 +43,33 @@ newsletter build ask as they always did, and have no list in hand.
 import collections
 import datetime
 import hashlib
+import json
 import re
 import threading
 import time
 
-from . import rates
-from .advmemory import _boxed
+from . import accounts, rates
+from .advmemory import KEEP, READ_BOX, WRITE_BOX, _boxed
 
 LIST = "https://data.international.gc.ca/travel-voyage/index-alpha-eng.json"
 PAGE = "https://data.international.gc.ca/travel-voyage/cta-cap-{iso}.json"
+MIN = 150                # countries in a whole list of Canada's, this one or the levels' (229 on 2026-12-24)
+KEY = "ca:pages"         # {"at": when LIST was read, "generated", "published"}, about 6 KB, for KEEP (30 days)
 
 GAP = 60.0               # seconds between two requests of the line: a guess with a wide margin (12 a
                          # minute was refused, and the week's work is some 15 pages a day)
 READERS = 4              # requests in any GAP at which a reader's page waits its turn in the line instead
 SHUT, SHUT_MAX = 1800.0, 6 * 3600.0     # seconds the gate stays shut: the first time, and at most
 BAD = 4                  # other failures in a row (a 5xx, a page that isn't JSON) that shut it too
-SOONER = 600.0           # seconds between two tries of the list while there is no copy of it at all, shut or not
-LIST_TTL = 6 * 3600      # server.ADV_TTL
+SOONER = 600.0           # seconds between two tries of LIST while there is no copy of it at all, shut or not
+LIST_TTL = 6 * 3600
 LAG = 3600               # seconds until the line asks again for a page that failed or was older than the list says
                          # (Canada writes its files every 20 minutes, a changed page mostly within 21 of its date,
                          # one in 170 over 40) ...
 LAG_MAX = 86400          # ... twice as long each time up to this: 60 files that stay behind took every minute there is
 DAY = 86400
 NET_DAYS = 21
-FROZEN_DAYS = 7          # a list Canada hasn't rewritten for longer dates everything read under it (frozen);
+FROZEN_DAYS = 7          # LIST not rewritten for longer dates everything read under it (frozen);
                          # None: never say so
 BOX = 45.0               # seconds until a request is written off (rates.TIMEOUT is per read: a trickle never ends)
 _MONTHS = {m: i for i, m in enumerate("January February March April May June July August September October November "
@@ -74,19 +85,83 @@ _line = {"on": False, "sweep": False, "owe": True, "list": float("-inf"), "said"
                          # list is to be asked for whatever its age (a boot, a try that failed); list: its last try;
                          # said: _landed's last; look: a reader wanted a page since the line last looked
 takers = ()              # what keeps something of a page: modules with have, take and recall (server.py names them)
-_refresh = None          # () fetches the list into the server's cache
-_in_hand = None          # () -> (when it was fetched, server.py's copy of the list) or None
-_known = (None, None)    # (that entry, what listed() reads in it)
+_list = None             # (when LIST was read, what it says: fetch_list), replaced whole
+_recalled = [False]      # storage has said what it has of it
 
 
 class Shut(RuntimeError):
     """Canada wasn't asked: the gate is shut, or enough was asked this minute."""
 
 
-# ---- what the list says ----
+# ---- the list ----
+def rows(raw):
+    """[(ISO, row)] of a list Canada sent: LIST, or the levels' (advisories.
+    CA_FEED), which has the same rows. ValueError for one of fewer than MIN
+    countries, an error page included: what it leaves out would read as not
+    rated, or as having no page."""
+    data = raw.get("data") if isinstance(raw, dict) else None
+    out = []
+    for v in (data.values() if isinstance(data, dict) else data if isinstance(data, list) else ()):
+        iso = str(v.get("country-iso") or "").strip().upper() if isinstance(v, dict) else ""
+        if len(iso) == 2 and v.get("advisory-state") is not None:
+            out.append((iso, v))
+    if len(out) < MIN:
+        raise ValueError("Canada's list has %d countries in it" % len(out))
+    return out
+
+
+def fetch_list():
+    """What LIST says: {"generated": "2026-12-09 12:40", when Canada wrote it,
+    "published": {ISO: "2026-12-01 06:46"}, when each page changed, the highest
+    levels first (the order they are read in)}. A row without a date has "".
+    Raises what went wrong, one without any date in it included."""
+    raw = ask(LIST)
+    found = sorted(rows(raw), key=lambda r: (-int(r[1]["advisory-state"]), r[0]))
+    dates = {iso: stamp((v.get("eng") or {}).get("friendly-date")) or _minute(v.get("date-published")) for iso, v in found}
+    generated = written(raw) or max(dates.values())
+    if not generated:
+        raise ValueError("Canada's list has no date in it")
+    return {"generated": generated, "published": dates}
+
+
+def _read_list():
+    """LIST, in hand and in storage."""
+    global _list
+    _list = got = (time.time(), fetch_list())
+    if accounts.storage_configured():
+        try:
+            _boxed(lambda: accounts._redis("SET", KEY, json.dumps(dict(got[1], at=got[0]), separators=(",", ":")), "EX", KEEP), WRITE_BOX)
+        except Exception as e:      # the next one is stored again
+            print("[canada] list not stored: %s: %s" % (type(e).__name__, e), flush=True)
+
+
+def recall():
+    """What storage has, before Canada is asked: LIST as last read, unless one
+    was read meanwhile, then what the takers keep. Each asks until storage has
+    answered."""
+    global _list
+    if not _recalled[0]:
+        try:
+            got = _boxed(lambda: accounts._redis("GET", KEY), READ_BOX) if accounts.storage_configured() else None
+            _recalled[0] = True
+            env = json.loads(got or "{}")
+            at = env.get("at", 0)
+            if time.time() - KEEP < at <= time.time() + 300 and env["generated"] and len(env["published"]) >= MIN and not _list:
+                _list = (at, {k: env[k] for k in ("generated", "published")})
+        except Exception as e:
+            print("[canada] stored list not read: %s: %s" % (type(e).__name__, e), flush=True)
+    for t in takers:
+        t.recall()
+
+
 def in_hand():
-    """(when it was fetched, the list as server.py has it), or None."""
-    return _in_hand() if _in_hand else None
+    """(when LIST was read, what it said: fetch_list), or None."""
+    return _list
+
+
+def listed():
+    """What the list in hand says (fetch_list), or None without one."""
+    return _list[1] if _list else None
 
 
 def stamp(text):
@@ -103,46 +178,35 @@ def page_date(raw):
     return stamp(eng.get("friendly-date")) if isinstance(eng, dict) else ""
 
 
-def written(raw):
-    """When Canada wrote the file it sent, a page or the list ("2026-12-09 12:40",
-    Ottawa's time as in stamp), or ""."""
-    meta = raw.get("metadata") if isinstance(raw, dict) else None
-    at = meta.get("generated") if isinstance(meta, dict) else None
-    at = at.get("date") if isinstance(at, dict) else None
+def _minute(obj):
+    """{"date": "2026-12-09 12:40:17", …}, as Canada's files write a time
+    (Ottawa's, as in stamp), as "2026-12-09 12:40", or ""."""
+    at = obj.get("date") if isinstance(obj, dict) else None
     return at[:16] if isinstance(at, str) and re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d", at) else ""
 
 
-def listed():
-    """{"generated": "2026-12-09 12:40", "published": {ISO: "2026-12-01 06:46"},
-    the highest levels first} from the list in hand (fetched, or remembered by
-    storage: advmemory), or None: no list, or one without a date in it. One
-    stored before it kept these has each row's day, and the newest of them
-    for its own. A row without a date has ""."""
-    global _known
-    hit, known = in_hand(), _known
-    if hit is not known[0]:
-        p = hit[1] if hit else {}
-        dates = p.get("published") or {i["iso"]: i.get("updated") or "" for i in p.get("items") or ()
-                                       if i.get("iso") and not i.get("via")}
-        newest = max(dates.values(), default="")
-        known = _known = (hit, {"generated": p.get("generated") or newest, "published": dates} if newest else None)
-    return known[1]
+def written(raw):
+    """When Canada wrote the file it sent, a page or LIST, or "". The levels'
+    list says only when it was asked for ("date-created"), which is no answer
+    to this."""
+    meta = raw.get("metadata") if isinstance(raw, dict) else None
+    return _minute(meta.get("generated")) if isinstance(meta, dict) else ""
 
 
 def _published(iso):
-    """When the list says `iso`'s page was last published: "" when nothing
-    says, None when the list has no such country (so it has no page)."""
+    """When LIST says `iso`'s page was last published: "" when nothing says,
+    None when it has no such country (so there is no page)."""
     lst = listed()
     return lst["published"].get(iso) if lst else ""
 
 
 def countries():
-    """The countries Canada's list in hand has (none without one)."""
+    """The countries that have a page, by the list in hand (none without one)."""
     return set((listed() or {"published": ()})["published"])
 
 
 def unlisted(iso):
-    """True when Canada's list is in hand and has no such country."""
+    """True when the list is in hand and has no such country."""
     return _published(iso) is None
 
 
@@ -156,7 +220,7 @@ def current(iso, at, pub):
     p = _published(iso)
     if not p:
         return p is not None and time.time() - at < LIST_TTL
-    return pub[:len(p)] == p or pub > p and pub > listed()["generated"]     # a list from before `published` has days only
+    return pub == p or pub > p and pub > listed()["generated"]
 
 
 def as_of(iso, at, pub, wrote=""):
@@ -185,7 +249,7 @@ def age_days(day):
 
 
 def frozen():
-    """The day Canada last rewrote its list, once that is over FROZEN_DAYS ago: what
+    """The day Canada last rewrote LIST, once that is over FROZEN_DAYS ago: what
     its files say is as of then, however lately they were read. Else None."""
     lst = listed()
     return lst["generated"][:10] if lst and FROZEN_DAYS is not None and age_days(lst["generated"]) > FROZEN_DAYS else None
@@ -204,11 +268,11 @@ def ask(url):
         return rates.fetch_json(url)
     with _lock:
         now = time.monotonic()
-        if refusing():
-            if url != LIST or (now < _gate["until"] and (in_hand() or now - _sent[-1] < SOONER)):
+        if url != LIST:         # which only the line asks for, when it may (step)
+            if refusing():
                 raise Shut("Canada isn't being asked: it stopped answering")
-        elif url != LIST and now - _sent[0] < GAP and len(_sent) == READERS:
-            raise Shut("%d requests to Canada in the last minute" % READERS)
+            if now - _sent[0] < GAP and len(_sent) == READERS:
+                raise Shut("%d requests to Canada in the last minute" % READERS)
         _sent.append(now)
     try:
         out = _boxed(lambda: rates.fetch_json(url, retries=1), BOX, "Canada")
@@ -328,18 +392,20 @@ def read(iso):
 def step():
     """One look at what there is to do, and one request at most. The seconds
     until there can be more."""
-    for t in takers:
-        t.recall()                          # what storage has, before Canada is asked
+    recall()
     now, mono, hit = time.time(), time.monotonic(), in_hand()
-    if hit is not _line["said"]:
+    if hit and hit is not _line["said"]:
         _line["said"] = hit
         _landed(hit)
     if refusing() and mono < _gate["until"] and (hit or mono - _sent[-1] < SOONER):
         return min(_gate["until"] - mono, SOONER)
     if (_line["owe"] or refusing() or not hit or now - hit[0] >= LIST_TTL) and mono - _line["list"] >= SOONER:
-        _line["list"] = mono
-        _refresh()
-        _line["owe"] = in_hand() is hit     # it failed: again in SOONER
+        _line["list"], _line["owe"] = mono, True        # it failed: again in SOONER
+        try:
+            _read_list()
+            _line["owe"] = False
+        except Exception as e:
+            print("[canada] list: %s (%s); the one in hand stays" % (type(e).__name__, str(e)[:120]), flush=True)
         return 1.0
     if mono - _sent[-1] < GAP:
         return GAP - (mono - _sent[-1])
@@ -358,21 +424,16 @@ def step():
 def _landed(hit):
     """One log line for a list newly in hand: a fetch, or storage's after a boot."""
     lst = listed()
-    if not lst:
-        return
     old = [i for i, p in lst["published"].items() if p and not all(current(i, *t.have(i)) for t in takers)]
-    print("[canada] list of %s UTC: Canada generated it %s (Ottawa), %d days ago; %d of %d countries have changed since our copies%s" % (
+    print("[canada] page files' list of %s UTC: Canada generated it %s (Ottawa), %d days ago; %d of %d countries have changed since our copies%s" % (
         time.strftime("%Y-%m-%d %H:%M", time.gmtime(hit[0])), lst["generated"], age_days(lst["generated"]), len(old),
         len(lst["published"]), " (%s%s)" % (" ".join(old[:20]), " …" if len(old) > 20 else "") if old else ""), flush=True)
 
 
-def start(hand, refresh, sweep, delay=10.0):
+def start(sweep, delay=10.0):
     """Turn the gate on, and the line `delay` seconds later (after the first
-    health checks). `hand` () -> the server's (fetched at, list) or None;
-    `refresh` () fetches it. Without `sweep` the line reads only what readers
-    open: a laptop shouldn't go through Canada's pages by accident."""
-    global _in_hand, _refresh
-    _in_hand, _refresh = hand, refresh
+    health checks). Without `sweep` the line reads only what readers open: a
+    laptop shouldn't go through Canada's pages by accident."""
     _line.update(on=True, sweep=sweep)
 
     def loop():

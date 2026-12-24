@@ -302,6 +302,12 @@ results.append(ok(len(slot) == 1 and first[0] == at and all(memo() is first for 
 canada.read("JO")
 fresh = memo()
 results.append(ok(fresh is not first and memo() is fresh and f.calls == ["JO"], "another once the line has read the page, then stable"))
+dated = lambda: [i for i, (a, b) in enumerate(zip(before, server._page_inputs("JO")[0])) if a is not b]
+before = server._page_inputs("JO")[0]
+stable, canada._list = dated(), (now, {"generated": "2026-12-09 12:40", "published": {"JO": PUB}})
+lists = dated()
+canada._list = None
+results.append(ok(stable == [] and len(lists) == 1, "... and the list that dates the notes is one of its inputs: a guide kept with \"as of 9 Dec\" goes when it lands"))
 f = restart({"JO": (at, notes("JO"))})
 page = server._render_index("JO").decode("utf-8")
 results.append(ok("Border with Elsewhere" in page or "within 10 km of the border with Elsewhere" in page, "the served guide's stand-in has the remembered notes"))
@@ -325,10 +331,13 @@ with logged():
     cc2, body2 = get("/api/watchouts?iso=GH")
 results.append(ok(cc == cc2 == "no-store" and json.loads(body)["as_of"] == day(at) and "failed" not in json.loads(body)
                   and json.loads(body2) == EMPTY, "/api/watchouts: a dated copy and a failed answer go out no-store"))
-# A made-up code costs Canada nothing: it isn't a guide's, the seed's or on Canada's list.
+# A made-up code costs Canada nothing: it isn't a guide's, the seed's or on the list of its page files. That its levels
+# have it (a list of another host's, ZZ here) says nothing about a page.
 f = restart({"AI": (now - 3600, notes("AI"))})
-ROWS["ca"]["items"].append({"iso": "BM", "country": "Bermuda", "level": 1})
+ROWS["ca"]["items"].append({"iso": "ZZ", "country": "Nowhere", "level": 1})
+canada._list = (now, {"generated": "2026-12-09 12:40", "published": dict.fromkeys(("AI", "BM", "KE", "GB"), PUB)})
 made_up, real_ones = [get("/api/watchouts?iso=" + c) for c in ("QQ", "zz", "aa")], [get("/api/watchouts?iso=" + c) for c in ("AI", "BM", "KE", "GB-ENG")]
+canada._list = None
 results.append(ok([(c, json.loads(b)) for c, b in made_up] == [("public, max-age=300", {k: v for k, v in dict(EMPTY, iso=i).items() if k != "failed"}) for i in ("QQ", "ZZ", "AA")]
                   and f.calls == ["BM", "KE", "GB"] and all(json.loads(b)["watchouts"] for _c, b in real_ones),
                   "/api/watchouts: a made-up code is the empty answer, unasked; a guide's and a listed one are asked for (%s)" % f.calls))
@@ -430,6 +439,11 @@ two = read()
 results.append(ok(code == 0 and two["items"]["AB"] == one["items"]["AB"] and two["items"]["AC"]["payload"] == notes("AC", "Newer") and "AB" in log,
                   "one of 50 failed (a 200 without data.eng): the rest are new, that one keeps the last file's copy and day"))
 results.append(ok(open(OUT, encoding="utf-8").read().count("\n") == len(two["items"]) + 2, "one country a line, so a rebuild's diff reads by country"))
+asked = []
+rates.fetch_json = lambda url, retries=3: asked.append(url) or {"metadata": {"generated": {"date": "2026-12-09 12:40:17"}}, "data": {
+    i: {"country-iso": i, "advisory-state": 1, "date-published": {"date": "2026-12-01 06:46:00"}} for i in ["XX"] + ["%s%s" % (a, b) for a in "ABCDEFGHIJ" for b in "ABCDEFGHIJKLMNOPQ"]}}
+isos, wrote = B.countries()
+results.append(ok(asked == [canada.LIST] and wrote == "2026-12-09" and {"XX", "JP"} <= set(isos), "the countries and the day come from the list written with the page files, not the levels'"))
 code, _a, log = build(lambda i: raw(i), isos=ISOS[:0])
 results.append(ok(code != 0 and read() == two, "no countries: refused"))
 

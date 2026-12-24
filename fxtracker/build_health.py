@@ -3,8 +3,8 @@
 
 Source: the Government of Canada's travel advice pages (travel.gc.ca), whose
 Health tab is written by the Public Health Agency of Canada and published as
-data in the same feed the Canadian advisory levels and the safety notes come
-from (data.international.gc.ca). Each disease is its own headed block, and the
+data in the page files the safety notes come from too
+(data.international.gc.ca). Each disease is its own headed block, and the
 block opens with a templated risk sentence — "In Mexico, dengue is a risk to
 travellers" vs "In France, risk of dengue is sporadic" — so the grade below is
 Canada's own, read off its wording, never ours. This site doesn't author safety
@@ -336,7 +336,7 @@ def build(prev=None, only=None, local_dir=None):
     {built, source, url, c: {ISO: row}, pages: {read, pub}} — and the pages
     that failed.
 
-    `built` is the day Canada wrote the list this run went by: its pages are
+    `built` is the day Canada wrote the page files' list (INDEX): its pages are
     as of then, however much later they were read (the list stood still from
     2026-12-09). `pages` has the day they were read and when Canada
     published each ("pub", {ISO: canada.stamp}).

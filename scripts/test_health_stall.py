@@ -626,8 +626,7 @@ src = inspect.getsource(server.main)
 results.append(ok('get_advisories=lambda: _advisories_payload("us", background=True)' in src,
                   "the guide-facts refresher reads the US list with background=True"))
 calls_ = re.findall(r"_advisories_payload\((.*?)\)", open(os.path.join(ROOT, "server.py"), encoding="utf-8").read())
-results.append(ok(sorted(calls_) == sorted(['"us", background=True', "source", "src", "src, background=True",
-                                            '"ca", background=True, force=True',     # canada.py's line, on its own thread
+results.append(ok(sorted(calls_) == sorted(['"us", background=True', "source", "src", "src, background=True, force=force",
                                             "source, background=False, force=False"]),
                   "every caller of _advisories_payload is accounted for (%s)" % calls_))
 results.append(ok(open(os.path.join(ROOT, "server.py"), encoding="utf-8").read().count('_cached("advisories"') == 1

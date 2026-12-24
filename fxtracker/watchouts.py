@@ -1,6 +1,5 @@
 """Per-country safety watchouts, distilled from Global Affairs Canada's
-structured advisory pages (data.international.gc.ca, the same source the
-Canadian advisory levels come from).
+structured advisory pages (data.international.gc.ca).
 
 The rule everywhere on this site is that we do not AUTHOR safety claims —
 so this module never summarizes in its own words. Canada's pages are built
@@ -2122,8 +2121,8 @@ def read_feed(iso, raw):
 # _cache[key] = (fetched_at, payload, published, wrote): the newest copy this
 # process has of a country's notes (just read, storage's, or the seed's:
 # watchmem.py), when Canada published that page, and the day it had written the
-# list it was read under. fxtracker/canada.py says whether that is
-# Canada's page of now, and asks for it when it isn't. Entries are replaced,
+# page files' list it was read under (canada.LIST). fxtracker/canada.py says
+# whether that is Canada's page of now, and asks for it when it isn't. Entries are replaced,
 # never edited (cache_entry).
 #
 # Nobody waits for Canada while there is a copy: it is served at once, dated
@@ -2160,7 +2159,7 @@ def _newest(key):
 
 def _in_hand(key):
     """The country's copy, or None. Memory only: the render path reads it. One
-    Canada's list doesn't confirm is believed for watchmem.KEEP; one it does
+    the page files' list doesn't confirm is believed for watchmem.KEEP; one it does
     is Canada's page of now, however long ago it was read."""
     hit = _newest(key)
     return hit if hit and (time.time() - hit[0] < watchmem.KEEP or canada.current(key.upper(), hit[0], hit[2])) else None
@@ -2213,7 +2212,7 @@ def recall():
 
 def cached(iso):
     """The notes in hand for this country, as lookup would serve them (the
-    empty answer for one Canada's list doesn't have), or None. Memory alone,
+    empty answer for one the page files' list doesn't have), or None. Memory alone,
     never an upstream call or a wait: the guide page sizes its advisory block
     from it while the browser fetches the answer."""
     key, hit = _key(iso), cache_entry(iso)
@@ -2224,7 +2223,7 @@ def cached(iso):
 
 def cache_entry(iso):
     """The copy cached() reads, or None. The same entry is the same notes: the
-    server's page memo keys on it, and on Canada's list, which dates it
+    server's page memo keys on it, and on the page files' list, which dates it
     (cached() hands out a new dict per call)."""
     key = _key(iso)
     return _in_hand(key) if key else None
@@ -2239,7 +2238,7 @@ def lookup(iso, known=True):
     current answer, which the server sends no-store so no cache keeps them
     past the next good reading: a copy whose page has changed since, dated
     ("as_of"), or, with no copy, the empty stand-in ("failed"), GIVE_UP at the
-    latest and at once while Canada is refusing. A country Canada's list
+    latest and at once while Canada is refusing. A country the page files' list
     doesn't have is answered empty, unasked; so is one no country has (known
     False)."""
     key = _key(iso)

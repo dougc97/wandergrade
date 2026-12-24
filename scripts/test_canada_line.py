@@ -4,7 +4,18 @@ network and on a clock the test moves.
 
     /usr/bin/python3 scripts/test_canada_line.py
 
-  * Canada's list decides: a copy whose page it hasn't changed is served as
+Canada's two lists (since 2026-12-09):
+  * the levels come from its new list, an ordinary feed of server.py's; which
+    page files to read, whether a copy is current and what day it speaks for
+    from the old one, which only canada.py reads. The new list dates every
+    country later than the old one does, and no page is ever read for that;
+  * either can fail, or refuse for hours, without the other noticing;
+  * the first boot after the move has only the levels as main 70e6584 stored
+    them; when the old files start moving again, everything resumes by itself;
+  * the change record sees no change when the source moves (the real files).
+
+The page files:
+  * their list decides: a copy whose page it hasn't changed is served as
     current at any age, after a restart too, and only changed pages are read;
   * the safety net reads every page once in 21 days even so;
   * nobody waits for Canada with a copy in hand; without one, GIVE_UP at most,
@@ -166,8 +177,36 @@ class Host:
 
 
 LEVEL = {"UA": 3, "HT": 3, "PK": 2}
-HOST = Host()
-rates.fetch_json = lambda url, retries=3, **kw: HOST.fetch(url, retries)
+
+
+class Site:
+    """Canada's new list, on a host of its own: every page dated later than its
+    file is, as on 2026-12-24, and no date of the list itself."""
+    def __init__(self):
+        self.level, self.dated = dict(LEVEL), {i: "2026-12-18 16:21" for i in SEED}
+        self.asked, self.down, self.special = [], (0, 0), None
+
+    def fetch(self, retries):
+        self.asked.append((CLOCK.t, retries))
+        if self.down[0] <= CLOCK.t < self.down[1]:
+            CLOCK.t += 64.5
+            raise Refused("timed out")
+        CLOCK.t += 0.5
+        if isinstance(self.special, Exception):
+            raise self.special
+        return self.list() if self.special is None else None if self.special == "null" else self.special
+
+    def list(self):
+        return {"metadata": {"api-version": "2", "date-created": CLOCK.strftime("%Y-%m-%dT%H:%M:%S.0047877-05:00"), "http-status-code": "200",
+                             "error-message": None},
+                "data": {i: {"country-iso": i, "date-published": {"date": p + ":45", "asp": p.replace(" ", "T") + ":45.36-05:00"},
+                             "advisory-state": self.level.get(i, 1),
+                             "eng": {"name": i, "url-slug": i.lower(), "friendly-date": friendly(p), "advisory-text": "y"}}
+                         for i, p in self.dated.items()}}
+
+
+HOST, SITE = Host(), Site()
+rates.fetch_json = lambda url, retries=3, **kw: SITE.fetch(retries) if url == advisories.CA_FEED else HOST.fetch(url, retries)
 
 
 def other_list(src, n):
@@ -189,6 +228,25 @@ class NoThread:
         pass
 
 
+class Inline:
+    """A thread of server.py's (_adv_refresh, _recall_canada), run where it is
+    started (the clock is the test's), or once `later` has its readers served."""
+    later = None
+
+    def __init__(self, target=None, args=(), daemon=None):
+        self.run = lambda: target(*args)
+
+    def start(self):
+        self.run() if Inline.later is None else Inline.later.append(self.run)
+
+    def join(self, timeout=None):
+        pass
+
+
+THREADS = types.SimpleNamespace(**{k: getattr(threading, k) for k in ("Event", "Lock", "RLock", "Timer", "BoundedSemaphore")}, Thread=Inline)
+server.threading = THREADS
+
+
 OUT = io.StringIO()
 LINE0, GATE0 = dict(canada._line), dict(canada._gate)
 
@@ -204,24 +262,32 @@ def boot(sweep=True, storage=True):
     canada._gate.update(GATE0)
     canada._sent.clear(), canada._sent.append(float("-inf")), canada._wanted.clear(), canada._later.clear()
     canada._line.update(LINE0)
-    canada._known = (None, None)
+    canada._list, canada._recalled[0], BOOTED[0] = None, False, True
     if not storage:
         KV.clear()
     watchmem.turn_on()
     thread, canada.threading.Thread = canada.threading.Thread, NoThread
     try:
-        canada.start(lambda: server._adv_cache.get("ca"), server._canada_list, sweep=sweep)
+        canada.start(sweep=sweep)
     finally:
         canada.threading.Thread = thread
+    advisories.ca_in_hand = lambda: server._adv_cached("ca")
     with contextlib.redirect_stdout(OUT):
         server._recall_canada()
 
 
+BOOTED = [False]
+
+
 def run(seconds, reader=None, every=10 * MIN):
-    """The line for `seconds`, its own pauses kept, a reader between two steps."""
+    """The line for `seconds`, its own pauses kept, a reader between two steps;
+    after a boot, main()'s one request for the levels first."""
     end, look = CLOCK.t + seconds, CLOCK.t + 10
     visit = CLOCK.t
     with contextlib.redirect_stdout(OUT):
+        if BOOTED[0]:
+            BOOTED[0] = False
+            server._adv_refresh("ca", force=True)
         while CLOCK.t < end:
             if reader and CLOCK.t >= visit:
                 reader()
@@ -239,8 +305,8 @@ def said():
 
 def fresh(**kw):
     """Canada as it was on Dec 24, nothing stored, a boot."""
-    global HOST
-    HOST, CLOCK.t = Host(), float(START)
+    global HOST, SITE
+    HOST, SITE, CLOCK.t = Host(), Site(), float(START)
     KV.clear(), STORE["log"].clear()
     boot(**kw)
     said()
@@ -249,6 +315,17 @@ def fresh(**kw):
 def note(iso):
     got, old = watchouts.lookup(iso)
     return got, old
+
+
+def net_due():
+    """The countries whose turn in the safety net has come since the seed was read."""
+    return {i for i in SEED if canada._slot(i, CLOCK.t) > SEED[i]["at"]}
+
+
+def land():
+    """The page files' list as Canada has it now, read out of the line's turn."""
+    with contextlib.redirect_stdout(OUT), contextlib.suppress(Exception):
+        canada._read_list()
 
 
 try:
@@ -272,7 +349,7 @@ try:
     run(6 * HOUR)
     a, old = note("JO")
     ok(not old and "as_of" not in a and HOST.count(kind="list") == 2, "a list written today: the date goes away by itself, with the next list")
-    log = [x for x in OUT.getvalue().split("\n") if x.startswith("[canada] list of ")]
+    log = [x for x in OUT.getvalue().split("\n") if x.startswith("[canada] page files' list of ")]
     ok(len(log) == 2 and "Canada generated it 2026-12-09 12:40 (Ottawa), 15 days ago; 0 of 229 countries have changed since our copies" in log[0]
        and "generated it 2026-12-24" in log[1], "each list that lands is one log line")
     said()
@@ -285,7 +362,7 @@ try:
     run(6 * HOUR - 2 * MIN)
     a, old = note("JO")
     got = {w for at, w, _r in HOST.asked if at >= t0}
-    net = {i for i in SEED if canada._slot(i, CLOCK.t) > SEED[i]["at"]}
+    net = net_due()
     ok(not old and got - net <= {"list"}, "until the list says so, no changed page is read (%s)" % sorted(got - net))
     run(15 * MIN)
     later = [w for at, w, _r in HOST.asked if at >= t0 + 5 * HOUR and w not in net]
@@ -302,19 +379,19 @@ try:
     run(MIN)
     HOST.published.update(JO="2026-12-20 10:00", PK="2026-12-23 23:50", FR="2026-12-24 02:00")
     HOST.generated = "2026-12-24 02:20"
-    server._canada_list()
+    land()
     ok([note(i)[0].get("as_of") for i in ("JO", "PK", "FR", "IT")] == ["2026-12-09"] * 3 + [None] and note("JO")[1],
        "the list is written again: the old text keeps the day it had, Dec 9, until its new page is read; an unchanged one loses it")
     run(6 * MIN)
     ok("as_of" not in note("JO")[0] and json.loads(KV["wo:JO"])["wrote"] == "2026-12-24", "... and the new page has none, its list's day stored with it")
     HOST.published["PK"], HOST.generated = "2026-12-24 23:50", None
     CLOCK.t = START + DAY
-    server._canada_list()
+    land()
     CLOCK.t += MIN
     watchouts._cache["pk"] = (CLOCK.t,) + watchouts._cache["pk"][1:3] + ("2026-12-25",)
     ok(note("PK")[0]["as_of"] == "2026-12-24", "a page read late in the day, its new file not up yet: the day it changed, not the day it was read")
     del HOST.published["VE"]
-    server._canada_list()
+    land()
     n = len(HOST.asked)
     a, old = note("VE")
     ok(old and a["as_of"] == "2026-12-09" and a["watchouts"] and not canada.current("VE", CLOCK.t, "2026-12-25 01:00"),
@@ -325,7 +402,7 @@ try:
     HOST.special["list"] = {"metadata": {"generated": {"date": "2026-12-09 12:40:17"}}, "data": HOST.list()["data"]}
     HOST.special["list"]["data"].update({i: v for i, v in Host().list()["data"].items() if i == "IT"})
     CLOCK.t = START + 3 * DAY
-    server._canada_list()
+    land()
     with contextlib.redirect_stdout(OUT):
         canada.read("IT")
     a, old = note("IT")
@@ -360,10 +437,10 @@ try:
     HOST.generated = "2026-12-20 10:20"
     run(3 * MIN)
     HOST.published["JO"], HOST.generated = "2026-12-18 09:00", "2026-12-20 09:40"
-    server._canada_list()
+    land()
     was = note("JO")[1]
     HOST.generated = "2026-12-24 02:20"
-    server._canada_list()
+    land()
     a, old = note("JO")
     health.recall()
     built = health.get_doc()["built"]
@@ -371,11 +448,6 @@ try:
        "once a list written after it says so (%s)" % built)
     run(5 * MIN)
     ok(note("JO")[0]["watchouts"][0]["d"].endswith("2026-12-18 09:00.") and not note("JO")[1] and health.get_doc()["built"] == "2026-12-24", "... and the earlier page is read")
-    fresh()
-    days = {"items": [{"iso": i, "level": 1, "country": i, "updated": e["pub"][:10]} for i, e in SEED.items()], "source": "ca"}
-    server._adv_cache["ca"] = (CLOCK.t, days)
-    ok(canada.listed()["generated"] == max(e["pub"] for e in SEED.values())[:10] and not any(note(i)[1] for i in SEED),
-       "a list stored before it kept the times has days only: every copy of that day is current")
     said()
 
     print("A page that is late or broken:")
@@ -383,7 +455,7 @@ try:
     run(MIN)
     HOST.generated = None
     HOST.published["JO"], HOST.lag["JO"] = "2026-12-24 02:00", SEED["JO"]["pub"]
-    server._canada_list()
+    land()
     CLOCK.t += MIN
     n = len(HOST.asked)
     a, old = note("JO")
@@ -397,14 +469,14 @@ try:
     fresh()
     run(MIN)
     HOST.generated, HOST.published["JO"], HOST.lag["JO"] = None, "2026-12-24 02:00", SEED["JO"]["pub"]
-    server._canada_list()
+    land()
     t0 = CLOCK.t
     run(4 * DAY)
     at = [round((a - t0) / HOUR) for a, w, _r in HOST.asked if w == "JO"]
     ok(at == [0, 1, 3, 7, 15, 31, 55, 79], "... then after 2, 4, 8, 16 and 24, at most once a day from there (hours: %s)" % at)
     HOST.published["JO"] = ottawa(CLOCK.t)
     del HOST.lag["JO"]
-    server._canada_list()
+    land()
     run(5 * MIN)
     ok(not note("JO")[1] and not canada._put_off("JO")[1], "a new date for it starts afresh: read at once")
     fresh()
@@ -412,7 +484,7 @@ try:
     HOST.generated = None
     HOST.published["PK"], HOST.special["PK"] = "2026-12-24 05:00", Refused("timed out")
     HOST.published["LB"] = "2026-12-24 05:00"
-    server._canada_list()
+    land()
     run(5 * MIN)
     ok(canada.refusing() and [w for _a, w, _r in HOST.asked][-1] == "PK", "a page that hangs shuts the gate")
     run(40 * MIN)
@@ -423,7 +495,7 @@ try:
     run(MIN)
     HOST.generated = None
     HOST.published.update(UA="2026-12-24 02:00", AD="2026-12-24 02:00", FR="2026-12-24 02:00")
-    server._canada_list()
+    land()
     HOST.down, t0 = (CLOCK.t, CLOCK.t + 20 * MIN), CLOCK.t
     run(3 * HOUR, lambda: note("UA"))
     at = {i: [round((a - t0) / MIN) for a, w, _r in HOST.asked if w == i and a >= t0] for i in ("UA", "AD", "FR")}
@@ -436,7 +508,7 @@ try:
     HOST.published["IL"] = "2026-12-24 06:00"
     HOST.special["IL"]["data"]["eng"].update({"friendly-date": friendly("2026-12-24 06:00"), "health": ""})
     built = health.get_doc()["built"]
-    server._canada_list()
+    land()
     said()
     run(5 * MIN)
     a, old = note("GH")
@@ -463,7 +535,7 @@ try:
                 run(MIN)
             was, row = dict(note("IL")[0]), health.get_doc()["c"]["IL"]
             HOST.special["IL"], HOST.published["IL"], HOST.generated = Status(code), "2026-12-24 02:00", "2026-12-24 02:20"
-            server._canada_list()
+            land()
             said()
             run(40 * MIN)
             a, old = note("IL")
@@ -480,7 +552,7 @@ try:
     run(8 * HOUR)
     ok(count() == was == (231, 229), "every page gone for 40 days, the list as it was: every row and every note is still there (%s)" % (count(),))
     HOST.published["IL"] = ottawa(CLOCK.t)
-    server._canada_list()
+    land()
     with contextlib.redirect_stdout(OUT):
         a, old = note("IL")
     ok(watchouts.cached("IL") is None and a.get("failed") and old and not a["watchouts"],
@@ -489,7 +561,7 @@ try:
     run(MIN)
     HOST.published, HOST.generated = {i: "2026-12-24 02:00" for i in SEED}, None
     page, HOST.page = HOST.page, lambda iso: (lambda p: p["data"]["eng"].update(health="") or p)(page(iso))
-    server._canada_list()
+    land()
     run(6 * HOUR)
     ok(len(health.get_doc()["c"]) == 231 and health.get_doc()["built"] == "2026-12-09" and not any(note(i)[1] for i in SEED),
        "every page without its health section: the document keeps its rows and its day, and the notes are read all the same")
@@ -503,7 +575,7 @@ try:
         p = HOST.page("JO")
         del p["data"]["eng"]["friendly-date"]
         HOST.special["JO"] = dict(p, metadata={"generated": {"date": gen}}) if gen else p
-        server._canada_list()
+        land()
         said()
         run(4 * MIN)
         a, old = note("JO")
@@ -517,13 +589,13 @@ try:
     print("The list itself:")
     fresh()
     run(MIN)
-    hit = server._adv_cache["ca"]
+    hit = canada.in_hand()
     whole = dict(HOST.published)
     for left in (0, 3, 149):
         HOST.published = dict(list(whole.items())[:left])
         with contextlib.redirect_stdout(OUT):
-            server._canada_list()
-        ok(server._adv_cache["ca"] is hit and not note("JO")[1], "a list with %d countries in it is no list: the last one stays" % left)
+            land()
+        ok(canada.in_hand() is hit and not note("JO")[1], "a list with %d countries in it is no list: the last one stays" % left)
     said()
 
     print("Keeping a copy:")
@@ -534,13 +606,137 @@ try:
     a, old = note("JO")
     ok(a["regional"] and not old, "a copy the list confirms is served 200 days on, past KEEP")
     HOST.published["JO"] = "2026-12-24 05:00"
-    server._canada_list()
+    land()
     ok(watchouts.cached("JO") is None, "one it doesn't is not")
     watchouts._cache["jo"] = (CLOCK.t - 29 * DAY, entry[1], "2026-11-20 10:00")
     ok(watchouts.cached("JO")["as_of"] == ottawa(CLOCK.t - 29 * DAY + 5 * HOUR)[:10], "... under 30 days old it is, dated")
-    server._adv_cache.clear()
+    canada._list = None
     watchouts._cache["jo"] = (CLOCK.t - 31 * DAY, entry[1], entry[2])
     ok(watchouts.cached("JO") is None, "and with no list, nothing over 30 days old")
+
+    print("Two lists:")
+    ok(canada.written(SITE.list()) == "" and canada.written(Host().list()) == "2026-12-09 12:40",
+       "the new list says when it was asked for, which is no date of its data")
+    fresh()
+    HOST.special["list"] = SITE.list()
+    land()
+    ok(canada.listed()["generated"] == "2026-12-18 16:21" and len(canada.listed()["published"]) == 229,
+       "should the pages move under the new list one day (canada.LIST), it is dated by its newest page")
+    fresh()
+    run(DAY)
+    lv = server._adv_cache["ca"][1]
+    own = {i["iso"]: i for i in lv["items"] if not i.get("via")}
+    net = net_due()
+    ok(len(own) == 229 and {i["updated"] for i in own.values()} == {"2026-12-18"} and set(lv) == {
+        "items", "count", "matched", "filled", "source", "source_name", "source_url", "fetched"},
+       "the levels are the new list's, with its dates, and nothing in them is for the page files")
+    ok({w for _a, w, _r in HOST.asked} - net == {"list"} and not any(note(i)[1] for i in SEED) and {note(i)[0]["as_of"] for i in SEED if i not in net} == {"2026-12-09"}
+       and health.get_doc()["built"] == "2026-12-09",
+       "every country is dated later in it than its file: no page is read for that, every copy is current, as of Dec 9, and so is /health.json")
+    ok([r for _a, r in SITE.asked] == [3] * len(SITE.asked) and len(SITE.asked) == 1, "asked like the German one, three tries; and by nobody while its copy is under 6 hours old")
+    server._warm_adv_lists()
+    said()
+    ok(len(SITE.asked) == 2, "... then once")
+    n = len(HOST.asked)
+    SITE.level.update(IT=3, UA=2)
+    SITE.dated["IT"] = "2026-12-25 09:00"
+    CLOCK.t += 6 * HOUR
+    with contextlib.redirect_stdout(OUT):
+        server._warm_adv_lists()
+    by = server._adv_dnt()["flags"]
+    ok("ca" in by.get("IT", ()) and "UA" not in by and len(HOST.asked) == n and not note("IT")[1],
+       "a level that changes in it moves the marks, and no notes page is asked for")
+    log = said()
+    ok("[canada] levels: 229 countries, the newest page dated 2026-12-25" in log, "each landing is one log line")
+
+    whole, bad = SITE.list(), ValueError("Expecting value: line 1 column 1 (char 0)")
+    few = dict(whole, data=dict(list(whole["data"].items())[:149]))
+    fails = {"no answer": Refused("timed out"), "a 403": Status(403), "a 503": Status(503), "HTML": bad, "149 countries": few,
+             "an error body with a 200": {"metadata": {"http-status-code": "500", "error-message": "Object reference not set"}, "data": None},
+             "an empty answer": {}, "a list where the object was": {"data": []}, "null": "null"}
+    for name, what in fails.items():
+        fresh()
+        run(MIN)
+        hit, notes, n = server._adv_cache["ca"], note("JO"), len(HOST.asked)
+        SITE.special = what
+        CLOCK.t += 6 * HOUR
+        with contextlib.redirect_stdout(OUT):
+            server._adv_read("ca")
+            marks, after = server._adv_dnt(), server._adv_read("ca")
+            us = advisories.get_advisories("us")
+        good = (server._adv_cache["ca"] is hit and after.get("stale") and after["items"] == hit[1]["items"] and "ca" in marks["flags"]["HT"] and "ca" not in marks["unknown"]
+                and len([i for i in us["items"] if i.get("via") == "ca"]) == 29)
+        ok(good and note("JO") == notes and not canada.refusing() and len(HOST.asked) == n,
+           "%s: the levels in hand serve on, marked, for the marks and the US list's gaps too; the notes and the gate don't notice" % name)
+    asked = len(SITE.asked)
+    for _ in range(12):
+        CLOCK.t += 5 * MIN
+        with contextlib.redirect_stdout(OUT):
+            server._adv_read("ca")
+    ok(len(SITE.asked) - asked in (5, 6), "... it is asked again every 10 minutes (%d in an hour)" % (len(SITE.asked) - asked))
+    SITE.special = None
+    CLOCK.t += 11 * MIN
+    with contextlib.redirect_stdout(OUT):
+        server._adv_read("ca")
+    ok(server._adv_cache["ca"] is not hit and "stale" not in server._adv_read("ca"), "... until it answers")
+    said()
+
+    fresh()
+    run(MIN)
+    HOST.down = (CLOCK.t, CLOCK.t + 100 * DAY)
+    asked = len(SITE.asked)
+
+    def reader():
+        server._adv_read("ca")
+    CLOCK.t += 6 * HOUR
+    run(3 * DAY, reader)
+    ok(canada.refusing() and len(SITE.asked) - asked in (12, 13) and CLOCK.t - server._adv_cache["ca"][0] <= 6 * HOUR + 11 * MIN and "ca" not in server._adv_refresh_failing,
+       "the page files' host refusing for three days: the levels go on, every 6 hours (%d)" % (len(SITE.asked) - asked))
+    ok(note("JO")[0]["as_of"] == "2026-12-09" and HOST.count(kind="page") == 0 and canada._gate["hold"] == canada.SHUT_MAX, "... and their answers don't open its gate")
+    said()
+
+    print("The first boot after the move:")
+    OLD = [{"iso": i, "country": i, "level": LEVEL.get(i, 1) + 1, "level_text": "x", "link": "https://travel.gc.ca/destinations/" + i.lower(), "updated": e["pub"][:10]}
+           for i, e in SEED.items()]
+    for host, site in ((True, True), (False, True), (True, False), (False, False)):
+        fresh()
+        never = (0, CLOCK.t + 100 * DAY)
+        HOST.down, SITE.down = never if not host else (0, 0), never if not site else (0, 0)
+        # storage as main 70e6584 leaves it: the old list's rows, notes and rows of older code
+        KV["advmem:ca"] = json.dumps({"v": 1, "source": "ca", "at": CLOCK.t - 2 * HOUR, "payload": {
+            "items": OLD, "count": 229, "matched": 229, "filled": 0, "source": "ca", "source_name": "Global Affairs Canada", "source_url": "", "fetched": "2026-12-24"}})
+        KV["wo:JO"] = json.dumps({"v": 1, "iso": "JO", "at": CLOCK.t - HOUR, "payload": {"iso": "JO", "watchouts": [], "regional": [{"a": "older code"}]}})
+        KV["health:doc"] = json.dumps({"code": "older", "doc": {"c": {}}})
+        boot()
+        before = CLOCK.t
+        lists, marks = server._adv_inputs()[0], server._adv_dnt()
+        a, old = note("JO")
+        ok(CLOCK.t - before < 1 and all(lists.values()) and {i["iso"]: i["updated"] for i in lists["ca"]["items"]} == {i["iso"]: i["updated"] for i in OLD}
+           and "ca" in marks["flags"]["HT"] and not marks["unknown"] and old and a["as_of"] == "2026-12-09" and a["regional"] and not HOST.asked,
+           "the page files' host %s, the new list %s: the first reader waits for nothing: the stored levels, the notes of Dec 9" % (
+               "answering" if host else "refusing", "answering" if site else "not"))
+        run(30 * MIN, lambda: note("JO"))
+        lv = server._adv_cache["ca"][1]
+        ok(({i["updated"] for i in lv["items"] if not i.get("via")} == {"2026-12-18"}) == site and bool(canada.listed()) == host and note("JO") == (dict(a), not host)
+           and {w for _a, w, _r in HOST.asked} - net_due() == {"list"} and (host or not HOST.count(kind="page")) and ("ca:pages" in KV) == host, "... half an hour on: %s, %s, and no page read for either" % (
+               "the new levels" if site else "the stored levels still", "every copy current" if host else "the notes as they were"))
+        HOST.down = SITE.down = never
+        boot()
+        a, old = note("JO")
+        ok(a["as_of"] == "2026-12-09" and old == (not host) and server._adv_read("ca")["items"], "... and a restart with both silent has all that back")
+        said()
+
+    print("The old files start moving again:")
+    fresh()
+    run(5 * DAY, lambda: server._adv_read("ca"), HOUR)
+    HOST.asked.clear()
+    moved = sorted(SEED)[::5]
+    HOST.published.update(dict.fromkeys(moved, ottawa(CLOCK.t)))
+    HOST.generated = None
+    run(6 * HOUR + 60 * MIN)
+    ok(all(not note(i)[1] and "as of %s" % HOST.published[i] in note(i)[0]["watchouts"][0]["d"] for i in moved) and not any("as_of" in note(i)[0] for i in SEED)
+       and health.get_doc()["built"] == ottawa(CLOCK.t)[:10], "within the next list and an hour the %d changed pages are read, \"as of 9 Dec\" is gone everywhere" % len(moved))
+    said()
 
     print("The safety net:")
     day = {i: canada._slot(i, START) for i in SEED}
@@ -599,7 +795,7 @@ try:
     run(MIN)
     HOST.generated = None
     HOST.published["JO"] = HOST.published["PK"] = "2026-12-24 02:00"
-    server._canada_list()
+    land()
     CLOCK.t += MIN
     with contextlib.redirect_stdout(OUT):
         canada.step()
@@ -646,10 +842,6 @@ try:
     run(25 * MIN)
     ok([w for _a, w, _r in HOST.asked[n:]].count("list") == 3, "a boot whose first try fails, a list of minutes ago in hand: it is owed, not due in 6 hours")
     HOST.special.clear()
-    server._upstream_fail[("advisories", "ca")] = (CLOCK.t + 1, "just failed")
-    n = len(HOST.asked)
-    server._canada_list()
-    ok(len(HOST.asked) == n + 1, "the line's ask is not put off by the server's own wait after a failure")
     said()
 
     print("With no list anywhere:")
@@ -669,7 +861,7 @@ try:
     ok(health.get_doc()["built"] == "2026-12-09", "/health.json is dated by the list its rows are current under")
     HOST.published["FR"], HOST.generated = "2026-12-24 03:00", "2026-12-24 03:20"
     HOST.special["FR"] = Status(500)
-    server._canada_list()
+    land()
     run(4 * MIN)
     ok([w for _a, w, _r in HOST.asked].count("FR") == 1 and health.get_doc()["built"] == "2026-12-09", "... still by the last one while a changed page is to be read")
     HOST.special.clear()
@@ -682,7 +874,7 @@ try:
     pal = HOST.page("IL")
     pal["data"]["eng"]["advisories"] = "<h3>Israel - Avoid non-essential travel</h3><p>Avoid non-essential travel to Israel due to the security situation.</p>"
     HOST.special["IL"] = pal
-    server._canada_list()
+    land()
     run(5 * MIN)
     ok(health.get_doc()["c"]["PS"]["v"] == "Israel and Palestine" and health.get_doc()["c"]["PS"]["h"] == ["Dengue"], "Palestine's row follows Israel's page")
     fetched = len(HOST.asked)
@@ -698,7 +890,7 @@ try:
     fresh()
     run(10 * MIN)
     boot()
-    ok(STORE["log"] and server._adv_cache.get("ca") and not note("JO")[1], "the list and the notes are in hand before the first request")
+    ok(STORE["log"] and server._adv_cache.get("ca") and canada.in_hand() and not note("JO")[1], "both lists and the notes are in hand before the first request")
     n = len(HOST.asked)
     run(MIN)
     ok([w for _a, w, _r in HOST.asked[n:]][:1] == ["list"], "the list is asked for again after a boot, whatever its age")
@@ -721,11 +913,11 @@ try:
     print("The US and German lists:")
     fresh()
     run(MIN)
-    n = len(HOST.asked)
-    HOST.down = (0, CLOCK.t + 100 * DAY)
+    HOST.down = SITE.down = (0, CLOCK.t + 100 * DAY)
+    n, asked = len(HOST.asked), len(SITE.asked)
     us, de = advisories.get_advisories("us"), advisories.get_advisories("de")
     fill = [i for i in us["items"] if i.get("via") == "ca"]
-    ok(len(HOST.asked) == n and len(fill) == 29 and len(de["items"]) == 231 and set(fill[0]) <= {"iso", "country", "level", "level_text", "link",
+    ok(len(HOST.asked) == n and len(SITE.asked) == asked and len(fill) == 29 and len(de["items"]) == 231 and set(fill[0]) <= {"iso", "country", "level", "level_text", "link",
                                                                                                 "updated", "via", "via_name"},
        "their gaps are filled from Canada's list in hand, without asking it")
     via = {i["iso"]: i.get("via") for i in server._adv_cache["ca"][1]["items"] if i.get("via")}
@@ -734,13 +926,13 @@ try:
     before = CLOCK.t
     pages = server._adv_inputs()
     ok(CLOCK.t - before < 1 and all(pages[0].values()), "a list page while Canada refuses waits for nothing")
-    out = server._with_dnt(server._adv_cache["ca"][1], server._adv_dnt())
-    ok("published" not in out and "generated" not in out and "published" in server._adv_cache["ca"][1], "/api/advisories leaves the dates out")
+    SITE.down = (0, 0)
     CLOCK.t += 7 * HOUR
     n = len(HOST.asked)
-    server._warm_adv_lists(), server._adv_read("ca")
-    real_time.sleep(0.2)
-    ok("list" not in [w for _a, w, _r in HOST.asked[n:]], "a list past its time is the line's to fetch, no reader's")
+    with contextlib.redirect_stdout(OUT):
+        for _ in range(5):
+            server._warm_adv_lists(), server._adv_read("ca")
+    ok(len(SITE.asked) == asked + 1 and len(HOST.asked) == n, "past 6 hours a reader's visit starts one request for the levels, and none for the page files' list")
     said()
 
     print("A laptop (no sweep):")
@@ -754,24 +946,29 @@ try:
 
     print("Off (the tools, the newsletter):")
     canada._line["on"] = False
-    canada._in_hand = None
-    n = len(HOST.asked)
-    got = advisories._canadian_advisories()
-    ok(HOST.asked[n:][0][2] == 3 and len(got["items"]) == 229 and canada.listed() is None, "asked as before, three tries")
+    canada._list = advisories.ca_in_hand = None
+    n, asked = len(HOST.asked), len(SITE.asked)
+    with contextlib.redirect_stdout(OUT):
+        us = advisories.get_advisories("us")
+    ok(len(HOST.asked) == n and [r for _a, r in SITE.asked[asked:]] == [3] and len([i for i in us["items"] if i.get("via") == "ca"]) == 29,
+       "the newsletter's list fills its gaps from the new one, three tries, and leaves the page files' host alone")
+    got = canada.fetch_list()
+    ok(HOST.asked[n:][0][1:] == ("list", 3) and len(got["published"]) == 229 and canada.listed() is None, "the seed builder reads the page files' list")
     said()
 
     # ---- a week ----------------------------------------------------------------------
     print("A week of readers and crawlers, a restart in the middle:")
     ISOS = sorted(SEED)
 
-    def week(label, change=None, pages=(0, 0), lists=(27, 31)):
+    def week(label, change=None, pages=(0, 0), lists=(27, 31), levels=(27, 31)):
         fresh()
         run(MIN)
-        HOST.asked.clear()
+        HOST.asked.clear(), SITE.asked.clear()
         boot()
         seen = {"n": 0, "waited": 0.0, "old": 0, "failed": 0}
 
         def crowd():
+            Inline.later = []                   # what readers start in the background, they don't wait for
             for i in range(12):                 # a crawl: every guide several times a day
                 iso, before = ISOS[(seen["n"] * 12 + i) % len(ISOS)], CLOCK.t
                 got, old = watchouts.lookup(iso)
@@ -780,6 +977,9 @@ try:
                 seen["old"] += old
                 seen["failed"] += bool(got.get("failed"))
             seen["n"] += 1
+            jobs, Inline.later = Inline.later, None
+            for job in jobs:
+                job()
         if change:
             change()
         run(3.5 * DAY, crowd)
@@ -791,6 +991,8 @@ try:
            "%s: %d list requests, %d pages, at most %d in a minute" % (label, n_list, n_page, fastest))
         ok(seen["waited"] == 0 and not seen["failed"], "... no reader waited or went without (%d answers, %d of an outdated copy, dated)"
            % (seen["n"] * 12, seen["old"]))
+        ok(levels[0] <= len(SITE.asked) <= levels[1] and (seen["n"] and server._adv_cache["ca"][1]["items"]),
+           "... the levels: %d requests to their own host" % len(SITE.asked))
         return seen
 
     said()
@@ -826,6 +1028,11 @@ try:
         HOST.generated = "2026-12-24 02:00"
     s = week("Canada refusing for 12 h", cut, pages=(due[0] - 15, due[0] + 1), lists=(29, 38))
     ok(s["old"] == 0 and not canada.refusing(), "... the copies stay current by the list storage remembers, and it is asked again after")
+
+    def cut_new():
+        SITE.down = (CLOCK.t + 3.4 * DAY, CLOCK.t + 3.9 * DAY)
+    s = week("The new list failing for 12 h", cut_new, pages=(due[0] - 15, due[0] + 1), levels=(60, 110))
+    ok(s["old"] == 0 and "ca" not in server._adv_refresh_failing, "... nothing the page files' host was asked for changed, and the levels are fresh again")
     said()
 
     # ---- the thread, on the real clock ----------------------------------------------------
@@ -875,7 +1082,8 @@ try:
     canada._next_page = next_page
     out, sys.stdout = sys.stdout, OUT
     try:
-        canada.start(lambda: lst, lambda: None, sweep=False, delay=0.0)
+        canada._list, canada._line["owe"] = lst, False
+        canada.start(sweep=False, delay=0.0)
         survived = soon(lambda: len(looks) >= 2)
         soon(lambda: canada._lock.acquire(False) and (canada._lock.release() or True))
         real_time.sleep(0.1)

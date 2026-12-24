@@ -14,10 +14,10 @@ the same reading that brings the guide its safety notes. So nothing here asks
 Canada for anything. West Nile ("w", from ECDC and CDC) is read once a week,
 on a thread of its own (start_refresher, Render only).
 
-"built", which readers see as "as of <day>", is the day Canada wrote the list
-under which every row here was its current page. It stays at the last such day
-while a changed page is still to be read, and while Canada's files stand
-still (_settle).
+"built", which readers see as "as of <day>", is the day Canada wrote the
+page files' list (canada.LIST) under which every row here was its current
+page. It stays at the last such day while a changed page is still to be read,
+and while Canada's files stand still (_settle).
 
 The stored copy is tagged with CODE, a hash of the code that builds the rows,
 and one built by other code is ignored, so it can't hide a fix to the parsing
@@ -146,7 +146,7 @@ def take(iso, raw, at, pub):
 
 def recall():
     """Storage's rows where they were read later, once (canada.py's line asks
-    again until storage answers); and "built" as Canada's list has it now."""
+    again until storage answers); and "built" as the page files' list has it now."""
     get_doc()
     if not _now["recalled"]:
         env = {}

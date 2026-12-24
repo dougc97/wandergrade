@@ -12,7 +12,7 @@ import html
 import copy
 import threading
 
-from . import canada, rates  # reuse fetch_json's verifying SSL + retries
+from . import canada, rates  # canada: what a whole list of Canada's is; rates: fetch_json's verifying SSL + retries
 
 FEED = "https://travel.state.gov/_res/rss/TAsTWs.xml"
 US_URL = "https://travel.state.gov/content/travel/en/traveladvisories/traveladvisories.html"
@@ -24,9 +24,10 @@ AA_URL = "https://www.auswaertiges-amt.de/de/ReiseUndSicherheit/reise-und-sicher
 
 # Global Affairs Canada open data: one JSON, ISO-2 codes already in it, and a
 # native four-level scale that lands 1:1 on ours. The best-shaped feed of the
-# three, which is why it fills gaps before the others do.
-CA_FEED = canada.LIST
-CA_MIN = 150             # countries in a whole list (229 on 2026-12-24)
+# three, which is why it fills gaps before the others do. This is its new list
+# (since 2026-12-09), which follows Canada's website; the one before it stayed
+# with the page files, and only they go by it (fxtracker/canada.py).
+CA_FEED = "https://www.international.gc.ca/opendata/data/v2/countries"
 CA_URL = "https://travel.gc.ca/travelling/advisories"
 
 SOURCES = {
@@ -152,44 +153,31 @@ def _canadian_advisories():
     US feed there is no name matching to get wrong. Each also carries the day
     its advisory was last published ("date-published"), kept as `updated`
     like the US and German dates; a row without a readable one has none.
-    `published` ({ISO: that day and time, as the country's page dates itself})
-    and `generated` (when Canada wrote the list) are for fxtracker/canada.py,
-    which asks again only for the pages that changed; /api/advisories leaves
-    them out. A list of fewer than CA_MIN countries is an error, not an answer:
-    what it leaves out would read as not rated and not on the list."""
-    raw = canada.ask(CA_FEED)
-    data = (raw or {}).get("data") or {}
-    items, times = [], {}
-    for v in (data.values() if isinstance(data, dict) else data):
-        if not isinstance(v, dict):
-            continue
-        iso = (v.get("country-iso") or "").strip().upper()
-        state = v.get("advisory-state")
-        if len(iso) != 2 or state is None:
-            continue
+    That is the day the page was last edited, not the day its level moved: on
+    2026-12-24, 196 rows had the same minute of Dec 18. The list says nowhere
+    how old it is ("date-created" is the moment it was asked for)."""
+    items = []
+    for iso, v in canada.rows(rates.fetch_json(CA_FEED)):
+        level = int(v["advisory-state"]) + 1
         eng = v.get("eng") or {}
         slug = eng.get("url-slug")
         item = {
             "iso": iso,
             "country": eng.get("name") or v.get("country-eng") or iso,
-            "level": int(state) + 1,
-            "level_text": eng.get("advisory-text") or LEVEL_TEXT.get(int(state) + 1, ""),
+            "level": level,
+            "level_text": eng.get("advisory-text") or LEVEL_TEXT.get(level, ""),
             "link": ("https://travel.gc.ca/destinations/" + slug) if slug else CA_URL,
         }
         day = _ca_date(v.get("date-published"))
         if day:
             item["updated"] = day
         items.append(item)
-        times[iso] = canada.stamp(eng.get("friendly-date")) or day
-    if len(items) < CA_MIN:
-        raise ValueError("Canada's list has %d countries in it" % len(items))
     items.sort(key=lambda r: (-r["level"], r["country"]))
-    published = {i["iso"]: times[i["iso"]] for i in items}
-    generated = canada.written(raw) or max(published.values(), default="")
+    print("[canada] levels: %d countries, the newest page dated %s" % (
+        len(items), max(i.get("updated", "") for i in items) or "(no date)"), flush=True)
     return {"items": items, "count": len(items),
             "matched": sum(1 for i in items if i["iso"]),
-            "source": "ca", "source_name": SOURCES["ca"], "source_url": CA_URL,
-            "generated": generated, "published": published}
+            "source": "ca", "source_name": SOURCES["ca"], "source_url": CA_URL}
 
 
 def _ca_date(published):
@@ -300,16 +288,18 @@ def _from_shared(source):
     return copy.deepcopy(flight["data"])
 
 
+ca_in_hand = None        # () -> the server's copy of Canada's list or None (server.main)
+
+
 def _fill_rows(source):
     """`source`'s own rows, for another list to fill its gaps from. Canada's
     are the copy the server has in hand, when it has one: on 2026-12-24, with
-    its host refusing, the US and German lists waited 65 s after a restart
-    for rows that were in storage, and each list asking anew is one more
-    request to it."""
-    hit = canada.in_hand() if source == "ca" else None
-    if hit:
+    a host of Canada's refusing, the US and German lists waited 65 s after a
+    restart for rows that were in storage."""
+    copy_ = ca_in_hand() if source == "ca" and ca_in_hand else None
+    if copy_:
         return [{k: i[k] for k in ("iso", "country", "level", "level_text", "link", "updated") if k in i}
-                for i in hit[1]["items"] if not i.get("via")]
+                for i in copy_["items"] if not i.get("via")]
     return _from_shared(source)["items"]
 
 
