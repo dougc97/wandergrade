@@ -315,19 +315,16 @@ w6 = server._busy_reason()
 server._strength_warm["busy"] = False
 with server.health._running:
     w7 = server._busy_reason()
-    server.health._waiting[0] = True             # most of its half hour: waiting for Canada's next page
-    w9 = server._busy_reason()
-    server.health._waiting[0] = False
 with server.guide_facts._running:
     w8 = server._busy_reason()
 idle_slots = server._busy_reason()
 server._page_slots = keep_slots
-results.append(ok((idle, w1, w2, w3, w4, w5, w6, w7, w8, w9, idle_slots)
+results.append(ok((idle, w1, w2, w3, w4, w5, w6, w7, w8, idle_slots)
                   == (None, "advisory refresh", "pages rendering", "pages rendering", "pages queued or shed lately",
-                      None, "FX history fetch", "health rebuild", "guide facts rebuild", None, None),
+                      None, "FX history fetch", "health rebuild", "guide facts rebuild", None),
                   "busy: an advisory refresh, a page holding or waiting for a slot, pages shed in the last "
-                  "10 min, the FX history fetch, a health or guide-facts rebuild; idle otherwise, a health rebuild "
-                  "waiting for its page included -> %s" % [idle, w1, w2, w3, w4, w5, w6, w7, w8, w9, idle_slots]))
+                  "10 min, the FX history fetch, a health or guide-facts rebuild; idle otherwise -> %s"
+                  % [idle, w1, w2, w3, w4, w5, w6, w7, w8, idle_slots]))
 results.append(ok(real_gate, "the route asks the real gate: an advisory refresh running, DE pending, no fetch (%s, %s)"
                   % (UPSTREAM, bd.get("pending"))))
 UPSTREAM.clear()

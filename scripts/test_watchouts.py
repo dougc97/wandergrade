@@ -78,7 +78,7 @@ against travel.gc.ca that day; see its README).
              regional[].t/.lead/.regions) beside the new ones
   stand-in   guide_sizers.py draws the same words as app.js's
              watchoutsBlockHTML, which reads line and puts text in its ⓘ
-  caching    an answer is kept TTL, a failure keeps the last good copy, a
+  caching    an answer is kept, an old one served at once with its day, a
              country the feed lacks is an empty answer
 
     /usr/bin/python3 scripts/test_watchouts.py
@@ -94,7 +94,7 @@ from contextlib import redirect_stderr
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from fxtracker import guide_sizers, watchouts as W  # noqa: E402
+from fxtracker import canada, guide_sizers, watchouts as W  # noqa: E402
 
 FIX = os.path.join(ROOT, "scripts", "fixtures", "gac")
 JSC = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc"
@@ -1383,31 +1383,31 @@ def stub(answers):
     return f
 
 
-real = W.rates.fetch_json
+real, canada.takers = canada.rates.fetch_json, (W,)
 try:
     W._cache.clear()
-    W.rates.fetch_json = stub([feed("ke")])
+    canada.rates.fetch_json = stub([feed("ke")])
     a = W.get_watchouts("KE")
     b = W.get_watchouts("ke")
-    results.append(ok(a == b and len(calls) == 1 and a["regional"] and W.cached("KE") == a, "an answer is cached for TTL and served by cached()"))
-    W._cache["ke"] = (time.time() - W.TTL - 1, W._cache["ke"][1])
-    W.rates.fetch_json = stub([TimeoutError("slow")])
-    c = W.get_watchouts("ke")
-    results.append(ok({k: v for k, v in c.items() if k != "as_of"} == a and c["as_of"] and len(calls) == 2,
-                      "a failed refresh keeps the last good copy, with its day"))
+    results.append(ok(a == b and len(calls) == 1 and a["regional"] and W.cached("KE") == a, "an answer is kept and served by cached()"))
+    W._cache["ke"] = (time.time() - canada.LIST_TTL - 1,) + W._cache["ke"][1:]
+    c, old = W.lookup("ke")
+    results.append(ok({k: v for k, v in c.items() if k != "as_of"} == a and c["as_of"] and old and len(calls) == 1 and "KE" in canada._wanted,
+                      "one nothing says is current is served at once, with its day, and asked for in the background"))
     W._cache.clear()
-    W.rates.fetch_json = stub([HTTPErr(429)])
+    canada.rates.fetch_json = stub([HTTPErr(429)])
     d = W.get_watchouts("ug")
     results.append(ok(d["regional"] == [] and d["failed"] and W.cached("ug") is None
                       and 0 < W._retry_at["ug"] - time.time() <= W.FAIL_TTL and W.get_watchouts("ug") == d,
-                      "a failure with nothing cached is an empty answer remembered only FAIL_TTL (a 429 included)"))
-    W.rates.fetch_json = stub([HTTPErr(404)])
+                      "a failure with nothing in hand is an empty answer remembered only FAIL_TTL (a 429 included)"))
+    canada.rates.fetch_json = stub([HTTPErr(404)])
     e = W.get_watchouts("eh")
-    results.append(ok(e["regional"] == [] and "failed" not in e and "eh" in W._cache, "a country the feed lacks (404) is an empty answer for the full TTL"))
+    results.append(ok(e["regional"] == [] and "failed" not in e and "eh" in W._cache, "a country the feed lacks (404) is an empty answer, kept"))
 finally:
-    W.rates.fetch_json = real
+    canada.rates.fetch_json, canada.takers = real, ()
     W._cache.clear()
     W._retry_at.clear()
+    canada._wanted.clear()
 
 print("\n%d/%d passed" % (sum(bool(r) for r in results), len(results)))
 sys.exit(0 if all(results) else 1)

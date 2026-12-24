@@ -1,161 +1,105 @@
 """/health.json — Canada's per-country travel health advice (build_health.py)
-— served from the freshest copy the server has, and kept fresh by the server
-itself.
+— kept fresh by the server itself.
 
 Why not a scheduled GitHub job: its cron fires hours late, its logs are 403
 to us, and a commit per refresh would redeploy the site. The service is up
 around the clock anyway (it keeps itself warm), and the source is an open-data
-API with no key. So once the static file is a week old, a background thread
-rebuilds the document page by page, keeps it in memory, and stores it in
-Upstash so a restart or redeploy starts from it rather than from the
-committed file.
+API with no key.
 
-A rebuild is slow on purpose: 20 to 40 minutes, longer while the guides ask
-Canada for their notes or Canada is down. Its host cuts off an address that
-asks fast, readers' safety notes with it, so every page takes its turn on the
-renders' line (watchouts.fetch_background: one request per 5 s in all, the
-renders first, one try, 10 minutes' quiet after a refusal), and four failures
-in a row, or two hours without a turn, end it. Whatever ends it, the copy in
-hand is served on, and the next check starts over: nothing is kept of a
-rebuild cut short by a restart.
+The document in hand starts from the committed file, public/health.json, and
+the copy any process stored in Upstash (KEY), row by row whichever was read
+later (recall). From then on fxtracker/canada.py hands over each page it
+reads (take): the pages Canada has changed, and each one once in three weeks,
+the same reading that brings the guide its safety notes. So nothing here asks
+Canada for anything. West Nile ("w", from ECDC and CDC) is read once a week,
+on a thread of its own (start_refresher, Render only).
 
-Three copies, the freshest by "built" wins:
-  memory   — what this process built;
-  Upstash  — what any process built (key "health:doc"), read once at start
-             and after each check, never on a request;
-  static   — public/health.json as committed.
-Ties go to memory, then Upstash: both are tagged with CODE, a hash of the
-code that builds the document, and a copy built by other code is ignored. So
-a stored copy can't outrank a deploy that changes what the document holds:
-a refresh on Oct 7 by code without West Nile, stored, would otherwise beat a
-deploy whose file (rebuilt from a mirror, dated Sep 30) has it, until Oct 14
-— and hide any fix to the parsing rules the same way. The served document's
-shape is unchanged; the tag is on the stored envelope {code, doc}.
+"built", which readers see as "as of <day>", is the day Canada wrote the list
+under which every row here was its current page. It stays at the last such day
+while a changed page is still to be read, and while Canada's files stand
+still (_settle).
+
+The stored copy is tagged with CODE, a hash of the code that builds the rows,
+and one built by other code is ignored, so it can't hide a fix to the parsing
+rules, or a part of the document the older code didn't know. A deploy that
+changes that code starts from the committed file.
 
 Env:
-  RENDER                — set by Render: the refresher runs there only;
-  HEALTH_REFRESH=1      — run it anyway (local testing);
-  HEALTH_REFRESH_DELAY  — seconds after boot before the first check (900);
-  HEALTH_REFRESH_ISOS   — testing only: "MX,TH" makes the first check a short
-                          run of just those pages on top of the current
-                          document. It keeps that document's "built" and
-                          West Nile, and stays in memory (never stored), so
-                          it can't pass for the weekly refresh: later checks
-                          are the normal ones.
+  RENDER                — set by Render: West Nile is read there only, and
+                          Canada's pages gone through (server.main, sweep);
+  HEALTH_REFRESH=1      — do both anyway (local testing);
+  HEALTH_REFRESH_DELAY  — seconds after boot before the first look at West
+                          Nile's age (900).
 """
 
-import datetime
+import calendar
 import hashlib
 import json
 import os
 import threading
 import time
 
-from . import accounts, build_health, watchouts
+from . import accounts, build_health, canada
+from .advmemory import _boxed
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def _code():
     """What builds the document: the page parser, the reason labels it uses
-    (advisories.label_reasons — the r chips), and West Nile once deployed."""
+    (advisories.label_reasons — the r chips), and West Nile."""
     h = hashlib.sha1()
     for name in ("build_health.py", "advisories.py", "westnile.py"):
-        try:
-            with open(os.path.join(HERE, name), "rb") as f:
-                h.update(name.encode() + b"\0" + f.read())
-        except OSError:
-            pass               # westnile.py ships on its own branch
+        with open(os.path.join(HERE, name), "rb") as f:
+            h.update(name.encode() + b"\0" + f.read())
     return h.hexdigest()[:10]
 
 
 CODE = _code()
 KEY = "health:doc"
-MAX_AGE_DAYS = 7
-BOOT_DELAY = 900     # a restart empties the notes in memory, and readers' own fetches of them,
-                     # which wait for no turn, come thickest just after it: they have Canada to
-                     # themselves first (so does the old server while a deploy overlaps)
+MAX_AGE = 7 * 86400   # West Nile's
+BOOT_DELAY = 900      # a boot has enough to do
 CHECK_EVERY = 6 * 3600
+BOX = 10.0            # seconds storage may take
 
-_mem = {"doc": None, "code": None}
-_kv = {"doc": None, "ignored": None}
-_static = {"doc": None, "mtime": None}
+_lock = threading.RLock()     # guards _now and what it holds
+_now = {"doc": None,          # the document served: replaced, never edited (the page memo keys on it)
+        "pub": {}, "read": {},      # ISO -> when Canada published its page (canada.stamp), when it was read
+        "west": 0.0,          # when ECDC and CDC were last asked
+        "recalled": False}    # storage has answered
 _body = {"doc": None, "bytes": b""}
-_running = threading.Lock()   # held for the whole of a rebuild ...
-_waiting = [False]            # ... most of which is waiting for Canada's next page
+_running = threading.Lock()   # held while West Nile is read
 
 
 def busy():
-    """True while a rebuild has work in hand: a page to parse, West Nile, the
-    document to write. Not while it waits for its next page, nearly all of
-    its half hour (server._busy_reason holds fares back while this is so)."""
-    return _running.locked() and not _waiting[0]
+    """True while West Nile is being read and parsed (server._busy_reason)."""
+    return _running.locked()
 
 
-def _page(url):
-    """build()'s fetch: Canada's JSON at `url`, in its turn. No turn to be had
-    ends the run, not this page: the next page would wait as long again."""
-    _waiting[0] = True
+def _epoch(day):
     try:
-        return watchouts.fetch_background(url)
-    except watchouts.NoTurn as e:
-        raise build_health.Outage(str(e))
-    finally:
-        _waiting[0] = False
+        return calendar.timegm(time.strptime(day, "%Y-%m-%d"))
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _usable(doc):
     return isinstance(doc, dict) and isinstance(doc.get("c"), dict)
 
 
-def _static_doc():
-    try:
-        mtime = os.path.getmtime(build_health.OUT)
-        if mtime != _static["mtime"]:
-            with open(build_health.OUT, encoding="utf-8") as f:
-                _static.update(doc=json.load(f), mtime=mtime)
-    except (OSError, ValueError) as e:
-        print("[health] static copy unreadable: %s" % e, flush=True)
-    return _static["doc"]
-
-
-def _load_stored():
-    """Re-read the Upstash copy (refresher thread only). Only a copy built by
-    this code counts; one from older code (or from before the tag, a bare
-    document) is ignored until this process's own refresh replaces it."""
-    if not accounts.storage_configured():
-        return
-    try:
-        raw = accounts._kv_get(KEY)
-        env = json.loads(raw) if raw else None
-    except Exception as e:     # unreachable: keep what was read last time
-        print("[health] stored copy unreadable: %s" % e, flush=True)
-        return
-    if isinstance(env, dict) and env.get("code") == CODE and _usable(env.get("doc")):
-        _kv["doc"] = env["doc"]
-        return
-    _kv["doc"] = None
-    if env is not None:
-        other = env.get("code") if isinstance(env, dict) else None
-        if _kv["ignored"] != (other or "untagged"):
-            _kv["ignored"] = other or "untagged"
-            print("[health] stored copy ignored: built by other code (%s, this is %s)"
-                  % (_kv["ignored"], CODE), flush=True)
-
-
 def get_doc():
-    """The freshest document by "built" — on a tie, memory, then Upstash,
-    then static: the first two were built by this code (see CODE), and a
-    HEALTH_REFRESH_ISOS run keeps its base copy's date yet is the one to
-    serve."""
-    best, best_key = None, None
-    cands = (_mem["doc"] if _mem["code"] == CODE else None, _kv["doc"], _static_doc())
-    for rank, doc in zip((2, 1, 0), cands):
-        if _usable(doc):
-            key = (str(doc.get("built", "")), rank)
-            if best_key is None or key > best_key:
-                best, best_key = doc, key
-    return best
+    """The document in hand, or None without a readable file."""
+    if _now["doc"] is None:
+        with _lock:
+            try:
+                with open(build_health.OUT, encoding="utf-8") as f:
+                    doc = json.load(f)
+                pages = doc.pop("pages", None) or {}
+                _now.update(doc=doc, pub=dict(pages.get("pub") or {}),
+                            read=dict.fromkeys(doc["c"], _epoch(pages.get("read") or doc.get("built"))))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+                print("[health] static copy unreadable: %s" % e, flush=True)
+    return _now["doc"]
 
 
 def get_json_bytes():
@@ -169,62 +113,122 @@ def get_json_bytes():
     return _body["bytes"]
 
 
-def _age_days(doc):
-    try:
-        return (datetime.date.today() - datetime.date.fromisoformat(doc["built"])).days
-    except (KeyError, TypeError, ValueError):
-        return 10 ** 6
+def _put(**new):
+    """(under _lock) The document with `new` in it, in place of the last."""
+    _now["doc"] = dict(_now["doc"], **new)
 
 
-def refresh(force=False, only=None):
-    """Rebuild once the freshest copy is MAX_AGE_DAYS old (or when forced);
-    True when a new document was built. A run where four pages in a row or
-    more than a handful in all fail is an outage (build_health.Outage): the
-    old document stays.
-    With `only` (HEALTH_REFRESH_ISOS), just those pages: the document keeps
-    its date and West Nile, and isn't stored — see the module docstring."""
-    if not _running.acquire(blocking=False):
-        return False           # one rebuild at a time
-    try:
-        cur = get_doc() or {}
-        if not force and _age_days(cur) < MAX_AGE_DAYS:
-            return False
-        t0 = time.time()
-        print("[health] refresh started, at most one page every %d s; serving the copy built %s meanwhile"
-              % (watchouts.WARM_GAP, cur.get("built")), flush=True)
+# ---- Canada's pages (fxtracker/canada.py) ----
+def have(iso):
+    """(when the row's page was read, when Canada published it)."""
+    get_doc()
+    return _now["read"].get(iso, float("-inf")), _now["pub"].get(iso, "")
+
+
+def take(iso, raw, at, pub):
+    """The rows a page canada.py has just read makes (None: Canada has no page
+    for the country, whose row stays)."""
+    with _lock:
+        rows = dict((get_doc() or {"c": {}})["c"])
+        if raw is not None:
+            build_health.add_page(rows, iso, raw)
+        _now["read"][iso], _now["pub"][iso] = at, pub
+        if rows != _now["doc"]["c"]:
+            _put(c=dict(sorted(rows.items())))
+        _settle()
+    _store()
+
+
+def recall():
+    """Storage's rows where they were read later, once (canada.py's line asks
+    again until storage answers); and "built" as Canada's list has it now."""
+    get_doc()
+    if not _now["recalled"]:
+        env = {}
         try:
-            doc, failed = build_health.build(cur.get("c", {}), only=only, prev_built=cur.get("built"), fetch=_page)
+            if accounts.storage_configured():
+                env = json.loads(_boxed(lambda: accounts._kv_get(KEY), BOX) or "{}")
+            _now["recalled"] = True
         except Exception as e:
-            print("[health] refresh failed after %ds (%s); keeping the copy built %s"
-                  % (time.time() - t0, e, cur.get("built")), flush=True)
+            print("[health] stored copy unreadable: %s" % e, flush=True)
+        if isinstance(env, dict) and env.get("code") == CODE and _usable(env.get("doc")):
+            _merge(env)
+        elif env:
+            print("[health] stored copy ignored: built by other code (%s, this is %s)"
+                  % (env.get("code") if isinstance(env, dict) else None, CODE), flush=True)
+    with _lock:
+        _settle()
+
+
+def _merge(env):
+    """The stored copy's rows, dates and West Nile where they are newer. Every
+    row is then at least as new as in the later of the two documents, so it
+    is that one's "built"."""
+    doc, read, pub = env["doc"], env.get("read") or {}, env.get("pub") or {}
+    with _lock:
+        mine = get_doc() or {"built": "", "c": {}}
+        later = {i for i, at in read.items() if at > _now["read"].get(i, float("-inf"))}
+        later |= {p for p, (host, _label, _head) in build_health.SHARED.items() if host in later}
+        rows = {i: r for i, r in mine["c"].items() if i not in later}
+        rows.update((i, r) for i, r in doc["c"].items() if i in later)
+        _now["read"].update((i, read[i]) for i in later if i in read)
+        _now["pub"].update((i, pub.get(i, "")) for i in later if i in read)
+        _now["west"] = max(_now["west"], env.get("west") or 0.0)
+        west = max(mine.get("w") or {}, doc.get("w") or {}, key=lambda w: str(w.get("built") or ""))
+        _now["doc"] = dict(doc, built=max(str(mine.get("built") or ""), str(doc.get("built") or "")),
+                           c=dict(sorted(rows.items())), **({"w": west} if west else {}))
+
+
+def _settle():
+    """(under _lock) "built" by the list in hand (the module docstring)."""
+    doc, lst = _now["doc"], canada.listed()
+    if not doc or not lst:
+        return
+    day = lst["generated"][:10]
+    if any(_now["pub"].get(i, "") < p for i, p in lst["published"].items()):
+        day = min(day, str(doc.get("built") or day))
+    if day != doc.get("built"):
+        _put(built=day)
+
+
+def _store():
+    """What is in hand, to storage. The next page read stores again if this fails."""
+    if not accounts.storage_configured():
+        return
+    with _lock:
+        raw = json.dumps(dict({k: _now[k] for k in ("doc", "pub", "read", "west")}, code=CODE),
+                         ensure_ascii=False, separators=(",", ":"))
+    try:
+        _boxed(lambda: accounts._kv_set(KEY, raw), BOX)
+    except Exception as e:
+        print("[health] not stored (%s); memory only until the next page" % e, flush=True)
+
+
+# ---- West Nile ----
+def refresh_westnile(force=False):
+    """Ask ECDC and CDC once their data, and the last try, are MAX_AGE old (or
+    when forced). True when they were asked. What fails, or comes back older,
+    keeps what is served (build_health.merge_w)."""
+    if not _running.acquire(blocking=False):
+        return False
+    try:
+        doc = get_doc()
+        if not doc or not force and time.time() - max(_now["west"], _epoch((doc.get("w") or {}).get("built"))) < MAX_AGE:
             return False
-        if only:
-            if cur.get("w"):
-                doc["w"] = cur["w"]
-        else:
-            doc = build_health.with_westnile(
-                doc, cur, log=lambda m: print(m, flush=True))
-        _mem.update(doc=doc, code=CODE)
-        if only:
-            print("[health] partial run (%s): memory only, not stored, still dated %s"
-                  % (",".join(sorted(only)), doc.get("built")), flush=True)
-        elif accounts.storage_configured():
-            try:
-                accounts._kv_set(KEY, json.dumps({"code": CODE, "doc": doc},
-                                                 ensure_ascii=False, separators=(",", ":")))
-            except Exception as e:
-                print("[health] not stored (%s); memory only until the next refresh" % e, flush=True)
-        print("[health] rebuilt in %ds: %d countries, %d with Canada's reasons%s" % (
-            time.time() - t0, len(doc["c"]), sum(1 for r in doc["c"].values() if r.get("r")),
-            ("; failed: " + ", ".join(failed)) if failed else ""), flush=True)
+        w = build_health.with_westnile({}, doc, log=lambda m: print(m, flush=True)).get("w")
+        with _lock:
+            _now["west"] = time.time()
+            if w and w is not _now["doc"].get("w"):
+                _put(w=w)
+        _store()
         return True
     finally:
         _running.release()
 
 
 def start_refresher():
-    """Start the background refresher — on Render, or with HEALTH_REFRESH=1;
-    never on a laptop by accident. True when started."""
+    """Start West Nile's thread — on Render, or with HEALTH_REFRESH=1; never on
+    a laptop by accident. True when started."""
     if not (os.environ.get("RENDER") or os.environ.get("HEALTH_REFRESH") == "1"):
         return False
     # A typo here ("90s") must not stop the server booting: main() calls
@@ -237,25 +241,16 @@ def start_refresher():
         print("[health] HEALTH_REFRESH_DELAY=%r isn't a delay in seconds; using %ds"
               % (os.environ.get("HEALTH_REFRESH_DELAY"), BOOT_DELAY), flush=True)
         delay = BOOT_DELAY
-    only = {s.strip().upper() for s in (os.environ.get("HEALTH_REFRESH_ISOS") or "").split(",") if s.strip()}
 
     def loop():
-        _load_stored()             # a redeploy picks up the last refresh at once
-        time.sleep(delay)          # BOOT_DELAY says why
-        short = bool(only)         # the test run is the first check only
+        time.sleep(delay)
         while True:
             try:
-                _load_stored()
-                if short:
-                    short = False
-                    refresh(force=True, only=only)
-                else:
-                    refresh()
+                refresh_westnile()
             except Exception as e:  # the thread must outlive any one bad check
                 print("[health] check failed: %s" % e, flush=True)
             time.sleep(CHECK_EVERY)
 
     threading.Thread(target=loop, daemon=True, name="health-refresh").start()
-    print("[health] refresher started (first check in %ds%s)" % (
-        delay, ", only " + ",".join(sorted(only)) if only else ""), flush=True)
+    print("[health] West Nile refresher started (first check in %ds)" % delay, flush=True)
     return True

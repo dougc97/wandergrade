@@ -60,12 +60,11 @@ def _local_only(self, addr):
 
 
 socket.socket.connect = _local_only
-from fxtracker import flights, flightvalue, watchouts  # noqa: E402
+from fxtracker import canada, flights, flightvalue  # noqa: E402
 flights.API = "http://127.0.0.1:9"   # refused at once: no fare host is ever reached
 flights._cities = {}
-watchouts.API = "http://127.0.0.1:9/cta-cap-{iso}.json"   # nor Canada's notes
+canada.PAGE = "http://127.0.0.1:9/cta-cap-{iso}.json"   # nor Canada's notes
 import server  # noqa: E402
-server._warm_watchouts = lambda iso: None   # the renders below would queue them
 server._warm_popularity = lambda: None      # and the homepage's, World Bank arrivals
 
 ok = lambda c, m: print(("  PASS  " if c else "  FAIL  ") + m) or c

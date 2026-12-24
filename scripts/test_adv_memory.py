@@ -130,7 +130,6 @@ def fake_get(src):
 
 
 A.get_advisories = fake_get
-server._warm_watchouts = lambda iso: None          # Canada's notes: no fetch
 server.flights.is_configured = lambda: False      # no fare warm-up to wait for
 server.watchouts.cached = lambda iso: None
 

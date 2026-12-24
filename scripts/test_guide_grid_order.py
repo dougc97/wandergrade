@@ -337,7 +337,6 @@ import sys
 sys.path.insert(0, ROOT)
 os.environ.pop("RENDER", None)
 import server  # noqa: E402
-server._warm_watchouts = lambda iso: None
 server.flights.is_configured = lambda: False
 _now = __import__("time").time()
 server._adv_cache["us"] = (_now, {"source_name": "U.S. State Department", "items": [

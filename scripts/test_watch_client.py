@@ -188,8 +188,8 @@ const text = (s) => String(s).replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim(
   await gather({ JO: notes(), JP: none({ as_of: day }) }); out.ai.silent = trip(["JO", "JP"]);
   await gather({ JO: none({ failed: true }) }); out.ai.failed = [head(buildCountryAIPrompt("JO")), "JO" in _watchoutCache];
   await watchoutsFor("JO"); out.ai.failedAsked = asked.length;
-  // Canada's page hanging: each answer is the copy, WAIT after it was asked for; the fares never come.
-  { fresh(); answer = () => later(notes({ as_of: day }), __WAIT__); const isos = ["PE", "PA", "KE", "MA", "ET", "JO"], t0 = __now;
+  // A slow connection: each answer 2.5 s after it was asked for; the fares never come.
+  { fresh(); answer = () => later(notes({ as_of: day }), 2500); const isos = ["PE", "PA", "KE", "MA", "ET", "JO"], t0 = __now;
     aiGather(isos); await __flush(); await tick(t0 + 2900 - __now); out.ai.hang = isos.filter((i) => _watchoutCache[i]); out.ai.hangHead = trip(isos); }
   print(JSON.stringify(out));
 })().catch((e) => print(JSON.stringify({ error: String(e) + " " + String(e && e.stack) })));
@@ -198,7 +198,7 @@ with tempfile.TemporaryDirectory() as d:
     sp = os.path.join(d, "run.js")
     open(sp, "w", encoding="utf-8").write(HARNESS + PRELUDE + APP + "\n"
                                          + DRIVER.replace("__NOTES__", json.dumps(NOTES)).replace("__YEAR__", str(YEAR))
-                                         .replace("__WAIT__", str(int(WO.WAIT * 1000))))
+                                         )
     r = subprocess.run([JSC, sp], capture_output=True, text=True, timeout=120)
 try:
     js = json.loads(r.stdout.strip().splitlines()[-1])
@@ -213,9 +213,8 @@ if "error" in js:
 W = js["watch"]
 results.append(ok(js["cap"] == 4000 and '.guidegrid:has(#guideSafety[data-grow].filling) > #guideSeason { visibility: hidden; }' in CSS,
                   "What's in season waits for the advisory block at most 4 s (%s ms), by dropping the mark the stylesheet hides it by" % js["cap"]))
-results.append(ok(WO.WAIT * 1000 < js["cap"] and APP.count("await capWait(all, 3000);") == 2 and WO.WAIT * 1000 <= 2500,
-                  "the server answers with the copy it kept before that, and half a second before the AI panels are drawn "
-                  "(watchouts.WAIT %s s)" % WO.WAIT))
+results.append(ok(APP.count("await capWait(all, 3000);") == 2 and WO.GIVE_UP * 1000 > js["cap"],
+                  "the AI panels wait 3 s; only a country the server has no copy of can take longer (watchouts.GIVE_UP %s s)" % WO.GIVE_UP))
 results.append(ok(W["inTime"] == {"seen": ["0 hidden held", "1999 hidden held", "2000 shown settled", "4000 shown settled", "9000 shown settled"],
                                   "min": "", "html": "notes", "timers": 0, "settled": True},
                   "notes in time: unseen until the block has filled, as before, and no timer left (%s)" % W["inTime"]))

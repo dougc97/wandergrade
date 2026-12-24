@@ -624,7 +624,6 @@ import server  # noqa: E402
 
 server.Handler.log_message = lambda self, *a: None
 server._warm_adv_lists = lambda: None          # no fetch from a test
-server._warm_watchouts = lambda iso: None
 now = time.time()
 for s in ("us", "ca", "de"):
     server._adv_cache[s] = (now, FIX["adv_" + s])
@@ -779,17 +778,17 @@ results.append(ok(st0 == st1 == st2 == 200 and json.loads(b1) == {"code": "VND",
                   and hd1.get("Cache-Control") == "no-store" and hd0.get("Cache-Control") == "public, max-age=300",
                   "/api/fx-trend: a failure is no-store, a real empty answer stays cacheable (%s / %s; the provider "
                   "a stand-in that answered once, %s)" % (hd1.get("Cache-Control"), hd0.get("Cache-Control"), asked)))
-_fetch = server.watchouts.rates.fetch_json
+_fetch = server.canada.rates.fetch_json
 try:
     server.watchouts._cache.pop("zw", None)
-    server.watchouts.rates.fetch_json = lambda url: (_ for _ in ()).throw(TimeoutError("slow"))
+    server.canada.rates.fetch_json = lambda url: (_ for _ in ()).throw(TimeoutError("slow"))
     st1, hd1, b1 = get("/api/watchouts?iso=ZW")
     st2, hd2, b2 = get("/api/watchouts?iso=ZW")      # the remembered failure, within FAIL_TTL
-    server.watchouts.rates.fetch_json = lambda url: (_ for _ in ()).throw(type("E", (Exception,), {"code": 404})())
+    server.canada.rates.fetch_json = lambda url: (_ for _ in ()).throw(type("E", (Exception,), {"code": 404})())
     server.watchouts._cache.pop("eh", None)
     st3, hd3, b3 = get("/api/watchouts?iso=EH")
 finally:
-    server.watchouts.rates.fetch_json = _fetch
+    server.canada.rates.fetch_json = _fetch
     server.watchouts._cache.pop("zw", None)
     server.watchouts._cache.pop("eh", None)
 results.append(ok(st1 == st2 == st3 == 200 and b1 == b2

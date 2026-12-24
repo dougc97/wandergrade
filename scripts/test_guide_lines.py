@@ -530,7 +530,6 @@ results.append(ok("error" not in l4j and not bad_l4,
 import server  # noqa: E402
 
 server._warm_adv_lists = lambda: None
-server._warm_watchouts = lambda iso: None
 real_conf = server.flights.is_configured
 server.flights.is_configured = lambda: False      # no fares here: the served lines without them
 cfg = server.store.load_config()

@@ -1,21 +1,21 @@
-"""Exercise the /health.json document rules — fxtracker/health.py (which copy
-is served, the code tag on stored copies, the partial test run, the refresher's
-env) and fxtracker/build_health.py (Palestine's shared copy, the early outage,
-the West Nile merge; how slowly it asks Canada: scripts/test_health_pace.py) — on synthetic Canada pages and a fake West Nile module,
-against scripts/mock_upstash.py, so nothing leaves this machine.
+"""Exercise the /health.json document rules — fxtracker/health.py (the
+committed file and the stored copy, the code tag on that, a page Canada changed,
+West Nile's week, the refresher's env) and fxtracker/build_health.py (Palestine's
+shared copy, the early outage, the West Nile merge, a run by hand) — on synthetic
+Canada pages and a fake West Nile module, against scripts/mock_upstash.py, so
+nothing leaves this machine. When Canada is asked: scripts/test_canada_line.py.
 
     python3 scripts/test_health_doc.py
     (the mock is started in-process on MOCK_UPSTASH_PORT, default 8951; if
      something already listens there it is used as the mock instead)
 """
-import contextlib, io, itertools, json, os, shutil, sys, tempfile, threading, time, types
+import contextlib, io, itertools, json, os, shutil, sys, tempfile, threading, time, types, urllib.error
 from http.server import HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
-for k in ("UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "RENDER", "HEALTH_REFRESH",
-          "HEALTH_REFRESH_DELAY", "HEALTH_REFRESH_ISOS"):
+for k in ("UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "RENDER", "HEALTH_REFRESH", "HEALTH_REFRESH_DELAY"):
     os.environ.pop(k, None)     # never the real store, never a real refresher
 
 import fxtracker
@@ -89,36 +89,36 @@ results.append(ok("v" not in ps and ps.get("s") == "palestine" and ps.get("r") =
                   "Canada's own PS page wins over the copy (full run)"))
 own_c = doc["c"]
 
-doc, _ = B.build(prev=own_c, only={"IL"}, local_dir=MIR_PS)
+doc, _ = B.build(prev={"c": own_c}, only={"IL"}, local_dir=MIR_PS)
 results.append(ok(doc["c"]["PS"] == own_c["PS"], "only=IL keeps last run's own PS row (no 'v')"))
 
 stale = json.loads(json.dumps(shared_c))
 stale["PS"]["rq"] = "stale"
-doc, _ = B.build(prev=stale, only={"IL"}, local_dir=MIR)
+doc, _ = B.build(prev={"c": stale}, only={"IL"}, local_dir=MIR)
 results.append(ok(doc["c"]["PS"].get("v") and doc["c"]["PS"]["rq"].startswith("Avoid all travel"),
                   "only=IL refreshes last run's shared copy from the Israel page"))
 stale_il = json.loads(json.dumps(stale))
-doc, _ = B.build(prev=stale_il, only={"MX"}, local_dir=MIR)
+doc, _ = B.build(prev={"c": stale_il}, only={"MX"}, local_dir=MIR)
 results.append(ok(doc["c"]["PS"]["rq"] == "stale", "only=MX (host not loaded) keeps last run's copy"))
 
 real_load = B._load
 
 
 def failing(isos):
-    def load(iso, local_dir, fetch):
+    def load(iso, local_dir):
         if iso in isos:
             raise OSError("page down")
-        return real_load(iso, local_dir, fetch)
+        return real_load(iso, local_dir)
     return load
 
 
 B._load = failing({"PS"})
-doc, failed = B.build(prev=own_c, local_dir=MIR_PS)
+doc, failed = B.build(prev={"c": own_c}, local_dir=MIR_PS)
 B._load = real_load
 results.append(ok(doc["c"]["PS"] == own_c["PS"] and len(failed) == 1,
                   "a failed PS page keeps its own last row, not Israel's copy"))
 
-doc, _ = B.build(prev=shared_c, only={"PS"}, local_dir=MIR_PS)
+doc, _ = B.build(prev={"c": shared_c}, only={"PS"}, local_dir=MIR_PS)
 results.append(ok(doc["c"]["PS"].get("s") == "palestine" and "v" not in doc["c"]["PS"],
                   "only=PS with its own page: the page's row"))
 
@@ -131,33 +131,33 @@ def down(every):
     """Every `every`th page fails, from the first."""
     calls.clear()
 
-    def load(iso, local_dir, fetch):
+    def load(iso, local_dir):
         calls.append(iso)
         if (len(calls) - 1) % every == 0:
             raise OSError("timed out")
-        return real_load(iso, local_dir, fetch)
+        return real_load(iso, local_dir)
     return load
 
 
 for every, want, why in ((1, B.GIVE_UP, "every page down: 4 in a row"), (2, 2 * B.MAX_FAILED + 1, "every other page down: the 6th")):
     B._load = down(every)
     try:
-        B.build(prev=own_c, local_dir=MIR)
+        B.build(prev={"c": own_c}, local_dir=MIR)
         results.append(ok(False, "%s raised nothing" % why))
     except B.Outage as e:
         results.append(ok(len(calls) == want, "Outage raised after %d pages, not %d (%s: %s)" % (len(calls), len(base), why, e)))
 SOME = FILLER[:3] + FILLER[4:6]
 B._load = failing(set(SOME))
-doc, failed = B.build(prev=own_c, local_dir=MIR)
+doc, failed = B.build(prev={"c": own_c}, local_dir=MIR)
 B._load = real_load
 results.append(ok(len(failed) == 5 and all(doc["c"][i] == own_c[i] for i in SOME),
                   "5 failures, 3 in a row: built, and those pages keep their last rows"))
 
 # --- S8: a partial run keeps the document's date ------------------------------------------
 print("Partial runs (S8):")
-doc, _ = B.build(prev=own_c, only={"MX"}, local_dir=MIR, prev_built="2026-09-01")
-results.append(ok(doc["built"] == "2026-09-01", "only=MX keeps prev_built (2026-09-01), not the mirror's date"))
-doc, _ = B.build(local_dir=MIR, prev_built="2026-09-01")
+doc, _ = B.build(prev={"c": own_c, "built": "2026-09-01"}, only={"MX"}, local_dir=MIR)
+results.append(ok(doc["built"] == "2026-09-01", "only=MX keeps the document's date (2026-09-01), not the mirror's date"))
+doc, _ = B.build(prev={"c": own_c, "built": "2026-09-01"}, local_dir=MIR)
 results.append(ok(doc["built"] == "2026-09-20", "a full run is dated by its own read (2026-09-20)"))
 
 
@@ -322,20 +322,23 @@ accounts._kv_del(HL.KEY)
 results.append(ok(accounts.storage_configured(), "storage configured -> mock Upstash"))
 
 STATIC = os.path.join(TMP, "health.json")
-real_out, real_build = B.OUT, B.build
+real_out = B.OUT
 B.OUT = STATIC                  # never the committed file
-static_doc, _ = real_build(local_dir=MIR)
-static_doc["built"] = "2026-09-30"
+static_doc, _ = B.build(local_dir=MIR)
+static_doc["w"] = W("2026-09-20", ("in 2026 so far (as of 10 Sep)", {"IT": 500}), ("in 2026 so far (as of 8 Sep)", {"US": 700}))
 with open(STATIC, "w") as f:
     json.dump(static_doc, f)
-B.build = lambda *a, **k: real_build(*a, local_dir=MIR_PS, **k)
+SERVED = {k: v for k, v in static_doc.items() if k != "pages"}
 
 
-def reset():
-    HL._mem.update(doc=None, code=None)
-    HL._kv.update(doc=None, ignored=None)
-    HL._static.update(doc=None, mtime=None)
-    accounts._kv_del(HL.KEY)
+def restart(env=None, keep=False):
+    """A server just started, with this in storage."""
+    HL._now.update(doc=None, pub={}, read={}, west=0.0, recalled=False)
+    if not keep:
+        accounts._kv_del(HL.KEY)
+    if env is not None:
+        accounts._kv_set(HL.KEY, json.dumps(env))
+    return quiet(HL.recall)[1]
 
 
 def quiet(fn, *a, **k):
@@ -345,135 +348,113 @@ def quiet(fn, *a, **k):
     return r, buf.getvalue()
 
 
-def stored(doc, code):
-    accounts._kv_set(HL.KEY, json.dumps(doc if code is None else {"code": code, "doc": doc}))
-
+NOW = time.time()
+newer = dict(static_doc["c"], MX={"h": ["Zika"], "s": "mexico"})
+env = {"code": HL.CODE, "doc": dict(SERVED, built="2026-10-01", c=newer), "west": 0.0,
+       "pub": {"MX": "2026-09-30 09:00"}, "read": {"MX": NOW - 5}}
 
 print("Code tag (S1):")
-reset()
-future = dict(static_doc, built="2099-01-01")
-stored(future, None)
-_, out = quiet(HL._load_stored)
-results.append(ok(HL._kv["doc"] is None and HL.get_doc()["built"] == "2026-09-30",
-                  "a bare stored document (from before the tag) is ignored, however new"))
-results.append(ok("untagged" in out, "...and the log says why"))
-stored(future, "0123456789")
-_, out = quiet(HL._load_stored)
-results.append(ok(HL._kv["doc"] is None and HL.get_doc()["built"] == "2026-09-30" and "0123456789" in out,
-                  "a copy stored by other code is ignored: the newer deploy's file is served"))
-_, out = quiet(HL._load_stored)
-results.append(ok(out == "", "...logged once, not on every check"))
-stored(future, HL.CODE)
-quiet(HL._load_stored)
-results.append(ok(HL.get_doc()["built"] == "2099-01-01", "a copy stored by this code is served when newer"))
-HL._mem.update(doc=dict(static_doc, built="2100-01-01"), code="0123456789")
-results.append(ok(HL.get_doc()["built"] == "2099-01-01", "an in-memory copy tagged with other code is ignored"))
-HL._mem.update(code=HL.CODE)
-results.append(ok(HL.get_doc()["built"] == "2100-01-01", "...and served once tagged with this code"))
+out = restart({"built": "2099-01-01", "c": newer})
+results.append(ok(HL.get_doc() == SERVED and "other code" in out, "a bare stored document (from before the tag) is ignored, and the log says so"))
+out = restart(dict(env, code="0123456789"))
+results.append(ok(HL.get_doc() == SERVED and "0123456789" in out, "a copy stored by other code is ignored: the newer deploy's file is served"))
+restart(env)
+results.append(ok(HL.get_doc() == dict(SERVED, built="2026-10-01", c=newer) and HL.have("MX") == (NOW - 5, "2026-09-30 09:00")
+                  and HL.have("IL")[0] == HL._epoch("2026-09-20"), "one stored by this code: the rows read later than the file's, and its date"))
+restart(dict(env, read={"MX": 5.0}))
+results.append(ok(HL.get_doc()["c"] == SERVED["c"], "a row read before the file's stays the file's"))
+stored_w = dict(SERVED["w"], built="2026-09-27", c={})
+restart(dict(env, doc=dict(env["doc"], w=stored_w)))
+results.append(ok(HL.get_doc()["w"] == stored_w, "the later West Nile of the two"))
+accounts._kv_set(HL.KEY, "{")
+results.append(ok("unreadable" in restart(keep=True) and HL.get_doc() == SERVED and not HL._now["recalled"], "an unreadable stored copy: the file's"))
 os.environ["UPSTASH_REDIS_REST_URL"] = "http://127.0.0.1:9"
-quiet(HL._load_stored)
+out = restart(env=None, keep=True)
 os.environ["UPSTASH_REDIS_REST_URL"] = "http://127.0.0.1:%d" % port
-results.append(ok(HL._kv["doc"] is not None and HL._kv["doc"]["built"] == "2099-01-01",
-                  "storage unreachable: the copy read last time stays"))
+accounts._kv_set(HL.KEY, json.dumps(env))
+quiet(HL.recall)
+results.append(ok("unreadable" in out and HL.get_doc()["c"] == newer, "storage unreachable: the file's, until it answers"))
 
-reset()
-tie = dict(static_doc, built="2026-09-30", marker="kv")
-stored(tie, HL.CODE)
-quiet(HL._load_stored)
-results.append(ok(HL.get_doc().get("marker") == "kv", "a tie between Upstash and the file: Upstash"))
-HL._mem.update(doc=dict(static_doc, built="2026-09-30", marker="mem"), code=HL.CODE)
-results.append(ok(HL.get_doc().get("marker") == "mem", "a tie with memory: memory"))
-
-# CODE follows the code: West Nile's arrival changes it.
+# CODE follows the code: a new parser, label rule or West Nile module changes it.
 fake_pkg = os.path.join(TMP, "pkg")
 os.makedirs(fake_pkg)
-# Without westnile.py first (the state before that module ships), then with it.
-for name in ("build_health.py", "advisories.py"):
+for name in ("build_health.py", "advisories.py", "westnile.py"):
     shutil.copy(os.path.join(os.path.dirname(HERE), "fxtracker", name), fake_pkg)
 real_here = HL.HERE
 HL.HERE = fake_pkg
 c1 = HL._code()
-real_wn = os.path.join(os.path.dirname(HERE), "fxtracker", "westnile.py")
-if os.path.exists(real_wn):
-    shutil.copy(real_wn, fake_pkg)
-else:
-    with open(os.path.join(fake_pkg, "westnile.py"), "w") as f:
-        f.write("# arrives\n")
+with open(os.path.join(fake_pkg, "westnile.py"), "a") as f:
+    f.write("# changes\n")
 c2 = HL._code()
 with open(os.path.join(fake_pkg, "advisories.py"), "a") as f:
     f.write("# a label rule changes\n")
 c3 = HL._code()
 HL.HERE = real_here
-has_wn = os.path.exists(os.path.join(os.path.dirname(HERE), "fxtracker", "westnile.py"))
-results.append(ok((c2 == HL.CODE if has_wn else c1 == HL.CODE) and len({c1, c2, c3}) == 3,
-                  "CODE changes with westnile.py's arrival and with advisories.py (the r labels)"))
+results.append(ok(c1 == HL.CODE and len({c1, c2, c3}) == 3, "CODE changes with westnile.py and with advisories.py (the r labels)"))
 
-print("Refresh, stored envelope, served shape:")
-reset()
-fake.calls, fake.result = 0, arch
-with westnile(fake):
-    r, out = quiet(HL.refresh, force=True)
-env = json.loads(accounts._kv_get(HL.KEY))
-results.append(ok(r and env.get("code") == HL.CODE and env["doc"]["built"] == "2026-10-02",
-                  "a full refresh stores {code, doc} under health:doc"))
+print("A page Canada changed (fxtracker/canada.py hands it over):")
+restart()
+before, bytes_before = HL.get_doc(), HL.get_json_bytes()
+HL.take("MX", base["MX"], NOW, "2026-09-20 10:00")
+results.append(ok(HL.get_doc() is before and HL.get_json_bytes() is bytes_before and HL.have("MX") == (NOW, "2026-09-20 10:00"),
+                  "the same page again: the same document, the same object, and when it was read is kept"))
+HL.take("PS", page("Palestine", "palestine", reason="crime"), NOW, "2026-10-02 10:00")
+env2 = json.loads(accounts._kv_get(HL.KEY))
+results.append(ok(HL.get_doc()["c"]["PS"].get("s") == "palestine" and before["c"]["PS"].get("v") and HL.get_doc() is not before
+                  and env2["code"] == HL.CODE and env2["doc"] == HL.get_doc() and env2["read"]["PS"] == NOW and env2["pub"]["PS"] == "2026-10-02 10:00",
+                  "a changed one: a new document, stored with what was read and when"))
+HL.take("IL", ISRAEL, NOW, "2026-10-02 10:00")
+results.append(ok(HL.get_doc()["c"]["PS"].get("s") == "palestine", "Israel's page doesn't replace Palestine's own"))
 served = json.loads(HL.get_json_bytes())
-results.append(ok("code" not in served and set(served) == {"built", "source", "url", "c", "w"},
-                  "the served document's shape is unchanged (no code key)"))
-results.append(ok(served["c"]["PS"].get("s") == "palestine" and fake.calls == 1,
-                  "...built from the pages (own PS) with West Nile fetched once"))
-results.append(ok("Internet Archive" in out, "...and the refresh log names ECDC's route"))
+results.append(ok(set(served) == {"built", "source", "url", "c", "w"}, "the served document's shape is unchanged (no code, no page dates)"))
+restart(keep=True)
+results.append(ok(HL.get_doc() == served, "a restart has it back"))
+same = HL.get_doc()
+HL.take("MX", None, NOW + 1, "2026-10-03 10:00")
+bare = page("Mexico", "mexico")
+bare["data"]["eng"]["health"] = ""
+for bad in ({}, {"data": {}}, {"data": {"eng": {}}}):
+    try:
+        HL.take("MX", bad, NOW + 2, "2026-10-03 10:00")
+        results.append(ok(False, "a reply that is no page raised nothing"))
+    except ValueError:
+        pass
+results.append(ok(HL.get_doc()["c"] == same["c"] and HL.have("MX")[0] == NOW + 1, "no page (404), or a reply that isn't one: the row stays"))
+HL.take("MX", bare, NOW + 3, "2026-10-03 10:00")
+results.append(ok("MX" not in HL.get_doc()["c"], "a page without health advice has no row"))
 
-# The weekly run merges against the served w: an archive read can't roll it back.
-reset()
-stored(dict(static_doc, built="2026-10-01", w=old), HL.CODE)
-quiet(HL._load_stored)
+print("West Nile, weekly:")
+restart()
+fake.calls, fake.result = 0, arch
+HL._now["west"] = NOW - 6 * 86400
 with westnile(fake):
-    r, out = quiet(HL.refresh, force=True)
+    r, _ = quiet(HL.refresh_westnile)
+    results.append(ok(r is False and fake.calls == 0, "tried 6 days ago: not yet"))
+    HL._now["west"] = NOW - 8 * 86400
+    r, out = quiet(HL.refresh_westnile)
+    results.append(ok(r and fake.calls == 1 and "Internet Archive" in out and HL.get_doc()["c"] == SERVED["c"] and HL.get_doc()["built"] == SERVED["built"],
+                      "8 days ago: ECDC and CDC are read once, the log names ECDC's route, Canada's rows and their date stay"))
+    r, _ = quiet(HL.refresh_westnile)
+    results.append(ok(r is False and fake.calls == 1 and json.loads(accounts._kv_get(HL.KEY))["west"] > NOW - 60, "... and not again until next week, a restart included"))
+    restart(dict(env, doc=dict(env["doc"], w=old)))
+    r, _ = quiet(HL.refresh_westnile, force=True)
 w = HL.get_doc()["w"]
 results.append(ok(r and w["c"]["IT"] == old["c"]["IT"] and w["c"]["US"]["t"].startswith("CDC: 987"),
-                  "refresh: ECDC from the archive (10 Sep) doesn't replace the served 24 Sep; CDC updates"))
+                  "ECDC from the archive (10 Sep) doesn't replace the served 24 Sep; CDC updates"))
 results.append(ok(json.loads(accounts._kv_get(HL.KEY))["doc"]["w"] == w, "...and that merged w is what's stored"))
 
-print("Partial run (S8):")
-reset()
-base_doc = dict(static_doc, built="2026-10-01", w=old)
-stored(base_doc, HL.CODE)
-quiet(HL._load_stored)
-raw_before = accounts._kv_get(HL.KEY)
-fake.calls = 0
-with westnile(fake):
-    r, out = quiet(HL.refresh, force=True, only={"MX"})
-doc = HL.get_doc()
-results.append(ok(r and doc is HL._mem["doc"] and doc["built"] == "2026-10-01",
-                  "a HEALTH_REFRESH_ISOS run is served yet keeps its base copy's date (2026-10-01)"))
-results.append(ok(accounts._kv_get(HL.KEY) == raw_before and "not stored" in out,
-                  "...and is never stored to Upstash"))
-results.append(ok(doc.get("w") == old and fake.calls == 0, "...and keeps the base copy's West Nile without fetching"))
-results.append(ok(HL._age_days(doc) == HL._age_days(base_doc), "...so the weekly refresh still comes due on time"))
-
-print("Refresher env (S7, S8):")
-seen = []
-gate = threading.Event()
-
-
-def recorder(force=False, only=None):
-    seen.append((force, sorted(only) if only else None))
-    if len(seen) >= 3:
-        gate.wait()             # parks this daemon thread for the rest of the run
-    return False
-
-
-real_refresh, real_every = HL.refresh, HL.CHECK_EVERY
-HL.refresh, HL.CHECK_EVERY = recorder, 0.05
-os.environ.update(HEALTH_REFRESH="1", HEALTH_REFRESH_DELAY="0", HEALTH_REFRESH_ISOS="mx, th")
+print("Refresher env (S7):")
+ran = []
+real_refresh, real_every = HL.refresh_westnile, HL.CHECK_EVERY
+HL.refresh_westnile, HL.CHECK_EVERY = (lambda force=False: ran.append(force)), 0.05
+results.append(ok(quiet(HL.start_refresher)[0] is False, "off Render nothing starts"))
+os.environ.update(HEALTH_REFRESH="1", HEALTH_REFRESH_DELAY="0")
 started, out = quiet(HL.start_refresher)
 t0 = time.time()
-while len(seen) < 3 and time.time() - t0 < 5:
-    time.sleep(0.05)
-results.append(ok(started and seen[:3] == [(True, ["MX", "TH"]), (False, None), (False, None)],
-                  "HEALTH_REFRESH_ISOS: the first check is the short run, later ones the normal check"))
-HL.refresh, HL.CHECK_EVERY = real_refresh, real_every
-os.environ.pop("HEALTH_REFRESH_ISOS")
+while len(ran) < 3 and time.time() - t0 < 5:
+    time.sleep(0.02)
+results.append(ok(started and len(ran) >= 3, "HEALTH_REFRESH=1: it checks now and then"))
+HL.CHECK_EVERY = 86400
 real_boot = HL.BOOT_DELAY
 HL.BOOT_DELAY = 86400           # these threads must never reach a real check
 for bad in ("90s", "inf", "-5"):
@@ -486,10 +467,66 @@ for bad in ("90s", "inf", "-5"):
         results.append(ok(False, "HEALTH_REFRESH_DELAY=%r raised %r" % (bad, e)))
 os.environ.pop("HEALTH_REFRESH_DELAY")
 os.environ.pop("HEALTH_REFRESH")
-HL.BOOT_DELAY = real_boot
 
-B.OUT, B.build = real_out, real_build
-reset()
+print("By hand (python3 -m fxtracker.build_health):")
+
+
+class Clock:
+    """A clock nobody waits for: sleeping moves it."""
+    t = 1000.0
+    monotonic = lambda self: self.t
+    __getattr__ = lambda self, name: getattr(time, name)
+
+    def sleep(self, s):
+        self.t += s
+
+
+CLOCK, asked = Clock(), []
+index = {"metadata": {"generated": {"date": "2026-10-04 12:40:17"}}, "data": {iso: {} for iso in base}}
+
+
+def by_hand(argv, bad=None, took=1.0):
+    """(exit words or None, output, the file) of one run; `bad` (iso, n asked) says which requests get no answer."""
+    asked.clear()
+
+    def fetch(url, retries=3):
+        iso = "index" if url == B.INDEX else url[-7:-5].upper()
+        asked.append((iso, CLOCK.t, retries))
+        if bad and bad(iso, len(asked)):
+            CLOCK.t += 20
+            raise urllib.error.URLError(TimeoutError("timed out"))
+        CLOCK.t += took
+        return index if iso == "index" else dict(base[iso], data={"eng": dict(base[iso]["data"]["eng"], **{"friendly-date": "October 1, 2026 09:30 EDT"})})
+    rates.fetch_json, B.time = fetch, CLOCK
+    code = None
+    try:
+        _, out = quiet(B.main, argv)
+    except SystemExit as e:
+        code, out = str(e.code), ""
+    finally:
+        rates.fetch_json, B.time = _no_network, time
+    with open(STATIC, encoding="utf-8") as f:
+        return code, out, json.load(f)
+
+
+fake.result = None
+with westnile(fake):
+    code, out, new = by_hand([])
+gaps = {round(b[1] - a[1], 3) for a, b in zip(asked, asked[1:])}
+results.append(ok(not code and gaps == {6.0} and {a[2] for a in asked} == {1} and new["c"] == static_doc["c"] and "20 minutes" in out,
+                  "every page, 5 s from an answer to the next request, one try each"))
+results.append(ok(new["built"] == "2026-10-04" and new["pages"]["read"] == time.strftime("%Y-%m-%d") and new["pages"]["pub"]["MX"] == "2026-10-01 09:30"
+                  and len(new["pages"]["pub"]) == len(base) and new["w"] == static_doc["w"],
+                  "dated by the day Canada wrote its list, with each page's own date"))
+code, _, kept = by_hand([], lambda iso, n: n > 30)
+results.append(ok(code and "4 in a row" in code and len(asked) == 34 and kept == new, "Canada gone: 4 more requests, a non-zero exit, the file as it was"))
+code, _, kept = by_hand([], lambda iso, n: True)
+results.append(ok(code and "index didn't load" in code and len(asked) == 1 and kept == new, "no index: the same, after one request"))
+index["metadata"]["generated"]["date"] = "2026-10-09 12:40:17"
+code, _, some = by_hand(["AA", "AB"])
+results.append(ok([a[0] for a in asked] == ["index", "AA", "AB"] and some == new, "a few countries by name: only their pages, and the file keeps its dates"))
+
+B.OUT = real_out
 shutil.rmtree(TMP, ignore_errors=True)
 print("\n%d/%d passed" % (sum(results), len(results)))
 sys.exit(0 if all(results) else 1)

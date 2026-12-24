@@ -921,7 +921,7 @@ def canada_page(iso):
     """Canada's page for `iso` as its feed sends it, None where it has none:
     the kept copy, or asked for at CANADA_GAP, twice at most. Raises when
     Canada doesn't answer, and NOT_ASKED once it has stopped answering."""
-    from fxtracker import rates, watchouts
+    from fxtracker import canada, rates, watchouts
     kept, raw = canada_kept(iso)
     if kept:
         return raw
@@ -930,7 +930,7 @@ def canada_page(iso):
     for attempt in range(2):
         time.sleep(max(0.0, _canada["next"] - time.time()))
         try:
-            raw = rates.fetch_json(watchouts.API.format(iso=iso.lower()), retries=1)
+            raw = rates.fetch_json(canada.PAGE.format(iso=iso.lower()), retries=1)
             watchouts.read_feed(iso, raw)       # a 200 that is no country's page isn't "no zones",
             if not raw["data"]["eng"].get("advisories"):        # nor is one without its advisories: every page has some
                 raise ValueError("a 200 without advisories")

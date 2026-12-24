@@ -165,7 +165,6 @@ def fake_fetch(src):
 
 
 A.get_advisories = fake_fetch
-server._warm_watchouts = lambda iso: None          # Canada's notes: no fetch
 server.flights.is_configured = lambda: False      # no fare warm-up to wait for
 NOTES = {"iso": "", "source": "Global Affairs Canada", "watchouts": [], "regional": []}
 notes_on = [False]

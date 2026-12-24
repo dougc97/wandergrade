@@ -19,7 +19,7 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
-from fxtracker import watchouts  # noqa: E402
+from fxtracker import canada, watchouts  # noqa: E402
 
 UA = "wandergrade-avoid-lines-dump/1.0 (+https://wandergrade.com)"
 PACE = 5.0      # seconds; at 1.1 Canada's host took no more connections after 10 to 13 pages (2026-12-23)
@@ -27,7 +27,7 @@ GIVE_UP = 4     # countries in a row that failed: Canada isn't answering, so ask
 
 
 def fetch(iso):
-    req = urllib.request.Request(watchouts.API.format(iso=iso), headers={"User-Agent": UA})
+    req = urllib.request.Request(canada.PAGE.format(iso=iso), headers={"User-Agent": UA})
     for attempt in range(3):
         try:
             with urllib.request.urlopen(req, timeout=30) as r:

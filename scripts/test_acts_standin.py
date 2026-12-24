@@ -260,7 +260,6 @@ results.append(ok(re.search(r"^\.guidetours\[data-wait\] \{ visibility: hidden; 
 
 # --- the server: where the tours block is served ---------------------------------------------
 import server  # noqa: E402
-server._warm_watchouts = lambda iso: None
 server._warm_popularity = lambda: None
 server.flights.is_configured = lambda: False
 server.watchouts.cached = lambda iso: {"iso": iso, "source": "Global Affairs Canada", "watchouts": [], "regional": []}

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Write fxtracker/watchouts_seed.json: Canada's safety notes for every country
-the site can ask for, as the copy a freshly started server falls back on while
-Canada's feed is slow or failing (fxtracker/watchmem.py).
+the site can ask for, as the copy a freshly started server has before storage
+answers, or with nothing stored (fxtracker/watchmem.py).
 
     /usr/bin/python3 scripts/build_watchouts_seed.py            # about 20 minutes
     /usr/bin/python3 scripts/build_watchouts_seed.py --mirror DIR   # also keeps Canada's replies there
 
 Run it from a machine Canada answers (curl -m 20 https://data.international.gc.ca/travel-voyage/cta-cap-jp.json),
-before a deploy when the file is over two weeks old: a copy is only believed
-for 30 days. Then commit the file.
+now and then: the server re-reads every page changed since, one a minute, and
+serves the older copy of those, dated, meanwhile. Then commit the file.
 
 The countries are the guides' (public/slugs.json) and every one in Canada's own
 advisory list; one the feed has no file for (404/410) is left out. One request
@@ -33,7 +33,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "scripts", "dev"))
-from fxtracker import advisories, watchmem, watchouts  # noqa: E402
+from fxtracker import advisories, canada, watchmem, watchouts  # noqa: E402
 from avoid_lines_dump import fetch  # noqa: E402
 
 PACE = 5.0
@@ -90,7 +90,7 @@ def build(isos, out, mirror=None, pace=PACE):
             absent.append(iso)
             continue
         if payload["watchouts"] or payload["regional"]:
-            items[iso] = {"at": int(last), "payload": payload}
+            items[iso] = {"at": int(last), "pub": canada.page_date(raw), "payload": payload}
         else:
             empty.append(iso)
         print("%s %d notes, %d regional" % (iso, len(payload["watchouts"]), len(payload["regional"])), flush=True)

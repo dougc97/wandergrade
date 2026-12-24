@@ -12,7 +12,7 @@ import html
 import copy
 import threading
 
-from . import rates  # reuse fetch_json's verifying SSL + retries
+from . import canada, rates  # reuse fetch_json's verifying SSL + retries
 
 FEED = "https://travel.state.gov/_res/rss/TAsTWs.xml"
 US_URL = "https://travel.state.gov/content/travel/en/traveladvisories/traveladvisories.html"
@@ -25,7 +25,7 @@ AA_URL = "https://www.auswaertiges-amt.de/de/ReiseUndSicherheit/reise-und-sicher
 # Global Affairs Canada open data: one JSON, ISO-2 codes already in it, and a
 # native four-level scale that lands 1:1 on ours. The best-shaped feed of the
 # three, which is why it fills gaps before the others do.
-CA_FEED = "https://data.international.gc.ca/travel-voyage/index-alpha-eng.json"
+CA_FEED = canada.LIST
 CA_URL = "https://travel.gc.ca/travelling/advisories"
 
 SOURCES = {
@@ -150,10 +150,14 @@ def _canadian_advisories():
     interpretation is needed. Countries arrive with ISO-2 attached, so unlike the
     US feed there is no name matching to get wrong. Each also carries the day
     its advisory was last published ("date-published"), kept as `updated`
-    like the US and German dates; a row without a readable one has none."""
-    raw = rates.fetch_json(CA_FEED)
+    like the US and German dates; a row without a readable one has none.
+    `published` ({ISO: that day and time, as the country's page dates itself})
+    and `generated` (when Canada wrote the list) are for fxtracker/canada.py,
+    which asks again only for the pages that changed; /api/advisories leaves
+    them out. A list with no country in it is an error, not an answer."""
+    raw = canada.ask(CA_FEED)
     data = (raw or {}).get("data") or {}
-    items = []
+    items, times = [], {}
     for v in (data.values() if isinstance(data, dict) else data):
         if not isinstance(v, dict):
             continue
@@ -174,10 +178,18 @@ def _canadian_advisories():
         if day:
             item["updated"] = day
         items.append(item)
+        times[iso] = canada.stamp(eng.get("friendly-date")) or day
+    if not items:
+        raise ValueError("Canada's list has no country in it")
     items.sort(key=lambda r: (-r["level"], r["country"]))
+    published = {i["iso"]: times[i["iso"]] for i in items}
+    generated = ((raw.get("metadata") or {}).get("generated") or {}).get("date")
+    if not re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d", generated if isinstance(generated, str) else ""):
+        generated = max(published.values(), default="")
     return {"items": items, "count": len(items),
             "matched": sum(1 for i in items if i["iso"]),
-            "source": "ca", "source_name": SOURCES["ca"], "source_url": CA_URL}
+            "source": "ca", "source_name": SOURCES["ca"], "source_url": CA_URL,
+            "generated": generated[:16], "published": published}
 
 
 def _ca_date(published):
@@ -288,6 +300,19 @@ def _from_shared(source):
     return copy.deepcopy(flight["data"])
 
 
+def _fill_rows(source):
+    """`source`'s own rows, for another list to fill its gaps from. Canada's
+    are the copy the server has in hand, when it has one: on 2026-12-24, with
+    its host refusing, the US and German lists waited 65 s after a restart
+    for rows that were in storage, and each list asking anew is one more
+    request to it."""
+    hit = canada.in_hand() if source == "ca" else None
+    if hit:
+        return [{k: i[k] for k in ("iso", "country", "level", "level_text", "link", "updated") if k in i}
+                for i in hit[1]["items"] if not i.get("via")]
+    return _from_shared(source)["items"]
+
+
 def get_advisories(source="us"):
     """Advisories from the given government source, normalized to a common shape:
     {items: [{iso, country, level, level_text, link, updated?, via?, via_name?}],
@@ -325,10 +350,10 @@ def get_advisories(source="us"):
         if key == source:
             continue
         try:
-            other = _from_shared(key)
+            rows = _fill_rows(key)
         except Exception:
             continue            # a filler that won't load must never break the page
-        for it in other["items"]:
+        for it in rows:
             iso = it.get("iso")
             if not iso or iso in have:
                 continue

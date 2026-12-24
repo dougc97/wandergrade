@@ -164,6 +164,9 @@ def _analytics_tag():
 from fxtracker import digest_variants  # noqa: E402
 # Each government's last good advisory list in storage (_adv_recall).
 from fxtracker import advmemory  # noqa: E402
+from fxtracker import canada  # noqa: E402
+
+canada.takers = (watchouts, health)     # what keeps something of a page Canada sends
 
 
 def _un_members():
@@ -1399,6 +1402,8 @@ def _with_dnt(data, dnt):
     items = data.get("items") or []
     out = dict(data, items=[dict(it, dnt=flags[it["iso"]]) if it.get("iso") in flags else it
                             for it in items])
+    for own in ("published", "generated"):     # the server's own use (canada.py)
+        out.pop(own, None)
     listed = {it.get("iso") for it in items}
     unlisted = {iso: by for iso, by in flags.items() if iso not in listed}
     if unlisted:
@@ -1420,7 +1425,10 @@ _adv_warm_lock = threading.Lock()
 def _adv_refresh(src):
     """Fetch one government's list on a background thread, unless one is
     already fetching it. Never raises: a request reading the copy in hand
-    calls this, and a thread that won't start must not fail that request."""
+    calls this, and a thread that won't start must not fail that request.
+    Canada's, with a copy in hand, is its line's to fetch (canada.step)."""
+    if src == "ca" and canada.in_hand():
+        return
     with _adv_warm_lock:
         if src in _adv_warming:
             return
@@ -1442,6 +1450,34 @@ def _adv_refresh(src):
         # list would never be refreshed again: let the next request try.
         with _adv_warm_lock:
             _adv_warming.discard(src)
+
+
+def _canada_list():
+    """Canada's list fetched for its line (canada.step), whatever the age of
+    the copy in hand and however lately a try failed: the line has its own
+    pace. A failure is _cached's to log."""
+    _upstream_fail.pop(("advisories", "ca"), None)
+    try:
+        _advisories_payload("ca", background=True, force=True)
+    except Exception:
+        pass
+
+
+def _recall_canada():
+    """What storage has of Canada's, in hand before the first request: its
+    list (else the first readers after a restart waited for its host, and on
+    2026-12-24 that refused: /safe-and-cheap hung over 30 s), the notes and
+    the health rows. A slow storage holds the boot 6 s at most; canada.py's
+    line and _adv_recall ask it again."""
+    def run():
+        got = advmemory.load("ca")
+        if got:
+            _adv_cache.setdefault("ca", got)
+        for keeper in canada.takers:
+            keeper.recall()
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(6.0)
 
 
 def _warm_adv_lists():
@@ -2214,10 +2250,9 @@ def _guide_sizers(iso, level, no_bookings=False):
         # short (745px total error on 10 guides vs 1,150 for the per-level
         # heights in styles.css), and the first render after every deploy is
         # the one the edge then serves for 5 minutes. After a restart they are
-        # the committed copy's (fxtracker/watchmem.py), and Canada's own are
-        # fetched in the background so the next render is exact.
+        # storage's or the committed copy's (fxtracker/watchmem.py), and a page
+        # Canada has changed since is read in the background (canada.py).
         notes = watchouts.cached(iso)
-        _warm_watchouts(iso)
         # Canada's and Germany's lists as the cache holds them: a reader who
         # follows one gets its advisory, its level (the safety notes fold at
         # 1-2) and its insurance line, and the US stand-in was the wrong
@@ -2710,9 +2745,8 @@ def _page_inputs(iso):
     """(objects, values) a guide (iso) or the homepage (None) is rendered
     from: objects compared by identity, values by equality. Read through the
     accessors the render itself uses, side effects included (_fx_inputs'
-    PPP refresh check, the background fetch of Canada's notes when not
-    fresh or of the popularity figures when missing), so a memo hit starts
-    what a render would have."""
+    PPP refresh check, the background fetch of the popularity figures when
+    missing), so a memo hit starts what a render would have."""
     configured = flights.is_configured()
     fh = _flights_cache.get(flightvalue.DEFAULT_ORIGIN)
     fv = _fv_build(fh[1]) if configured and fh and fh[1] else None
@@ -2721,7 +2755,6 @@ def _page_inputs(iso):
         rp, ppp, fh, fv, rates._trend_cache.get("USD"), health.get_doc(), guide_facts.get_doc())
     if iso:
         notes = watchouts.cache_entry(iso)
-        _warm_watchouts(iso)           # as _guide_sizers does
         # The other origins' fares too (_fare_strip_others); their curves
         # are in fv's (_fv_build reads every cached curve).
         objs += (notes,) + tuple(_flights_cache.get(o) for o in sorted(flights.ORIGIN_HUBS)
@@ -2886,7 +2919,7 @@ _adv_flight_lock = threading.Lock()
 ADV_FLIGHT_WAIT = 240
 
 
-def _adv_compute_once(source):
+def _adv_compute_once(source, force=False):
     """The list for `source` through _cached (the copy while it is current,
     else a refresh, or the stale copy inside the failure backoff; with
     nothing in hand and the feed failing, or still running as
@@ -2905,8 +2938,9 @@ def _adv_compute_once(source):
             if not (fail and time.time() < fail[0]):   # a fetch will run: not inside its backoff
                 timer = _adv_recall_at_cap(source)
         # A copy whose refresh is failing is refreshed past its backoff at
-        # any age (a remembered one can be younger than ADV_TTL).
-        ttl = 0 if source in _adv_refresh_failing else ADV_TTL
+        # any age (a remembered one can be younger than ADV_TTL), and so is
+        # Canada's when its line asks (_canada_list).
+        ttl = 0 if force or source in _adv_refresh_failing else ADV_TTL
         try:
             out = _cached("advisories", _adv_cache, source, ttl, lambda: _advisories_fresh(source))
         except Exception:
@@ -3050,7 +3084,7 @@ def _adv_recall_at_cap(source):
         return None
 
 
-def _advisories_payload(source, background=False):
+def _advisories_payload(source, background=False, force=False):
     """The cached list /api/advisories serves for `source` (stale-on-error,
     see _cached). A request's path reads the copy in hand (_adv_read);
     background=True (the refresh thread, the guide-facts refresher) waits
@@ -3058,7 +3092,7 @@ def _advisories_payload(source, background=False):
     # No stale_max: a days-old advisory list beats a 500 that blanks Top
     # Picks, and the payload says it is stale.
     try:
-        out = _adv_compute_once(source) if background else _adv_read(source)
+        out = _adv_compute_once(source, force) if background else _adv_read(source)
     except Exception:
         _adv_failed.add(source)
         raise
@@ -4941,15 +4975,6 @@ def _watch_code(iso):
             or any(code == i.get("iso") for i in listed))
 
 
-def _warm_watchouts(iso):
-    """A render's ask for one country's Canada notes, in the background: a
-    no-op while they are fresh, on their way or just failed. Through the one
-    pool readers' own requests use (fxtracker/watchouts.py), after them: a
-    crawler after a cold start renders guide after guide, and each used to
-    start a thread of its own."""
-    watchouts.warm(iso)
-
-
 def _keep_warm():
     # Render's free tier sleeps the service after ~15 idle minutes (next visitor
     # waits ~50s). The GitHub Actions cron that was meant to prevent this fires
@@ -5136,9 +5161,14 @@ def main():
     except Exception as e:
         sys.stderr.write("[boot] guide data not loaded: %r\n" % (e,))
     # Canada's safety notes as last remembered (the committed seed, read here,
-    # and storage), served with their date while Canada is slow or failing.
-    # Off outside the server, so no test or tool sees them.
+    # and storage). Off outside the server, so no test or tool sees them.
     watchmem.turn_on()
+    # Canada's list, and its pages as it changes them, for the notes and
+    # /health.json (fxtracker/canada.py); West Nile once a week
+    # (fxtracker/health.py). All of Canada's pages, and West Nile, on Render
+    # only, unless HEALTH_REFRESH=1 — never from a laptop by accident.
+    canada.start(lambda: _adv_cache.get("ca"), _canada_list, sweep=health.start_refresher())
+    _recall_canada()
     _warm_flight_value()
     _warm_rates()
     _warm_fx_history()
@@ -5149,10 +5179,6 @@ def main():
     t = threading.Timer(10, _warm_adv_lists)
     t.daemon = True
     t.start()
-    # Canada's health advice ages; the server rebuilds /health.json itself
-    # once it's a week old (fxtracker/health.py). Render only, unless
-    # HEALTH_REFRESH=1 — never from a laptop by accident.
-    health.start_refresher()
     # The guide pages' titles, descriptions and lastmods quote a dated price
     # level and advisory; the server recomputes them daily from the same
     # cached rates, advisories and PPP table /api/rates, /api/advisories and

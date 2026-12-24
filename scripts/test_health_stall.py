@@ -55,12 +55,6 @@ What it holds the code to:
     if it can't get one back within PAGE_SLOT_WAIT, finishes without it; a
     list page leading a cold list's computation releases its followers when
     the list (or its error) lands, before it queues for its slot again.
-  * server.py _warm_watchouts: ten guides' Canada notes are all fetched, never
-    more than WARM_FETCHERS (two) at once, with no thread per guide; a
-    country already queued or in flight is not queued again; a fetch that
-    raises doesn't stop the queue. The pool is fxtracker/watchouts.py's,
-    shared with the readers' own requests, whose countries go first
-    (scripts/test_watch_memory.py).
   * scripts/dev/stall_check.py: a burst page times out only when the run
     ends (--page-timeout to set it), so a slow cold page reports its time;
     --rate R sends request i at i/R s (open loop), --gzip asks for gzip, the
@@ -279,9 +273,7 @@ results.append(ok(bool(m) and int(m.group(1)) > 0 and A.FEED_MEMO_TTL == 0,
                   "server.main() turns the memo on (%s s); importing server leaves it off" % (m and m.group(1))))
 
 # --- server.py: serve the copy in hand, one refresh in the background ---------------
-WARM_WATCHOUTS = server._warm_watchouts
 REAL_GET = A.get_advisories
-server._warm_watchouts = lambda iso: None
 server.flights.is_configured = lambda: False
 fetch = {"n": {}, "delay": 0.0, "fail": False, "hold": None}
 stamped = []
@@ -635,7 +627,8 @@ results.append(ok('get_advisories=lambda: _advisories_payload("us", background=T
                   "the guide-facts refresher reads the US list with background=True"))
 calls_ = re.findall(r"_advisories_payload\((.*?)\)", open(os.path.join(ROOT, "server.py"), encoding="utf-8").read())
 results.append(ok(sorted(calls_) == sorted(['"us", background=True', "source", "src", "src, background=True",
-                                            "source, background=False"]),
+                                            '"ca", background=True, force=True',     # canada.py's line, on its own thread
+                                            "source, background=False, force=False"]),
                   "every caller of _advisories_payload is accounted for (%s)" % calls_))
 results.append(ok(open(os.path.join(ROOT, "server.py"), encoding="utf-8").read().count('_cached("advisories"') == 1
                   and '_cached("advisories"' in inspect.getsource(server._adv_compute_once),
@@ -1281,68 +1274,6 @@ results.append(ok(di and not dated_wrong and "--exact" in main_src and "dated_us
                   "recording's same URL with dates blanked, never Frankfurter or a recorded error; --exact turns it "
                   "off (wrong: %s)" % dated_wrong))
 
-# --- server.py: Canada's notes, two fetches at a time ------------------------------------
-server._warm_watchouts = WARM_WATCHOUTS
-wo = {"running": 0, "peak": 0, "done": [], "gate": threading.Event()}
-wo_lock = threading.Lock()
-
-
-def fake_notes(url):
-    iso = re.search(r"cta-cap-([a-z]{2})", url).group(1).upper()
-    with wo_lock:
-        wo["running"] += 1
-        wo["peak"] = max(wo["peak"], wo["running"])
-    try:
-        wo["gate"].wait(5)
-        time.sleep(0.05)
-        if iso == "XB":
-            raise RuntimeError("notes down")
-        return {"data": {"eng": {"name": iso}}}
-    finally:
-        with wo_lock:
-            wo["running"] -= 1
-            wo["done"].append(iso)
-
-
-WO = server.watchouts
-wo_fetch, WO.rates.fetch_json = WO.rates.fetch_json, fake_notes
-WO.WARM_GAP = 0.0                    # their spacing: scripts/test_watch_memory.py
-ISOS = ["JP", "TH", "VN", "MA", "XB", "CL", "EG", "PE", "MX", "IN"]
-threads0 = threading.active_count()
-for iso in ISOS:
-    server._warm_watchouts(iso)
-for iso in ISOS + ["jp", "th", "", None]:
-    server._warm_watchouts(iso)
-grown = threading.active_count() - threads0
-with WO._cond:
-    queued = len(WO._warming) + len(WO._fetching)
-    grown -= len(WO._fetching)       # each fetch also has its time box's own thread (advmemory._boxed)
-wo["gate"].set()
-for _ in range(300):
-    with WO._cond:
-        idle = not WO._warming and not WO._fetching and not WO._workers[0]
-    if idle:
-        break
-    time.sleep(0.02)
-results.append(ok(grown <= 2 and queued == 10,
-                  "10 guides' notes asked for, twice over: %d threads started, 10 countries queued or in flight (%d)"
-                  % (grown, queued)))
-results.append(ok(sorted(wo["done"]) == sorted(ISOS) and wo["peak"] <= 2 and wo["peak"] == 2,
-                  "all 10 fetched once, a failing one included, never more than 2 at once (peak %d, %d fetches)"
-                  % (wo["peak"], len(wo["done"]))))
-results.append(ok(idle and not WO._readers, "the queue drains and the workers exit"))
-for iso in ("JP", "XB"):             # one fresh, one failed under FAIL_TTL ago: neither is asked for again ...
-    server._warm_watchouts(iso)
-results.append(ok(not WO._warming and not WO._fetching and len(wo["done"]) == 10, "fresh or just failed, a country isn't fetched again"))
-WO._cache["jp"] = (time.time() - WO.TTL - 1, WO._cache["jp"][1])
-server._warm_watchouts("JP")         # ... past TTL it is
-for _ in range(100):
-    if wo["done"].count("JP") == 2:
-        break
-    time.sleep(0.02)
-results.append(ok(wo["done"].count("JP") == 2, "once its notes are past TTL, a country is fetched again"))
-WO.rates.fetch_json = wo_fetch
-
 # --- fxtracker: the country centroids, once per process ------------------------------
 # A guide's grades and the homepage's picks estimate every country's fare by
 # distance (picks.fare_context); the centroids behind it were recomputed from
@@ -1921,8 +1852,8 @@ def handler_head(path, gz=True):
 
 
 saved_pm = (server._page_memo, server.PAGE_MEMO_TTL, server.PAGE_MEMO_MAX, server._render_index,
-            server._warm_watchouts, server._warm_popularity, server.datetime)
-server._warm_watchouts, server._warm_popularity = (lambda iso: None), (lambda: None)
+            server._warm_popularity, server.datetime)
+server._warm_popularity = lambda: None
 load(10)                                    # the three lists in hand and current: guides go out public
 try:
     server._page_memo = None
@@ -1952,14 +1883,14 @@ try:
     after_ttl = len(renders)
     server.PAGE_MEMO_TTL = saved_pm[1]
 
-    class Tomorrow(saved_pm[6]):
+    class Tomorrow(saved_pm[5]):
         @classmethod
         def now(cls, tz=None):
-            return saved_pm[6].fromtimestamp(time.time() + 86400, tz)
+            return saved_pm[5].fromtimestamp(time.time() + 86400, tz)
 
     server.datetime = Tomorrow
     page("/guide/japan")
-    server.datetime = saved_pm[6]
+    server.datetime = saved_pm[5]
     after_day = len(renders)
     # a list not in hand (its fetch held): the guide goes out no-store, rendered every time, never kept
     fetch["hold"] = threading.Event()
@@ -1986,7 +1917,7 @@ try:
     held = list(server._page_memo)
 finally:
     (server._page_memo, server.PAGE_MEMO_TTL, server.PAGE_MEMO_MAX, server._render_index,
-     server._warm_watchouts, server._warm_popularity, server.datetime) = saved_pm
+     server._warm_popularity, server.datetime) = saved_pm
     server._pop_cache["data"] = None
     fetch["hold"] = None
 results.append(ok(off_plain[1] == off_query[1] == off_raw[1] and "Cache-Control: public, max-age=300" in off_plain[0]
@@ -2014,7 +1945,7 @@ results.append(ok(held == ["CL", "KE"], "at most PAGE_MEMO_MAX pages are kept, t
 import io as io_mod  # noqa: E402
 from fxtracker import flightvalue as _fvmod, flights as _flmod  # noqa: E402
 saved_fe = (server._page_memo, _fvmod.build, _flmod.is_configured, _fvmod.has_warmed,
-            server._flights_cache.get(_fvmod.DEFAULT_ORIGIN), server._warm_popularity, server._warm_watchouts,
+            server._flights_cache.get(_fvmod.DEFAULT_ORIGIN), server._warm_popularity,
             server.PAGE_MEMO_LOG_EVERY, dict(server._page_memo_err))
 
 
@@ -2031,7 +1962,7 @@ err_pm, saved_err = io_mod.StringIO(), sys.stderr
 try:
     _fvmod.build, _flmod.is_configured, _fvmod.has_warmed = bad_build, (lambda: True), (lambda o: True)
     server._flights_cache[_fvmod.DEFAULT_ORIGIN] = (time.time(), {"configured": True, "countries": []})
-    server._warm_watchouts, server._warm_popularity = (lambda iso: None), no_thread
+    server._warm_popularity = no_thread
     server._pop_cache["data"] = None
     server.PAGE_MEMO_LOG_EVERY = 60
     server._page_memo_err.update(at=0.0, held=0)
@@ -2044,7 +1975,7 @@ try:
 finally:
     sys.stderr = saved_err
     (server._page_memo, _fvmod.build, _flmod.is_configured, _fvmod.has_warmed, fl_saved, server._warm_popularity,
-     server._warm_watchouts, server.PAGE_MEMO_LOG_EVERY, pm_err) = saved_fe
+     server.PAGE_MEMO_LOG_EVERY, pm_err) = saved_fe
     server._page_memo_err.clear()
     server._page_memo_err.update(pm_err)
     if fl_saved is None:

@@ -40,10 +40,11 @@ Only some countries:       python3 -m fxtracker.build_health MX TH
                            (the file keeps its date and its West Nile)
 From a local mirror:       python3 -m fxtracker.build_health --dir /path/to/cta-files
 It writes the static file the website ships with. The server keeps it fresh
-on its own (fxtracker/health.py runs build() once the copy it serves is a
-week old), so a visitor's request never waits on Canada's API. A change here,
-in advisories.py or in westnile.py makes the server drop the copy it stored
-(health.CODE) and serve this file: rebuild it before such a deploy.
+on its own, a country at a time as Canada changes its page
+(fxtracker/health.py), so a visitor's request never waits on Canada's API. A
+change here, in advisories.py or in westnile.py makes the server drop the
+copy it stored (health.CODE) and start from this file again: rebuild it first
+when it is old, or the server re-reads every page changed since, one a minute.
 """
 
 import datetime
@@ -55,12 +56,11 @@ import sys
 import time
 import unicodedata
 
-from . import advisories, rates
+from . import advisories, canada, rates
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "public", "health.json")
-INDEX = "https://data.international.gc.ca/travel-voyage/index-alpha-eng.json"
-PAGE = "https://data.international.gc.ca/travel-voyage/cta-cap-{iso}.json"
+INDEX, PAGE = canada.LIST, canada.PAGE
 
 # Canada's heading -> (display name, rule). A rule is a list of
 # (regex on the block's text, grade); the first match wins, no match = skip.
@@ -299,109 +299,105 @@ def by_hand(url):
         _next[0] = time.monotonic() + GAP
 
 
-def _load(iso, local_dir, fetch):
+def _load(iso, local_dir):
     if local_dir:
         with open(os.path.join(local_dir, "cta-%s.json" % iso.lower()), encoding="utf-8") as f:
             return json.load(f)
-    return fetch(PAGE.format(iso=iso.lower()))
+    return by_hand(PAGE.format(iso=iso.lower()))
 
 
-def build(prev=None, only=None, local_dir=None, prev_built=None, fetch=by_hand):
-    """(doc, failed) — the document the site serves as /health.json:
-    {built, source, url, c: {ISO: row}} — and the pages that failed.
+def add_page(out, iso, raw):
+    """Put what one page of Canada's says in `out` ({ISO: row}): the country's
+    own row, and one for each place Canada advises on inside it: Palestine is
+    on its "Israel and Palestine" page (the row said "not covered"). The
+    health advice there is the page's; the reasons are the place's own block
+    ("PALESTINE - AVOID ALL TRAVEL"), never Israel's. That row fills in only
+    (its "v" is the page's label): should Canada publish a PS page of its
+    own, the row that makes, without a "v", stands."""
+    eng = ((raw or {}).get("data") or {}).get("eng")
+    # Not a country's page (as in watchouts.read_feed): taken for one
+    # without health advice, it dropped the country from the document.
+    if not eng:
+        raise ValueError("a 200 without data.eng")
+    row = parse(eng)
+    if row is None:
+        out.pop(iso, None)
+        return
+    row.update(reasons(eng))
+    out[iso] = row
+    for place, (host, label, heading) in SHARED.items():
+        if host == iso and "v" in out.get(place, {"v": label}):
+            out[place] = dict({k: v for k, v in row.items() if k not in ("r", "rq")}, v=label, **reasons(eng, heading))
 
-    One page at a time, through `fetch` (url -> JSON), which sets the pace:
-    by_hand for the CLI below, watchouts.fetch_background for health.py's
-    refresher on the server. A full run takes about 20 minutes, more when it
-    waits its turn there, and is dated by the day it read the index. `prev`
-    is the last good document's "c": a page that fails keeps its previous
-    entry, rather than vanishing and reading as "not covered" on the site.
-    `only` refreshes just those ISOs on top of `prev`, and the document keeps
-    `prev_built` (prev's date): a few pages refreshed are not the document
-    refreshed, and dating it today would hold off the full refresh for a
-    week. Raises Outage when the index doesn't load, and as soon as GIVE_UP
-    pages in a row, or more than MAX_FAILED in all, have failed: that is an
-    outage, not an answer, and whoever called keeps the document they have.
-    An Outage from `fetch` itself ends the run too."""
+
+def build(prev=None, only=None, local_dir=None):
+    """(doc, failed) — the document the site serves as /health.json, with the
+    dates fxtracker/health.py goes by ("pages", which it takes off):
+    {built, source, url, c: {ISO: row}, pages: {read, pub}} — and the pages
+    that failed.
+
+    `built` is the day Canada wrote the list this run went by: its pages are
+    as of then, however much later they were read (the list stood still from
+    2026-12-09). `pages` has the day they were read and when Canada
+    published each ("pub", {ISO: canada.stamp}).
+
+    One page at a time, GAP apart (by_hand). `prev` is the last document: a
+    page that fails keeps its previous entry, rather than vanishing and
+    reading as "not covered" on the site. `only` refreshes just those ISOs on
+    top of `prev`, and the document keeps its dates: a few pages refreshed
+    are not the document refreshed. Raises Outage when the index doesn't
+    load, and as soon as GIVE_UP pages in a row, or more than MAX_FAILED in
+    all, have failed: that is an outage, not an answer, and whoever called
+    keeps the document they have."""
     prev = prev or {}
+    rows, was = prev.get("c") or {}, prev.get("pages") or {}
     if local_dir and os.path.exists(os.path.join(local_dir, "index.json")):
         with open(os.path.join(local_dir, "index.json"), encoding="utf-8") as f:
-            isos = sorted((json.load(f).get("data") or {}).keys())
-        # A mirror is as fresh as the day it was fetched, not the day it is
-        # read: stamping today would hold off the server's refresh for a week.
-        built = time.strftime("%Y-%m-%d", time.localtime(
-            os.path.getmtime(os.path.join(local_dir, "index.json"))))
+            index = json.load(f)
+        # A mirror was read the day it was fetched, not the day it is read here.
+        read = time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(os.path.join(local_dir, "index.json"))))
     else:
         try:
-            isos = sorted((fetch(INDEX).get("data") or {}).keys())
+            index = by_hand(INDEX)
         except Exception as e:
             raise Outage("Canada's index didn't load: %s" % e)
-        built = time.strftime("%Y-%m-%d")
-    if only and prev_built:
-        built = prev_built
-    out = dict(prev) if only else {}
-    hosts = {spec[0] for spec in SHARED.values()}
-    engs = {}        # the hosts' pages, for the places they advise on
-    own = set()      # ISOs whose own page was read this run
+        read = time.strftime("%Y-%m-%d")
+    isos = sorted((index.get("data") or {}).keys())
+    wrote = str(((index.get("metadata") or {}).get("generated") or {}).get("date") or "")[:10]
+    built = wrote if re.fullmatch(r"\d{4}-\d\d-\d\d", wrote) else read
+    if only and prev.get("built"):
+        built, read = prev["built"], was.get("read") or prev["built"]
+    out, pub = dict(rows) if only else {}, dict(was.get("pub") or {}) if only else {}
     failed, in_row = [], 0   # in_row: the failures since Canada last answered
     for iso in isos:
         if only and iso not in only:
             continue
         try:
-            eng = ((_load(iso, local_dir, fetch) or {}).get("data") or {}).get("eng")
-            # Not a country's page (as in watchouts.read_feed): taken for one
-            # without health advice, it dropped the country from the document.
-            if not eng:
-                raise ValueError("a 200 without data.eng")
-            row = parse(eng)
-            if row is not None:
-                row.update(reasons(eng))
-                out[iso] = row
-                own.add(iso)
-            if iso in hosts:
-                engs[iso] = eng
+            raw = _load(iso, local_dir)
+            add_page(out, iso, raw)
+            pub[iso] = canada.page_date(raw)
             in_row = 0
-        except Outage:
-            raise
         except Exception as e:     # one bad page must not sink the build
             failed.append("%s (%s)" % (iso, e))
-            if iso in prev:
-                out[iso] = prev[iso]
+            for i in [iso] + [place for place, spec in SHARED.items() if spec[0] == iso]:
+                if i in rows:
+                    out[i] = rows[i]
+            if iso in (was.get("pub") or {}):
+                pub[iso] = was["pub"][iso]
             # A 404 or 410 is an answer (no such page), not Canada refusing us.
             in_row = 0 if getattr(e, "code", None) in (404, 410) else in_row + 1
             # Declared at once rather than after the last page: asking on is
-            # what keeps an address cut off.
+            # what gets an address cut off.
             if in_row >= GIVE_UP or len(failed) > MAX_FAILED:
                 raise Outage("%d pages failed%s, stopping at %s (the first: %s)"
                              % (len(failed), ", %d in a row" % in_row if in_row >= GIVE_UP else "", iso, failed[0]))
-    # Places Canada advises on inside another country's page: Palestine is
-    # on its "Israel and Palestine" page (the row said "not covered"). The
-    # health advice is the page's; the reasons are the place's own block
-    # ("PALESTINE - AVOID ALL TRAVEL"), never Israel's. The copy fills in
-    # only: should Canada publish a PS page of its own, that row stands —
-    # whether read this run (own) or kept from the last one (a row with no
-    # "v" is a country's own page, so a failed PS page or a run of only=IL
-    # doesn't swap it for Israel's either). A copy made last time is
-    # refreshed when the host page loaded, else kept.
-    for iso, (host, label, place) in SHARED.items():
-        have = out.get(iso)
-        if iso in own or host not in out:
-            continue
-        if have is not None and ("v" not in have or host not in engs):
-            continue
-        row = {k: v for k, v in out[host].items() if k not in ("r", "rq")}
-        row["v"] = label
-        if host in engs:
-            row.update(reasons(engs[host], place))
-        else:
-            row.update({k: v for k, v in prev.get(iso, {}).items() if k in ("r", "rq")})
-        out[iso] = row
-    if len(failed) > MAX_FAILED or (not only and len(out) < 150):
+    if not only and len(out) < 150:
         raise Outage("%d pages failed, %d countries parsed" % (len(failed), len(out)))
     doc = {"built": built,
            "source": "Government of Canada — travel health advice (Public Health Agency of Canada)",
            "url": "https://travel.gc.ca/destinations/",
-           "c": dict(sorted(out.items()))}
+           "c": dict(sorted(out.items())),
+           "pages": {"read": read, "pub": dict(sorted(pub.items()))}}
     return doc, failed
 
 
@@ -592,8 +588,7 @@ def main(argv):
         print("asking Canada for %s, one page every %d s" % (
             "%d pages" % len(only) if only else "every country's page (20 minutes or so)", GAP), flush=True)
     try:
-        doc, failed = build(prev_doc.get("c", {}), only, local_dir,
-                            prev_built=prev_doc.get("built"))
+        doc, failed = build(prev_doc, only, local_dir)
     except Outage as e:
         # Non-zero exit, for a scheduled job.
         sys.exit("%s — keeping the existing %s" % (e, OUT))

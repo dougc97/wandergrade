@@ -15,7 +15,6 @@ theirs is the only feed that ships the structured text as data; the LEVEL
 shown beside it still follows the traveler's own government.
 """
 
-import contextlib
 import hashlib
 import html as _html
 import re
@@ -25,13 +24,10 @@ import time
 import unicodedata
 from html.parser import HTMLParser
 
-from . import rates, watchmem
-from .advmemory import _boxed
+from . import canada, watchmem
 
-API = "https://data.international.gc.ca/travel-voyage/cta-cap-{iso}.json"
-TTL = 6 * 3600
-FAIL_TTL = 10 * 60   # a network blip is retried soon, not trusted for 6h
-_cache = {}   # iso -> (fetched_at, payload); see "the notes in hand" below
+FAIL_TTL = 10 * 60   # a network blip is retried soon
+_cache = {}   # iso -> (fetched_at, payload, published); see "the notes in hand" below
 
 # Section titles that describe the page, not the country.
 _SKIP = re.compile(r"risk level|why do we|about (the|this)|more information", re.I)
@@ -2122,64 +2118,26 @@ def read_feed(iso, raw):
     return from_feed(iso, raw)
 
 
-# ---- the notes in hand, and one fetch at a time per country --------------------
-# _cache[iso] = (fetched_at, payload), payload being the answer served, plus
-#   "_copy"    a remembered copy (watchmem: the seed or storage), never counted
-#              fresh, however young: a restart always asks Canada again;
-#   "as_of"    the UTC day it was fetched, once Canada has been late or failed
-#              with it in hand: what the reader sees beside an old copy.
-# A failure with nothing to serve leaves no entry (_retry_at has it).
-# Entries are replaced, never edited (cache_entry).
+# ---- the notes in hand ---------------------------------------------------------
+# _cache[key] = (fetched_at, payload, published): the newest copy this process
+# has of a country's notes (just read, storage's, or the seed's: watchmem.py)
+# and when Canada published that page. fxtracker/canada.py says whether that is
+# Canada's page of now, and asks for it when it isn't. Entries are replaced,
+# never edited (cache_entry).
 #
-# A fetch runs on a worker of its own, never on a request, since Canada's file
-# can hang for a minute and more (2026-12-23, watchmem.py): the request waits
-# WAIT for it and then serves the copy; the fetch stays as patient as before
-# (rates.fetch_json: 3 tries of 20 s; Thailand answered after 41.9 s), and what
-# it brings replaces the copy.
-WAIT = 2.5           # seconds a reader waits for Canada before getting the copy: the
-                     # AI prompts are drawn at 3 (app.js capWait) with what has come
-GIVE_UP = 10.0       # ... and in all, with no copy to get
-FETCHERS = 4         # fetches at once, in all
-WARM_FETCHERS = 2    # ... of which for renders (warm): a crawl of the guides while
-                     # Canada hangs must not hold all four for a minute each
-WARM_GAP = 5.0       # seconds between the starts of two fetches no reader waits for: the
-                     # renders', whichever worker takes them, and the weekly health refresh's
-                     # (fetch_background). A crawl asks for every guide past TTL, and on
-                     # 2026-12-23 Canada's host took no more connections from a Mac after
-                     # a dozen requests in 20 s, while 236 at this pace all went through
-                     # (DEPLOY.md). A reader's own fetch never waits for it
-WARM_HOLD = 600.0    # ... and before the next once Canada gave no answer to any fetch: had
-                     # its host cut the server off, a line that kept asking would keep it so
-TURN_MAX = 7200.0    # seconds fetch_background waits for its turn. Every failed fetch renews
-                     # WARM_HOLD, so readers opening two pages that hang can hold the line
-                     # for good, and a refresh that waited on would say nothing
-FETCH_BOX = 120.0    # seconds until a fetch is written off (fetch_json gives up at
-                     # 65; a reply trickling in never would, and would keep its worker)
-_cond = threading.Condition()   # guards everything below, and _cache's writes
-_waiting = {}        # country -> readers waiting for it right now
-_readers = []        # those of them not being fetched yet, oldest first ...
-_warming = []        # ... and the countries renders asked for, taken after them
-_warm_at = [0.0]     # when the next of these, or of fetch_background's, may start (time.monotonic)
-_reader_at = [float("-inf")]   # when a reader's last fetch started (time.monotonic)
-_pacing = [False]    # a worker is waiting for that moment
-_fetching = {}       # country being fetched -> True when for a render
-_workers = [0]       # worker threads running
-_retry_at = {}       # country whose fetch failed -> when it may be tried again
-_recalled = {}       # country -> when storage was last asked for its copy
-_now = time.time
+# Nobody waits for Canada while there is a copy: it is served at once, dated
+# when it isn't current (canada.as_of), and the line reads the new page. On
+# 2026-12-23 its host answered nothing for hours, and guides waited on it.
+GIVE_UP = 10.0       # seconds a reader waits for a country with no copy at all
+_lock = threading.Lock()
+_reading = {}        # such a country being read -> the Event its readers wait for
+_retry_at = {}       # ... whose reading failed -> when it may be tried again
+_recalled = [False]  # storage's copies are in hand
 
 
 def _key(iso):
     iso = (iso or "").strip().lower()[:2]
     return iso if re.fullmatch(r"[a-z]{2}", iso) else ""
-
-
-def _fresh(hit):
-    return hit is not None and not hit[1].get("_copy") and _now() - hit[0] < TTL
-
-
-def _served(hit):
-    return {k: v for k, v in hit[1].items() if k != "_copy"}
 
 
 def _has_notes(p):
@@ -2191,233 +2149,78 @@ def _empty(key):
 
 
 def _in_hand(key):
-    """(under _cond) The country's entry, the seed's copy put in hand when
-    there is none. Memory only: the render path reads it."""
+    """The country's copy, or None. Memory only: the render path reads it. One
+    Canada's list doesn't confirm is believed for watchmem.KEEP; one it does
+    is Canada's page of now, however long ago it was read."""
     hit = _cache.get(key)
     if hit is None:
-        got = watchmem.seed(key.upper(), _now())
-        if got:
-            hit = _cache[key] = (got[0], dict(got[1], _copy=True))
-    return hit
+        got = watchmem.seed(key.upper())
+        hit = _cache.setdefault(key, got) if got else None
+    return hit if hit and (time.time() - hit[0] < watchmem.KEEP or canada.current(key.upper(), hit[0], hit[2])) else None
 
 
-def _dated(key):
-    """(under _cond) The copy in hand, marked with the day it was fetched:
-    Canada was late or failed. The same entry from then on."""
-    hit = _cache[key]
-    if "as_of" not in hit[1]:
-        hit = _cache[key] = (hit[0], dict(hit[1], as_of=time.strftime("%Y-%m-%d", time.gmtime(hit[0]))))
-    return hit
+def _served(hit):
+    """The answer a reader gets of a copy: dated ("as_of") unless it is today's."""
+    day = canada.as_of(hit[1]["iso"], hit[0], hit[2]) if _has_notes(hit[1]) else None
+    return dict(hit[1], as_of=day) if day else dict(hit[1])
 
 
-def _recall(key):
-    """Put storage's copy in hand when it is newer than the one there. Asked
-    at most once per FAIL_TTL and country, and never while this process's own
-    fetch is in hand (storage has nothing newer). Holds its caller up to
-    watchmem.READ_BOX; never called under _cond."""
-    with _cond:
-        hit, now = _cache.get(key), _now()
-        if (hit and not hit[1].get("_copy")) or now - _recalled.get(key, 0) < FAIL_TTL:
-            return
-        _recalled[key] = now
-    got = watchmem.load(key.upper(), now)
-    if got:
-        with _cond:
-            hit = _cache.get(key)
-            if hit is None or (hit[1].get("_copy") and got[0] > hit[0]):
-                _cache[key] = (got[0], dict(got[1], _copy=True))
-                _cond.notify_all()
+def have(iso):
+    """(when the copy was read, when its page was published), for canada.py."""
+    hit = _in_hand(iso.lower())
+    return (hit[0], hit[2]) if hit else (float("-inf"), "")
 
 
-def _ask(key, reader):
-    """(under _cond) Put a country in line for a fetch unless it is there or
-    being fetched; a reader's moves ahead of the renders'. True when the
-    caller must start a worker for it (_start, after letting _cond go)."""
-    if key in _fetching or key in _readers or (key in _warming and not reader):
-        return False
-    if key in _warming:
-        _warming.remove(key)
-    (_readers if reader else _warming).append(key)
-    if reader and _workers[0] >= FETCHERS:
-        _cond.notify_all()   # a worker running takes it next, the one pacing the renders' at once
-        return False
-    if not reader and (_pacing[0] or _workers[0] >= WARM_FETCHERS):
-        return False
-    _workers[0] += 1
-    return True
+def take(iso, raw, at, pub):
+    """Keep the notes of a page canada.py has just read (None: Canada has no
+    page for the country, which has no notes then). All 229 pages of the feed
+    had some on 2026-12-23, so files moved or emptied must not wipe a guide's
+    "Avoid all travel": such an answer is an error while a copy under KEEP old
+    has notes."""
+    key = iso.lower()
+    out, hit = _empty(key) if raw is None else read_feed(iso, raw), _in_hand(key)
+    if not _has_notes(out) and hit and _has_notes(hit[1]) and at - hit[0] < watchmem.KEEP:
+        raise ValueError("a page without notes")
+    _cache[key] = (at, out, pub)
+    done = _reading.get(key)
+    if done:
+        done.set()                      # its readers don't wait for storage
+    if _has_notes(out):
+        watchmem.save(iso, at, pub, out)
 
 
-def _start():
-    try:
-        threading.Thread(target=_work, daemon=True).start()
-    except Exception:            # "can't start new thread"
-        with _cond:
-            _workers[0] -= 1
-            if not _workers[0]:  # nobody is left to take them: whoever asks next starts over
-                del _readers[:], _warming[:]
-            _cond.notify_all()
-
-
-def _next():
-    """(under _cond) The next country for this worker, now in _fetching: a
-    reader's, else a render's when its moment has come (one worker waits for
-    that moment, WARM_GAP). None when there is nothing for it to do."""
-    while True:
-        if _readers:
-            key, warm_ = _readers.pop(0), False
-            _reader_at[0] = time.monotonic()
-            break
-        if not _warming or _pacing[0] or sum(_fetching.values()) >= WARM_FETCHERS:
-            return None
-        wait = _warm_at[0] - time.monotonic()
-        if wait <= 0:
-            key, warm_ = _warming.pop(0), True
-            _warm_at[0] = time.monotonic() + WARM_GAP
-            break
-        _pacing[0] = True
-        _cond.wait(wait)
-        _pacing[0] = False
-    _fetching[key] = warm_
-    return key
-
-
-def _work():
-    while True:
-        with _cond:
-            key = _next()
-            if key is None:
-                _workers[0] -= 1
-                return
-        try:
-            _fetch(key)
-        except BaseException as e:  # noqa: BLE001 - whatever escaped, the worker goes on: with four
-            # of them lost no country would be fetched again until a restart
-            with _cond:
-                if _fetching.pop(key, None) is not None:     # before its outcome was in
-                    _retry_at[key] = _now() + FAIL_TTL
-                    _cond.notify_all()
-            with contextlib.suppress(Exception):
-                print("[watchouts] %s: %s in the worker: %s" % (key.upper(), type(e).__name__, str(e)[:120]), flush=True)
-
-
-def _refused(err):
-    """No answer from Canada, or one that says to slow down: what makes the
-    line to it wait WARM_HOLD. Any other status is an answer."""
-    code = getattr(err, "code", None)
-    return code == 429 or (code is None and isinstance(err, OSError))
-
-
-class NoTurn(RuntimeError):
-    """fetch_background had no turn in TURN_MAX: Canada wasn't asked."""
-
-
-def fetch_background(url):
-    """Canada's JSON at `url`, for work no reader waits for (the weekly
-    health refresh, health.py). It shares the renders' line: it starts
-    WARM_GAP after the last fetch there, or a reader's (Canada's limit counts
-    those too), and only once no render is waiting (their notes come first),
-    and waits out WARM_HOLD like them, so it can hold its caller for as long
-    as Canada is down: up to TURN_MAX, then it raises NoTurn. One try, on the
-    caller's thread; no answer holds the line for the renders too. Raises
-    what the try raised."""
-    with _cond:
-        end = time.monotonic() + TURN_MAX
-        while True:
-            now = time.monotonic()
-            wait = max(_warm_at[0], _reader_at[0] + WARM_GAP) - now
-            if wait <= 0 and not _warming:
-                break
-            if now >= end:
-                raise NoTurn("no turn to ask Canada in %.0f h" % (TURN_MAX / 3600))
-            # 1 s: a render is about to go, or two are hanging
-            _cond.wait(min(wait if wait > 0 else 1.0, end - now))
-        _warm_at[0] = time.monotonic() + WARM_GAP
-    try:
-        return _boxed(lambda: rates.fetch_json(url, retries=1), FETCH_BOX, "Canada")
-    except BaseException as e:  # noqa: BLE001 - handed on
-        if _refused(e):
-            with _cond:
-                _warm_at[0] = time.monotonic() + WARM_HOLD
-        raise
-
-
-def _fetch(key):
-    """One country's fetch, on a worker: the answer in hand and saved, or the
-    failure remembered for FAIL_TTL with one log line."""
-    t0, iso, out, err = time.monotonic(), key.upper(), _empty(key), None
-    try:
-        out = read_feed(key, _boxed(lambda: rates.fetch_json(API.format(iso=key)), FETCH_BOX, "Canada"))
-        gone = not _has_notes(out)
-    except BaseException as e:  # noqa: BLE001 - whatever it was, the country must leave _fetching
-        # A country the feed lacks (404/410, what it answers for a missing
-        # file) has no notes, for the full TTL. Anything else is a failure,
-        # not an answer: caching it as one hid a country's safety notes from
-        # everyone for 6 h after one timeout. 429/408 too: fetch_json raises
-        # every 4xx at once, and a rate limit says nothing about the notes.
-        err, gone = e, getattr(e, "code", None) in (404, 410)
-    took, code = time.monotonic() - t0, getattr(err, "code", None)
-    if err is not None or gone:
-        _recall(key)
-    with _cond:
-        _fetching.pop(key, None)
-        now, hit = _now(), _in_hand(key)
-        if gone:
-            # No page, or one without a note: the answer for a country Canada
-            # has nothing on, but a failure while a copy under KEEP old says
-            # it had notes. All 229 of the feed did on 2026-12-23, so files
-            # moved or emptied must not wipe a guide's "Avoid all travel".
-            if hit and _has_notes(hit[1]) and now - hit[0] < watchmem.KEEP:
-                err = err or ValueError("a page without notes")
-            else:
-                err = None
-        if err is None:
-            _cache[key] = (now, out)
-            _retry_at.pop(key, None)
-        else:
-            _retry_at[key] = now + FAIL_TTL
-            if _refused(err):
-                _warm_at[0] = time.monotonic() + WARM_HOLD
-            said = ("serving the copy of %s UTC" % time.strftime("%Y-%m-%d %H:%M", time.gmtime(_dated(key)[0]))
-                    if hit else "nothing to serve")
-        _cond.notify_all()
-    if err is None:
-        watchmem.save(iso, now, out)
+def recall():
+    """Put storage's copies in hand where they are newer, once: before the
+    server serves, and by canada.py's line until storage has answered."""
+    if _recalled[0]:
         return
-    print("[watchouts] %s: %s%s after %.1fs (%s); %s" % (
-        iso, type(err).__name__, " %s" % code if code else "", took, str(err)[:120], said), flush=True)
+    got = watchmem.stored(set(watchmem.codes()) | canada.countries())
+    if got is None:
+        return
+    for iso, copy in got.items():
+        hit = _in_hand(iso.lower())
+        if hit is None or copy[0] > hit[0]:
+            _cache[iso.lower()] = copy
+    _recalled[0] = True
 
 
 def cached(iso):
-    """The notes in hand for this country, or None: the last answer, or the
-    seed's copy after a restart (dated, as lookup would, once Canada has been
-    late or failed). Memory alone, never an upstream call or a wait: the
-    guide page sizes its advisory block from it while the browser fetches the
-    real answer."""
-    hit = cache_entry(iso)
+    """The notes in hand for this country, as lookup would serve them (the
+    empty answer for one Canada's list doesn't have), or None. Memory alone,
+    never an upstream call or a wait: the guide page sizes its advisory block
+    from it while the browser fetches the answer."""
+    key, hit = _key(iso), cache_entry(iso)
+    if key and not hit and canada.unlisted(key.upper()):
+        return _empty(key)
     return _served(hit) if hit else None
 
 
 def cache_entry(iso):
-    """The (fetched_at, payload) entry cached() reads, or None. Entries are
-    replaced, never edited, so the same entry is the same notes: the
-    server's page memo keys on it (cached() hands out a new dict per call)."""
+    """The copy cached() reads, or None. The same entry is the same notes: the
+    server's page memo keys on it, and on Canada's list, which dates it
+    (cached() hands out a new dict per call)."""
     key = _key(iso)
-    if not key:
-        return None
-    with _cond:
-        return _in_hand(key)
-
-
-def warm(iso):
-    """Fetch a country's notes in the background unless they are fresh, on
-    their way, or failed under FAIL_TTL ago: a render without fresh ones in
-    hand asks for them, so the next one is exact."""
-    key = _key(iso)
-    with _cond:
-        start = (bool(key) and not _fresh(_cache.get(key)) and _now() >= _retry_at.get(key, 0)
-                 and _ask(key, False))
-    if start:
-        _start()
+    return _in_hand(key) if key else None
 
 
 def get_watchouts(iso):
@@ -2427,60 +2230,54 @@ def get_watchouts(iso):
 def lookup(iso, known=True):
     """(answer, old): the country's notes, and whether they are not Canada's
     current answer, which the server sends no-store so no cache keeps them
-    past the next good fetch: a copy, dated ("as_of", the UTC day it was
-    fetched), served because Canada is late (WAIT) or failing; or, with no
-    copy, the empty stand-in ("failed"), GIVE_UP at the latest. known False:
-    a code no country has, answered empty like one the feed lacks, unasked."""
+    past the next good reading: a copy whose page has changed since, dated
+    ("as_of"), or, with no copy, the empty stand-in ("failed"), GIVE_UP at the
+    latest and at once while Canada is refusing. A country Canada's list
+    doesn't have is answered empty, unasked; so is one no country has (known
+    False)."""
     key = _key(iso)
     if not key:
         return {"iso": (iso or "").strip().upper()[:2], "watchouts": [], "regional": []}, False
-    if not known:
+    iso = key.upper()
+    hit = _in_hand(key)
+    if hit is None and (not known or canada.unlisted(iso)):
         return _empty(key), False
-    t0 = time.monotonic()
-    with _cond:
-        hit = _in_hand(key)
-        if _fresh(hit):
-            return _served(hit), False
-        start = _now() >= _retry_at.get(key, 0) and _ask(key, True)
-        _waiting[key] = _waiting.get(key, 0) + 1
+    hit = hit or _first(key)
+    if hit and canada.current(iso, hit[0], hit[2]):
+        return _served(hit), False
+    canada.want(iso)
+    return (_served(hit) if hit else dict(_empty(key), failed=True)), True
+
+
+def _first(key):
+    """The copy of a country there was none of: read now, on a thread of its
+    own (one for all its readers), and waited for GIVE_UP at most. None when
+    that failed, or did less than FAIL_TTL ago."""
+    with _lock:
+        done = _reading.get(key)
+        if done is None:
+            if time.time() < _retry_at.get(key, 0):
+                return None
+            done = threading.Event()
+            try:
+                threading.Thread(target=_read, args=(key, done), daemon=True).start()
+            except RuntimeError:        # "can't start new thread"
+                return None
+            _reading[key] = done
+    done.wait(GIVE_UP)
+    return _in_hand(key)
+
+
+def _read(key, done):
     try:
-        if start:
-            _start()
-        return _await(key, t0)
+        canada.read(key.upper())
+        _retry_at.pop(key, None)
+    except canada.Shut:
+        pass
+    except Exception as e:
+        _retry_at[key] = time.time() + FAIL_TTL
+        print("[watchouts] %s: %s (%s); nothing to serve" % (key.upper(), type(e).__name__, str(e)[:120]), flush=True)
     finally:
-        with _cond:
-            _waiting[key] -= 1
-            if not _waiting[key]:
-                del _waiting[key]
-                if key in _readers:
-                    # Answered without it: first in the renders' line instead.
-                    # Left where it was, a crawl while Canada hung kept the
-                    # fetchers on countries nobody was waiting for, a minute
-                    # each, ahead of the next reader's.
-                    _readers.remove(key)
-                    _warming.insert(0, key)
-
-
-def _await(key, t0):
-    """lookup's wait: for the fresh answer, WAIT at most when there is a copy
-    (storage's read included, on this thread: with storage hanging too, an
-    answer that lands meanwhile is served at WAIT)."""
-    recalled = False
-    while True:
-        with _cond:
-            waited, hit = time.monotonic() - t0, _in_hand(key)
-            if _fresh(hit):
-                return _served(hit), False
-            coming = key in _fetching or key in _readers
-            if hit and (not coming or waited >= WAIT):
-                return _served(_dated(key)), True
-            if not coming or waited >= GIVE_UP:
-                return dict(_empty(key), failed=True), True
-            # Storage is asked while Canada is still awaited, so its copy is
-            # in hand by WAIT.
-            ask_at = max(0.0, WAIT - watchmem.READ_BOX)
-            if recalled or waited < ask_at:
-                _cond.wait((ask_at if not recalled else WAIT if waited < WAIT else GIVE_UP) - waited)
-                continue
-        recalled = True
-        _recall(key)
+        with _lock:
+            _reading.pop(key, None)
+        done.set()
