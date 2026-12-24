@@ -115,10 +115,11 @@ const text = (s) => String(s).replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim(
     fresh(); block("JO", o); ccGuideIso = "JO"; answer = o.answer; const t0 = __now;
     renderGuideHealth = o.health || realHealth; ensureHealth = () => Promise.resolve(health);
     if (o.adv) ensureAdvisories = o.adv;
+    if (o.noPage) health = { c: {}, w: {} };   // a country Canada has no page for
     const p = renderGuideSafety("JO"); let settled = false; if (p) p.then(() => { settled = true; });
     const seen = []; await __flush();
     for (const at of o.at) { await tick(t0 + at - __now); seen.push(at + " " + st()); }
-    ensureAdvisories = () => Promise.resolve(advisories); renderGuideHealth = realHealth;
+    ensureAdvisories = () => Promise.resolve(advisories); renderGuideHealth = realHealth; health = HEALTH;
     return { seen, min: __els.guideSafety.style.minHeight || "", html: !__els.guideWatchouts.innerHTML ? "" : /couldn't be loaded/.test(__els.guideWatchouts.innerHTML) ? "line" : "notes",
       timers: Object.keys(__timers).length, settled };
   };
@@ -128,6 +129,7 @@ const text = (s) => String(s).replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim(
     never: await watch({ answer: () => NEVER, at: [0, 3999, 4000, 70000] }),
     failed: await watch({ answer: () => later(none({ failed: true }), 8000), at: [3999, 4000, 8000] }),
     failedServed: await watch({ answer: () => later(none({ failed: true }), 2000), served: 1, at: [1999, 2000, 9000] }),
+    noPage: await watch({ answer: () => later(none({ failed: true }), 2000), noPage: 1, at: [1999, 2000] }),
     advisories: await watch({ answer: () => notes(), adv: () => NEVER, at: [3999, 4000, 70000] }),
     health: await watch({ answer: () => notes(), health: () => NEVER, at: [3999, 4000, 70000] }),
     served: await watch({ answer: () => later(notes(), 8000), served: 1, at: [3999, 4000, 7999, 8000] }),
@@ -261,6 +263,8 @@ results.append(ok(W["failed"]["seen"] == ["3999 hidden held", "4000 shown held",
 results.append(ok(W["failedServed"]["seen"] == ["1999 hidden held", "2000 shown settled", "9000 shown settled"]
                   and W["failedServed"]["html"] == "line" and W["failedServed"]["min"] == "323px" and W["failedServed"]["settled"],
                   "a failed answer on the page's own guide: the same (%s)" % W["failedServed"]))
+results.append(ok(W["noPage"] == {"seen": ["1999 hidden held", "2000 shown settled"], "min": "", "html": "", "timers": 0, "settled": True},
+                  "a failed answer for a country Canada has no page for: no line, and no room left empty for one (%s)" % W["noPage"]))
 results.append(ok(all(W[k]["seen"] == ["3999 hidden held", "4000 shown held", "70000 shown held"] for k in ("advisories", "health")),
                   "the advisories or the health line never landing: the same (%s, %s)" % (W["advisories"]["seen"], W["health"]["seen"])))
 results.append(ok(W["served"]["seen"] == ["3999 hidden held", "4000 shown held", "7999 shown held", "8000 shown settled"] and W["served"]["settled"],

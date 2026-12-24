@@ -5015,8 +5015,9 @@ function renderGuideSafety(iso) {
     // One line for notes that didn't load, in the room held for them: that
     // stays too, in the app as well (Jordan at 390, on screen: 557px to 197
     // under the reader), and is there for the notes if they come after all.
+    // Not where there is no line to say (watchoutsFailedHTML: Canada itself).
     const wo = $("guideWatchouts");
-    const r0 = (bare || (wo && wo.dataset.failed)) && !host.hidden ? host.getBoundingClientRect() : null;
+    const r0 = (bare || (wo && wo.dataset.failed && wo.innerHTML)) && !host.hidden ? host.getBoundingClientRect() : null;
     host.classList.remove("filling"); host.style.minHeight = ""; host.dataset.drawn = iso; delete host.dataset.grow;
     keepRoomInView(host, r0);
   };
@@ -5141,10 +5142,11 @@ function renderGuideHealth(iso) {
 // LEVEL above still follows the traveler's own government, and both are named
 // so nobody mistakes whose words are whose. Nothing here is paraphrased.
 const _watchoutCache = {};
-// ", as of 23 Dec" after Canada's name where its notes are the last copy the
-// server kept (as_of: Canada's page is late or failing, fxtracker/
-// watchouts.py lookup); "" for an answer of today's. as_of is the UTC day,
-// tomorrow's in an American evening: never later than the reader's own.
+// ", as of 9 Dec" after Canada's name: the day its notes speak for, where that
+// isn't today (as_of, fxtracker/canada.py as_of). Canada hasn't rewritten its
+// files for over a week, has changed the page since the site read it, or isn't
+// answering. "" for the rest. as_of is the UTC day, tomorrow's in an American
+// evening: never later than the reader's own.
 const woDay = (d) => {
   const n = new Date(), p = (x) => String(x).padStart(2, "0");
   const own = n.getFullYear() + "-" + p(n.getMonth() + 1) + "-" + p(n.getDate());
@@ -11038,8 +11040,8 @@ function buildTripAIPrompt() {
     + (avg ? " ('avg': the average of a route's cached fares, none by month)" : "")
     + ", not live quotes; for a route across several, price open-jaw or one-way legs instead.");
   if (avoid.length) {
-    // A copy the site kept is dated (woAsOf): once where every country's is
-    // of that day, else beside the countries it is for.
+    // Notes of an earlier day are dated (woAsOf): once where every country's
+    // are of that day, else beside the countries it is for.
     const days = [...new Set(avoidOf.map((x) => x[0]))];
     const asOf = days.length < 2 ? woAsOf({ as_of: days[0] }) : days.filter(Boolean).map((d) => "; as of " + woDay(d)
       + " for " + avoidOf.filter((x) => x[0] === d).map((x) => x[1]).join(", ")).join("");

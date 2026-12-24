@@ -102,9 +102,9 @@ def _chip(name, kind=""):
 def _watchouts(wo, lvl, today=None):
     """renderWatchouts: at Level 1-2 the regional lines and a closed fold
     (its summary line only); at 3-4 the heading, the chips, the regional
-    lines and the Safety-tab link. Notes that are a kept copy (as_of) are
-    dated after Canada's name, as app.js woAsOf dates them, and on a fold
-    that has no credit of its own."""
+    lines and the Safety-tab link. Notes that speak for an earlier day
+    (as_of) are dated after Canada's name, as app.js woAsOf dates them, and
+    on a fold that has no credit of its own."""
     if not wo or not (wo.get("watchouts") or wo.get("regional")):
         return ""
     chips = '<span class="wochips">' + "".join(
