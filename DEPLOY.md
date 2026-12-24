@@ -272,6 +272,8 @@ Germany) rates the country Level 4 in its own list (`server.py`
   the guide badge's tip keeps its own "fetched" day, and the list pages say
   "refresh failing, showing the copy from … ago" and go out `no-store`. The
   feed is retried every 10 minutes and the first good fetch replaces it.
+  Canada's list is read back at every boot, and asked for by its own line
+  (next section); the other two fill their gaps from it without waiting.
   The 30 days apply to the stored copy (the key expires, and a copy read
   back older than that is ignored, so after a restart the other lists
   decide); a copy already in memory is served until a good fetch replaces
@@ -283,115 +285,86 @@ Germany) rates the country Level 4 in its own list (`server.py`
   failing)`, `[adv-memory] … not saved/not read: …`. Tests, no network:
   `scripts/test_adv_memory.py`, `scripts/test_any_dnt.py`.
 
-## Canada's safety notes: the copy kept for a restart or an outage
+## Canada's data: its list decides, one request a minute
 
-The notes on the guides and the Safety table ("Avoid all travel" areas, the
-crime and health chips) come from Canada's per-country file
-(`data.international.gc.ca/travel-voyage/cta-cap-<iso>.json`), fetched when a
-reader or a render needs them and held in memory for 6 hours. On 2026-12-23 a
-deploy emptied that memory while the feed hung from Render, and six guides had
-no notes for hours. Now (`fxtracker/watchouts.py`, `fxtracker/watchmem.py`):
+Three things come from Global Affairs Canada's open data
+(`data.international.gc.ca`): the advisory levels (one list), and from one page
+per country the safety notes on the guides and the Safety table, and the rows of
+`/health.json` (diseases, Canada's reasons). Everything the server asks that host
+for goes through `fxtracker/canada.py`.
 
-- **What is kept, and where:** each country's last good notes, in Upstash as
-  `wo:<ISO>` (written after a good fetch, only when the notes changed or the
-  last write is a day old) and in the committed `fxtracker/watchouts_seed.json`.
-  The newer of the two is used. Failed, 404 and empty answers are never kept,
-  and while the copy is under 30 days old and has notes, a 404 or a page
-  without any counts as a failure (every country in the feed had notes on
-  2026-12-23), so files moved or emptied can't blank the guides unseen.
-- **For how long:** 30 days; an older copy is ignored. One already in the
-  server's memory serves until Canada answers or the server restarts.
-- **When it is served:** Canada is asked first, always. A reader waits 2.5
-  seconds (the AI prompts are drawn at 3); then, or as soon as the fetch
-  fails, `/api/watchouts` answers with the copy plus `"as_of": "YYYY-MM-DD"`,
-  the UTC day it was fetched, and goes out `no-store`. An answer without
-  `as_of` is Canada's current one. With no copy either: `"failed": true` and
-  no notes, after 10 seconds at most.
-- **Fetches:** four at once at most, and a failed country is left alone for 10
-  minutes. A late answer still replaces the copy. A country a reader is
-  waiting for goes first, unspaced. Page renders ask for every guide past its
-  6 hours, so theirs are two at once at most, start 5 seconds apart, and stop
-  for 10 minutes after any fetch Canada didn't answer (see the limit below).
-  The weekly health refresh (next section) takes its turns on that same line,
-  after them. A made-up country code is answered empty without asking Canada.
-- **Logs:** one line per failure, none on success, which is where to look for
-  the cause next time:
-  `[watchouts] JO: URLError after 64.5s (<urlopen error timed out>); serving the copy of 2026-12-23 23:05 UTC`
-  (or `nothing to serve`). `URLError … timed out` never got a connection;
-  `TimeoutError` got one and then no reply. `[watch-memory] …` lines are
-  storage or the seed.
-- **A limit seen from a Mac** on 2026-12-23: after 13 requests in 20 seconds,
-  and again after 10 in 16, Canada's host took no more connections from it
-  (for over 13 minutes the first time), while 236 requests 5 seconds apart all went
-  through. Very likely the server met the same limit, brought on by its own
-  health refresh: overdue since Dec 7, it began 90 seconds after every restart
-  and asked every half second. A minute after it was due following the 22:04
-  ET restart, Jordan's notes were already the dated copy, and none had
-  succeeded since Nov 30. Not proven: Render's logs weren't read. In that
-  restart's, `URLError … timed out` lines from about 90 seconds after
-  `[health] refresher started`, and a `[health] refresh failed (…)` later,
-  would prove it (that version didn't log a refresh's start).
-- **Rebuild the seed** before a deploy when it is over two weeks old, from a
-  machine Canada answers (about 20 minutes, one request every 5 seconds: faster
-  and Canada's host stops answering that machine for a while; a partial run
-  leaves the file as it was), and commit it. Also after a change to what
-  `watchouts.from_feed` returns, with `watchmem.VERSION` raised so stored
-  copies are dropped too:
+- **Its host cuts us off when we ask too much.** From Render's log of Dec 17 to
+  24, 2026: the weekly health refresh at two pages a second was cut off after 12
+  to 220 pages, four times a day; pages 5 seconds apart were cut off at about
+  the 13th. So 5 seconds is safe from a Mac (236 pages went through on
+  2026-12-23) but not from Render, and that refresh was a proven trigger. Cut
+  off means no connection at all, to anything there, for anything from minutes
+  to many hours. Whether asking meanwhile makes it last longer isn't known.
+- **The list decides what to read.** It says when each country's page was last
+  published, and the page carries the same date. A copy with that date is
+  Canada's current page, whatever its age, and isn't asked for again; one with
+  an older date is. By the page's own date, not by when we read it: the files
+  can stand still for weeks while the website goes on (from 2026-12-09), so a
+  copy read yesterday can be older than a page dated last week.
+- **The line:** one request a minute at most, one try each. The list first (at
+  boot, then every 6 hours), then pages a reader opened, then changed pages, the
+  highest levels first (93 of them on 2026-12-01: an hour and a half), then the
+  safety net: every page once in 21 days even if its date never moved. That is
+  about 28 lists and 80 pages in a week when nothing changes. A minute is a
+  guess with a wide margin, not a known limit.
+- **When Canada refuses** (no connection, a timeout, a 429, or four other errors
+  in a row) nothing is asked for 30 minutes, then an hour, doubling to 6, until
+  the list, which goes first, gets an answer. With no copy of the list at all it
+  is tried every 10 minutes.
+- **What readers get:** always the copy in hand, at once. A page Canada has
+  changed since goes out dated (`"as_of"`, "as of 23 Dec" on the guide) and
+  `no-store` until the line has read the new one. Only a country with no copy
+  anywhere waits, 10 seconds at most, four of those a minute, and gets
+  `"failed": true` at once while Canada refuses.
+- **A frozen list:** when Canada hasn't rewritten its list for over 7 days,
+  every note says "as of" the day it did, since our copy matches a file that
+  may be behind its website. It goes away with the next list. To drop this,
+  `canada.FROZEN_DAYS = None`.
+- **Copies:** each country's notes in Upstash (`wo:<ISO>`, 120 days) and in the
+  committed `fxtracker/watchouts_seed.json`; the health rows in `health:doc` and
+  `public/health.json`; the list in `advmem:ca`. All read once at boot, before the
+  first request. A copy the list doesn't confirm is dropped at 30 days. A 404 or
+  a page without notes never replaces a copy that has some.
+- **`built` in `/health.json`** ("Health notes: …, as of" on /safe-and-cheap) is
+  the day Canada wrote the list its rows are current under, not the day we read
+  them. It stays put while the list is frozen or a changed page is unread. The
+  West Nile notes in it (ECDC, CDC) have their own date, and are read weekly.
 
-  ```bash
-  /usr/bin/python3 -c "import json,time; t=[e['at'] for e in json.load(open('fxtracker/watchouts_seed.json'))['items'].values()]; print('oldest copy: %.0f days' % ((time.time()-min(t))/86400))"
-  /usr/bin/python3 scripts/build_watchouts_seed.py
-  ```
+**If Canada stops answering:** nothing to do. Don't restart the server: that
+costs one more request and helps nothing. The guides, the lists and the Health
+column go on from the copies. To see what it is doing, in Render's log:
 
-Tests, no network: `scripts/test_watch_memory.py`.
+```
+[canada] list of 2026-12-24 14:00 UTC: Canada generated it 2026-12-09 12:40 (Ottawa), 15 days ago; 0 of 229 countries have changed since our copies
+[canada] no answer for cta-cap-jo.json after 20s (URLError: …timed out…); asking for nothing for 30 min
+[canada] Canada answers again
+[canada] JO: ValueError (a page without notes); the copy kept stays
+```
 
-## /health.json: rebuilt weekly, one page every 5 seconds
+The first comes with every list, and at boot for the one storage remembered; a
+new `generated` date after a freeze is where to look for how many pages the line
+has to read. No `[canada] list` line for a day means the list isn't landing.
 
-The Health column, the diseases and Canada's reasons come from the same
-per-country files. The server rebuilds the document itself once the copy it
-serves is a week old (`fxtracker/health.py`, `fxtracker/build_health.py`): it
-checks 15 minutes after boot, then every 6 hours.
+**The committed copies** matter only with nothing stored. Changing
+`build_health.py`, `advisories.py` or `westnile.py` drops the stored health rows
+(their code tag), and changing what `watchouts.from_feed` returns needs
+`watchmem.VERSION` raised, which drops the stored notes: the server then starts
+from the committed file and reads what changed since, one page a minute. To
+rebuild them, from a machine Canada answers (about 20 minutes each, a page every 5
+seconds; either stops by itself and leaves the file alone if Canada does):
 
-- **One line to Canada.** The country pages the server asks for while no
-  reader is waiting (this refresh's and the page renders' notes) go through
-  one line in `fxtracker/watchouts.py`: one request per 5 seconds in all
-  (`WARM_GAP`), the renders' first, nothing for 10 minutes after Canada gave
-  no answer or a 429 (`WARM_HOLD`). The refresh also leaves the 5 seconds
-  after a reader's fetch. Any new background use of that host must go through
-  `watchouts.fetch_background` too.
-- **Not on that line:** a reader's own fetch, which never waits. So more than
-  about ten countries opened within 20 seconds on a server that has just
-  restarted (a crawler that runs the page's scripts, say) can still get the
-  server cut off; the guides then show the dated copies. Nor is the list of
-  advisory levels, which doesn't heed the 10 minutes or start them: one
-  request every 6 hours while Canada answers, three tries every 10 minutes
-  while it doesn't, more often while the server has no copy of the list.
-- **Why so slow:** the limit above. A refresh has some 231 pages to ask for,
-  so it takes 20 to 40 minutes, longer while the guides are being crawled.
-- **When Canada stops answering:** one try a page, and after four failures in
-  a row (or more than five in all) the refresh stops, the copy in hand is
-  served on, and the next 6-hourly check starts over. So does a restart in
-  the middle of one. It also stops after 2 hours without a turn (`no turn to
-  ask Canada in 2 h` in the log): any fetch that fails starts the 10 minutes
-  again, so two pages that hang, opened by readers often enough, can hold the
-  line for good while the others answer.
-- **Logs:** `[health] refresh started …`, then `[health] rebuilt in …` or
-  `[health] refresh failed after …`. `"built"` in the live `/health.json` is
-  the day of the last good one: over 8 days old means they are failing.
-- **Refresh `public/health.json` before a deploy** that changes
-  `build_health.py`, `advisories.py` or `westnile.py`, or when it is over a
-  week old, and commit it. Such a change makes the server drop the copy it
-  stored and serve this file instead, however old. Start from the live copy,
-  so its West Nile and any page that fails are the newest there are
-  (about 20 minutes, from a machine Canada answers; if Canada stops answering
-  it says so and leaves the file as it was):
+```bash
+/usr/bin/python3 scripts/build_watchouts_seed.py
+/usr/bin/python3 -m fxtracker.build_health
+```
 
-  ```bash
-  curl -sf https://wandergrade.com/health.json -o public/health.json
-  /usr/bin/python3 -m fxtracker.build_health
-  ```
-
-Tests, no network: `scripts/test_health_pace.py`, `scripts/test_health_doc.py`.
+Tests, no network: `scripts/test_canada_line.py` (what is asked, and when; a week
+simulated), `scripts/test_watch_memory.py`, `scripts/test_health_doc.py`.
 
 ## Guide pages: the other tabs' words served out of line
 
@@ -471,7 +444,9 @@ from that file (10 min browser cache, like the other data JSONs).
   (Canada's host cuts off an address that asks faster), so run it in the
   background, one run at a time. Pages are kept for 12 h as they land (the
   folder is printed; delete it to read every page afresh): a run cut short,
-  or one that ends "NOT COMPLETE", goes on from there when run again.
+  or one that ends "NOT COMPLETE", goes on from there when run again. Its last
+  line says when Canada last wrote its data files: weeks ago means the check
+  compared our copy with an old one, not with what travel.gc.ca says today.
 - **Re-check a row:** read the block on travel.gc.ca, update the `words`
   (Canada's, verbatim: ` … ` only where words are left out, neighbouring
   lines joined by a line break), `fp` and `checked` of every row quoting
