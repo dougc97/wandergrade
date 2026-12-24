@@ -105,6 +105,11 @@ def seed(iso, now=None):
     return _usable(iso, _seed_items().get(iso), time.time() if now is None else now)
 
 
+def codes():
+    """The countries the seed has, whatever its age (none when off or missing)."""
+    return _seed_items().keys() if ON else ()
+
+
 # ---- storage ----
 def load(iso, now=None, timeout=None):
     """(at, payload) from storage, or None: off, not configured, down, slow
@@ -128,11 +133,14 @@ def save(iso, at, payload):
     under SAVE_EVERY ago) or nobody to do it."""
     if not ON or not re.fullmatch(r"[A-Z]{2}", iso) or not accounts.storage_configured() or not _own(iso, payload):
         return False
-    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    digest = hashlib.sha1(body.encode("utf-8")).hexdigest()
-    raw = '{"v":%d,"iso":"%s","at":%r,"payload":%s}' % (VERSION, iso, float(at), body)
-    if len(raw.encode("utf-8")) > MAX_BYTES:
-        print("[watch-memory] %s not saved: %d characters" % (iso, len(raw)), flush=True)
+    try:
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        digest = hashlib.sha1(body.encode("utf-8")).hexdigest()    # raises on half an emoji ("\ud83d"), which json.loads lets in
+        raw = '{"v":%d,"iso":"%s","at":%r,"payload":%s}' % (VERSION, iso, float(at), body)
+        if len(raw.encode("utf-8")) > MAX_BYTES:
+            raise ValueError("%d characters" % len(raw))
+    except Exception as e:
+        print("[watch-memory] %s not saved: %s: %s" % (iso, type(e).__name__, e), flush=True)
         return False
     with _lock:
         last = _saved.get(iso)

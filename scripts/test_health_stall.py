@@ -1306,6 +1306,7 @@ def fake_notes(url):
 
 WO = server.watchouts
 wo_fetch, WO.rates.fetch_json = WO.rates.fetch_json, fake_notes
+WO.WARM_GAP = 0.0                    # their spacing: scripts/test_watch_memory.py
 ISOS = ["JP", "TH", "VN", "MA", "XB", "CL", "EG", "PE", "MX", "IN"]
 threads0 = threading.active_count()
 for iso in ISOS:

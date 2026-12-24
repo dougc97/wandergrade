@@ -17,13 +17,19 @@ held in memory while Canada's feed hung from Render, and six guides lost their
   * nothing remembered: the empty stand-in ("failed": true) within GIVE_UP,
     and the late answer still lands;
   * 404/410 (Canada has no page) is an empty answer without "failed", never
-    saved; a 200 without data.eng is a failure, not "no notes";
+    saved; a 200 without data.eng is a failure, not "no notes", and so is a 404
+    or a page without a note while a copy under 30 days old has some;
   * the newer of storage and seed is served; neither once it is 30 days old;
   * storage down or slow never holds a reader past WAIT; an unchanged answer
     saved under 24 h ago is not written again, nor is a failed or empty one;
   * one fetch per country however many readers ask; at most FETCHERS upstream
-    at once (WARM_FETCHERS of them for renders), a reader's country first;
-  * a thread that can't start leaves nothing stuck;
+    at once (WARM_FETCHERS of them for renders), a reader's country first, for
+    as long as a reader waits for it;
+  * the renders' fetches start WARM_GAP apart, and wait WARM_HOLD once Canada
+    gave no answer; a reader's never waits for either;
+  * a made-up code is answered empty without asking Canada;
+  * a thread that can't start leaves nothing stuck, an error after a fetch
+    costs no worker, and a reply that never ends is written off;
   * the render path (cached, cache_entry) does no I/O and never waits, and the
     page memo's input is one object while a copy is in hand, another once the
     fresh answer lands;
@@ -66,7 +72,8 @@ ok = lambda c, m: print(("  PASS  " if c else "  FAIL  ") + m) or c
 results = []
 DAY = 24 * 3600
 TMP = tempfile.mkdtemp(prefix="watchmem-")
-REAL = {"fetch": W.rates.fetch_json, "redis": accounts._redis, "wait": W.WAIT, "give_up": W.GIVE_UP, "box": M.READ_BOX}
+REAL = {"fetch": W.rates.fetch_json, "redis": accounts._redis, "wait": W.WAIT, "give_up": W.GIVE_UP, "box": M.READ_BOX,
+        "gap": W.WARM_GAP, "hold": W.WARM_HOLD, "fetch_box": W.FETCH_BOX}
 
 # --- the stand-ins ------------------------------------------------------------------------------
 ERR = lambda code: urllib.error.HTTPError("https://x", code, "stub", None, None)
@@ -87,11 +94,13 @@ class Feed:
     def __init__(self):
         self.lock, self.plan, self.gates, self.calls = threading.Lock(), {}, {}, []
         self.running = self.peak = 0
+        self.at = []             # when each call came
 
     def __call__(self, url):
         iso = re.search(r"cta-cap-([a-z]{2})\.json", url).group(1).upper()
         with self.lock:
             self.calls.append(iso)
+            self.at.append(time.monotonic())
             self.running += 1
             self.peak = max(self.peak, self.running)
         try:
@@ -134,9 +143,9 @@ def idle():
     return until(lambda: not (W._readers or W._warming or W._fetching or W._workers[0]) and not M._writing[0], 5)
 
 
-def restart(seed=None, storage=False, keep=False, wait=0.25, give_up=0.6, box=0.15):
+def restart(seed=None, storage=False, keep=False, wait=0.25, give_up=0.6, box=0.15, gap=0.0, hold=0.0):
     """A server just started: nothing in memory, this seed ({ISO: (at, payload)}), storage on or off (emptied
-    unless keep), short waits, a new feed."""
+    unless keep), short waits, the renders' fetches unspaced unless gap or hold says so, a new feed."""
     idle()
     for d in (W._cache, W._retry_at, W._recalled, M._saved, M._pending):
         d.clear()
@@ -152,6 +161,7 @@ def restart(seed=None, storage=False, keep=False, wait=0.25, give_up=0.6, box=0.
     with open(M.SEED, "w", encoding="utf-8") as f:
         json.dump({"v": 1, "items": {i: {"at": a, "payload": p} for i, (a, p) in (seed or {}).items()}}, f)
     W.WAIT, W.GIVE_UP, M.READ_BOX = wait, give_up, box
+    W.WARM_GAP, W.WARM_HOLD, W._warm_at[0] = gap, hold, 0.0
     clock[0] = time.time()
     accounts._redis = counted
     del redis_calls[:]
@@ -193,9 +203,10 @@ def put(iso, at, payload):
 
 
 # --- 1. the fresh path, as before ----------------------------------------------------------------
-results.append(ok(REAL["wait"] == 3.0 and REAL["give_up"] == 10.0 and W.FETCHERS == 4 and W.FAIL_TTL == 600
-                  and M.KEEP == 30 * DAY and REAL["box"] == 2.0,
-                  "the waits as designed: %.0f s for a copy, %.0f s in all, %d fetches at once" % (REAL["wait"], REAL["give_up"], W.FETCHERS)))
+results.append(ok(REAL["wait"] == 2.5 and REAL["give_up"] == 10.0 and W.FETCHERS == 4 and W.FAIL_TTL == REAL["hold"] == 600
+                  and M.KEEP == 30 * DAY and REAL["box"] == 2.0 and REAL["gap"] == 5.0 and REAL["fetch_box"] == 120,
+                  "the waits as designed: %.1f s for a copy, %.0f s in all, %d fetches at once, the renders' %.0f s apart"
+                  % (REAL["wait"], REAL["give_up"], W.FETCHERS, REAL["gap"])))
 f = restart()
 with logged() as log:
     (a, old), took = timed(W.lookup, "jo")
@@ -223,6 +234,19 @@ idle()
 (a, old), took = timed(W.lookup, "JO")
 results.append(ok(not old and json.dumps(a) == json.dumps(notes("JO")) and took < 0.1 and f.n("JO") == 1,
                   "the late answer replaces it: undated, cacheable, no second fetch"))
+# However young: right after a deploy storage's copy is minutes old, and it is still not Canada's answer of now.
+for name in ("seed", "storage"):
+    young = time.time() - 3600
+    f = restart({"JO": (young, notes("JO"))} if name == "seed" else {}, storage=True)
+    if name == "storage":
+        put("JO", young, notes("JO"))
+    f.gates["JO"] = threading.Event()
+    (a, old), took = timed(W.lookup, "JO")
+    f.gates["JO"].set()
+    results.append(ok(old and a == dict(notes("JO"), as_of=day(young)) and f.n("JO") == 1,
+                      "a copy from %s an hour old isn't fresh: Canada is asked, and late, the copy goes out dated" % name))
+f = restart({"JO": (at, notes("JO", "Old crime"))})
+W.lookup("JO")
 # A copy fetched by this process, past TTL, when Canada is slow: dated by its own fetch.
 clock[0] += W.TTL + 60
 own_day = day(W._cache["jo"][0])
@@ -281,7 +305,7 @@ for code in (404, 410):
         a, old = W.lookup("EH")
         idle()
     results.append(ok(not old and a == {k: v for k, v in dict(EMPTY, iso="EH").items() if k != "failed"}
-                      and stored("EH") is None and not redis_calls and log.getvalue() == "" and W.lookup("EH")[1] is False
+                      and stored("EH") is None and redis_calls == [("GET", "wo:EH")] and log.getvalue() == "" and W.lookup("EH")[1] is False
                       and f.n("EH") == 1, "%d: an empty answer without failed, cacheable, never saved" % code))
 for body in ({}, {"data": {}}, {"data": {"eng": {}}}, {"data": {"fra": {"name": "x"}}}, {"data": []}, [], None, "x"):
     f = restart({"UZ": (at, notes("UZ"))}, storage=True)
@@ -291,6 +315,31 @@ for body in ({}, {"data": {}}, {"data": {"eng": {}}}, {"data": {"fra": {"name": 
         idle()
     results.append(ok(old and a.get("as_of") == day(at) and stored("UZ") is None and "[watchouts] UZ" in log.getvalue(),
                       "a 200 without data.eng (%s) is a failure: the copy, nothing saved" % json.dumps(body)))
+
+# ... but no page, or one without a note, for a country whose copy has some is Canada's files gone wrong: 6 hours of
+# "no notes" on every guide, and nothing in the log.
+BARE = {"data": {"eng": {"name": "Testland", "url-slug": "testland", "advisories": "", "security": ""}}}
+for name, reply in (("404", ERR(404)), ("410", ERR(410)), ("a page without a note", BARE)):
+    for where in ("seed", "storage", "own fetch"):
+        f = restart({"JO": (at, notes("JO"))} if where == "seed" else {}, storage=True)
+        if where == "storage":
+            put("JO", at, notes("JO"))
+        if where == "own fetch":
+            W._cache["jo"] = (at, notes("JO"))
+        f.plan["JO"] = reply
+        with logged() as log:
+            (a, old), again = W.lookup("JO"), W.lookup("JO")
+            idle()
+        lines = log.getvalue().splitlines()
+        results.append(ok(old and a == dict(notes("JO"), as_of=day(at)) and again == (a, True) and f.n("JO") == 1
+                          and len(lines) == 1 and re.search(r"^\[watchouts\] JO: .*serving the copy of %s" % day(at), lines[0])
+                          and ("SET", "wo:JO") not in redis_calls,
+                          "%s while the copy (%s) has notes: a failure, the dated copy, one line, nothing saved" % (name, where)))
+    f = restart()
+    W._cache["jo"] = (time.time() - 31 * DAY, dict(notes("JO"), _copy=True))      # in hand since before it was 30 days old
+    f.plan["JO"] = reply
+    a, old = W.lookup("JO")
+    results.append(ok(not old and not a["watchouts"] and "failed" not in a, "%s once the copy is 30 days old: Canada's word" % name))
 
 # --- 6. storage and seed: the newer one, never past 30 days ----------------------------------------------
 now = time.time()
@@ -411,11 +460,15 @@ got = []
 ths = [threading.Thread(target=lambda: got.append(W.lookup("IT"))) for _ in range(10)]
 for t in ths:
     t.start()
-until(lambda: f.n("IT") == 1)
+until(lambda: f.n("IT") == 1 and W._waiting.get("it") == 10)
+time.sleep(0.12)                                        # past the moment storage is asked: all of them sleep until GIVE_UP
+t0 = time.monotonic()
 f.gates["IT"].set()
 for t in ths:
     t.join(5)
-results.append(ok(f.n("IT") == 1 and got == [(notes("IT"), False)] * 10, "ten readers and an answer in time: one fetch, the fresh answer for all"))
+took = time.monotonic() - t0
+results.append(ok(f.n("IT") == 1 and got == [(notes("IT"), False)] * 10 and took < 0.1 and not W._waiting,
+                  "ten readers and an answer in time: one fetch, the fresh answer for all as it lands (%.3fs)" % took))
 
 # --- 10. at most FETCHERS upstream, a reader's country ahead of the renders' ---------------------------------
 RENDERS = ["JP", "TH", "VN", "MA", "CL", "EG", "PE", "MX", "IN", "KE"]
@@ -471,6 +524,76 @@ for t in ths:
 idle()
 results.append(ok(f.n("KE") == 1 and W.lookup("KE") == (notes("KE"), False), "and its turn still comes"))
 
+# A crawl while Canada hangs: its readers have their copies and are gone, so the next reader's country goes first.
+GONE = ["FR", "ES", "IT", "PT", "GR", "CH", "AT", "BE"]
+f = restart({i: (at, notes(i)) for i in GONE + ["KE"]}, wait=0.1)
+f.gates = {i: threading.Event() for i in GONE}
+ths = [threading.Thread(target=W.lookup, args=(i,)) for i in GONE]
+for t in ths:
+    t.start()
+for t in ths:
+    t.join(5)
+W.WAIT = 2.0
+left = (list(W._readers), set(W._warming), dict(W._waiting), len(f.calls))
+got = []
+t = threading.Thread(target=lambda: got.append(timed(W.lookup, "KE")))
+t.start()
+until(lambda: "ke" in W._readers)
+f.gates[f.calls[0]].set()                               # one fetcher is free
+t.join(5)
+results.append(ok(left == ([], {i.lower() for i in set(GONE) - set(f.calls[:4])}, {}, 4) and got and got[0][0] == (notes("KE"), False)
+                  and got[0][1] < 1 and f.calls[4] == "KE",
+                  "readers gone with their copies: their countries wait in the renders' line, and the next reader's goes first (%s)" % f.calls))
+for g in f.gates.values():
+    g.set()
+results.append(ok(idle() and sorted(f.calls) == sorted(GONE + ["KE"]), "... and theirs still get their turn, once each"))
+
+# --- 10b. the renders' fetches, spaced ------------------------------------------------------------------------
+CRAWL = ["JP", "TH", "VN", "MA", "CL", "EG"]
+f = restart(gap=0.12)
+for iso in CRAWL:
+    W.warm(iso)
+until(lambda: len(f.calls) >= 2 and W._pacing[0])
+workers = W._workers[0]
+(a, old), took = timed(W.lookup, "KE")                  # a reader comes while the line waits for its next turn
+idle()
+starts = [t for iso, t in zip(f.calls, f.at) if iso != "KE"]
+gaps = [b - a for a, b in zip(starts, starts[1:])]
+results.append(ok(len(starts) == 6 and min(gaps) >= 0.12 and max(gaps) < 0.4 and workers <= 2,
+                  "six guides past TTL: their fetches start at least the gap apart (%s), on %d worker(s)" % (" ".join("%.2f" % g for g in gaps), workers)))
+results.append(ok(not old and took < 0.08 and W._workers[0] == 0 and not W._pacing[0], "a reader's own is not spaced (%.3fs), and the line drains" % took))
+f = restart(gap=30)                                     # ... nor when the one worker free is the one pacing the line
+f.gates = {i: threading.Event() for i in ("FR", "ES", "IT")}
+W.warm("JP")
+until(lambda: f.n("JP") == 1)
+W.warm("TH")
+until(lambda: W._pacing[0])
+ths = [threading.Thread(target=W.lookup, args=(i,)) for i in f.gates]
+for t in ths:
+    t.start()
+until(lambda: len(f.calls) == 4)
+(a, old), took = timed(W.lookup, "KE")
+results.append(ok(not old and took < 0.1 and W._warming == ["th"] and f.n("TH") == 0, "three fetches hanging and one worker pacing: it takes the reader's (%.3fs)" % took))
+W._warm_at[0] = 0.0
+for g in f.gates.values():
+    g.set()
+for t in ths:
+    t.join(5)
+idle()
+for err, held in ((urllib.error.URLError(TimeoutError("timed out")), True), (TimeoutError("slow"), True), (ERR(429), True), (ERR(503), False),
+                  (ERR(404), False), (ValueError("not JSON"), False)):
+    f = restart({"PK": (at, notes("PK"))}, hold=0.3)
+    f.plan["PK"] = err
+    with logged():
+        W.lookup("PK")                                  # a reader's fetch fails
+        t0 = time.monotonic()
+        W.warm("JP")
+        (a, old), took = timed(W.lookup, "KE")          # another reader's isn't held
+        idle()
+    gap = f.at[f.calls.index("JP")] - t0
+    results.append(ok((gap >= 0.25) == held and not old and took < 0.1, "after %s %s: the renders' line %s (%.2fs), a reader's fetch goes at once"
+                      % (type(err).__name__, getattr(err, "code", ""), "waits" if held else "goes on", gap)))
+
 # --- 11. a thread that can't start -----------------------------------------------------------------------
 class NoThread(threading.Thread):
     def start(self):
@@ -501,6 +624,49 @@ finally:
     M._start = real_boxed
 results.append(ok(not M._writing[0] and not M._pending and M.save("JO", time.time(), notes("JO")) and until(lambda: stored("JO")),
                   "a save whose thread can't start is dropped, and the next one is written"))
+
+# --- 11b. an error after the fetch, and a reply that never ends -------------------------------------------------
+real_save, real_recall = M.save, W._recall
+for name, what in (("the save", "save"), ("storage's read", "recall")):
+    f = restart(wait=0.1, give_up=0.3)
+    if what == "save":
+        M.save = lambda *a: (_ for _ in ()).throw(MemoryError("no memory"))
+    else:
+        f.plan["*"] = ERR(503)
+    with logged() as log:
+        for iso in ("JO", "PK", "IT", "GH", "UZ"):
+            if what == "recall":                        # the worker's own; the reader's is another thread's
+                W._recall = lambda k: (_ for _ in ()).throw(MemoryError("no memory")) if threading.current_thread() is not threading.main_thread() else None
+            W.lookup(iso)
+            until(lambda: not W._workers[0])
+        state = (W._workers[0], dict(W._fetching), sum("MemoryError in the worker" in ln for ln in log.getvalue().splitlines()))
+    M.save, W._recall = real_save, real_recall
+    f.plan.clear()
+    results.append(ok(state == (0, {}, 5) and W.lookup("FR") == (notes("FR"), False), "%s raising five times costs no worker, one line each, and the next country is fetched" % name))
+    if what == "recall":
+        results.append(ok(W.lookup("JO")[0].get("failed") and f.n("JO") == 1, "... and its country isn't asked for again inside FAIL_TTL"))
+f = restart(storage=True)
+f.plan["JO"] = json.loads(json.dumps(raw("JO")).replace("Crime", "Crime \\ud83d"))     # half an emoji: json.loads lets it in, UTF-8 doesn't
+with logged() as log:
+    a, old = W.lookup("JO")
+    idle()
+results.append(ok(not old and "\ud83d" in a["watchouts"][0]["t"] and stored("JO") is None and "JO not saved: UnicodeEncodeError" in log.getvalue()
+                  and "in the worker" not in log.getvalue() and M.save("JO", time.time(), a) is False,
+                  "notes that can't be written as UTF-8 are served and not saved; save() doesn't raise"))
+f = restart({i: (at, notes(i)) for i in ("JO", "PK", "IT", "GH")}, wait=0.05)
+f.gates["*"] = threading.Event()
+W.FETCH_BOX = 0.3
+try:
+    with logged() as log:
+        for iso in ("JO", "PK", "IT", "GH"):
+            W.lookup(iso)
+        held = W._workers[0]
+        freed = until(lambda: not W._workers[0] and not W._fetching, 2)
+finally:
+    W.FETCH_BOX = REAL["fetch_box"]
+results.append(ok(held == 4 and freed and log.getvalue().count("TimeoutError after 0.3s (Canada took over 0.3s)") == 4 and "jo" in W._retry_at,
+                  "four replies that never end are written off after FETCH_BOX, logged, and their workers freed"))
+f.gates["*"].set()
 
 # --- 12. the render path: no I/O, no wait ------------------------------------------------------------------
 f = restart({"JO": (at, notes("JO"))}, storage=True)
@@ -538,7 +704,8 @@ results.append(ok(len(slot) == 1 and first[0] == at and until(lambda: f.n("JO") 
                   "the first guide after a restart has the seed's copy, and its fetch has begun"))
 W.lookup("JO")                                    # a reader, answered late: the copy is now dated
 dated = memo()
-results.append(ok(dated[1].get("as_of") == day(at) and all(memo() is dated for _ in range(5)), "once dated, one object for as long as it is in hand"))
+results.append(ok(dated[1].get("as_of") == day(at) and all(memo() is dated for _ in range(5)) and W.lookup("JO")[1] and memo() is dated,
+                  "once dated, one object for as long as it is in hand, another reader or not"))
 f.gates["JO"].set()
 idle()
 fresh = memo()
@@ -582,6 +749,18 @@ with logged():
 results.append(ok(cc == cc2 == "no-store" and json.loads(body)["as_of"] == day(at) and "failed" not in json.loads(body)
                   and json.loads(body2) == EMPTY, "/api/watchouts: a dated copy and a failed answer go out no-store"))
 f.plan.clear()
+# A made-up code costs Canada nothing: it isn't a guide's, the seed's or on Canada's list.
+f = restart({"AI": (at, notes("AI"))})
+ROWS["ca"]["items"].append({"iso": "BM", "country": "Bermuda", "level": 1})
+made_up, real_ones = [get("/api/watchouts?iso=" + c) for c in ("QQ", "zz", "aa")], [get("/api/watchouts?iso=" + c) for c in ("AI", "BM", "KE", "GB-ENG")]
+results.append(ok([(c, json.loads(b)) for c, b in made_up] == [("public, max-age=300", {k: v for k, v in dict(EMPTY, iso=i).items() if k != "failed"}) for i in ("QQ", "ZZ", "AA")]
+                  and f.calls == ["AI", "BM", "KE", "GB"] and all(json.loads(b)["watchouts"] for _c, b in real_ones),
+                  "/api/watchouts: a made-up code is the empty answer, unasked; a guide's, the seed's and a listed one are asked for (%s)" % f.calls))
+f = restart()
+listed = server._adv_cache.pop("ca")
+get("/api/watchouts?iso=QQ")
+server._adv_cache["ca"] = listed
+results.append(ok(f.calls == ["QQ"], "with neither the seed nor Canada's list in hand, Canada is asked"))
 httpd.shutdown()
 
 # --- 14. off unless the server turns it on ------------------------------------------------------------------

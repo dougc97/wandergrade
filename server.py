@@ -4379,7 +4379,7 @@ class Handler(BaseHTTPRequestHandler):
             iso = (qs.get("iso", [""])[0] or "")[:2]
             # An older copy ("as_of") or a failure ("failed") is no-store: no
             # cache may hold it past Canada's next answer.
-            notes, old = watchouts.lookup(iso)
+            notes, old = watchouts.lookup(iso, _watch_code(iso))
             self._send_json(notes, extra=[("Cache-Control", "no-store")] if old else None)
             return
         if path == "/api/flights":
@@ -4928,6 +4928,17 @@ def _redact_email(email_cfg):
     if out.get("password"):
         out["password"] = REDACTED
     return out
+
+
+def _watch_code(iso):
+    """Whether Canada's feed can have a page for this code: a guide's, one in
+    the committed copy of the feed, or one in Canada's advisory list. The
+    rest are made up, and /api/watchouts?iso=aa, ab, ... each cost Canada's
+    host a request, ahead of real countries' readers. With neither the copy
+    nor the list in hand nothing says so, and Canada is asked."""
+    code, copy_, listed = (iso or "").strip().upper()[:2], watchmem.codes(), (_adv_cached("ca") or {}).get("items") or ()
+    return (not (copy_ or listed) or code in copy_ or any(code == c[:2] for _s, c in render_guide.all_slugs())
+            or any(code == i.get("iso") for i in listed))
 
 
 def _warm_watchouts(iso):

@@ -295,17 +295,24 @@ no notes for hours. Now (`fxtracker/watchouts.py`, `fxtracker/watchmem.py`):
 - **What is kept, and where:** each country's last good notes, in Upstash as
   `wo:<ISO>` (written after a good fetch, only when the notes changed or the
   last write is a day old) and in the committed `fxtracker/watchouts_seed.json`.
-  The newer of the two is used. Failed, 404 and empty answers are never kept.
+  The newer of the two is used. Failed, 404 and empty answers are never kept,
+  and while the copy is under 30 days old and has notes, a 404 or a page
+  without any counts as a failure (every country in the feed had notes on
+  2026-12-23), so files moved or emptied can't blank the guides unseen.
 - **For how long:** 30 days; an older copy is ignored. One already in the
   server's memory serves until Canada answers or the server restarts.
-- **When it is served:** Canada is asked first, always. A reader waits 3
-  seconds; then, or as soon as the fetch fails, `/api/watchouts` answers with
-  the copy plus `"as_of": "YYYY-MM-DD"`, the UTC day it was fetched, and goes
-  out `no-store`. An answer without `as_of` is Canada's current one. With no
-  copy either: `"failed": true` and no notes, after 10 seconds at most.
-- **Fetches:** four at once at most, two of them for page renders, and a
-  failed country is left alone for 10 minutes. A late answer still replaces
-  the copy.
+- **When it is served:** Canada is asked first, always. A reader waits 2.5
+  seconds (the AI prompts are drawn at 3); then, or as soon as the fetch
+  fails, `/api/watchouts` answers with the copy plus `"as_of": "YYYY-MM-DD"`,
+  the UTC day it was fetched, and goes out `no-store`. An answer without
+  `as_of` is Canada's current one. With no copy either: `"failed": true` and
+  no notes, after 10 seconds at most.
+- **Fetches:** four at once at most, and a failed country is left alone for 10
+  minutes. A late answer still replaces the copy. A country a reader is
+  waiting for goes first, unspaced. Page renders ask for every guide past its
+  6 hours, so theirs are two at once at most, start 5 seconds apart, and stop
+  for 10 minutes after any fetch Canada didn't answer (see the limit below). A
+  made-up country code is answered empty without asking Canada.
 - **Logs:** one line per failure, none on success, which is where to look for
   the cause next time:
   `[watchouts] JO: URLError after 64.5s (<urlopen error timed out>); serving the copy of 2026-12-23 23:05 UTC`
