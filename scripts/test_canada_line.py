@@ -365,9 +365,12 @@ try:
     HOST.generated = "2026-12-24 02:20"
     server._canada_list()
     a, old = note("JO")
-    ok(not was and old and a["as_of"] == "2026-12-20", "Canada goes back to an earlier page: the copy of the later one is not current once a list written after it says so")
+    health.recall()
+    built = health.get_doc()["built"]
+    ok(not was and old and a["as_of"] == built == "2026-12-20", "Canada goes back to an earlier page: the copy of the later one, its health row too, is not current "
+       "once a list written after it says so (%s)" % built)
     run(5 * MIN)
-    ok(note("JO")[0]["watchouts"][0]["d"].endswith("2026-12-18 09:00.") and not note("JO")[1], "... and the earlier page is read")
+    ok(note("JO")[0]["watchouts"][0]["d"].endswith("2026-12-18 09:00.") and not note("JO")[1] and health.get_doc()["built"] == "2026-12-24", "... and the earlier page is read")
     fresh()
     days = {"items": [{"iso": i, "level": 1, "country": i, "updated": e["pub"][:10]} for i, e in SEED.items()], "source": "ca"}
     server._adv_cache["ca"] = (CLOCK.t, days)
