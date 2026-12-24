@@ -4966,8 +4966,8 @@ function holdSizer(host, iso) {
 }
 // How long What's in season waits for the advisory above it to fill
 // (data-grow, below): past the server's own wait for Canada (watchouts.WAIT,
-// 3 s, then the copy it kept), short of the 65 s it was unseen when Canada's
-// file hung (2026-12-23).
+// 2.5 s, then the copy it kept), short of the 65 s it was unseen when
+// Canada's file hung (2026-12-23).
 const SEASON_WAIT = 4000;
 let _seasonT = 0;
 function renderGuideSafety(iso) {
@@ -5138,8 +5138,14 @@ function renderGuideHealth(iso) {
 const _watchoutCache = {};
 // ", as of 23 Dec" after Canada's name where its notes are the last copy the
 // server kept (as_of: Canada's page is late or failing, fxtracker/
-// watchouts.py lookup); "" for an answer of today's.
-const woAsOf = (w) => (w && w.as_of ? ", as of " + fmtDayShort(w.as_of) : "");
+// watchouts.py lookup); "" for an answer of today's. as_of is the UTC day,
+// tomorrow's in an American evening: never later than the reader's own.
+const woDay = (d) => {
+  const n = new Date(), p = (x) => String(x).padStart(2, "0");
+  const own = n.getFullYear() + "-" + p(n.getMonth() + 1) + "-" + p(n.getDate());
+  return fmtDayShort(d > own ? own : d);
+};
+const woAsOf = (w) => (w && w.as_of ? ", as of " + woDay(w.as_of) : "");
 // One builder for the full watchouts block (chips + regional lines) so the
 // guide and the safety table can't drift apart in how they render the same data.
 function watchoutsBlockHTML(w) {
@@ -5225,7 +5231,7 @@ function renderWatchouts(iso) {
     host.innerHTML = calm
       ? (reg ? '<span class="wohead">Regional advice ' + srcNote + "</span>" + reg : "")
         + '<details class="wofold"><summary>🧭 Safety notes (' + w.watchouts.length + ")"
-        + (reg ? "" : " " + srcNote) + "</summary>" + chips + "</details>"
+        + (reg ? esc(woAsOf(w)) : " " + srcNote) + "</summary>" + chips + "</details>"
       : '<span class="wohead">Safety notes ' + srcNote + "</span>"
         + chips + reg
         + '<span class="advsrcnote">' + tabLink.trim() + "</span>";
@@ -10583,8 +10589,8 @@ function watchoutsFor(iso) {
   if (_watchoutCache[iso]) return Promise.resolve(_watchoutCache[iso]);
   return getJSON("/api/watchouts?iso=" + encodeURIComponent(iso)).then((w) => (w.failed ? w : (_watchoutCache[iso] = w)));
 }
-// n at a time: an eight-country trip would otherwise ask for sixteen things
-// at once. A job that fails is just missing.
+// n at a time: an eight-country trip would otherwise ask for eight months of
+// fares at once. A job that fails is just missing.
 function runLimited(jobs, n) {
   let i = 0;
   const next = () => (i < jobs.length ? Promise.resolve().then(jobs[i++]).catch(() => {}).then(next) : null);
@@ -10597,6 +10603,10 @@ function runLimited(jobs, n) {
 // dollar's and hasn't come. health: the guide's prompt, which quotes
 // Canada's health advice and the guide's own exchange-rate figure
 // (fxTrendFor, shared with its 💱 line); the trip's quotes neither.
+// Canada's notes have a line of their own, eight wide: while its page hangs
+// each takes the server 2.5 s (watchouts.WAIT), and in turn with the fares a
+// trip's third country's came after the panel was drawn, with no AVOID-TRAVEL
+// AREAS and nothing saying so.
 function aiGather(isos, health) {
   const jobs = [];
   for (const iso of isos) {
@@ -10604,10 +10614,9 @@ function aiGather(isos, health) {
       const k = originIso() + ":" + iso;
       return ensureFareMonths(iso).then((v) => { _aiFares[k] = v; });
     });
-    jobs.push(() => watchoutsFor(iso));
     if (health) jobs.push(() => fxTrendFor(GUIDE_PARENT[iso] || iso));
   }
-  return Promise.allSettled([runLimited(jobs, 4), ensurePPP(), ensureAdvisories(), ensureClimate(), ensureActivities(),
+  return Promise.allSettled([runLimited(isos.map((iso) => () => watchoutsFor(iso)), 8), runLimited(jobs, 4), ensurePPP(), ensureAdvisories(), ensureClimate(), ensureActivities(),
     guidePassport() !== "US" ? ensureVisaMatrix() : ensureVisa(), health ? ensureHealth() : null,
     homeRatesNow() ? null : loadHomeRates()]);
 }
@@ -10999,7 +11008,7 @@ function buildTripAIPrompt() {
     // A copy the site kept is dated (woAsOf): once where every country's is
     // of that day, else beside the countries it is for.
     const days = [...new Set(avoidOf.map((x) => x[0]))];
-    const asOf = days.length < 2 ? woAsOf({ as_of: days[0] }) : days.filter(Boolean).map((d) => "; as of " + fmtDayShort(d)
+    const asOf = days.length < 2 ? woAsOf({ as_of: days[0] }) : days.filter(Boolean).map((d) => "; as of " + woDay(d)
       + " for " + avoidOf.filter((x) => x[0] === d).map((x) => x[1]).join(", ")).join("");
     lines.push("AVOID-TRAVEL AREAS (Global Affairs Canada" + asOf + (avoid.some((x) => x.includes("*")) ? "; * = parts excepted" : "") + "):");
     avoid.forEach((x) => lines.push(x));
@@ -20166,8 +20175,8 @@ if ($("tripPlanBtn")) $("tripPlanBtn").addEventListener("click", async () => {
   // What the prompt quotes beyond the page: each country's visa line (a US
   // passport reads visa.json, which a Trip landing never loaded), price
   // levels, advisories, and per country its month fares and Canada's
-  // avoid-travel areas — four requests at a time, ~3 s at most; a slow one
-  // redraws the panel when it lands rather than holding it shut.
+  // avoid-travel areas — ~3 s at most; a slow one redraws the panel when it
+  // lands rather than holding it shut.
   const all = aiGather([...loadTrip()]);
   await capWait(all, 3000);
   if (!loadTrip().size) return;   // emptied during the wait

@@ -103,7 +103,8 @@ def _watchouts(wo, lvl, today=None):
     """renderWatchouts: at Level 1-2 the regional lines and a closed fold
     (its summary line only); at 3-4 the heading, the chips, the regional
     lines and the Safety-tab link. Notes that are a kept copy (as_of) are
-    dated after Canada's name, as app.js woAsOf dates them."""
+    dated after Canada's name, as app.js woAsOf dates them, and on a fold
+    that has no credit of its own."""
     if not wo or not (wo.get("watchouts") or wo.get("regional")):
         return ""
     chips = '<span class="wochips">' + "".join(
@@ -131,7 +132,7 @@ def _watchouts(wo, lvl, today=None):
     if 0 < lvl <= 2:
         return (('<span class="wohead">Regional advice %s</span>' % src + reg if reg else "")
                 + '<details class="wofold"><summary>🧭 Safety notes (%d)%s</summary></details>'
-                % (len(wo.get("watchouts") or []), "" if reg else " " + src))
+                % (len(wo.get("watchouts") or []), _e(as_of) if reg else " " + src))
     return ('<span class="wohead">Safety notes %s</span>' % src + chips + reg
             + '<span class="advsrcnote"><button type="button" class="linkbtn wotab" tabindex="-1">'
               'full picture → Safety tab</button></span>')

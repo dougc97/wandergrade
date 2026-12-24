@@ -17,9 +17,13 @@ some countries only. What it holds the code to:
   * when the late notes do land the block takes the height it takes in time:
     its own in the app, its hold's on the page's own guide (keepRoomInView);
   * a copy the server kept ("as_of") says so with its day after Canada's name,
-    in the guide (both forms), the Safety table's notes row and both AI
-    prompts, and is read like a fresh one otherwise (marks, areas); an answer
+    in the guide (both forms, and the closed fold under regional lines, which
+    has no credit of its own), the Safety table's notes row and both AI
+    prompts, never as a day later than the reader's own (as_of is the UTC
+    day), and is read like a fresh one otherwise (marks, areas); an answer
     without it reads word for word as before;
+  * while Canada's page hangs, a trip's notes are all in by the time its
+    prompt is drawn (3 s): asked for together, and not behind the fares;
   * an answer that is the stand-in for a failure ("failed") is not kept for
     the visit: the Safety table says "Could not load watchouts." and asks
     again when it is opened again, the guide stays silent, the prompts ask
@@ -34,6 +38,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 ok = lambda c, m: print(("  PASS  " if c else "  FAIL  ") + m) or c
 results = []
+from fxtracker import watchouts as WO  # noqa: E402
 JSC = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc"
 P = lambda *a: os.path.join(ROOT, *a)
 APP = open(P("public", "app.js"), encoding="utf-8").read()
@@ -149,6 +154,11 @@ const text = (s) => String(s).replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim(
   await guide("JO", notes({ as_of: day })); const T0 = N.regional[0].t;
   out.marks = [["f1", T0], ["f2", T0], ["f1", "Another block"]].map(([fp, b]) => zoneLive({ b, fp }, _watchoutCache.JO));
   out.areas = avoidAreas(_watchoutCache.JO, 0);
+  // The reader's own day, however far ahead the server's UTC one is.
+  const n = new Date(), iso = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  const at = (k) => iso(new Date(n.getFullYear(), n.getMonth(), n.getDate() + k));
+  out.days = { tomorrow: woAsOf({ as_of: at(1) }), today: woAsOf({ as_of: at(0) }), yesterday: woAsOf({ as_of: at(-1) }),
+    want: [fmtDayShort(at(0)), fmtDayShort(at(-1))] };
   // --- the Safety table's notes row --------------------------------------------
   let click = null;
   __els.advRows = __mkEl("advRows"); __els.advRows.addEventListener = (t, f) => { if (t === "click") click = f; };
@@ -178,13 +188,17 @@ const text = (s) => String(s).replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim(
   await gather({ JO: notes(), JP: none({ as_of: day }) }); out.ai.silent = trip(["JO", "JP"]);
   await gather({ JO: none({ failed: true }) }); out.ai.failed = [head(buildCountryAIPrompt("JO")), "JO" in _watchoutCache];
   await watchoutsFor("JO"); out.ai.failedAsked = asked.length;
+  // Canada's page hanging: each answer is the copy, WAIT after it was asked for; the fares never come.
+  { fresh(); answer = () => later(notes({ as_of: day }), __WAIT__); const isos = ["PE", "PA", "KE", "MA", "ET", "JO"], t0 = __now;
+    aiGather(isos); await __flush(); await tick(t0 + 2900 - __now); out.ai.hang = isos.filter((i) => _watchoutCache[i]); out.ai.hangHead = trip(isos); }
   print(JSON.stringify(out));
 })().catch((e) => print(JSON.stringify({ error: String(e) + " " + String(e && e.stack) })));
 """
 with tempfile.TemporaryDirectory() as d:
     sp = os.path.join(d, "run.js")
     open(sp, "w", encoding="utf-8").write(HARNESS + PRELUDE + APP + "\n"
-                                         + DRIVER.replace("__NOTES__", json.dumps(NOTES)).replace("__YEAR__", str(YEAR)))
+                                         + DRIVER.replace("__NOTES__", json.dumps(NOTES)).replace("__YEAR__", str(YEAR))
+                                         .replace("__WAIT__", str(int(WO.WAIT * 1000))))
     r = subprocess.run([JSC, sp], capture_output=True, text=True, timeout=120)
 try:
     js = json.loads(r.stdout.strip().splitlines()[-1])
@@ -199,13 +213,9 @@ if "error" in js:
 W = js["watch"]
 results.append(ok(js["cap"] == 4000 and '.guidegrid:has(#guideSafety[data-grow].filling) > #guideSeason { visibility: hidden; }' in CSS,
                   "What's in season waits for the advisory block at most 4 s (%s ms), by dropping the mark the stylesheet hides it by" % js["cap"]))
-try:
-    from fxtracker import watchouts as WO
-    wait = getattr(WO, "WAIT", None)
-except Exception:
-    wait = None
-results.append(ok(wait is None or wait * 1000 < (js["cap"] or 0),
-                  "the server answers with the copy it kept before that (watchouts.WAIT %s s)" % wait))
+results.append(ok(WO.WAIT * 1000 < js["cap"] and APP.count("await capWait(all, 3000);") == 2 and WO.WAIT * 1000 <= 2500,
+                  "the server answers with the copy it kept before that, and half a second before the AI panels are drawn "
+                  "(watchouts.WAIT %s s)" % WO.WAIT))
 results.append(ok(W["inTime"] == {"seen": ["0 hidden held", "1999 hidden held", "2000 shown settled", "4000 shown settled", "9000 shown settled"],
                                   "min": "", "html": "notes", "timers": 0, "settled": True},
                   "notes in time: unseen until the block has filled, as before, and no timer left (%s)" % W["inTime"]))
@@ -239,9 +249,15 @@ results.append(ok(G["loud.fresh"].startswith('<span class="wohead">Safety notes 
                   and G["calm.fresh"].startswith('<span class="wohead">Regional advice ' + note("") + '</span><span class="woreg">')
                   and G["fold.fresh"].startswith('<details class="wofold"><summary>🧭 Safety notes (2) ' + note("") + "</summary>"),
                   "the guide without as_of: Canada's source note as it was, in all three forms"))
-results.append(ok(all(G[k + "." + d] == G[k + ".fresh"].replace(note(""), note(s))
-                      for k in ("loud", "calm") for d, s in (("day", D), ("old", O))) and G["fold.day"] == G["fold.fresh"].replace(note(""), note(D)),
-                  "with as_of: \"%s\" after Canada's name (the year only when it isn't this one: \"%s\"), and nothing else changes" % (D, O)))
+FOLD = "<summary>🧭 Safety notes (2)%s</summary>"
+results.append(ok(all(G[k + "." + d] == G[k + ".fresh"].replace(note(""), note(s)).replace(FOLD % "", FOLD % s)
+                      for k in ("loud", "calm") for d, s in (("day", D), ("old", O))) and FOLD % "" in G["calm.fresh"] and FOLD % D in G["calm.day"]
+                  and G["fold.day"] == G["fold.fresh"].replace(note(""), note(D)),
+                  "with as_of: \"%s\" after Canada's name (the year only when it isn't this one: \"%s\") and on the fold under "
+                  "regional lines, and nothing else changes" % (D, O)))
+DAYS = js["days"]
+results.append(ok([DAYS["tomorrow"], DAYS["today"], DAYS["yesterday"]] == [", as of " + DAYS["want"][i] for i in (0, 0, 1)],
+                  "never a day later than the reader's own (%s)" % DAYS))
 results.append(ok(G["failed"] == "" and G["failedKept"] is False and G["failedMarks"] is True,
                   "a failed answer: the guide stays silent, nothing is kept, and the avoid-zone marks stay up"))
 results.append(ok(js["marks"] == [True, False, False]
@@ -269,6 +285,8 @@ results.append(ok(A["day"] == [H(D), H(D)] and A["starDay"] == [H(D + "; * = par
 results.append(ok(A["mixed"] == H("; as of 3 Feb for Jordan") and A["two"] == H("; as of 3 Feb for Jordan; as of 30 Dec %d for Pakistan" % (YEAR - 1)),
                   "a trip whose countries' notes differ in age names whose are old (%s | %s)" % (A["mixed"], A["two"])))
 results.append(ok(A["silent"] == H(""), "a country with no avoid-travel areas adds no day to the heading (%s)" % A["silent"]))
+results.append(ok(len(A["hang"]) == 6 and A["hangHead"] == H(D),
+                  "Canada's page hanging: all six of a trip's countries have their notes before its prompt is drawn at 3 s (%s)" % " ".join(A["hang"])))
 results.append(ok(A["failed"] == ["", False] and A["failedAsked"] == 2, "a failed answer isn't kept for the prompts either: asked for again (%s)" % A["failed"]))
 
 # --- the server's stand-in ------------------------------------------------------
