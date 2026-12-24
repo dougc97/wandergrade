@@ -327,8 +327,10 @@ no notes for hours. Now (`fxtracker/watchouts.py`, `fxtracker/watchmem.py`):
   health refresh: overdue since Dec 7, it began 90 seconds after every restart
   and asked every half second. A minute after it was due following the 22:04
   ET restart, Jordan's notes were already the dated copy, and none had
-  succeeded since Nov 30. Not proven: Render's logs weren't read. `URLError …
-  timed out` lines soon after `[health] refresh started` would prove it.
+  succeeded since Nov 30. Not proven: Render's logs weren't read. In that
+  restart's, `URLError … timed out` lines from about 90 seconds after
+  `[health] refresher started`, and a `[health] refresh failed (…)` later,
+  would prove it (that version didn't log a refresh's start).
 - **Rebuild the seed** before a deploy when it is over two weeks old, from a
   machine Canada answers (about 20 minutes, one request every 5 seconds: faster
   and Canada's host stops answering that machine for a while; a partial run
@@ -354,16 +356,25 @@ checks 15 minutes after boot, then every 6 hours.
   reader is waiting (this refresh's and the page renders' notes) go through
   one line in `fxtracker/watchouts.py`: one request per 5 seconds in all
   (`WARM_GAP`), the renders' first, nothing for 10 minutes after Canada gave
-  no answer or a 429 (`WARM_HOLD`). Any new background use of that host must
-  go through `watchouts.fetch_background` too. Not on it: a reader's own
-  fetch, which never waits, and the list of advisory levels, one request
-  every 6 hours.
+  no answer or a 429 (`WARM_HOLD`). The refresh also leaves the 5 seconds
+  after a reader's fetch. Any new background use of that host must go through
+  `watchouts.fetch_background` too.
+- **Not on that line:** a reader's own fetch, which never waits. So more than
+  about ten countries opened within 20 seconds on a server that has just
+  restarted (a crawler that runs the page's scripts, say) can still get the
+  server cut off; the guides then show the dated copies. Nor is the list of
+  advisory levels, which doesn't heed the 10 minutes or start them: one
+  request every 6 hours while Canada answers, three tries every 10 minutes
+  while it doesn't, more often while the server has no copy of the list.
 - **Why so slow:** the limit above. A refresh has some 231 pages to ask for,
   so it takes 20 to 40 minutes, longer while the guides are being crawled.
 - **When Canada stops answering:** one try a page, and after four failures in
   a row (or more than five in all) the refresh stops, the copy in hand is
   served on, and the next 6-hourly check starts over. So does a restart in
-  the middle of one.
+  the middle of one. It also stops after 2 hours without a turn (`no turn to
+  ask Canada in 2 h` in the log): any fetch that fails starts the 10 minutes
+  again, so two pages that hang, opened by readers often enough, can hold the
+  line for good while the others answer.
 - **Logs:** `[health] refresh started …`, then `[health] rebuilt in …` or
   `[health] refresh failed after …`. `"built"` in the live `/health.json` is
   the day of the last good one: over 8 days old means they are failing.
