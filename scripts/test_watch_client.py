@@ -142,7 +142,7 @@ const text = (s) => String(s).replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim(
   // --- the words: the guide block, both forms -----------------------------------
   const guide = async (iso, w) => { fresh(); block(iso); ccGuideIso = iso; answer = () => w; renderWatchouts(iso); await __flush();
     return __els.guideWatchouts.innerHTML; };
-  const day = YEAR + "-02-03", old = (YEAR - 1) + "-12-30";
+  const day = YEAR + "-01-01", old = (YEAR - 1) + "-12-30";
   out.guide = {};
   for (const [k, iso] of [["loud", "JO"], ["calm", "JP"]]) for (const [d, o] of [["fresh", {}], ["day", { as_of: day }], ["old", { as_of: old }]])
     out.guide[k + "." + d] = await guide(iso, notes(o));
@@ -244,7 +244,7 @@ results.append(ok(js["nav"]["seen"] == ["2000 hidden held 2", "2001 hidden held 
 G = js["guide"]
 LINK = '<a href="https://travel.gc.ca/destinations/x" target="_blank" rel="noopener">details ↗</a>'
 note = lambda s: '<span class="muted">(per Global Affairs Canada%s — %s)</span>' % (s, LINK)
-D, O = ", as of 3 Feb", ", as of 30 Dec %d" % (YEAR - 1)
+D, O = ", as of 1 Jan", ", as of 30 Dec %d" % (YEAR - 1)
 results.append(ok(G["loud.fresh"].startswith('<span class="wohead">Safety notes ' + note("") + "</span><span class=\"wochips\">")
                   and G["calm.fresh"].startswith('<span class="wohead">Regional advice ' + note("") + '</span><span class="woreg">')
                   and G["fold.fresh"].startswith('<details class="wofold"><summary>🧭 Safety notes (2) ' + note("") + "</summary>"),
@@ -282,7 +282,7 @@ results.append(ok(A["fresh"] == [H(""), H("")] and A["star"] == [H("; * = parts 
                   "the AI prompts' heading without as_of, as it was (%s %s)" % (A["fresh"], A["star"])))
 results.append(ok(A["day"] == [H(D), H(D)] and A["starDay"] == [H(D + "; * = parts excepted")] * 2,
                   "with as_of, both prompts say its day (%s %s)" % (A["day"], A["starDay"])))
-results.append(ok(A["mixed"] == H("; as of 3 Feb for Jordan") and A["two"] == H("; as of 3 Feb for Jordan; as of 30 Dec %d for Pakistan" % (YEAR - 1)),
+results.append(ok(A["mixed"] == H("; as of 1 Jan for Jordan") and A["two"] == H("; as of 1 Jan for Jordan; as of 30 Dec %d for Pakistan" % (YEAR - 1)),
                   "a trip whose countries' notes differ in age names whose are old (%s | %s)" % (A["mixed"], A["two"])))
 results.append(ok(A["silent"] == H(""), "a country with no avoid-travel areas adds no day to the heading (%s)" % A["silent"]))
 results.append(ok(len(A["hang"]) == 6 and A["hangHead"] == H(D),
@@ -294,7 +294,7 @@ from fxtracker import guide_sizers as GS  # noqa: E402
 plain = lambda s: re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", s))).strip()
 seen = {}
 for k, lvl, w in (("loud", 3, NOTES), ("calm", 1, NOTES), ("fold", 1, dict(NOTES, regional=[]))):
-    for d, day in (("fresh", None), ("day", "%d-02-03" % YEAR), ("old", "%d-12-30" % (YEAR - 1))):
+    for d, day in (("fresh", None), ("day", "%d-01-01" % YEAR), ("old", "%d-12-30" % (YEAR - 1))):
         if k + "." + d not in G:
             continue
         srv = GS._watchouts(dict(w, **({"as_of": day} if day else {})), lvl)
@@ -302,10 +302,10 @@ for k, lvl, w in (("loud", 3, NOTES), ("calm", 1, NOTES), ("fold", 1, dict(NOTES
         seen[k + "." + d] = plain(srv) == plain(drawn) and plain(srv)
 results.append(ok(len(seen) == 8 and all(seen.values()), "the server's stand-in reads as the block app.js draws, with as_of and without (%s)"
                   % {k: bool(v) for k, v in seen.items()}))
-results.append(ok(", as of 3 Feb" in GS.safety("JO", {"JO": {"iso": "JO", "level": 3, "link": "x"}}, "U.S. State Department",
-                                               dict(NOTES, as_of="%d-02-03" % YEAR), None, datetime.date(YEAR, 2, 4))
-                  and ", as of 3 Feb %d" % YEAR in GS.safety("JO", {"JO": {"iso": "JO", "level": 3, "link": "x"}}, "U.S. State Department",
-                                                            dict(NOTES, as_of="%d-02-03" % YEAR), None, datetime.date(YEAR + 1, 1, 4)),
+results.append(ok(", as of 1 Jan" in GS.safety("JO", {"JO": {"iso": "JO", "level": 3, "link": "x"}}, "U.S. State Department",
+                                               dict(NOTES, as_of="%d-01-01" % YEAR), None, datetime.date(YEAR, 2, 4))
+                  and ", as of 1 Jan %d" % YEAR in GS.safety("JO", {"JO": {"iso": "JO", "level": 3, "link": "x"}}, "U.S. State Department",
+                                                            dict(NOTES, as_of="%d-01-01" % YEAR), None, datetime.date(YEAR + 1, 1, 4)),
                   "guide_sizers.safety dates it against the day it is rendered (the year once it isn't that one)"))
 
 print("\n%d/%d passed" % (sum(bool(x) for x in results), len(results)))
