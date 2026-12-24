@@ -311,8 +311,9 @@ no notes for hours. Now (`fxtracker/watchouts.py`, `fxtracker/watchmem.py`):
   minutes. A late answer still replaces the copy. A country a reader is
   waiting for goes first, unspaced. Page renders ask for every guide past its
   6 hours, so theirs are two at once at most, start 5 seconds apart, and stop
-  for 10 minutes after any fetch Canada didn't answer (see the limit below). A
-  made-up country code is answered empty without asking Canada.
+  for 10 minutes after any fetch Canada didn't answer (see the limit below).
+  The weekly health refresh (next section) takes its turns on that same line,
+  after them. A made-up country code is answered empty without asking Canada.
 - **Logs:** one line per failure, none on success, which is where to look for
   the cause next time:
   `[watchouts] JO: URLError after 64.5s (<urlopen error timed out>); serving the copy of 2026-12-23 23:05 UTC`
@@ -322,8 +323,12 @@ no notes for hours. Now (`fxtracker/watchouts.py`, `fxtracker/watchmem.py`):
 - **A limit seen from a Mac** on 2026-12-23: after 13 requests in 20 seconds,
   and again after 10 in 16, Canada's host took no more connections from it
   (for over 13 minutes the first time), while 236 requests 5 seconds apart all went
-  through. Whether Render met the same limit that day isn't known; a run of
-  `URLError … timed out` lines soon after a restart would say so.
+  through. Very likely the server met the same limit, brought on by its own
+  health refresh: overdue since Dec 7, it began 90 seconds after every restart
+  and asked every half second. A minute after it was due following the 22:04
+  ET restart, Jordan's notes were already the dated copy, and none had
+  succeeded since Nov 30. Not proven: Render's logs weren't read. `URLError …
+  timed out` lines soon after `[health] refresh started` would prove it.
 - **Rebuild the seed** before a deploy when it is over two weeks old, from a
   machine Canada answers (about 20 minutes, one request every 5 seconds: faster
   and Canada's host stops answering that machine for a while; a partial run
@@ -337,6 +342,45 @@ no notes for hours. Now (`fxtracker/watchouts.py`, `fxtracker/watchmem.py`):
   ```
 
 Tests, no network: `scripts/test_watch_memory.py`.
+
+## /health.json: rebuilt weekly, one page every 5 seconds
+
+The Health column, the diseases and Canada's reasons come from the same
+per-country files. The server rebuilds the document itself once the copy it
+serves is a week old (`fxtracker/health.py`, `fxtracker/build_health.py`): it
+checks 15 minutes after boot, then every 6 hours.
+
+- **One line to Canada.** The country pages the server asks for while no
+  reader is waiting (this refresh's and the page renders' notes) go through
+  one line in `fxtracker/watchouts.py`: one request per 5 seconds in all
+  (`WARM_GAP`), the renders' first, nothing for 10 minutes after Canada gave
+  no answer or a 429 (`WARM_HOLD`). Any new background use of that host must
+  go through `watchouts.fetch_background` too. Not on it: a reader's own
+  fetch, which never waits, and the list of advisory levels, one request
+  every 6 hours.
+- **Why so slow:** the limit above. A refresh has some 231 pages to ask for,
+  so it takes 20 to 40 minutes, longer while the guides are being crawled.
+- **When Canada stops answering:** one try a page, and after four failures in
+  a row (or more than five in all) the refresh stops, the copy in hand is
+  served on, and the next 6-hourly check starts over. So does a restart in
+  the middle of one.
+- **Logs:** `[health] refresh started …`, then `[health] rebuilt in …` or
+  `[health] refresh failed after …`. `"built"` in the live `/health.json` is
+  the day of the last good one: over 8 days old means they are failing.
+- **Refresh `public/health.json` before a deploy** that changes
+  `build_health.py`, `advisories.py` or `westnile.py`, or when it is over a
+  week old, and commit it. Such a change makes the server drop the copy it
+  stored and serve this file instead, however old. Start from the live copy,
+  so its West Nile and any page that fails are the newest there are
+  (about 20 minutes, from a machine Canada answers; if Canada stops answering
+  it says so and leaves the file as it was):
+
+  ```bash
+  curl -sf https://wandergrade.com/health.json -o public/health.json
+  /usr/bin/python3 -m fxtracker.build_health
+  ```
+
+Tests, no network: `scripts/test_health_pace.py`, `scripts/test_health_doc.py`.
 
 ## Guide pages: the other tabs' words served out of line
 
