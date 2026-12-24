@@ -1,5 +1,5 @@
 """Canada's safety notes on the page when they are late, old or missing
-(round 33): public/app.js run under jsc (scripts/appjs_harness.js) with a
+(rounds 33 and 35): public/app.js run under jsc (scripts/appjs_harness.js) with a
 clock and a fetch the test drives, and the server's stand-in
 (fxtracker/guide_sizers.py). No network.
 
@@ -25,10 +25,16 @@ some countries only. What it holds the code to:
   * while Canada's page hangs, a trip's notes are all in by the time its
     prompt is drawn (3 s): asked for together, and not behind the fares;
   * an answer that is the stand-in for a failure ("failed") is not kept for
-    the visit: the Safety table says "Could not load watchouts." and asks
-    again when it is opened again, the guide stays silent, the prompts ask
-    again; a country Canada has no page for still reads "No structured
-    watchouts published for this country.", and is asked for once;
+    the visit, and the prompts ask again. The guide and the Safety table say
+    so in one line, the same in both, with a link to Canada's own advisories
+    (round 35: the guide said nothing, and the table "Could not load
+    watchouts."), and so does a request that fails. The table asks again when
+    the row is opened again, the guide when it is opened or shown again, and
+    notes another reader on the page gets meanwhile replace the guide's line;
+  * a country Canada has no page for says nothing in the guide and "No
+    structured watchouts published for this country." in the table, asked for
+    once; and says no more when its request fails (health.json, read from the
+    same pages, lacks it too), unless that file isn't in hand;
   * the server's stand-in for the guide block reads as the block app.js draws,
     with as_of and without, this year's day and another's.
 """
@@ -86,7 +92,8 @@ advisories = { source: "us", items: [{ iso: "JO", level: 3, link: "https://trave
   { iso: "PK", level: 3, link: "https://travel.state.gov/z", summary: "Reconsider travel." },
   { iso: "JP", level: 1, link: "https://travel.state.gov/y", summary: "Exercise normal precaution." }] };
 ensureAdvisories = () => Promise.resolve(advisories);
-health = { c: {}, w: {} };
+const HEALTH = { c: { JO: { h: [], l: [] }, PK: { h: [], l: [] }, JP: { h: [], l: [] }, GB: { h: [], l: [] } }, w: {} };
+health = HEALTH;
 const realHealth = renderGuideHealth;
 const fresh = () => { for (const k in _watchoutCache) delete _watchoutCache[k]; asked = []; for (const k in __timers) delete __timers[k]; };
 // A guide's advisory block opened in the app (or the page's own with no stand-in: served).
@@ -112,7 +119,7 @@ const text = (s) => String(s).replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim(
     const seen = []; await __flush();
     for (const at of o.at) { await tick(t0 + at - __now); seen.push(at + " " + st()); }
     ensureAdvisories = () => Promise.resolve(advisories); renderGuideHealth = realHealth;
-    return { seen, min: __els.guideSafety.style.minHeight || "", html: __els.guideWatchouts.innerHTML ? "notes" : "",
+    return { seen, min: __els.guideSafety.style.minHeight || "", html: !__els.guideWatchouts.innerHTML ? "" : /couldn't be loaded/.test(__els.guideWatchouts.innerHTML) ? "line" : "notes",
       timers: Object.keys(__timers).length, settled };
   };
   out.watch = {
@@ -120,6 +127,7 @@ const text = (s) => String(s).replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim(
     late: await watch({ answer: () => later(notes(), 8000), at: [0, 3999, 4000, 7999, 8000] }),
     never: await watch({ answer: () => NEVER, at: [0, 3999, 4000, 70000] }),
     failed: await watch({ answer: () => later(none({ failed: true }), 8000), at: [3999, 4000, 8000] }),
+    failedServed: await watch({ answer: () => later(none({ failed: true }), 2000), served: 1, at: [1999, 2000, 9000] }),
     advisories: await watch({ answer: () => notes(), adv: () => NEVER, at: [3999, 4000, 70000] }),
     health: await watch({ answer: () => notes(), health: () => NEVER, at: [3999, 4000, 70000] }),
     served: await watch({ answer: () => later(notes(), 8000), served: 1, at: [3999, 4000, 7999, 8000] }),
@@ -150,6 +158,29 @@ const text = (s) => String(s).replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim(
   out.guide["fold.day"] = await guide("JP", notes({ regional: [], as_of: day }));
   out.guide.failed = await guide("JO", none({ failed: true })); out.guide.failedKept = "JO" in _watchoutCache;
   out.guide.failedMarks = zoneLive({ b: "x", fp: "y" }, _watchoutCache.JO);
+  // --- the line for notes that didn't load --------------------------------------
+  const put = () => __els.guideWatchouts.innerHTML, bad = () => none({ failed: true });
+  const line = out.line = { calm: await guide("JP", bad()), link: await guide("JO", none({ failed: true, link: N.link })),
+    england: await guide("GB-ENG", bad()), noPage: await guide("CA", bad()), empty: await guide("CA", none()) };
+  const opened = async (iso, a) => { fresh(); block(iso); ccGuideIso = iso; answer = a; renderWatchouts(iso); await __flush(); return put(); };
+  line.error = await opened("JO", () => { throw new Error("503"); });
+  health = null; ensureHealth = () => Promise.resolve(null);
+  line.unknown = await opened("CA", bad);
+  ensureHealth = () => Promise.resolve(health = HEALTH);
+  line.afterHealth = await opened("CA", bad);   // asked for before the line is drawn, not after
+  ensureHealth = () => Promise.resolve(health);
+  // Another reader on the page (a prompt, the table) gets them: they take the line's place, without a request of the guide's own.
+  await opened("JO", bad); answer = () => notes(); await watchoutsFor("PK"); await __flush(); line.other = [put(), asked.length];
+  await watchoutsFor("JO"); await __flush(); line.replaced = [put(), asked.length];
+  // ... and an answer that there are none takes it away.
+  await opened("JO", bad); answer = () => none(); await watchoutsFor("JO"); await __flush(); line.cleared = put();
+  // The guide's own request failing after another reader's was answered: the notes stay.
+  { let n = 0; fresh(); block("JO"); ccGuideIso = "JO"; answer = () => (n++ ? notes() : later(bad(), 500));
+    renderWatchouts("JO"); await __flush(); await watchoutsFor("JO"); await tick(600); line.lateFail = [put(), asked.length]; }
+  // The guide shown again (activateTab): asked for once more, the line up until the answer; not when it has them.
+  await opened("JO", bad); retryWatchouts(); await __flush(); line.again = [put(), asked.length];
+  answer = () => later(notes(), 500); retryWatchouts(); await __flush(); line.waiting = put(); await tick(600);
+  line.back = put(); line.mark = __els.guideWatchouts.dataset.failed || ""; retryWatchouts(); await __flush(); line.askedBack = asked.length;
   // A kept copy's blocks carry their fingerprints: the avoid-zone marks are read against it as against a fresh one.
   await guide("JO", notes({ as_of: day })); const T0 = N.regional[0].t;
   out.marks = [["f1", T0], ["f2", T0], ["f1", "Another block"]].map(([fp, b]) => zoneLive({ b, fp }, _watchoutCache.JO));
@@ -171,8 +202,9 @@ const text = (s) => String(s).replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim(
     const a = await open(), b = await open(); return { a, b, asked: asked.length, kept: "JO" in _watchoutCache }; };
   out.table = { fresh: await table(notes()), day: await table(notes({ as_of: day })), none: await table(none()),
     failed: await table(none({ failed: true })), error: await table("error") };
+  btn.dataset.iso = "CA"; out.table.noPage = await table(none({ failed: true })); btn.dataset.iso = "JO";
   // The answer comes back: the row has it on the next open.
-  fresh(); answer = () => none({ failed: true }); const bad = await open(); answer = () => notes(); out.table.back = [bad, await open()];
+  fresh(); answer = () => none({ failed: true }); const was = await open(); answer = () => notes(); out.table.back = [was, await open()];
   // --- the AI prompts ------------------------------------------------------------
   const gather = async (map) => { fresh(); answer = (iso) => map[iso]; for (const iso in map) await watchoutsFor(iso).catch(() => {}); return asked.length; };
   const head = (p) => p.split("\n").filter((l) => /^AVOID-TRAVEL/.test(l)).join("\n");
@@ -223,9 +255,12 @@ results.append(ok(W["late"]["seen"] == ["0 hidden held", "3999 hidden held", "40
                   "notes at 8 s: on show at 4 s with the block still held, and the block settles when they land (%s)" % W["late"]))
 results.append(ok(W["never"]["seen"] == ["0 hidden held", "3999 hidden held", "4000 shown held", "70000 shown held"],
                   "notes that never land: on show at 4 s, the block's room held (%s)" % W["never"]["seen"]))
-for k, what in (("failed", "a failed answer at 8 s"),):
-    results.append(ok(W[k]["seen"] == ["3999 hidden held", "4000 shown held", "8000 shown settled"] and W[k]["html"] == "",
-                      "%s: the same, and the guide says nothing (%s)" % (what, W[k])))
+results.append(ok(W["failed"]["seen"] == ["3999 hidden held", "4000 shown held", "8000 shown settled"] and W["failed"]["html"] == "line"
+                  and W["failed"]["min"] == "323px",
+                  "a failed answer at 8 s: the same, the guide says so, and the room held for the notes stays (%s)" % W["failed"]))
+results.append(ok(W["failedServed"]["seen"] == ["1999 hidden held", "2000 shown settled", "9000 shown settled"]
+                  and W["failedServed"]["html"] == "line" and W["failedServed"]["min"] == "323px" and W["failedServed"]["settled"],
+                  "a failed answer on the page's own guide: the same (%s)" % W["failedServed"]))
 results.append(ok(all(W[k]["seen"] == ["3999 hidden held", "4000 shown held", "70000 shown held"] for k in ("advisories", "health")),
                   "the advisories or the health line never landing: the same (%s, %s)" % (W["advisories"]["seen"], W["health"]["seen"])))
 results.append(ok(W["served"]["seen"] == ["3999 hidden held", "4000 shown held", "7999 shown held", "8000 shown settled"] and W["served"]["settled"],
@@ -257,23 +292,39 @@ results.append(ok(all(G[k + "." + d] == G[k + ".fresh"].replace(note(""), note(s
 DAYS = js["days"]
 results.append(ok([DAYS["tomorrow"], DAYS["today"], DAYS["yesterday"]] == [", as of " + DAYS["want"][i] for i in (0, 0, 1)],
                   "never a day later than the reader's own (%s)" % DAYS))
-results.append(ok(G["failed"] == "" and G["failedKept"] is False and G["failedMarks"] is True,
-                  "a failed answer: the guide stays silent, nothing is kept, and the avoid-zone marks stay up"))
+FAIL = ('<span class="advsrcnote">Canada\'s safety notes couldn\'t be loaded. Read them at '
+        '<a href="%s" target="_blank" rel="noopener">travel.gc.ca ↗</a></span>')
+MISSED = FAIL % "https://travel.gc.ca/travelling/advisories"
+L = js["line"]
+results.append(ok(G["failed"] == MISSED and G["failedKept"] is False and G["failedMarks"] is True,
+                  "a failed answer: the guide says so in one line, nothing is kept, and the avoid-zone marks stay up (%s)" % G["failed"]))
+results.append(ok(L["calm"] == L["error"] == L["england"] == MISSED and L["link"] == FAIL % NOTES["link"],
+                  "the same at Level 1, for a request that fails and for England (the UK's page), and Canada's own page when the answer names it"))
+results.append(ok(L["noPage"] == L["empty"] == L["afterHealth"] == "" and L["unknown"] == MISSED,
+                  "a country Canada has no page for: nothing, answered or not; the line only while health.json isn't in hand to say so"))
+results.append(ok(L["other"] == [MISSED, 2] and L["replaced"] == [G["loud.fresh"], 3] and L["cleared"] == "",
+                  "notes another reader on the page gets take the line's place, another country's don't, and an answer without any clears it"))
+results.append(ok(L["lateFail"] == [G["loud.fresh"], 2], "the guide's own request failing after that leaves the notes up"))
+results.append(ok(L["again"] == [MISSED, 2] and L["waiting"] == MISSED and L["back"] == G["loud.fresh"] and L["mark"] == "" and L["askedBack"] == 3,
+                  "the guide shown again asks once more, the line up until the notes land, and neither asks nor redraws once it has them"))
+results.append(ok("{ syncGuideMonth(); retryWatchouts(); }" in APP, "activateTab asks when it shows a guide already drawn"))
 results.append(ok(js["marks"] == [True, False, False]
                   and js["areas"] == [{"call": "Avoid all travel", "text": "within 5 km of the border with Y"}],
                   "a kept copy is read like a fresh one: the avoid-zone marks by its fingerprints, the prompts' areas (%s)" % js["marks"]))
 T = js["table"]
 cred = lambda s: ('<span class="advsrcnote">Per Global Affairs Canada%s — <a class="farelink" href="https://travel.gc.ca/destinations/x" '
                   'target="_blank" rel="noopener">details&nbsp;<span class="ext">↗</span></a></span></td>' % s)
-NONE, FAIL = "No structured watchouts published for this country.", "Could not load watchouts."
+NONE = '<span class="muted">No structured watchouts published for this country.</span></td>'
 results.append(ok(T["fresh"]["a"].endswith(cred("")) and T["day"]["a"] == T["fresh"]["a"].replace(cred(""), cred(D))
                   and T["fresh"]["asked"] == 1 and T["fresh"]["b"] == T["fresh"]["a"] and T["day"]["kept"],
                   "the Safety table's notes row: the credit as it was, and with as_of \"Per Global Affairs Canada%s\"; asked once a visit" % D))
-results.append(ok(FAIL in T["failed"]["a"] and NONE not in T["failed"]["a"] and T["failed"]["asked"] == 2 and not T["failed"]["kept"]
-                  and FAIL in T["error"]["a"] and T["error"]["asked"] == 2,
-                  "a failed answer: \"%s\", not kept, and asked for again when the row is opened again (%s asked)" % (FAIL, T["failed"]["asked"])))
-results.append(ok(NONE in T["none"]["a"] and T["none"]["asked"] == 1, "a country Canada has no page for: \"%s\", asked once" % NONE))
-results.append(ok(FAIL in T["back"][0] and "within 5 km of the border with Y" in T["back"][1],
+results.append(ok(T["failed"]["a"].endswith(MISSED + "</td>") and T["failed"]["asked"] == 2 and not T["failed"]["kept"]
+                  and T["error"]["a"] == T["failed"]["a"] and T["error"]["asked"] == 2 and "Could not load watchouts" not in APP,
+                  "a failed answer or request: the guide's line, word for word, not kept, and asked for again when the row is opened again (%s asked)"
+                  % T["failed"]["asked"]))
+results.append(ok(T["none"]["a"].endswith(NONE) and T["none"]["asked"] == 1 and T["noPage"]["a"].endswith(NONE),
+                  "a country Canada has no page for: \"%s\", asked once, and the same when its request fails" % re.sub("<[^>]+>", "", NONE)))
+results.append(ok(MISSED in T["back"][0] and "within 5 km of the border with Y" in T["back"][1],
                   "once Canada answers again, the row has its notes on the next open"))
 A = js["ai"]
 H = lambda s: "AVOID-TRAVEL AREAS (Global Affairs Canada%s):" % s

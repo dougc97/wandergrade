@@ -5011,7 +5011,11 @@ function renderGuideSafety(iso) {
     filled();
     if (ccGuideIso !== iso) return;
     clearTimeout(_seasonT);
-    const r0 = bare && !host.hidden ? host.getBoundingClientRect() : null;
+    // One line for notes that didn't load, in the room held for them: that
+    // stays too, in the app as well (Jordan at 390, on screen: 557px to 197
+    // under the reader), and is there for the notes if they come after all.
+    const wo = $("guideWatchouts");
+    const r0 = (bare || (wo && wo.dataset.failed)) && !host.hidden ? host.getBoundingClientRect() : null;
     host.classList.remove("filling"); host.style.minHeight = ""; host.dataset.drawn = iso; delete host.dataset.grow;
     keepRoomInView(host, r0);
   };
@@ -5197,12 +5201,32 @@ function watchoutsBlockHTML(w) {
   }).join("");
   return { chips: '<span class="wochips">' + chips + "</span>", reg };
 }
+// Canada's notes that didn't load (the server's "failed", or no answer at
+// all): one muted line, the same in the guide and the Safety table, so the
+// gap doesn't read as Canada having nothing to say. It is about the loading,
+// never about the place. "" for a country Canada has no page for (Canada
+// itself, Guernsey, Western Sahara), which has no notes to miss: health.json
+// is read from the same pages, so it lacks the same countries. Until that
+// file is in hand any country may have them.
+function watchoutsFailedHTML(iso, w) {
+  if (health && !healthOf(iso.slice(0, 2))) return "";
+  return '<span class="advsrcnote">Canada\'s safety notes couldn\'t be loaded. Read them at <a href="'
+    + esc(w.link || "https://travel.gc.ca/travelling/advisories") + '" target="_blank" rel="noopener">travel.gc.ca ↗</a></span>';
+}
+// The guide shown again while it says so: asked for once more.
+function retryWatchouts() {
+  const h = $("guideWatchouts");
+  if (h && ccGuideIso && h.dataset.failed === ccGuideIso) renderWatchouts(ccGuideIso);
+}
 function renderWatchouts(iso) {
   const paint = (w) => {
     syncZoneMarks(iso);
     const host = $("guideWatchouts");
     if (!host || ccGuideIso !== iso) return;
-    if (!w || (!w.watchouts.length && !w.regional.length)) return;
+    if (w.failed) w = _watchoutCache[iso] || w;   // another reader of them got them meanwhile
+    delete host.dataset.failed;
+    if (w.failed) { host.innerHTML = watchoutsFailedHTML(iso, w); host.dataset.failed = iso; return; }
+    if (!w.watchouts.length && !w.regional.length) { host.innerHTML = ""; return; }
     // Proportionate display (the owner's call, and right): eight topic chips
     // under a Level 1 country read as a warning wall — Japan looked dangerous
     // because Canada writes thorough pages about safe places. At L1/L2 the
@@ -5243,7 +5267,11 @@ function renderWatchouts(iso) {
     };
   };
   if (_watchoutCache[iso]) { paint(_watchoutCache[iso]); return; }
-  return watchoutsFor(iso).then(paint).catch(() => {});   // settles when painted (renderGuideSafety waits)
+  // Settles when painted (renderGuideSafety waits). The line for a failure
+  // needs health.json, which the health line under it waits for anyway: the
+  // two land together.
+  return watchoutsFor(iso).catch(() => ({ failed: true }))
+    .then((w) => (w.failed ? ensureHealth().then(() => w) : w)).then(paint).catch(() => {});
 }
 
 // A full-width photo carousel at the top of the guide: one scenic shot at a
@@ -7203,20 +7231,19 @@ function wireWatchoutRows() {
     const head = advDetailHead(iso);
     det.innerHTML = '<td colspan="5">' + head + '<span class="muted">Loading safety notes…</span></td>';
     tr.insertAdjacentElement("afterend", det);
+    const say = (html) => { if (det.isConnected) det.innerHTML = '<td colspan="5">' + head + html + "</td>"; };
+    const none = '<span class="muted">No structured watchouts published for this country.</span>';
+    const missed = (w) => say(watchoutsFailedHTML(iso, w) || none);
     try {
       const w = await watchoutsFor(iso);
-      if (!det.isConnected) return;
-      if (w.failed) throw new Error("Canada's notes didn't load");   // the line below, not "none published"
-      if (!w.watchouts.length && !w.regional.length) {
-        det.innerHTML = '<td colspan="5">' + head + '<span class="muted">No structured watchouts published for this country.</span></td>';
-        return;
-      }
+      if (w.failed) return missed(w);
+      if (!w.watchouts.length && !w.regional.length) return say(none);
       const built = watchoutsBlockHTML(w);
-      det.innerHTML = '<td colspan="5">' + head + built.reg + built.chips
+      say(built.reg + built.chips
         + '<span class="advsrcnote">Per ' + esc((w.source || "Global Affairs Canada") + woAsOf(w))
-        + (w.link ? ' — <a class="farelink" href="' + esc(w.link) + '" target="_blank" rel="noopener">details&nbsp;<span class="ext">↗</span></a>' : "") + "</span></td>";
+        + (w.link ? ' — <a class="farelink" href="' + esc(w.link) + '" target="_blank" rel="noopener">details&nbsp;<span class="ext">↗</span></a>' : "") + "</span>");
     } catch (err) {
-      if (det.isConnected) det.innerHTML = '<td colspan="5">' + head + '<span class="muted">Could not load watchouts.</span></td>';
+      missed({});
     }
   });
 }
@@ -10584,10 +10611,16 @@ function aiEntryAsk(isos) {
 const _aiFares = {};   // "origin:iso" -> the /api/flight-months reply (null: none)
 // Canada's notes for one country, kept for the visit — but not the empty
 // stand-in the server sends when it couldn't get them (failed): the next
-// reader of them asks again.
+// reader of them asks again, and what it gets replaces the open guide's line
+// saying they couldn't be loaded (watchoutsFailedHTML).
 function watchoutsFor(iso) {
   if (_watchoutCache[iso]) return Promise.resolve(_watchoutCache[iso]);
-  return getJSON("/api/watchouts?iso=" + encodeURIComponent(iso)).then((w) => (w.failed ? w : (_watchoutCache[iso] = w)));
+  return getJSON("/api/watchouts?iso=" + encodeURIComponent(iso)).then((w) => {
+    if (w.failed) return w;
+    _watchoutCache[iso] = w;
+    if (ccGuideIso === iso) retryWatchouts();
+    return w;
+  });
 }
 // n at a time: an eight-country trip would otherwise ask for eight months of
 // fares at once. A job that fails is just missing.
@@ -17009,7 +17042,7 @@ async function activateTab(name, push) {
   // The guide already drawn, shown again: on the travel month as it is now
   // (syncGuideMonth), redrawn in this task, before anything paints.
   // openGuideFor (_guideTarget) draws its own, and a first visit builds it.
-  if (name === "guide" && loaded.guide && !_guideTarget) syncGuideMonth();
+  if (name === "guide" && loaded.guide && !_guideTarget) { syncGuideMonth(); retryWatchouts(); }
   // Push the new history entry BEFORE anything renders. Every render ends in
   // a replacing syncURL(); run first, they overwrote the entry of the page
   // being left, so Back skipped it (or opened a guide nobody chose).
