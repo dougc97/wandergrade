@@ -955,6 +955,27 @@ def canada_page(iso):
     return raw
 
 
+def canada_data_age(mirror=None):
+    """--check's last line: when Canada last wrote its data files, by its list
+    (one more request in its turn, or <mirror>/index.json), and how long ago.
+    They stood still from 2026-12-09 while its website went on: with a date
+    weeks old, "0 blocks to review" says little."""
+    from fxtracker import canada, rates
+    try:
+        if mirror:
+            with open(os.path.join(mirror, "index.json"), encoding="utf-8") as f:
+                raw = json.load(f)
+        elif _canada["row"] >= CANADA_GIVE_UP:
+            raise RuntimeError(NOT_ASKED)
+        else:
+            time.sleep(max(0.0, _canada["next"] - time.time()))
+            raw = rates.fetch_json(canada.LIST, retries=1)
+        at = raw["metadata"]["generated"]["date"][:16]
+        return "Canada's data file was last generated %s (Ottawa time), %d days ago" % (at, canada.age_days(at))
+    except Exception as e:
+        return "Canada's data file: when it was last generated isn't known (%s: %s)" % (type(e).__name__, str(e)[:120])
+
+
 def canada_blocks(iso, mirror=None):
     """watchouts.from_feed's regional blocks for `iso` from Canada's live feed
     or a local copy of it (<mirror>/<iso>.json, as fetched): [] where Canada
@@ -1204,5 +1225,6 @@ if __name__ == "__main__":
         print("%d guide mark(s) whose quote of Canada no longer stands (%s): re-check them in %s \"marks\", then"
               " /usr/bin/python3 -m fxtracker.avoid_marks" % (len(marks), mirror or "live feed",
                                                               os.path.relpath(SKIP_PATH, ROOT)))
+        print(canada_data_age(mirror))
         sys.exit(1 if bad or left or stale or us or marks else 0)
     main({a.upper() for a in argv} or None)

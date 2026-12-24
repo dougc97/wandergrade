@@ -31,7 +31,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from fxtracker import rates, watchouts  # noqa: E402
+from fxtracker import canada, rates, watchouts  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("gen_stay_spots", os.path.join(ROOT, "scripts", "gen_stay_spots.py"))
 g = importlib.util.module_from_spec(spec)
@@ -212,6 +212,33 @@ with tempfile.TemporaryDirectory() as d:
     th.join(20)
     results.append(ok(waited and done and "another run" in said[0] and len(ASKED) == len(ISOS),
                       "a second run at the same time asks for nothing until the first is through"))
+
+    # --check's last line: how old Canada's data file is, by its list.
+    asked, real = [], rates.fetch_json
+    made = {"metadata": {"generated": {"date": time.strftime("%Y-%m-%d", time.gmtime(time.time() - 15 * 86400)) + " 12:40:17"}}, "data": {}}
+
+    def the_list(url, retries=3):
+        asked.append((url, CLOCK.t, retries))
+        return made
+    rates.fetch_json = the_list
+    g._canada.update(next=CLOCK.t + g.CANADA_GAP, row=0)
+    due = g._canada["next"]
+    line = g.canada_data_age()
+    results.append(ok(line == "Canada's data file was last generated %s (Ottawa time), 15 days ago" % made["metadata"]["generated"]["date"][:16]
+                      and asked == [(canada.LIST, due, 1)], "--check ends with Canada's data file's age, one more request in its turn (%s)" % line))
+    g._canada["row"] = g.CANADA_GIVE_UP
+    line = g.canada_data_age()
+    results.append(ok(len(asked) == 1 and "isn't known" in line and g.NOT_ASKED in line, "... not asked once Canada has stopped answering"))
+    folder = os.path.join(d, "mirror-list")
+    os.makedirs(folder)
+    none = g.canada_data_age(folder)
+    json.dump(made, open(os.path.join(folder, "index.json"), "w"))
+    results.append(ok("isn't known" in none and "15 days ago" in g.canada_data_age(folder) and len(asked) == 1, "... and --dir reads its index.json, asking for nothing"))
+    rates.fetch_json = real
+    with open(os.path.join(ROOT, "scripts", "gen_stay_spots.py"), encoding="utf-8") as fh:
+        src = fh.read()
+    results.append(ok(re.search(r"print\(canada_data_age\(mirror\)\)\n\s+sys\.exit\(1 if bad or left or stale or us or marks else 0\)", src),
+                      "... it is the last thing printed, and changes no exit code"))
 
     # avoid_lines_dump.py: the same pace, and it gives up too, writing nothing.
     spec = importlib.util.spec_from_file_location("avoid_lines_dump", os.path.join(ROOT, "scripts", "dev", "avoid_lines_dump.py"))
