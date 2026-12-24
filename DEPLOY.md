@@ -272,8 +272,9 @@ Germany) rates the country Level 4 in its own list (`server.py`
   the guide badge's tip keeps its own "fetched" day, and the list pages say
   "refresh failing, showing the copy from … ago" and go out `no-store`. The
   feed is retried every 10 minutes and the first good fetch replaces it.
-  Canada's list is read back at every boot, and asked for by its own line
-  (next section); the other two fill their gaps from it without waiting.
+  Canada's levels are read back at every boot, before the first request, and
+  asked for again 10 s later: the other two fill their gaps from the copy in
+  hand without waiting.
   The 30 days apply to the stored copy (the key expires, and a copy read
   back older than that is ignored, so after a restart the other lists
   decide); a copy already in memory is served until a good fetch replaces
@@ -285,13 +286,35 @@ Germany) rates the country Level 4 in its own list (`server.py`
   failing)`, `[adv-memory] … not saved/not read: …`. Tests, no network:
   `scripts/test_adv_memory.py`, `scripts/test_any_dnt.py`.
 
-## Canada's data: its list decides, one request a minute
+## Canada's data: two lists, and the page files one request a minute
 
-Three things come from Global Affairs Canada's open data
-(`data.international.gc.ca`): the advisory levels (one list), and from one page
-per country the safety notes on the guides and the Safety table, and the rows of
-`/health.json` (diseases, Canada's reasons). Everything the server asks that host
-for goes through `fxtracker/canada.py`.
+Global Affairs Canada moved its open data on 2026-12-09, but only half of what we
+use. There are two lists now, on two hosts, and neither stands in for the other:
+
+| | what it decides | where |
+|---|---|---|
+| **new list** | Canada's levels, and the date beside them, everywhere on the site and in the newsletter | `www.international.gc.ca/opendata/data/v2/countries` (`advisories.CA_FEED`) |
+| **old list** | which page files to read, whether our copy is current, "as of 9 Dec", `built` in `/health.json` | `data.international.gc.ca/travel-voyage/index-alpha-eng.json` (`canada.LIST`), beside the page files (`canada.PAGE`) |
+
+The page files hold the full text: the safety notes on the guides and the Safety
+table, and the rows of `/health.json` (diseases, Canada's reasons). They and their
+list have not been written since that day. The new list goes on, but has only a
+summary per country, and dates every one of them later than its file. If those
+dates decided what to read, all our copies would count as out of date for good,
+and the server would ask a host that cuts us off for 230 files that never change.
+
+- **The new list is an ordinary feed**, like the US's and Germany's (section
+  above): every 6 hours and after each boot, three tries, the copy in hand while
+  it fails. It says nowhere how old it is: its `date-created` is the moment it was
+  asked for. Its dates are of the last edit to a page, not of a change of level.
+- **If Canada says where the full text is now:** put the pages' address in
+  `canada.PAGE` and the list that dates them in `canada.LIST`. If that is the new
+  list (`advisories.CA_FEED`), the two are one again: check that a page carries
+  the same `friendly-date` as its row, and that `watchouts.from_feed` and
+  `build_health.add_page` can read it, then rebuild the committed copies (below).
+
+The rest of this section is about the page files. Everything the server asks their
+host for goes through `fxtracker/canada.py`.
 
 - **Its host cuts us off when we ask too much.** From Render's log of Dec 17 to
   24, 2026: the weekly health refresh at two pages a second was cut off after 12
@@ -300,7 +323,7 @@ for goes through `fxtracker/canada.py`.
   2026-12-23) but not from Render, and that refresh was a proven trigger. Cut
   off means no connection at all, to anything there, for anything from minutes
   to many hours. Whether asking meanwhile makes it last longer isn't known.
-- **The list decides what to read.** It says when each country's page was last
+- **Their list decides what to read.** It says when each country's page was last
   published, and the page carries the same date. A copy with that date is
   Canada's current page, whatever its age, and isn't asked for again; one with
   an older date is. By the page's own date, not by when we read it: the files
@@ -326,19 +349,20 @@ for goes through `fxtracker/canada.py`.
   anywhere waits, 10 seconds at most, four of those a minute, and gets
   `"failed": true` at once while Canada refuses. The guide and the Safety table
   then say Canada's notes couldn't be loaded, with a link to its own advisories.
-- **A frozen list:** when Canada hasn't rewritten its list for over 7 days,
+- **A frozen list:** when Canada hasn't rewritten that list for over 7 days,
   every note says "as of" the day it did, since our copy matches a file that
   may be behind its website. It goes away with the next list. To drop this date,
   and only this one, `canada.FROZEN_DAYS = None`.
 - **Copies:** each country's notes in Upstash (`wo:<ISO>`, 120 days) and in the
   committed `fxtracker/watchouts_seed.json`; the health rows in `health:doc` and
-  `public/health.json`; the list in `advmem:ca`. All read once at boot, before the
-  first request. A 404 or a page without notes never replaces a copy that has
-  some, nor one without health advice a country's row in `/health.json`; a list of
-  under 150 countries is no list. A copy the list doesn't confirm is no longer
-  shown at 30 days: the guide then says the notes couldn't be loaded.
+  `public/health.json`; their list in `ca:pages` (30 days; the levels are in
+  `advmem:ca`). All read once at boot, before the first request. A 404 or a page
+  without notes never replaces a copy that has some, nor one without health advice
+  a country's row in `/health.json`; a list of under 150 countries, old or new, is
+  no list. A copy the old list doesn't confirm is no longer shown at 30 days: the
+  guide then says the notes couldn't be loaded.
 - **`built` in `/health.json`** ("Health notes: …, as of" on /safe-and-cheap) is
-  the day Canada wrote the list its rows are current under, not the day we read
+  the day Canada wrote the old list its rows are current under, not the day we read
   them. It stays put while the list is frozen or a changed page is unread. The
   West Nile notes in it (ECDC, CDC) have their own date, and are read weekly.
 
@@ -347,16 +371,18 @@ costs one more request and helps nothing. The guides, the lists and the Health
 column go on from the copies. To see what it is doing, in Render's log:
 
 ```
-[canada] list of 2026-12-24 14:00 UTC: Canada generated it 2026-12-09 12:40 (Ottawa), 15 days ago; 0 of 229 countries have changed since our copies
+[canada] levels: 229 countries, the newest page dated 2026-12-23
+[canada] page files' list of 2026-12-24 14:00 UTC: Canada generated it 2026-12-09 12:40 (Ottawa), 15 days ago; 0 of 229 countries have changed since our copies
 [canada] no answer for cta-cap-jo.json after 20s (URLError: …timed out…); asking for nothing for 30 min
 [canada] Canada answers again
 [canada] JO: ValueError (a page without notes); the copy kept stays
 [canada] JO: a page without a date; its file was written 2026-12-24 07:00
 ```
 
-The first comes with every list, and at boot for the one storage remembered; a
-new `generated` date after a freeze is where to look for how many pages the line
-has to read. No `[canada] list` line for a day means the list isn't landing. The
+The first is the new list landing, the second the old one, which also comes at
+boot for the one storage remembered; a new date in it after a freeze is where to
+look for how many pages the line has to read. No such line for a day means that
+list isn't landing (for the new one, `[advisories] refresh failed` says why). The
 last two for many countries mean Canada has moved or changed its page files, and
 the parser needs a look; nothing on the site is lost meanwhile.
 
@@ -455,8 +481,9 @@ from that file (10 min browser cache, like the other data JSONs).
   background, one run at a time. Pages are kept for 12 h as they land (the
   folder is printed; delete it to read every page afresh): a run cut short,
   or one that ends "NOT COMPLETE", goes on from there when run again. Its last
-  line says when Canada last wrote its data files: weeks ago means the check
-  compared our copy with an old one, not with what travel.gc.ca says today.
+  line says when Canada last wrote its data files, and how many countries its
+  website has changed since: weeks ago means the check compared our copy with an
+  old one, not with what travel.gc.ca says today.
 - **Re-check a row:** read the block on travel.gc.ca, update the `words`
   (Canada's, verbatim: ` … ` only where words are left out, neighbouring
   lines joined by a line break), `fp` and `checked` of every row quoting
