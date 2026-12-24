@@ -12,9 +12,9 @@ serves the older copy of those, dated, meanwhile. Then commit the file.
 
 The countries are the guides' (public/slugs.json) and every one in the list
 Canada writes with the page files (canada.LIST, not the newer one its levels
-come from, whose dates are not theirs); one the feed has no file for (404/410) is left out. One request
-at a time, PACE apart, with the User-Agent and retries of
-scripts/dev/avoid_lines_dump.py. PACE is 5 s: on 2026-12-23, at 1.1 s,
+come from, whose dates are not theirs); one the feed has no file for
+(404/410) is left out. One request at a time, PACE apart, with the User-Agent
+and retries of scripts/dev/avoid_lines_dump.py. PACE is 5 s: on 2026-12-23, at 1.1 s,
 13 requests in 20 s were answered and the next ones never got a
 connection, for over 13 minutes, while at 5 s the whole list went through.
 A country that failed is asked for once more at the end; GIVE_UP failures in a
